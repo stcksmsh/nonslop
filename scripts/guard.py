@@ -82,7 +82,10 @@ def unwrapped(command: str, depth: int) -> list:
         words.append(shlex.quote(text) if kind == "w" else text)
     simples = SH.parse(" ".join(words))
     bodies = subs + [body for simple in simples if (body := shell_body(simple)) is not None]
-    return simples + [s for body in bodies for s in unwrapped(body, depth + 1)]
+    # SH.parse already returns the simples nested in substitutions and `bash -c` bodies; only what it
+    # missed is added, so a deep nesting is not judged 2x, 4x, 8x.
+    seen = {repr(s) for s in simples}
+    return simples + [s for body in bodies for s in unwrapped(body, depth + 1) if repr(s) not in seen]
 
 
 def shell_body(simple) -> str | None:
@@ -414,16 +417,26 @@ class Guard:
                                    "In one call the merge is checked before the rest of the call has run.")
         simples = unwrapped(command, 0)
         simples += [simple for simple in everything if simple not in simples]
-        return self.judge_all(simples, self.places(simples))
+        places = self.places(simples)
+        if places is None:
+            return self.timeout_verdict()
+        return self.judge_all(simples, places)
 
-    def places(self, simples: list) -> list[Place]:
+    @staticmethod
+    def timeout_verdict() -> tuple[str, str]:
+        return "guard-timeout", ("this command took too long to check, so it was not checked. "
+                                 "Split it into smaller calls.")
+
+    def places(self, simples: list) -> list[Place] | None:
         """Where a part of the command may run: the start, and each place a cd, pushd, `git switch` or
         `git checkout` in it leads to, each resolved from the one before. Whether a move ran, and
         before which part, is not trusted, so every part is judged in every place; a target that
-        cannot be resolved adds nothing."""
+        cannot be resolved adds nothing. None when the time budget ran out."""
         here = Place(self.start)
         found = {here: None}
         for simple in simples:
+            if time.monotonic() > self.deadline:
+                return None
             call = SH.git_call(simple)
             if simple.prog in ("cd", "pushd"):
                 here = change_dir(simple, here) or here
@@ -436,10 +449,9 @@ class Guard:
         for simple in simples:
             for place in places:
                 if time.monotonic() > self.deadline:
-                    return "guard-timeout", ("this command took too long to check, so it was not checked. "
-                                             "Split it into smaller calls.")
+                    return self.timeout_verdict()
                 if hit := self.judge_at(simple, place):
-                    return hit[0], hit[1] + self.hint(simple, places)
+                    return hit[0], hit[1] + (self.hint(simple, places) if place is places[0] else "")
         return None
 
     def judge_at(self, simple, place: Place) -> tuple[str, str] | None:
@@ -447,10 +459,10 @@ class Guard:
         return self.judge(simple)
 
     def hint(self, simple, places: list[Place]) -> str:
-        """For a git call refused in the start place that a `cd` in the command would have allowed:
-        the way to run it there that the guard can see."""
+        """For a git call refused in the start place (the caller has just seen that) that a `cd` in the
+        command would have allowed: the way to run it there that the guard can see."""
         call = SH.git_call(simple)
-        if call is None or self.judge_at(simple, places[0]) is None:
+        if call is None:
             return ""
         for place in places[1:]:
             if place.cwd != self.start and time.monotonic() < self.deadline and self.judge_at(simple, place) is None:

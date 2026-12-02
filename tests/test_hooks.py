@@ -6,6 +6,7 @@ Code would send. No model, no network. Run: python3 tests/test_hooks.py
 import importlib
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -454,6 +455,22 @@ def test_chains(repo: Path) -> None:
     checker.deadline = 0
     hit = checker.verdict()
     check("guard refuses a call it ran out of time to check", hit is not None and hit[0] == "guard-timeout", hit)
+
+    flood = "git checkout a; " * 5000
+    nested = flood
+    for _ in range(3):
+        nested = f"bash -c {shlex.quote(nested)};"
+    for name, command in [("plain", f"{flood}git push"), ("3-deep bash -c", f"{nested}; git push")]:
+        payload = {"cwd": str(repo), "session_id": "t", "agent_id": "a1", "tool_name": "Bash",
+                   "tool_input": {"command": command}}
+        began = time.monotonic()
+        try:
+            out = subprocess.run([sys.executable, str(ROOT / "scripts" / "guard.py")], input=json.dumps(payload),
+                                 capture_output=True, text=True, check=False, timeout=90).stdout
+        except subprocess.TimeoutExpired:
+            out = "hung"
+        took = time.monotonic() - began
+        check(f"guard denies 5000 checkouts ({name}) within its budget", '"deny"' in out and took < 70, (took, out))
 
     squashed, stray = repo / ".claude" / "worktrees" / "squashed", repo / ".claude" / "worktrees" / "stray"
     for path, branch, text in [(squashed, "claude/squashed", "merged\n"), (stray, "claude/stray", "lost\n")]:
