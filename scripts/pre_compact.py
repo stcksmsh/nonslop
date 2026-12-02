@@ -9,7 +9,6 @@ Never blocks: a compaction the context limit forced fails the request if a hook 
 cannot be read (no git, no gh, no network) is left out of the snapshot.
 """
 
-import contextlib
 import re
 import sys
 import time
@@ -17,20 +16,23 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import slices  # noqa: E402
+from log_event import append  # noqa: E402
 from nonslop_config import load_config, main_root, read_hook_input, start_dir, state_dir  # noqa: E402
 from slice_cli import pull_requests, remote_head, slice_lines  # noqa: E402
 
 INSTRUCTIONS = """\
 Summary instructions from nonslop. After this compaction the session start hook restores, from disk:
-the rules, the project commands, the state file, the slice records, and a snapshot of every open
-slice (branch, pull request, head, verify and review results) taken just now. Do not repeat any of
-that in the summary: no slice lists, pull request numbers, review findings or state file contents.
+the rules, the project commands, the state file, and a snapshot taken just now of every open slice:
+its branch, head commit, pull request, verify result and review verdict. Do not repeat those lines
+or the state file's content in the summary.
 
-Keep only:
-1. The owner's latest instructions, and every decision he made that is not yet written to the state
-   file, in his words where they are short.
-2. The step in progress: what you were doing, what you were waiting on (a subagent, CI, the owner),
-   and the next action you had planned.
+Keep, verbatim where short and compact otherwise:
+1. The owner's latest instructions, and every owner answer or decision not yet written to the state
+   file.
+2. Review findings, builder reports and BLOCKED questions not yet acted on or written to the state
+   file. Nothing on disk keeps a finding's text, only the verdict.
+3. What is being waited on: which pull request numbers, which agent (name or id), which check.
+4. The step in progress and the next action you had planned.
 """
 
 
@@ -75,10 +77,13 @@ def main() -> int:
     if loaded is None:
         return 0
     config, root = loaded
+    print(INSTRUCTIONS, flush=True)
     if session_id := hook_input.get("session_id", ""):
-        with contextlib.suppress(OSError):  # the summary instructions still matter without a snapshot
+        # A malformed slice record or an unwritable scratch must not fail the hook or the compaction.
+        try:
             snapshot_path(config, root, session_id).write_text(snapshot(config, root), encoding="utf-8")
-    print(INSTRUCTIONS)
+        except (OSError, AttributeError, KeyError, TypeError, ValueError) as error:
+            append(config, root, "pre-compact", {"session": session_id, "error": repr(error)})
     return 0
 
 

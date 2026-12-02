@@ -10,12 +10,14 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
 - **New: a `PreCompact` hook (`scripts/pre_compact.py`, auto and manual).** Before a compaction it writes
   `<scratch>/nonslop/compact-<session id>.md` in the main checkout: the local `nonslop status` lines and
   every open slice record with its pull request, head, verify and review. Its output tells the summary to
-  keep only the owner's latest instructions, decisions not yet in the state file, and the step in
-  progress; the rest is restored from disk. It never blocks a compaction.
+  drop only what that snapshot and the state file restore, and to keep the owner's latest instructions
+  and unrecorded answers, review findings and builder reports not yet acted on, what is being waited on
+  (pull requests, agents, checks), and the step in progress. It never blocks a compaction; a malformed
+  slice record is logged to `<scratch>/nonslop/pre-compact.jsonl` and the instructions still print.
 - **New: SessionStart after a compaction** prints the snapshot for the session after the state file, and,
   when the session had invoked `/nonslop:coordinator`, first a line telling it to resume as the
-  coordinator (`nonslop status`, reconcile, then the step in progress). Builders and other sessions get
-  no such line.
+  coordinator (`nonslop status`, reconcile, then the step in progress). Builders, other sessions and
+  hooks fired inside a subagent (`agent_id` set) get no such line and no snapshot.
 - **New: state file freshness.** Every SessionStart that prints the state file fetches the default branch
   (4 s timeout, silent when offline) and prints one warning line when the local file differs from
   `origin/<default>`, with how many commits the main checkout's HEAD is behind. The local file is still

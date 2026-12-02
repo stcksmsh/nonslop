@@ -189,7 +189,9 @@ def render(config: dict, root: Path, with_state: bool, hook_input: dict | None =
     """`hook_input` is the SessionStart payload; without one (subagent, `nonslop rules`) nothing is
     fetched and no compaction extras are printed."""
     hook_input = hook_input or {}
-    compacted = hook_input.get("source") == "compact"
+    # A subagent's own compaction may carry its parent's session id and transcript; it is not the
+    # coordinator, and the snapshot is the parent's. `agent_id` marks hooks fired inside a subagent.
+    compacted = hook_input.get("source") == "compact" and not hook_input.get("agent_id")
     parts = [
         RESUME_LINE if compacted and ran_coordinator(hook_input.get("transcript_path", "")) else "",
         "# nonslop",
