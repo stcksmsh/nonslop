@@ -16,12 +16,14 @@ that could not look must not answer "allowed") unless SLOP_FAIL_OPEN=1; either w
 """
 
 import importlib
+import itertools
 import json
 import os
 import re
 import shlex
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -52,6 +54,7 @@ CODE_NAME = re.compile(r"""'([^']+)'|"([^"]+)"|([^\s;&|<>'"`]+)""")
 PATH_LIKE = re.compile(r"[\w./~@+-]+")
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 DIR_CHANGERS = {"cd", "pushd", "popd"}
+CHECK_BUDGET = 60  # seconds; one more step's git or gh calls must still fit in the hook's 120 s
 CREATE_BRANCH = ("-c", "-C", "-b", "-B", "--create", "--force-create", "--orphan")
 
 
@@ -86,6 +89,16 @@ def records_slice(simple) -> bool:
     """`nonslop slice ...` (also as `python3 bin/nonslop slice ...`): records a verify or review."""
     argv = simple.argv
     return any(arg.rsplit("/", 1)[-1] == "nonslop" and argv[i + 1:i + 2] == ["slice"] for i, arg in enumerate(argv))
+
+
+def moves_shell(raw: list[str]) -> bool:
+    """True when a part's words, as written, are the shell's own cd/pushd/popd (`builtin cd` and
+    `command cd` too). Behind a runner (`sudo`, `env`, `timeout`, `xargs`) or as a path
+    (`/usr/bin/cd`) it runs in a child process and the shell stays where it was."""
+    words = list(itertools.dropwhile(SH.ASSIGN.match, raw))[:2]
+    if words[:1] in (["builtin"], ["command"]):
+        words = words[1:]
+    return words[:1] in (["cd"], ["pushd"], ["popd"])
 
 
 def created_branch(args: list[str]) -> str | None:
@@ -124,6 +137,9 @@ class Guard:
         # where the part of a command being judged runs; a chained command moves both (see bash_verdict)
         self.cwd = self.start
         self.switched: dict[str, str] = {}
+        # past this, refuse rather than check on: a long chain of git calls must not reach the hook's
+        # 120 s timeout, where Claude Code would let the call through unchecked
+        self.deadline = time.monotonic() + CHECK_BUDGET
         self.subagent = bool(hook_input.get("agent_id"))
         self.top = worktree_root(self.cwd) or root
         self.main = main_root(self.cwd)
@@ -243,6 +259,8 @@ class Guard:
             path = Path(raw) if os.path.isabs(raw) else self.cwd / raw
             if not path.is_dir():
                 continue
+            if time.monotonic() > self.deadline:
+                return f"checking worktree `{raw}` took too long, so it was not checked. Remove one worktree per call."
             code, dirty = git_out(["status", "--porcelain"], path)
             if code == 0 and dirty:
                 return (f"worktree `{raw}` has uncommitted changes; removing it deletes them. "
@@ -253,14 +271,19 @@ class Guard:
                         "Push its branch first.")
         return None
 
-    @staticmethod
-    def tree_on_default(path: Path) -> bool:
+    def tree_on_default(self, path: Path) -> bool:
         """True when the worktree's HEAD content is already a commit on origin's default branch, as
-        after a squash merge: its branch head is on no remote, but nothing in it would be lost."""
+        after a squash merge: its branch head is on no remote, but nothing in it would be lost.
+        Squash merges land on the first-parent line, so only that line is read. A git that runs out
+        of time reads as False: the removal is refused."""
         code, tree = git_out(["rev-parse", "HEAD^{tree}"], path)
         if code != 0 or not tree:
             return False
-        code, trees = git_out(["log", "--format=%T", f"origin/{default_branch(path)}"], path, timeout=40)
+        left = int(self.deadline - time.monotonic())
+        if left < 1:
+            return False
+        code, trees = git_out(["log", "--first-parent", "--format=%T", f"origin/{default_branch(path)}"], path,
+                              timeout=min(40, left))
         return code == 0 and tree in trees.splitlines()
 
     # ------------------------------------------------------------ merge
@@ -370,7 +393,8 @@ class Guard:
         part may run in more than one place (after `||`, after a change that can fail before `;`),
         it is judged in each and refused if any refuses."""
         everything = SH.parse(command)
-        if (not self.subagent and any(self.merged_pr(s) is not None for s in everything)
+        if (not self.subagent and self.config.get("merge", {}).get("guard", True) is not False
+                and any(self.merged_pr(s) is not None for s in everything)
                 and any(records_slice(s) for s in everything)):
             return "merge-guard", ("run `gh pr merge` as its own call, after the review/verify is recorded. "
                                    "In one call the merge is checked before the rest of the call has run.")
@@ -381,10 +405,12 @@ class Guard:
         subshells: list[tuple[list[Place], list[list[Place]]]] = []
         dirs: list[list[Place]] = []  # the pushd stack
         words: list[str] = []
+        raw: list[str] = []  # the part's words as written, before parse() drops runner prefixes
         before = ";"
         for kind, text in [*tokens, ("o", ";")]:
             if kind == "w" or text not in SH.SEPARATORS:
                 words.append(shlex.quote(text) if kind == "w" else text)
+                raw += [text] if kind == "w" else []
                 continue
             if before == "(":
                 subshells.append((places, [list(d) for d in dirs]))
@@ -392,11 +418,12 @@ class Guard:
             if hit := self.judge_all(simples, places):
                 return hit
             if simples and before not in ("|", "|&") and text not in ("|", "|&", "&"):
-                places = self.move(simples[0], places, dirs, text, opaque=bool(subs))
+                places = self.move(simples[0], places, dirs, text, opaque=bool(subs),
+                                   builtin=moves_shell(raw), known=[*seen, Place(self.start)])
                 seen.update(dict.fromkeys(places))
             if text == ")" and subshells:
                 places, dirs = subshells.pop()
-            words, before = [], text
+            words, raw, before = [], [], text
         # a substitution runs somewhere in the chain; which part's place is not tracked
         return self.judge_all([s for body in subs for s in SH.parse(body)], list(seen))
 
@@ -404,19 +431,30 @@ class Guard:
         for place in places:
             self.cwd, self.switched = place.cwd, dict(place.switched)
             for simple in simples:
+                if time.monotonic() > self.deadline:
+                    return "guard-timeout", ("this command took too long to check, so it was not checked. "
+                                             "Split it into smaller calls.")
                 if hit := self.judge(simple):
                     return hit
         return None
 
-    def move(self, own, places: list[Place], dirs: list[list[Place]], after: str, opaque: bool) -> list[Place]:
-        """Where the parts after `own` run."""
+    def move(self, own, places: list[Place], dirs: list[list[Place]], after: str, opaque: bool,
+             builtin: bool, known: list[Place]) -> list[Place]:
+        """Where the parts after `own` run. `builtin`: a cd/pushd/popd the shell itself runs, not
+        one behind a runner (`sudo cd` runs in a child and moves nothing). `known`: every place the
+        chain may be in so far, for when the pushd stack is lost."""
         call = SH.git_call(own)
-        if own.prog in DIR_CHANGERS:
+        if own.prog in DIR_CHANGERS and builtin:
             moved, certain = change_dir(own, places, dirs, opaque)
         elif call and call.sub in ("switch", "checkout"):
             moved, certain = [self.switch(call, place) for place in places], False  # a switch can fail on a dirty tree
         else:
             return places
+        if moved is None and own.prog != "cd":
+            # bash pushed or popped something we cannot name: the stack no longer matches, so a
+            # later popd is unknown too, and this part may have landed anywhere the chain has been
+            dirs.clear()
+            return list(dict.fromkeys([*places, *known]))
         if moved is None:  # a target we cannot resolve: judge from the start as well, as before chains were followed
             return list(dict.fromkeys([*places, Place(self.start)]))
         if after == "&&" or (certain and after != "||"):

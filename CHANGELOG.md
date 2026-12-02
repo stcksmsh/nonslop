@@ -14,13 +14,17 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
   `git checkout` now moves the parts after it. A change inside a subshell, a pipeline, a background job or
   `bash -c` does not leak out; after `||`, or after a change that can fail before `;`, the next part is
   judged both where it started and where it moved, and refused if either refuses; a `cd` target the
-  guard cannot resolve (a variable, `$(...)`, `cd -`) is judged from the start as before.
+  guard cannot resolve (a variable, `$(...)`, `cd -`) is judged from the start as before. A `cd` behind
+  a runner (`sudo cd`, `env cd`, `/usr/bin/cd`) runs in a child and moves nothing; after a `pushd` or
+  `popd` it cannot follow, later parts are judged in every place the chain has been. A call that takes
+  more than 60 s to check is refused rather than left to the hook's timeout.
 - **Changed: `gh pr merge` chained after `nonslop slice review`/`verify` in one call is refused** with
   "run `gh pr merge` as its own call, after the review/verify is recorded": the guard checks the merge
-  before the rest of the call has run, so the chain used to fail as "no review recorded".
+  before the rest of the call has run, so the chain used to fail as "no review recorded". `[merge]
+  guard = false` turns this off with the rest of the merge guard.
 - **Fixed: removing the worktree of a squash-merged branch.** `git worktree remove` no longer refuses a
   clean worktree whose branch head is on no remote when that head's tree is a commit on
-  `origin/<default>`. A worktree with commits whose content is on no remote is still refused.
+  `origin/<default>`'s first-parent line. A worktree with commits whose content is on no remote is still refused.
 
 Upgrade: nothing.
 
