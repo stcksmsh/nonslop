@@ -7,24 +7,14 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
 
 ## 0.2.4
 
-- **Fixed: the guard follows the working directory and branch through a chained command.** It used to
-  judge every part of `a && b; c` from the directory the call started in, so `cd <worktree> && git push`
-  from the main checkout was refused as a push to the default branch, and `cd <dir>; cmd > ../log` was
-  refused as a write into the main checkout. An earlier `cd`, `pushd`/`popd`, `git switch` or
-  `git checkout` now moves the parts after it, but only in a plain chain of commands joined by `&&`, `||`,
-  `;`, `|`, `&` or newlines, optionally behind `time` or `!`. A change inside a pipeline or a background
-  job does not leak out. After `||`, after a change that `&&` or `||` may skip (`false && cd <dir>; cmd`),
-  or after a change that can fail before `;`, the next part is judged both where it started and where it
-  moved, and refused if either refuses. A command with shell structure (a reserved word such as `if`,
-  `fi`, `while`, `case` or `function`, even quoted or escaped; an unquoted `{`, `}`, `(` or `)`; `bash -c`,
-  `sh -c`, `zsh -c` or `eval`) is not followed: each of its parts is judged at the start and at every
-  move target found anywhere in it, `bash -c` and `eval` scripts included, and refused if any place
-  refuses. So `{ cd <worktree> && git push; }` from the main checkout is refused; write it as a plain
-  chain. A `cd` target the guard cannot resolve (a variable, `$(...)`, `cd -`, `~-`, `~+`) is judged from
-  the start as before. A `cd` behind
-  a runner (`sudo cd`, `env cd`, `/usr/bin/cd`) runs in a child and moves nothing; after a `pushd` or
-  `popd` it cannot follow, later parts are judged in every place the chain has been. A call that takes
-  more than 60 s to check is refused rather than left to the hook's timeout.
+- **Changed: a chained command is judged in the start place and in every directory it moves to.** Each
+  part of a call is checked where the call started and in every place a `cd`, `pushd`, `git switch` or
+  `git checkout` in the call could lead to, and refused if any of them refuses. The guard does not trust a
+  `cd` to have run, so `cd <worktree> && git push` from the main checkout is still refused; the denial then
+  says to run `git -C <worktree> push` as its own call, which is allowed. Shell words before a command
+  (`if`, `then`, `{`, `!`, `time`, `time -p`) and `bash -c`/`eval` scripts are looked through, so the
+  command behind them is judged. A call that takes more than 60 s to check is refused rather than left to
+  the hook's timeout.
 - **Changed: `gh pr merge` chained after `nonslop slice review`/`verify` in one call is refused** with
   "run `gh pr merge` as its own call, after the review/verify is recorded": the guard checks the merge
   before the rest of the call has run, so the chain used to fail as "no review recorded". `[merge]

@@ -16,7 +16,6 @@ that could not look must not answer "allowed") unless SLOP_FAIL_OPEN=1; either w
 """
 
 import importlib
-import itertools
 import json
 import os
 import re
@@ -53,86 +52,19 @@ INTERPRETER = re.compile(r"python(3(\.\d+)?)?|node|deno|bun|ruby|perl|php|sh|bas
 CODE_NAME = re.compile(r"""'([^']+)'|"([^"]+)"|([^\s;&|<>'"`]+)""")
 PATH_LIKE = re.compile(r"[\w./~@+-]+")
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
-DIR_CHANGERS = {"cd", "pushd", "popd"}
 CHECK_BUDGET = 60  # seconds; one more step's git or gh calls must still fit in the hook's 120 s
 CREATE_BRANCH = ("-c", "-C", "-b", "-B", "--create", "--force-create", "--orphan")
-# the shell's own words before a command; the command after them still runs in this shell
-SHELL_WORDS = {"!", "time"}
-# words that give a command shell structure, in which a move may run once, many times or not at all
-RESERVED = {"if", "then", "elif", "else", "fi", "for", "select", "while", "until", "do", "done", "case", "esac",
-            "function", "eval"}
-LEADING = (RESERVED - {"eval"}) | {"{", "}", "!", "time"}
+# the shell's own words before a command; the command after them is the one that runs
+LEADING = {"if", "then", "elif", "else", "fi", "for", "select", "while", "until", "do", "done", "case", "esac",
+           "function", "{", "}", "!", "time"}
 
 
 @dataclass(frozen=True)
 class Place:
-    """Where one part of a chained command runs: its directory, and the branch each worktree was
-    switched to by an earlier part (worktree root -> branch)."""
+    """Where a part of a command may run: its directory, and the branch each worktree may have been
+    switched to by a `git switch`/`git checkout` in the command (worktree root -> branch)."""
     cwd: Path
     switched: tuple[tuple[str, str], ...] = ()
-
-
-# A set of places maps each place to True when it is reached only if a `cd` taken as certain (its
-# directory exists) failed: such a place is followed through `||`, but dropped at `;`.
-def union(*sets: dict[Place, bool]) -> dict[Place, bool]:
-    out: dict[Place, bool] = {}
-    for places in sets:
-        for place, unlikely in places.items():
-            out[place] = out.get(place, True) and unlikely
-    return out
-
-
-def entry(op: str, ok: dict, fail: dict) -> dict:
-    """Where the part after `op` runs, given where the chain is when the last part succeeded (`ok`)
-    and when it failed (`fail`)."""
-    if op == "&&":
-        return ok
-    if op == "||":
-        return fail
-    both = union(ok, fail)
-    return {place: unlikely for place, unlikely in both.items() if not unlikely} or both
-
-
-def combine(op: str, ok: dict, fail: dict, part_ok: dict, part_fail: dict) -> tuple[dict, dict]:
-    """`ok`/`fail` after a part that followed `op`; a part `&&` or `||` may skip leaves the old
-    places reachable too."""
-    if op == "&&":
-        return part_ok, union(part_fail, fail)
-    if op == "||":
-        return union(ok, part_ok), part_fail
-    return part_ok, part_fail
-
-
-def strip_shell_words(part: list[tuple[str, str]]) -> tuple[list[tuple[str, str]], bool]:
-    """The part without its leading `!` and `time`, and whether `!` negates it."""
-    negate = False
-    while part and part[0][0] == "w" and part[0][1] in SHELL_WORDS:
-        word = part.pop(0)[1]
-        negate ^= word == "!"
-        if word == "time" and part[:1] == [("w", "-p")]:
-            part.pop(0)
-    return part, negate
-
-
-def structured(command: str, simples: list) -> bool:
-    """Whether the command has shell structure: a reserved word, a group, a subshell, a function,
-    `bash -c` or `eval`. Words are read as written, so a quoted or escaped `'fi'` counts too; a
-    false "structured" only makes the verdict stricter."""
-    if any(re.sub(r"[\\'\"$]", "", word) in RESERVED for word in re.split(r"[\s;&|<>()]+", command)):
-        return True
-    if any(shell_body(simple) is not None for simple in simples):
-        return True
-    quote, escaped = "", False
-    for char in command:
-        if escaped:
-            escaped = False
-        elif char == "\\" and quote != "'":
-            escaped = True
-        elif char in "'\"" and quote in ("", char):
-            quote = "" if quote else char
-        elif not quote and char in "{}()":
-            return True
-    return False
 
 
 def unwrapped(command: str, depth: int) -> list:
@@ -141,11 +73,12 @@ def unwrapped(command: str, depth: int) -> list:
     if depth > SH.MAX_DEPTH:
         return []
     tokens, subs = SH._lex(command)
-    words, first = [], True
+    words, first, timed = [], True, False
     for kind, text in tokens:
-        if kind == "w" and first and text in LEADING:
+        if kind == "w" and first and (text in LEADING or (timed and text == "-p")):
+            timed = text == "time"
             continue
-        first = kind == "o" and text in SH.SEPARATORS
+        first, timed = kind == "o" and text in SH.SEPARATORS, False
         words.append(shlex.quote(text) if kind == "w" else text)
     simples = SH.parse(" ".join(words))
     bodies = subs + [body for simple in simples if (body := shell_body(simple)) is not None]
@@ -191,16 +124,6 @@ def records_slice(simple) -> bool:
     return any(arg.rsplit("/", 1)[-1] == "nonslop" and argv[i + 1:i + 2] == ["slice"] for i, arg in enumerate(argv))
 
 
-def moves_shell(raw: list[str]) -> bool:
-    """True when a part's words, as written, are the shell's own cd/pushd/popd (`builtin cd` and
-    `command cd` too). Behind a runner (`sudo`, `env`, `timeout`, `xargs`) or as a path
-    (`/usr/bin/cd`) it runs in a child process and the shell stays where it was."""
-    words = list(itertools.dropwhile(SH.ASSIGN.match, raw))[:2]
-    if words[:1] in (["builtin"], ["command"]):
-        words = words[1:]
-    return words[:1] in (["cd"], ["pushd"], ["popd"])
-
-
 def created_branch(args: list[str]) -> str | None:
     """The new branch of `git switch -c <name>` / `git checkout -b <name>` and their kin."""
     for i, arg in enumerate(args):
@@ -213,23 +136,15 @@ def created_branch(args: list[str]) -> str | None:
     return None
 
 
-def change_dir(own, places: dict[Place, bool], dirs: list[dict[Place, bool]],
-               opaque: bool) -> tuple[dict[Place, bool] | None, bool]:
-    """The places after a cd/pushd/popd (None when its target cannot be told), and whether it surely
-    succeeds. `opaque`: the command has substitutions, whose text is gone from the words around them."""
+def change_dir(own, place: Place) -> Place | None:
+    """Where a cd/pushd to one directory leads from `place`; None when its target cannot be told."""
     operands = [a for a in own.argv[1:] if a == "-" or not a.startswith("-")]
-    if own.prog == "popd":
-        return (dirs.pop(), True) if dirs and not operands else (None, False)
-    if len(operands) != 1 or opaque or not operands[0] or operands[0] == "-" or re.search(r"^\+|[$*?\[]", operands[0]):
-        return None, False
+    if len(operands) != 1 or not operands[0] or operands[0] == "-" or re.search(r"^\+|[$*?\[]", operands[0]):
+        return None
     target = os.path.expanduser(operands[0])
     if target.startswith("~"):
-        return None, False  # `~-`, `~+`, `~user`: the shell's directory stack or a home we cannot name
-    if own.prog == "pushd":
-        dirs.append(places)
-    moved = union(*({Place(Path(os.path.normpath(place.cwd / target)), place.switched): unlikely}
-                    for place, unlikely in places.items()))
-    return moved, all(place.cwd.is_dir() for place in moved)
+        return None  # `~-`, `~+`, `~user`: the shell's directory stack or a home we cannot name
+    return Place(Path(os.path.normpath(place.cwd / target)), place.switched)
 
 
 class Guard:
@@ -238,7 +153,7 @@ class Guard:
         self.config = config
         self.root = root                       # where .nonslop.toml is: this worktree's root
         self.start = start_dir(hook_input)
-        # where the part of a command being judged runs; a chained command moves both (see bash_verdict)
+        # where the part of a command being judged runs (see places)
         self.cwd = self.start
         self.switched: dict[str, str] = {}
         # past this, refuse rather than check on: a long chain of git calls must not reach the hook's
@@ -497,111 +412,52 @@ class Guard:
                 and any(records_slice(s) for s in everything)):
             return "merge-guard", ("run `gh pr merge` as its own call, after the review/verify is recorded. "
                                    "In one call the merge is checked before the rest of the call has run.")
-        if structured(command, everything):
-            simples = unwrapped(command, 0)
-            return self.judge_all(simples, self.reachable(simples))
-        return self.chain(command)
+        simples = unwrapped(command, 0)
+        simples += [simple for simple in everything if simple not in simples]
+        return self.judge_all(simples, self.places(simples))
 
-    def reachable(self, simples: list) -> list[Place]:
-        """Every place a structured command could run a part in: the start, and each move target
-        found anywhere in it, resolved from every place found before it. A target that cannot be
-        resolved adds nothing; the start is judged anyway."""
-        places = {Place(self.start): False}
+    def places(self, simples: list) -> list[Place]:
+        """Where a part of the command may run: the start, and each place a cd, pushd, `git switch` or
+        `git checkout` in it leads to, each resolved from the one before. Whether a move ran, and
+        before which part, is not trusted, so every part is judged in every place; a target that
+        cannot be resolved adds nothing."""
+        here = Place(self.start)
+        found = {here: None}
         for simple in simples:
             call = SH.git_call(simple)
             if simple.prog in ("cd", "pushd"):
-                moved = [change_dir(simple, {place: False}, [], opaque=False)[0] or {} for place in places]
+                here = change_dir(simple, here) or here
             elif call and call.sub in ("switch", "checkout"):
-                moved = [{self.switch(call, place): False} for place in places]
-            else:
-                continue
-            places = union(places, *moved)
-        return list(places)
-
-    def chain(self, command: str) -> tuple[str, str] | None:
-        """Judge each part of a plain chain where it runs: an earlier `cd`, `pushd`, `popd`,
-        `git switch` or `git checkout` in the same command moves the parts after it. A change inside
-        a pipeline or a background job does not leak out of it. A part that may run in more than one
-        place (after `||`, after a part `&&`/`||` may skip, after a change that can fail) is judged
-        in each and refused if any refuses."""
-        # parse() flattens the command; the lexer's tokens still hold the separators between parts
-        tokens, subs = SH._lex(command)
-        ok = fail = run = places = {Place(self.start): False}
-        op, piped, negated = ";", False, False
-        seen = places
-        dirs: list[dict[Place, bool]] = []  # the pushd stack
-        part: list[tuple[str, str]] = []
-        for kind, text in [*tokens, ("o", ";")]:
-            if kind == "w" or text not in SH.SEPARATORS:
-                part.append((kind, text))
-                continue
-            part, negate = strip_shell_words(part)
-            simples = SH.parse(" ".join(shlex.quote(t) if k == "w" else t for k, t in part))
-            raw = [t for k, t in part if k == "w"]  # as written, before parse() drops runner prefixes
-            part = []
-            if simples and (hit := self.judge_all(simples, list(run))):
-                return hit
-            if not simples:
-                if text not in ("|", "|&"):
-                    op, run = text, entry(text, ok, fail)
-                continue
-            if not piped:
-                negated = negate
-            if text in ("|", "|&"):
-                piped = True
-                continue
-            if piped or text == "&":
-                part_ok = part_fail = run
-            else:
-                part_ok, part_fail = self.move(simples[0], run, dirs, op, opaque=bool(subs),
-                                               builtin=moves_shell(raw), known=seen)
-            if negated:
-                part_ok, part_fail = part_fail, part_ok
-            ok, fail = combine(op, ok, fail, part_ok, part_fail)
-            seen = union(seen, ok, fail)
-            op, piped, run = text, False, entry(text, ok, fail)
-        # a substitution runs somewhere in the chain; which part's place is not tracked
-        return self.judge_all([s for body in subs for s in SH.parse(body)], list(seen))
+                here = self.switch(call, here)
+            found[here] = None
+        return list(found)
 
     def judge_all(self, simples: list, places: list[Place]) -> tuple[str, str] | None:
-        for place in places:
-            self.cwd, self.switched = place.cwd, dict(place.switched)
-            for simple in simples:
+        for simple in simples:
+            for place in places:
                 if time.monotonic() > self.deadline:
                     return "guard-timeout", ("this command took too long to check, so it was not checked. "
                                              "Split it into smaller calls.")
-                if hit := self.judge(simple):
-                    return hit
+                if hit := self.judge_at(simple, place):
+                    return hit[0], hit[1] + self.hint(simple, places)
         return None
 
-    def move(self, own, run: dict[Place, bool], dirs: list[dict[Place, bool]], op: str, opaque: bool,
-             builtin: bool, known: dict[Place, bool]) -> tuple[dict, dict]:
-        """Where the chain is after `own` succeeds and after it fails. `builtin`: a cd/pushd/popd the
-        shell itself runs, not one behind a runner (`sudo cd` runs in a child and moves nothing).
-        `known`: every place the chain may be in so far, for when the pushd stack is lost."""
-        call = SH.git_call(own)
-        if own.prog in DIR_CHANGERS and builtin:
-            moved, certain = change_dir(own, run, dirs, opaque)
-            if own.prog != "cd" and (moved is None or not certain or op in ("&&", "||")):
-                # bash pushed or popped something we cannot name, or may not have: the stack no
-                # longer matches, so a later popd is unknown too
-                dirs.clear()
-        elif call and call.sub in ("switch", "checkout"):
-            # a switch can fail on a dirty tree
-            moved = union(*({self.switch(call, place): unlikely} for place, unlikely in run.items()))
-            certain = False
-        else:
-            return run, run
-        if moved is None and own.prog != "cd":
-            # this part may have landed anywhere the chain has been
-            landed = union(run, {place: False for place in known})
-            return landed, landed
-        if moved is None:  # a target we cannot resolve: judge from the start as well, as before chains were followed
-            landed = union(run, {Place(self.start): False})
-            return landed, landed
-        if certain:
-            return moved, {place: True for place in run}
-        return moved, run
+    def judge_at(self, simple, place: Place) -> tuple[str, str] | None:
+        self.cwd, self.switched = place.cwd, dict(place.switched)
+        return self.judge(simple)
+
+    def hint(self, simple, places: list[Place]) -> str:
+        """For a git call refused in the start place that a `cd` in the command would have allowed:
+        the way to run it there that the guard can see."""
+        call = SH.git_call(simple)
+        if call is None or self.judge_at(simple, places[0]) is None:
+            return ""
+        for place in places[1:]:
+            if place.cwd != self.start and time.monotonic() < self.deadline and self.judge_at(simple, place) is None:
+                target = Path(os.path.normpath(place.cwd / call.directory)) if call.directory else place.cwd
+                return (f"\na `cd` earlier in this command is not trusted: run "
+                        f"`git -C {shlex.quote(str(target))} {call.sub}` as its own call.")
+        return ""
 
     def switch(self, call, place: Place) -> Place:
         self.cwd, self.switched = place.cwd, dict(place.switched)

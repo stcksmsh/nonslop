@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -322,24 +323,56 @@ def test_chains(repo: Path) -> None:
     def denied(cwd: Path, command: str, agent: str = "") -> str:
         return guard(cwd, "Bash", {"command": command}, agent)
 
-    # the main checkout is on main; each of these runs its push elsewhere
+    # the main checkout is on main
     for cwd, command in [
             (repo, "cd .claude/worktrees/chain && git add docs/STATE.md && git commit -m x && git push -u origin claude/chain"),
-            (repo, "cd .claude/worktrees/chain && git push"),
-            (repo, f"cd {tree} ; git push"),
             (repo, "git switch -q claude/chain-b && git push -u origin claude/chain-b"),
-            (repo, "git switch -q claude/chain-b && git push"),
-            (repo, "git checkout -b claude/new && git push"),
-            (repo, "pushd .claude/worktrees/chain && git push"),
-            (repo, "builtin cd .claude/worktrees/chain && git push"),
-            (repo, "time cd .claude/worktrees/chain && git push"),
             (repo, "cd .claude/worktrees/chain; git commit -m x"),
             (repo, "git status"),
+            (repo, "git -C .claude/worktrees/chain push"),
             (tree, "git push"),
-            (repo, "git push origin --delete claude/design-spec"),
-            (tree, f"cd {tools}; ./gradlew test > ../../build.log")]:
+            (repo, "git push origin --delete claude/design-spec")]:
         out = denied(cwd, command, "a1")
-        check(f"guard follows the chain and allows `{command}`", out.strip() == "", out)
+        check(f"guard allows `{command}`", out.strip() == "", out)
+    for cwd, command in [
+            # start place always judged (owner, 2026-12-02)
+            (repo, "cd .claude/worktrees/chain && git push"),
+            # start place always judged (owner, 2026-12-02)
+            (repo, f"cd {tree} ; git push"),
+            # start place always judged (owner, 2026-12-02)
+            (repo, "git switch -q claude/chain-b && git push"),
+            # start place always judged (owner, 2026-12-02)
+            (repo, "git checkout -b claude/new && git push"),
+            # start place always judged (owner, 2026-12-02)
+            (repo, "pushd .claude/worktrees/chain && git push"),
+            # start place always judged (owner, 2026-12-02)
+            (repo, "builtin cd .claude/worktrees/chain && git push"),
+            # start place always judged (owner, 2026-12-02)
+            (repo, "time cd .claude/worktrees/chain && git push"),
+            # start place always judged (owner, 2026-12-02)
+            (tree, f"cd {tools}; ./gradlew test > ../../build.log"),
+            # round-5 bypasses of following moves
+            (repo, "i\\\nf false; t\\\nhen\ncd .claude/worktrees/chain\nf\\\ni\ngit push"),
+            (repo, "mkdir -p newdir && cd newdir && git push"),
+            (repo, "ln -s . lnk && cd lnk && git push"),
+            (repo, f"CDPATH={tree.parent} cd .claude/worktrees/chain && git push"),
+            (repo, f"export CDPATH={tree.parent}; cd .claude/worktrees/chain && git push"),
+            (repo, 'cat <<"E F"\ncd .claude/worktrees/chain\nE F\ngit push'),
+            (repo, "cat <<E\\OF\nE\\OF\ncd .claude/worktrees/chain\nEOF\ngit push"),
+            (repo, 'cat <<"EOF"x\nEOF\ncd .claude/worktrees/chain\nEOFx\ngit push'),
+            (repo, "source x; cd .claude/worktrees/chain && git push"),
+            (repo, "shopt -s expand_aliases\nalias cd=true\ncd .claude/worktrees/chain && git push"),
+            (repo, "{ " + "; ".join(f"cd d{i}" for i in range(24)) + "; }; git push"),
+            (repo, "{ time -p git push; }")]:
+        out = denied(cwd, command, "a1")
+        check(f"guard denies `{command}`", '"deny"' in out, out)
+    out = denied(repo, "cd .claude/worktrees/chain && git push", "a1")
+    check("a denial a `cd` would have avoided names `git -C`",
+          f"run `git -C {tree} push` as its own call" in out and out.count("\\n") == 1, out)
+    began = time.monotonic()
+    out = denied(repo, "; ".join(f"cd d{i}" for i in range(200)) + "; git push", "a1")
+    took = time.monotonic() - began
+    check("200 relative `cd`s are judged in under 2 s", '"deny"' in out and took < 2, f"{took:.1f} s {out}")
     for cwd, command in [
             (tree, f"cd {repo} && git push origin main"),
             (tree, "git switch main && git push"),
