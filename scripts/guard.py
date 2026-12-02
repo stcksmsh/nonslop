@@ -19,8 +19,10 @@ import importlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -49,6 +51,16 @@ INTERPRETER = re.compile(r"python(3(\.\d+)?)?|node|deno|bun|ruby|perl|php|sh|bas
 CODE_NAME = re.compile(r"""'([^']+)'|"([^"]+)"|([^\s;&|<>'"`]+)""")
 PATH_LIKE = re.compile(r"[\w./~@+-]+")
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
+DIR_CHANGERS = {"cd", "pushd", "popd"}
+CREATE_BRANCH = ("-c", "-C", "-b", "-B", "--create", "--force-create", "--orphan")
+
+
+@dataclass(frozen=True)
+class Place:
+    """Where one part of a chained command runs: its directory, and the branch each worktree was
+    switched to by an earlier part (worktree root -> branch)."""
+    cwd: Path
+    switched: tuple[tuple[str, str], ...] = ()
 
 
 def is_secret(path: str) -> bool:
@@ -70,12 +82,48 @@ def inside(path: Path, parent: Path | None) -> bool:
     return parent is not None and (path == parent or parent in path.parents)
 
 
+def records_slice(simple) -> bool:
+    """`nonslop slice ...` (also as `python3 bin/nonslop slice ...`): records a verify or review."""
+    argv = simple.argv
+    return any(arg.rsplit("/", 1)[-1] == "nonslop" and argv[i + 1:i + 2] == ["slice"] for i, arg in enumerate(argv))
+
+
+def created_branch(args: list[str]) -> str | None:
+    """The new branch of `git switch -c <name>` / `git checkout -b <name>` and their kin."""
+    for i, arg in enumerate(args):
+        if arg in CREATE_BRANCH and i + 1 < len(args):
+            return args[i + 1]
+        if arg.startswith(("--create=", "--force-create=", "--orphan=")):
+            return arg.partition("=")[2]
+        if re.fullmatch(r"-[cCbB].+", arg):
+            return arg[2:]
+    return None
+
+
+def change_dir(own, places: list[Place], dirs: list[list[Place]], opaque: bool) -> tuple[list[Place] | None, bool]:
+    """The places after a cd/pushd/popd (None when its target cannot be told), and whether it surely
+    succeeds. `opaque`: the command has substitutions, whose text is gone from the words around them."""
+    operands = [a for a in own.argv[1:] if a == "-" or not a.startswith("-")]
+    if own.prog == "popd":
+        return (dirs.pop(), True) if dirs and not operands else (None, False)
+    if len(operands) != 1 or opaque or not operands[0] or operands[0] == "-" or re.search(r"^\+|[$*?\[]", operands[0]):
+        return None, False
+    if own.prog == "pushd":
+        dirs.append(places)
+    target = os.path.expanduser(operands[0])
+    moved = [Place(Path(os.path.normpath(place.cwd / target)), place.switched) for place in places]
+    return moved, all(place.cwd.is_dir() for place in moved)
+
+
 class Guard:
     def __init__(self, hook_input: dict, config: dict, root: Path):
         self.input = hook_input
         self.config = config
         self.root = root                       # where .nonslop.toml is: this worktree's root
-        self.cwd = start_dir(hook_input)
+        self.start = start_dir(hook_input)
+        # where the part of a command being judged runs; a chained command moves both (see bash_verdict)
+        self.cwd = self.start
+        self.switched: dict[str, str] = {}
         self.subagent = bool(hook_input.get("agent_id"))
         self.top = worktree_root(self.cwd) or root
         self.main = main_root(self.cwd)
@@ -122,7 +170,7 @@ class Guard:
                 if refspec.rpartition(":")[2].removeprefix("refs/heads/") == default:
                     return (f"`{refspec}` writes to the default branch `{default}`. "
                             "Push your slice branch and open a pull request.")
-            if len(positional) <= 1 and "--tags" not in longs and self.git(["rev-parse", "--abbrev-ref", "HEAD"], call.directory)[1] == default:
+            if len(positional) <= 1 and "--tags" not in longs and self.branch(call.directory) == default:
                 return f"you are on the default branch `{default}`; nothing is pushed to it directly. Branch first."
         if sub == "add" and ("f" in shorts or "--force" in longs):
             return "`git add -f` commits files the project ignores on purpose. Add the files you changed by name."
@@ -145,10 +193,50 @@ class Guard:
             return f"`git {sub} .` discards every change in the tree. Restore the specific files by name."
         return None
 
+    def switched_to(self, directory: str | None) -> str | None:
+        """The branch an earlier part of this command switched the worktree of `directory` to."""
+        if not self.switched:
+            return None
+        return self.switched.get(str(worktree_root(self.cwd / directory if directory else self.cwd)))
+
+    def branch(self, directory: str | None) -> str:
+        return self.switched_to(directory) or self.git(["rev-parse", "--abbrev-ref", "HEAD"], directory)[1]
+
     def pushed(self, directory: str | None) -> bool:
-        """True when HEAD is already on a remote branch."""
-        code, out = self.git(["branch", "-r", "--contains", "HEAD"], directory)
-        return code == 0 and bool(out.strip())
+        """True when HEAD (or the branch an earlier part switched to) is already on a remote branch."""
+        switched = self.switched_to(directory)
+        for ref in ([switched] if switched else []) + ["HEAD"]:  # a branch still to be created is not a ref yet
+            code, out = self.git(["branch", "-r", "--contains", ref], directory)
+            if code == 0:
+                return bool(out.strip())
+        return False
+
+    def new_branch(self, call) -> str | None:
+        """The branch `git switch`/`git checkout` leaves HEAD on ("HEAD" when detached), or None when
+        it does not move HEAD."""
+        args = call.args
+        if created := created_branch(args):
+            return created
+        if "--" in args:
+            return None  # `git checkout -- <paths>` restores files
+        shorts, longs, positional = SH.options(args)
+        if "--detach" in longs or "d" in shorts:
+            return "HEAD"
+        if not positional:
+            return None
+        target = positional[0]
+        if target == "-":
+            code, previous = self.git(["rev-parse", "--abbrev-ref", "@{-1}"], call.directory)
+            return previous if code == 0 and previous else None
+        if call.sub == "switch":
+            return target
+        if self.git(["rev-parse", "--verify", "-q", f"refs/heads/{target}"], call.directory)[0] == 0:
+            return target
+        if self.git(["rev-parse", "--verify", "-q", f"refs/remotes/origin/{target}"], call.directory)[0] == 0:
+            return target  # checkout creates the local branch from origin's
+        if self.git(["rev-parse", "--verify", "-q", f"{target}^{{commit}}"], call.directory)[0] == 0:
+            return "HEAD"
+        return None  # a path: files are restored, HEAD stays
 
     def worktree_removal_reason(self, paths: list[str]) -> str | None:
         for raw in paths:
@@ -160,21 +248,36 @@ class Guard:
                 return (f"worktree `{raw}` has uncommitted changes; removing it deletes them. "
                         "Commit and push them from that worktree, or ask the owner.")
             code, ahead = git_out(["log", "--oneline", "HEAD", "--not", "--remotes", "-n", "1"], path)
-            if code == 0 and ahead:
+            if code == 0 and ahead and not self.tree_on_default(path):
                 return (f"worktree `{raw}` has commits that are on no remote; removing it can strand them. "
                         "Push its branch first.")
         return None
 
+    @staticmethod
+    def tree_on_default(path: Path) -> bool:
+        """True when the worktree's HEAD content is already a commit on origin's default branch, as
+        after a squash merge: its branch head is on no remote, but nothing in it would be lost."""
+        code, tree = git_out(["rev-parse", "HEAD^{tree}"], path)
+        if code != 0 or not tree:
+            return False
+        code, trees = git_out(["log", "--format=%T", f"origin/{default_branch(path)}"], path, timeout=40)
+        return code == 0 and tree in trees.splitlines()
+
     # ------------------------------------------------------------ merge
 
-    def merge_reason(self, command) -> str | None:
+    @staticmethod
+    def merged_pr(command) -> str | None:
+        """The pull request a `gh pr merge` or merge API call merges ("" for the current branch's)."""
         argv = command.argv
-        pr = None
         if command.prog == "gh" and argv[1:3] == ["pr", "merge"]:
-            pr = next((a for a in argv[3:] if not a.startswith("-")), "")
-        elif command.prog == "gh" and argv[1:2] == ["api"]:
+            return next((a for a in argv[3:] if not a.startswith("-")), "")
+        if command.prog == "gh" and argv[1:2] == ["api"]:
             hit = next((MERGE_API.search(a) for a in argv[2:] if MERGE_API.search(a)), None)
-            pr = hit[1] if hit else None
+            return hit[1] if hit else None
+        return None
+
+    def merge_reason(self, command) -> str | None:
+        pr = self.merged_pr(command)
         if pr is None:
             return None
         if self.subagent:
@@ -258,21 +361,93 @@ class Guard:
         command = tool_input.get("command", "")
         if not isinstance(command, str):
             raise TypeError("command is not a string")
-        for simple in SH.parse(command):
-            if reason := self.merge_reason(simple):
-                return "merge-guard", reason
-            call = SH.git_call(simple)
-            if call and (reason := self.git_reason(call)):
-                return "destructive-git", reason
-            for target in slop.write_targets(simple, SH):
-                if reason := self.path_reason(target):
-                    return "path-guard", reason
-            if secrets and simple.prog in READERS:
-                operands = [a for a in simple.argv[1:] if not a.startswith("-")] + simple.reads
-                if hit := next((a for a in operands if is_secret(a)), None):
-                    return "secret-read", self.secret_message(hit)
-            if secrets and INTERPRETER.fullmatch(simple.prog) and (hit := interpreter_secret(simple.argv[1:])):
+        return self.bash_verdict(command)
+
+    def bash_verdict(self, command: str) -> tuple[str, str] | None:
+        """Judge each part of a chained command where it runs: an earlier `cd`, `pushd`, `popd`,
+        `git switch` or `git checkout` in the same command moves the parts after it. A change inside
+        a subshell, a pipeline, a background job or a `bash -c` body does not leak out of it. Where a
+        part may run in more than one place (after `||`, after a change that can fail before `;`),
+        it is judged in each and refused if any refuses."""
+        everything = SH.parse(command)
+        if (not self.subagent and any(self.merged_pr(s) is not None for s in everything)
+                and any(records_slice(s) for s in everything)):
+            return "merge-guard", ("run `gh pr merge` as its own call, after the review/verify is recorded. "
+                                   "In one call the merge is checked before the rest of the call has run.")
+        # parse() flattens the command; the lexer's tokens still hold the separators between parts
+        tokens, subs = SH._lex(command)
+        places = [Place(self.start)]
+        seen = dict.fromkeys(places)
+        subshells: list[tuple[list[Place], list[list[Place]]]] = []
+        dirs: list[list[Place]] = []  # the pushd stack
+        words: list[str] = []
+        before = ";"
+        for kind, text in [*tokens, ("o", ";")]:
+            if kind == "w" or text not in SH.SEPARATORS:
+                words.append(shlex.quote(text) if kind == "w" else text)
+                continue
+            if before == "(":
+                subshells.append((places, [list(d) for d in dirs]))
+            simples = SH.parse(" ".join(words))
+            if hit := self.judge_all(simples, places):
+                return hit
+            if simples and before not in ("|", "|&") and text not in ("|", "|&", "&"):
+                places = self.move(simples[0], places, dirs, text, opaque=bool(subs))
+                seen.update(dict.fromkeys(places))
+            if text == ")" and subshells:
+                places, dirs = subshells.pop()
+            words, before = [], text
+        # a substitution runs somewhere in the chain; which part's place is not tracked
+        return self.judge_all([s for body in subs for s in SH.parse(body)], list(seen))
+
+    def judge_all(self, simples: list, places: list[Place]) -> tuple[str, str] | None:
+        for place in places:
+            self.cwd, self.switched = place.cwd, dict(place.switched)
+            for simple in simples:
+                if hit := self.judge(simple):
+                    return hit
+        return None
+
+    def move(self, own, places: list[Place], dirs: list[list[Place]], after: str, opaque: bool) -> list[Place]:
+        """Where the parts after `own` run."""
+        call = SH.git_call(own)
+        if own.prog in DIR_CHANGERS:
+            moved, certain = change_dir(own, places, dirs, opaque)
+        elif call and call.sub in ("switch", "checkout"):
+            moved, certain = [self.switch(call, place) for place in places], False  # a switch can fail on a dirty tree
+        else:
+            return places
+        if moved is None:  # a target we cannot resolve: judge from the start as well, as before chains were followed
+            return list(dict.fromkeys([*places, Place(self.start)]))
+        if after == "&&" or (certain and after != "||"):
+            return moved
+        return list(dict.fromkeys([*places, *moved]))
+
+    def switch(self, call, place: Place) -> Place:
+        self.cwd, self.switched = place.cwd, dict(place.switched)
+        branch = self.new_branch(call)
+        top = worktree_root(self.cwd / call.directory if call.directory else self.cwd)
+        if branch is None or top is None:
+            return place
+        return Place(place.cwd, tuple({**self.switched, str(top): branch}.items()))
+
+    def judge(self, simple) -> tuple[str, str] | None:
+        """(rule, reason) when one simple command is refused where it runs (`self.cwd`)."""
+        secrets = self.config.get("guard", {}).get("secret_read", True)
+        if reason := self.merge_reason(simple):
+            return "merge-guard", reason
+        call = SH.git_call(simple)
+        if call and (reason := self.git_reason(call)):
+            return "destructive-git", reason
+        for target in slop.write_targets(simple, SH):
+            if reason := self.path_reason(target):
+                return "path-guard", reason
+        if secrets and simple.prog in READERS:
+            operands = [a for a in simple.argv[1:] if not a.startswith("-")] + simple.reads
+            if hit := next((a for a in operands if is_secret(a)), None):
                 return "secret-read", self.secret_message(hit)
+        if secrets and INTERPRETER.fullmatch(simple.prog) and (hit := interpreter_secret(simple.argv[1:])):
+            return "secret-read", self.secret_message(hit)
         return None
 
     @staticmethod

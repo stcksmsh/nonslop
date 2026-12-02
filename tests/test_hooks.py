@@ -308,6 +308,71 @@ def test_merge_policy(work: Path) -> None:
           bad.count("WARNING") == 1 and "'yes'" in bad and "wait for the owner" in bad and "coordinator may merge" not in bad, bad[-400:])
 
 
+def test_chains(repo: Path) -> None:
+    """A chained command is judged where each part runs; run last: it moves origin/main."""
+    tree = repo / ".claude" / "worktrees" / "chain"
+    git(repo, "worktree", "add", "-q", "-b", "claude/chain", str(tree), "origin/main")
+    git(repo, "branch", "claude/chain-b", "origin/main")
+    git(repo, "remote", "set-head", "origin", "main")
+    tools = tree / ".claude" / "tmp" / "g4" / "overgrown-data" / "tools"
+    tools.mkdir(parents=True)
+
+    def denied(cwd: Path, command: str, agent: str = "") -> str:
+        return guard(cwd, "Bash", {"command": command}, agent)
+
+    # the main checkout is on main; each of these runs its push elsewhere
+    for cwd, command in [
+            (repo, "cd .claude/worktrees/chain && git add docs/STATE.md && git commit -m x && git push -u origin claude/chain"),
+            (repo, "cd .claude/worktrees/chain && git push"),
+            (repo, f"cd {tree} ; git push"),
+            (repo, "git switch -q claude/chain-b && git push -u origin claude/chain-b"),
+            (repo, "git switch -q claude/chain-b && git push"),
+            (repo, "git checkout -b claude/new && git push"),
+            (repo, "pushd .claude/worktrees/chain && git push"),
+            (repo, "git push origin --delete claude/design-spec"),
+            (tree, f"cd {tools}; ./gradlew test > ../../build.log")]:
+        out = denied(cwd, command, "a1")
+        check(f"guard follows the chain and allows `{command}`", out.strip() == "", out)
+    for cwd, command in [
+            (tree, f"cd {repo} && git push origin main"),
+            (tree, "git switch main && git push"),
+            (tree, "git checkout main; git push"),
+            (repo, "git switch claude/chain-b; git push"),
+            (tree, f"cd {repo} && git push"),
+            (tree, f"cd {repo} && echo x > src/a.py"),
+            (repo, "(cd .claude/worktrees/chain && git push) && git push"),
+            (repo, "bash -c 'cd .claude/worktrees/chain' && git push"),
+            (repo, "cd .claude/worktrees/chain | true && git push"),
+            (repo, "cd .claude/worktrees/chain || git push"),
+            (repo, "cd .claude/worktrees/missing; git push"),
+            (repo, "cd $WT && git push"),
+            (repo, "cd $(echo .claude/worktrees/chain) && git push"),
+            (repo, "pushd .claude/worktrees/chain && popd && git push")]:
+        out = denied(cwd, command, "a1")
+        check(f"guard still denies `{command}`", '"deny"' in out, out)
+    out = denied(tree, "git -C ../../.. push")
+    check("guard still judges `git -C <dir> push` in that directory", '"deny"' in out and "default branch" in out, out)
+
+    out = denied(repo, "nonslop slice review claude/chain clean --sha abc1234 && gh pr merge 5 --squash")
+    check("guard denies a merge chained after recording its review", '"deny"' in out and "as its own call" in out, out)
+    out = denied(repo, "cd .claude/worktrees/chain && gh pr merge 5 --squash")
+    check("guard still refuses a chained merge it cannot prove ready", '"deny"' in out and "as its own call" not in out, out)
+
+    squashed, stray = repo / ".claude" / "worktrees" / "squashed", repo / ".claude" / "worktrees" / "stray"
+    for path, branch, text in [(squashed, "claude/squashed", "merged\n"), (stray, "claude/stray", "lost\n")]:
+        git(repo, "worktree", "add", "-q", "-b", branch, str(path), "origin/main")
+        (path / "src" / "b.py").write_text(text, encoding="utf-8")
+        git(path, "add", "src/b.py")
+        git(path, "commit", "-qm", branch)
+    squash = git(repo, "commit-tree", git(squashed, "rev-parse", "HEAD^{tree}"), "-p", "origin/main", "-m", "squash")
+    git(repo, "push", "-q", "origin", f"{squash}:refs/heads/main")
+    git(repo, "fetch", "-q", "origin")
+    out = denied(repo, f"git worktree remove {squashed}")
+    check("guard allows removing a worktree whose branch was squash-merged", out.strip() == "", out)
+    out = denied(repo, f"git worktree remove {stray}")
+    check("guard refuses removing a worktree whose commits are on no remote nor on main", '"deny"' in out and "no remote" in out, out)
+
+
 def test_style() -> None:
     _, out, _ = hook("session_start.py", {}, "--print")
     check("session start carries the Style block", "least that works" in out and "full sentences for warnings" in out, out[-400:])
@@ -326,6 +391,7 @@ def main() -> int:
         test_stats(repo)
         test_merge_policy(work)
         test_style()
+        test_chains(repo)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     print(f"\n{passed} passed, {failed} failed")

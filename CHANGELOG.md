@@ -5,6 +5,25 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
 
 "Upgrade" lists what a wired project must change by hand after updating, if anything.
 
+## 0.2.4
+
+- **Fixed: the guard follows the working directory and branch through a chained command.** It used to
+  judge every part of `a && b; c` from the directory the call started in, so `cd <worktree> && git push`
+  from the main checkout was refused as a push to the default branch, and `cd <dir>; cmd > ../log` was
+  refused as a write into the main checkout. An earlier `cd`, `pushd`/`popd`, `git switch` or
+  `git checkout` now moves the parts after it. A change inside a subshell, a pipeline, a background job or
+  `bash -c` does not leak out; after `||`, or after a change that can fail before `;`, the next part is
+  judged both where it started and where it moved, and refused if either refuses; a `cd` target the
+  guard cannot resolve (a variable, `$(...)`, `cd -`) is judged from the start as before.
+- **Changed: `gh pr merge` chained after `nonslop slice review`/`verify` in one call is refused** with
+  "run `gh pr merge` as its own call, after the review/verify is recorded": the guard checks the merge
+  before the rest of the call has run, so the chain used to fail as "no review recorded".
+- **Fixed: removing the worktree of a squash-merged branch.** `git worktree remove` no longer refuses a
+  clean worktree whose branch head is on no remote when that head's tree is a commit on
+  `origin/<default>`. A worktree with commits whose content is on no remote is still refused.
+
+Upgrade: nothing.
+
 ## 0.2.3
 
 - **Removed: the bundled `caveman` and `ponytail` skills.** Each cost about 1,000 input tokens on every
