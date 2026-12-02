@@ -93,7 +93,8 @@ If a builder cannot clear its finish checks it is let go after `[done].stop_retr
 
 | Hook | Runs | Effect |
 |---|---|---|
-| `SessionStart` (startup, clear, compact) | `scripts/session_start.py` | Rules, project commands and the state file go into the new context |
+| `SessionStart` (startup, clear, compact) | `scripts/session_start.py` | Rules, project commands and the state file go into the new context, with a warning when the local state file differs from the remote default branch. After a compaction: the snapshot `PreCompact` wrote, and for a coordinator session a line telling it to resume |
+| `PreCompact` (auto, manual) | `scripts/pre_compact.py` | Writes `<scratch>/nonslop/compact-<session>.md` (local status lines, open slice records with PR, head, verify, review) and tells the summary to keep only the owner's latest instructions, unrecorded decisions and the step in progress. Never blocks |
 | `SubagentStart` (builder, reviewer) | `scripts/session_start.py --subagent` | The same rules go into the subagent's context |
 | `PreToolUse` (edits, Bash) | `slop.py hook pre` | **Denies** the call when it edits a gate or the gates' state, adds a suppression, removes or disables a test or assertion, or bypasses git hooks |
 | `PreToolUse` (edits, Bash, Read, Grep) | `scripts/guard.py` | **Denies** `gh pr merge` inside a subagent, and for the coordinator unless the slice is verified and reviewed at its head with CI green; force push, push to the default branch, amend or rebase of pushed commits, `add -f`; in a subagent or worktree `reset --hard`, `clean`, `stash`; removing a worktree with unsaved work; an edit from a worktree into the main checkout; reading `.env` and keys |

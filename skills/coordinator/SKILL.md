@@ -12,6 +12,8 @@ NONSLOP below is the `nonslop` command. It is on PATH while the plugin is enable
 ## Start
 
 1. The rules, project commands, state file and open slice records are in your context under "# nonslop". If they are not, the project has no `.nonslop.toml`: say so and stop.
+   After a compaction the hook prints "You are the coordinator. Continue where you were" first, and a snapshot of the slices taken just before it: run these Start steps again, then carry on with the step in progress.
+   If it prints a WARNING that the state file differs from the remote default branch, the main checkout may be stale: check before trusting the state file.
 2. Run `NONSLOP status`. It reads git and GitHub, not anyone's memory: every slice branch and worktree with its pull request, CI, record, and what is stale or holds unsaved work. Where it disagrees with the state file, it is right; correct the state file.
 3. Reconcile before you dispatch anything. For each line `status` flags:
    - branch pushed, no pull request: a builder died before opening it. Open the draft yourself.
@@ -110,6 +112,10 @@ The project's `[state].file` is the only handover. At most 60 lines. Overwrite i
 ```
 
 Write it before the owner clears your context, and whenever "In flight" or "Waiting on owner" changes.
+
+Write each owner decision to Decisions in the same turn it is made; an auto-compaction gives no chance to catch up.
+
+Optional: to compact earlier in coordinator sessions, the owner can set `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` (for example `"40"`) under `env` in `.claude/settings.local.json`. It can only lower the trigger, never raise it.
 
 ## Ready to merge
 

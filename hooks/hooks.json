@@ -12,6 +12,18 @@
         ]
       }
     ],
+    "PreCompact": [
+      {
+        "matcher": "auto|manual",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}\"/scripts/pre_compact.py",
+            "timeout": 60
+          }
+        ]
+      }
+    ],
     "SubagentStart": [
       {
         "matcher": "^nonslop:(builder|reviewer)$",

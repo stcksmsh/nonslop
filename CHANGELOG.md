@@ -5,6 +5,27 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
 
 "Upgrade" lists what a wired project must change by hand after updating, if anything.
 
+## 0.2.5
+
+- **New: a `PreCompact` hook (`scripts/pre_compact.py`, auto and manual).** Before a compaction it writes
+  `<scratch>/nonslop/compact-<session id>.md` in the main checkout: the local `nonslop status` lines and
+  every open slice record with its pull request, head, verify and review. Its output tells the summary to
+  keep only the owner's latest instructions, decisions not yet in the state file, and the step in
+  progress; the rest is restored from disk. It never blocks a compaction.
+- **New: SessionStart after a compaction** prints the snapshot for the session after the state file, and,
+  when the session had invoked `/nonslop:coordinator`, first a line telling it to resume as the
+  coordinator (`nonslop status`, reconcile, then the step in progress). Builders and other sessions get
+  no such line.
+- **New: state file freshness.** Every SessionStart that prints the state file fetches the default branch
+  (4 s timeout, silent when offline) and prints one warning line when the local file differs from
+  `origin/<default>`, with how many commits the main checkout's HEAD is behind. The local file is still
+  the one printed.
+- **Changed: the coordinator skill** writes each owner decision to Decisions in the same turn, resumes
+  when the hook says so after a compaction, and documents the optional `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`.
+
+Upgrade: none. Optionally set `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` (for example `"40"`) under `env` in
+`.claude/settings.local.json` to compact coordinator sessions earlier.
+
 ## 0.2.3
 
 - **Removed: the bundled `caveman` and `ponytail` skills.** Each cost about 1,000 input tokens on every
