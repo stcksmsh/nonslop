@@ -25,12 +25,6 @@ jobs:
       - name: Install checkers
         run: pip install ast-grep-cli ruff shellcheck-py
 
-      - name: Scripts compile
-        # compileall skips files without a .py suffix, so the CLI is compiled on its own.
-        run: |
-          python -m compileall -q scripts tools
-          python -m py_compile bin/nonslop
-
       - name: Manifests are valid JSON
         run: |
           python -m json.tool .claude-plugin/plugin.json > /dev/null
@@ -38,12 +32,7 @@ jobs:
           python -m json.tool hooks/hooks.json > /dev/null
           python -m json.tool templates/settings.json > /dev/null
 
-      - name: init --from test
-        run: python tests/test_cli_init.py
-
-      - name: Hook payload and slice command tests
+      - name: Gates from .nonslop.toml
+        # [verify].run: every tests/test_*.py, the slopstop selftest and the compile checks.
         # The tests commit in throwaway repositories and set their own identity there.
-        run: python tests/test_hooks.py
-
-      - name: slopstop selftest
-        run: python bin/nonslop slop selftest
+        run: python bin/nonslop gates
