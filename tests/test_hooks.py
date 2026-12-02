@@ -332,6 +332,9 @@ def test_chains(repo: Path) -> None:
             (repo, "git checkout -b claude/new && git push"),
             (repo, "pushd .claude/worktrees/chain && git push"),
             (repo, "builtin cd .claude/worktrees/chain && git push"),
+            (repo, "time cd .claude/worktrees/chain && git push"),
+            (repo, "{ cd .claude/worktrees/chain && git push; }"),
+            (repo, "bash -c 'cd .claude/worktrees/chain && git push'"),
             (repo, "git push origin --delete claude/design-spec"),
             (tree, f"cd {tools}; ./gradlew test > ../../build.log")]:
         out = denied(cwd, command, "a1")
@@ -356,7 +359,20 @@ def test_chains(repo: Path) -> None:
             (repo, "timeout 5 cd .claude/worktrees/chain && git push"),
             (repo, "/usr/bin/cd .claude/worktrees/chain && git push"),
             (repo, f"pushd .claude/worktrees/chain && pushd {repo} && pushd $X && popd && git push"),
-            (repo, f"pushd .claude/worktrees/chain && pushd {repo} && popd +1 && popd && git push")]:
+            (repo, f"pushd .claude/worktrees/chain && pushd {repo} && popd +1 && popd && git push"),
+            # a move that `&&` or `||` may skip leaves the start place reachable after `;`
+            (repo, "false && cd .claude/worktrees/chain; git push"),
+            (repo, "true || cd .claude/worktrees/chain; git push"),
+            (repo, "false && cd .claude/worktrees/chain && true; git push"),
+            (repo, "if cd .claude/worktrees/chain; then true; else git push; fi"),
+            (repo, "cd ~- && git push"),
+            # shell words before a part, and `bash -c` scripts, are followed too
+            (tree, f"time cd {repo} && git push"),
+            (tree, f"! cd {repo} || git push"),
+            (tree, f"if cd {repo}; then git push; fi"),
+            (tree, f"{{ cd {repo}; git push; }}"),
+            (tree, f"cd {repo} && {{ git push; }}"),
+            (tree, f"bash -c 'cd {repo} && git push'")]:
         out = denied(cwd, command, "a1")
         check(f"guard still denies `{command}`", '"deny"' in out, out)
     out = denied(tree, "git -C ../../.. push")
