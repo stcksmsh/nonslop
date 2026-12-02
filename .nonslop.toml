@@ -5,7 +5,8 @@
 [commands]
 # The exact commands agents must use. Add or rename keys freely; every non-empty one is shown to agents.
 # No shell syntax (pipes, &&, VAR=x): commands are run without a shell. Wrap anything complex in a script.
-# Same checks as .github/workflows/ci.yml.
+# [verify].run lists the gates; CI and `nonslop slice verify` both run them via `nonslop gates`.
+tests = "python3 tests/run_all.py"
 test = "python3 bin/nonslop slop selftest"
 compile = "python3 -m compileall -q scripts tools"
 compile_cli = "python3 -m py_compile bin/nonslop"
@@ -21,12 +22,16 @@ allow_suppress = ["noqa: E402"]
 # Checked when an agent on a matching branch tries to finish.
 branch_prefix = "claude/"
 require = ["clean_tree", "pushed", "pr"]
-# CI runs the selftest, the compile checks and the manifest checks on every pull request.
+# Not run at every agent stop: CI and `slice verify` run the [verify] gates.
 run = []
 gate_timeout_s = 1800
 auto_clean = false
 min_free_gb = 0
 stop_retries = 2
+
+[verify]
+# Run by `nonslop gates` (CI) and `nonslop slice verify` on the pushed head. `validate` needs the claude CLI, which CI lacks.
+run = ["tests", "test", "compile", "compile_cli"]
 
 [merge]
 # The owner lets the coordinator merge once verify, review and CI pass (2026-11-24).
