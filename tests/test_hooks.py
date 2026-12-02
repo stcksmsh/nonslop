@@ -333,8 +333,9 @@ def test_chains(repo: Path) -> None:
             (repo, "pushd .claude/worktrees/chain && git push"),
             (repo, "builtin cd .claude/worktrees/chain && git push"),
             (repo, "time cd .claude/worktrees/chain && git push"),
-            (repo, "{ cd .claude/worktrees/chain && git push; }"),
-            (repo, "bash -c 'cd .claude/worktrees/chain && git push'"),
+            (repo, "cd .claude/worktrees/chain; git commit -m x"),
+            (repo, "git status"),
+            (tree, "git push"),
             (repo, "git push origin --delete claude/design-spec"),
             (tree, f"cd {tools}; ./gradlew test > ../../build.log")]:
         out = denied(cwd, command, "a1")
@@ -386,7 +387,19 @@ def test_chains(repo: Path) -> None:
             (repo, "false && while true; do cd .claude/worktrees/chain; break; done; git push"),
             (repo, "f() { cd .claude/worktrees/chain; }; git push"),
             (repo, "case x in y) cd .claude/worktrees/chain;; esac; git push"),
-            (repo, "case x in y) cd .claude/worktrees/chain;; esac && git push")]:
+            (repo, "case x in y) cd .claude/worktrees/chain;; esac && git push"),
+            # structured: judged in every place (owner B, 2026-12-02)
+            (repo, "{ cd .claude/worktrees/chain && git push; }"),
+            # structured: judged in every place (owner B, 2026-12-02)
+            (repo, "bash -c 'cd .claude/worktrees/chain && git push'"),
+            # a command with shell structure is judged in every place it could reach, moves not followed
+            (repo, "f()\n{ cd .claude/worktrees/chain; }\ngit push"),
+            (repo, "f() \n { cd .claude/worktrees/chain; }; git push"),
+            (repo, "function f\n{ cd .claude/worktrees/chain; }; git push"),
+            (repo, "if false; then 'fi'; cd .claude/worktrees/chain; fi; git push"),
+            (repo, "if false; then \\fi; cd .claude/worktrees/chain; fi; git push"),
+            (repo, "while false; do \"done\"; cd .claude/worktrees/chain; done; git push"),
+            (repo, "case x in y) 'esac'; cd .claude/worktrees/chain;; esac; git push")]:
         out = denied(cwd, command, "a1")
         check(f"guard still denies `{command}`", '"deny"' in out, out)
     out = denied(tree, "git -C ../../.. push")

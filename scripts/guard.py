@@ -57,10 +57,11 @@ DIR_CHANGERS = {"cd", "pushd", "popd"}
 CHECK_BUDGET = 60  # seconds; one more step's git or gh calls must still fit in the hook's 120 s
 CREATE_BRANCH = ("-c", "-C", "-b", "-B", "--create", "--force-create", "--orphan")
 # the shell's own words before a command; the command after them still runs in this shell
-SHELL_WORDS = {"!", "{", "time", "if", "then", "elif", "else", "while", "until", "do"}
-TESTS = {"if", "elif", "while", "until"}
-# the word that closes each compound command; a move inside one of these may not run at all
-CLOSERS = {"if": "fi", "while": "done", "until": "done", "for": "done", "select": "done", "case": "esac"}
+SHELL_WORDS = {"!", "time"}
+# words that give a command shell structure, in which a move may run once, many times or not at all
+RESERVED = {"if", "then", "elif", "else", "fi", "for", "select", "while", "until", "do", "done", "case", "esac",
+            "function", "eval"}
+LEADING = (RESERVED - {"eval"}) | {"{", "}", "!", "time"}
 
 
 @dataclass(frozen=True)
@@ -102,19 +103,53 @@ def combine(op: str, ok: dict, fail: dict, part_ok: dict, part_fail: dict) -> tu
     return part_ok, part_fail
 
 
-def strip_shell_words(part: list[tuple[str, str]]) -> tuple[list[tuple[str, str]], bool, bool, list[str]]:
-    """The part without its leading shell words, whether `!` negates it, whether `if`/`while`
-    tests its status, and the words stripped."""
-    negate = tested = False
-    words = []
+def strip_shell_words(part: list[tuple[str, str]]) -> tuple[list[tuple[str, str]], bool]:
+    """The part without its leading `!` and `time`, and whether `!` negates it."""
+    negate = False
     while part and part[0][0] == "w" and part[0][1] in SHELL_WORDS:
         word = part.pop(0)[1]
-        words.append(word)
         negate ^= word == "!"
-        tested |= word in TESTS
         if word == "time" and part[:1] == [("w", "-p")]:
             part.pop(0)
-    return part, negate, tested, words
+    return part, negate
+
+
+def structured(command: str, simples: list) -> bool:
+    """Whether the command has shell structure: a reserved word, a group, a subshell, a function,
+    `bash -c` or `eval`. Words are read as written, so a quoted or escaped `'fi'` counts too; a
+    false "structured" only makes the verdict stricter."""
+    if any(re.sub(r"[\\'\"$]", "", word) in RESERVED for word in re.split(r"[\s;&|<>()]+", command)):
+        return True
+    if any(shell_body(simple) is not None for simple in simples):
+        return True
+    quote, escaped = "", False
+    for char in command:
+        if escaped:
+            escaped = False
+        elif char == "\\" and quote != "'":
+            escaped = True
+        elif char in "'\"" and quote in ("", char):
+            quote = "" if quote else char
+        elif not quote and char in "{}()":
+            return True
+    return False
+
+
+def unwrapped(command: str, depth: int) -> list:
+    """Every simple command in `command`, without the shell words before each (`else git push` is
+    `git push`), including those in substitutions and `bash -c`/`eval` scripts."""
+    if depth > SH.MAX_DEPTH:
+        return []
+    tokens, subs = SH._lex(command)
+    words, first = [], True
+    for kind, text in tokens:
+        if kind == "w" and first and text in LEADING:
+            continue
+        first = kind == "o" and text in SH.SEPARATORS
+        words.append(shlex.quote(text) if kind == "w" else text)
+    simples = SH.parse(" ".join(words))
+    bodies = subs + [body for simple in simples if (body := shell_body(simple)) is not None]
+    return simples + [s for body in bodies for s in unwrapped(body, depth + 1)]
 
 
 def shell_body(simple) -> str | None:
@@ -462,58 +497,50 @@ class Guard:
                 and any(records_slice(s) for s in everything)):
             return "merge-guard", ("run `gh pr merge` as its own call, after the review/verify is recorded. "
                                    "In one call the merge is checked before the rest of the call has run.")
-        return self.chain(command, {Place(self.start): False}, 0)
+        if structured(command, everything):
+            simples = unwrapped(command, 0)
+            return self.judge_all(simples, self.reachable(simples))
+        return self.chain(command)
 
-    def chain(self, command: str, places: dict[Place, bool], depth: int) -> tuple[str, str] | None:
-        """Judge each part of a chained command where it runs: an earlier `cd`, `pushd`, `popd`,
+    def reachable(self, simples: list) -> list[Place]:
+        """Every place a structured command could run a part in: the start, and each move target
+        found anywhere in it, resolved from every place found before it. A target that cannot be
+        resolved adds nothing; the start is judged anyway."""
+        places = {Place(self.start): False}
+        for simple in simples:
+            call = SH.git_call(simple)
+            if simple.prog in ("cd", "pushd"):
+                moved = [change_dir(simple, {place: False}, [], opaque=False)[0] or {} for place in places]
+            elif call and call.sub in ("switch", "checkout"):
+                moved = [{self.switch(call, place): False} for place in places]
+            else:
+                continue
+            places = union(places, *moved)
+        return list(places)
+
+    def chain(self, command: str) -> tuple[str, str] | None:
+        """Judge each part of a plain chain where it runs: an earlier `cd`, `pushd`, `popd`,
         `git switch` or `git checkout` in the same command moves the parts after it. A change inside
-        a subshell, a pipeline, a background job or a `bash -c` body does not leak out of it. A part
-        that may run in more than one place (after `||`, after a part `&&`/`||` may skip, after a
-        change that can fail) is judged in each and refused if any refuses."""
-        if depth > SH.MAX_DEPTH:
-            return self.judge_all(SH.parse(command), list(places))
+        a pipeline or a background job does not leak out of it. A part that may run in more than one
+        place (after `||`, after a part `&&`/`||` may skip, after a change that can fail) is judged
+        in each and refused if any refuses."""
         # parse() flattens the command; the lexer's tokens still hold the separators between parts
         tokens, subs = SH._lex(command)
-        ok = fail = run = places
+        ok = fail = run = places = {Place(self.start): False}
         op, piped, negated = ";", False, False
-        seen = union(places, {Place(self.start): False})
-        outer: list[tuple] = []  # what each open `(` interrupted
+        seen = places
         dirs: list[dict[Place, bool]] = []  # the pushd stack
         part: list[tuple[str, str]] = []
-        # the compound commands open around this part: (closing word, whether its body may not run)
-        compound: list[tuple[str, bool]] = []
-        tokens = [*tokens, ("o", ";")]
-        for i, (kind, text) in enumerate(tokens):
+        for kind, text in [*tokens, ("o", ";")]:
             if kind == "w" or text not in SH.SEPARATORS:
                 part.append((kind, text))
                 continue
-            begin = i - len(part)
-            part, negate, tested, words = strip_shell_words(part)
-            if compound and part[:1] == [("w", compound[-1][0])]:
-                compound.pop()
-            compound += [(CLOSERS[w], True) for w in words if w in CLOSERS]
-            if part[:1] and part[0][0] == "w" and part[0][1] in CLOSERS:
-                compound.append((CLOSERS[part[0][1]], True))
-            if "{" in words:
-                # `name() {` defines a function: its body does not run here
-                compound.append(("}", tokens[begin - 2:begin] == [("o", "("), ("o", ")")]))
-            # a body that may not run: its moves are not certain
-            maybe = any(c for _, c in compound) or any(w in ("then", "else", "do") for w in words)
+            part, negate = strip_shell_words(part)
             simples = SH.parse(" ".join(shlex.quote(t) if k == "w" else t for k, t in part))
             raw = [t for k, t in part if k == "w"]  # as written, before parse() drops runner prefixes
             part = []
-            if simples and (hit := self.judge_part(simples, run, depth)):
+            if simples and (hit := self.judge_all(simples, list(run))):
                 return hit
-            if text == "(":
-                outer.append((op, ok, fail, run, dirs))
-                ok, fail, op, dirs = run, run, ";", list(dirs)
-                continue
-            if text == ")" and outer:
-                op, ok, fail, run, dirs = outer.pop()
-                ok, fail = combine(op, ok, fail, run, run)
-                op, piped = ";", False
-                run = entry(op, ok, fail)
-                continue
             if not simples:
                 if text not in ("|", "|&"):
                     op, run = text, entry(text, ok, fail)
@@ -527,8 +554,7 @@ class Guard:
                 part_ok = part_fail = run
             else:
                 part_ok, part_fail = self.move(simples[0], run, dirs, op, opaque=bool(subs),
-                                               builtin=moves_shell(raw), tested=tested, known=seen,
-                                               maybe=maybe)
+                                               builtin=moves_shell(raw), known=seen)
             if negated:
                 part_ok, part_fail = part_fail, part_ok
             ok, fail = combine(op, ok, fail, part_ok, part_fail)
@@ -536,13 +562,6 @@ class Guard:
             op, piped, run = text, False, entry(text, ok, fail)
         # a substitution runs somewhere in the chain; which part's place is not tracked
         return self.judge_all([s for body in subs for s in SH.parse(body)], list(seen))
-
-    def judge_part(self, simples: list, run: dict[Place, bool], depth: int) -> tuple[str, str] | None:
-        """A `bash -c` or `eval` script is followed as a chain of its own, from where it starts."""
-        body = shell_body(simples[0])
-        if body is None:
-            return self.judge_all(simples, list(run))
-        return self.judge_all(simples[:1], list(run)) or self.chain(body, run, depth + 1)
 
     def judge_all(self, simples: list, places: list[Place]) -> tuple[str, str] | None:
         for place in places:
@@ -556,15 +575,14 @@ class Guard:
         return None
 
     def move(self, own, run: dict[Place, bool], dirs: list[dict[Place, bool]], op: str, opaque: bool,
-             builtin: bool, tested: bool, known: dict[Place, bool], maybe: bool) -> tuple[dict, dict]:
+             builtin: bool, known: dict[Place, bool]) -> tuple[dict, dict]:
         """Where the chain is after `own` succeeds and after it fails. `builtin`: a cd/pushd/popd the
         shell itself runs, not one behind a runner (`sudo cd` runs in a child and moves nothing).
-        `known`: every place the chain may be in so far, for when the pushd stack is lost.
-        `maybe`: `own` sits in a body that may not run (a branch, a loop, a case arm, a function)."""
+        `known`: every place the chain may be in so far, for when the pushd stack is lost."""
         call = SH.git_call(own)
         if own.prog in DIR_CHANGERS and builtin:
             moved, certain = change_dir(own, run, dirs, opaque)
-            if own.prog != "cd" and (moved is None or not certain or maybe or op in ("&&", "||")):
+            if own.prog != "cd" and (moved is None or not certain or op in ("&&", "||")):
                 # bash pushed or popped something we cannot name, or may not have: the stack no
                 # longer matches, so a later popd is unknown too
                 dirs.clear()
@@ -581,9 +599,7 @@ class Guard:
         if moved is None:  # a target we cannot resolve: judge from the start as well, as before chains were followed
             landed = union(run, {Place(self.start): False})
             return landed, landed
-        if maybe and not tested:
-            return union(moved, run), run
-        if certain and not tested:
+        if certain:
             return moved, {place: True for place in run}
         return moved, run
 

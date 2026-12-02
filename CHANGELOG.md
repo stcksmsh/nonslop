@@ -11,15 +11,17 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
   judge every part of `a && b; c` from the directory the call started in, so `cd <worktree> && git push`
   from the main checkout was refused as a push to the default branch, and `cd <dir>; cmd > ../log` was
   refused as a write into the main checkout. An earlier `cd`, `pushd`/`popd`, `git switch` or
-  `git checkout` now moves the parts after it. A change inside a subshell, a pipeline, a background job or
-  `bash -c` does not leak out; a `bash -c` script is followed as a chain of its own. After `||`, after a
-  change that `&&` or `||` may skip (`false && cd <dir>; cmd`), or after a change that can fail before
-  `;`, the next part is judged both where it started and where it moved, and refused if either refuses.
-  Shell words before a part (`time`, `!`, `{`, `if`, `then`, `else`, `while`, `do`) no longer hide the
-  command after them. A change inside a body that may not run (after `then`, `else` or `do`, in a `case`
-  arm, in a function definition) is not taken as certain: the parts after it are judged both where the
-  chain was before it and where it moved. A `cd` target the guard cannot resolve (a variable, `$(...)`, `cd -`, `~-`, `~+`)
-  is judged from the start as before. A `cd` behind
+  `git checkout` now moves the parts after it, but only in a plain chain of commands joined by `&&`, `||`,
+  `;`, `|`, `&` or newlines, optionally behind `time` or `!`. A change inside a pipeline or a background
+  job does not leak out. After `||`, after a change that `&&` or `||` may skip (`false && cd <dir>; cmd`),
+  or after a change that can fail before `;`, the next part is judged both where it started and where it
+  moved, and refused if either refuses. A command with shell structure (a reserved word such as `if`,
+  `fi`, `while`, `case` or `function`, even quoted or escaped; an unquoted `{`, `}`, `(` or `)`; `bash -c`,
+  `sh -c`, `zsh -c` or `eval`) is not followed: each of its parts is judged at the start and at every
+  move target found anywhere in it, `bash -c` and `eval` scripts included, and refused if any place
+  refuses. So `{ cd <worktree> && git push; }` from the main checkout is refused; write it as a plain
+  chain. A `cd` target the guard cannot resolve (a variable, `$(...)`, `cd -`, `~-`, `~+`) is judged from
+  the start as before. A `cd` behind
   a runner (`sudo cd`, `env cd`, `/usr/bin/cd`) runs in a child and moves nothing; after a `pushd` or
   `popd` it cannot follow, later parts are judged in every place the chain has been. A call that takes
   more than 60 s to check is refused rather than left to the hook's timeout.
