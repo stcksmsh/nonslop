@@ -372,7 +372,21 @@ def test_chains(repo: Path) -> None:
             (tree, f"if cd {repo}; then git push; fi"),
             (tree, f"{{ cd {repo}; git push; }}"),
             (tree, f"cd {repo} && {{ git push; }}"),
-            (tree, f"bash -c 'cd {repo} && git push'")]:
+            (tree, f"bash -c 'cd {repo} && git push'"),
+            (tree, f"bash -c -- 'cd {repo}; git push'"),
+            # a move in a body that may not run (a branch, a loop, a case arm, a function) is not certain
+            (repo, "if false; then cd .claude/worktrees/chain; fi; git push"),
+            (repo, "if false; then cd .claude/worktrees/chain; fi\ngit push"),
+            (repo, "if [ -d nope ]; then cd .claude/worktrees/chain; fi && git push"),
+            (repo, "if true; then :; else cd .claude/worktrees/chain; fi; git push"),
+            (repo, "while false; do cd .claude/worktrees/chain; done; git push"),
+            (repo, "until true; do cd .claude/worktrees/chain; done; git push"),
+            (repo, "for x in; do cd .claude/worktrees/chain; done; git push"),
+            (repo, "false && if true; then cd .claude/worktrees/chain; fi; git push"),
+            (repo, "false && while true; do cd .claude/worktrees/chain; break; done; git push"),
+            (repo, "f() { cd .claude/worktrees/chain; }; git push"),
+            (repo, "case x in y) cd .claude/worktrees/chain;; esac; git push"),
+            (repo, "case x in y) cd .claude/worktrees/chain;; esac && git push")]:
         out = denied(cwd, command, "a1")
         check(f"guard still denies `{command}`", '"deny"' in out, out)
     out = denied(tree, "git -C ../../.. push")

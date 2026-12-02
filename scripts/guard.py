@@ -59,6 +59,8 @@ CREATE_BRANCH = ("-c", "-C", "-b", "-B", "--create", "--force-create", "--orphan
 # the shell's own words before a command; the command after them still runs in this shell
 SHELL_WORDS = {"!", "{", "time", "if", "then", "elif", "else", "while", "until", "do"}
 TESTS = {"if", "elif", "while", "until"}
+# the word that closes each compound command; a move inside one of these may not run at all
+CLOSERS = {"if": "fi", "while": "done", "until": "done", "for": "done", "select": "done", "case": "esac"}
 
 
 @dataclass(frozen=True)
@@ -100,17 +102,19 @@ def combine(op: str, ok: dict, fail: dict, part_ok: dict, part_fail: dict) -> tu
     return part_ok, part_fail
 
 
-def strip_shell_words(part: list[tuple[str, str]]) -> tuple[list[tuple[str, str]], bool, bool]:
-    """The part without its leading shell words, whether `!` negates it, and whether `if`/`while`
-    tests its status."""
+def strip_shell_words(part: list[tuple[str, str]]) -> tuple[list[tuple[str, str]], bool, bool, list[str]]:
+    """The part without its leading shell words, whether `!` negates it, whether `if`/`while`
+    tests its status, and the words stripped."""
     negate = tested = False
+    words = []
     while part and part[0][0] == "w" and part[0][1] in SHELL_WORDS:
         word = part.pop(0)[1]
+        words.append(word)
         negate ^= word == "!"
         tested |= word in TESTS
         if word == "time" and part[:1] == [("w", "-p")]:
             part.pop(0)
-    return part, negate, tested
+    return part, negate, tested, words
 
 
 def shell_body(simple) -> str | None:
@@ -120,7 +124,10 @@ def shell_body(simple) -> str | None:
     if simple.prog in SH.SHELLS:
         for i, arg in enumerate(simple.argv[1:-1], start=1):
             if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", arg):
-                return simple.argv[i + 1]
+                script = i + 1
+                if simple.argv[script] == "--" and script + 1 < len(simple.argv):
+                    script += 1
+                return simple.argv[script]
     return None
 
 
@@ -473,11 +480,25 @@ class Guard:
         outer: list[tuple] = []  # what each open `(` interrupted
         dirs: list[dict[Place, bool]] = []  # the pushd stack
         part: list[tuple[str, str]] = []
-        for kind, text in [*tokens, ("o", ";")]:
+        # the compound commands open around this part: (closing word, whether its body may not run)
+        compound: list[tuple[str, bool]] = []
+        tokens = [*tokens, ("o", ";")]
+        for i, (kind, text) in enumerate(tokens):
             if kind == "w" or text not in SH.SEPARATORS:
                 part.append((kind, text))
                 continue
-            part, negate, tested = strip_shell_words(part)
+            begin = i - len(part)
+            part, negate, tested, words = strip_shell_words(part)
+            if compound and part[:1] == [("w", compound[-1][0])]:
+                compound.pop()
+            compound += [(CLOSERS[w], True) for w in words if w in CLOSERS]
+            if part[:1] and part[0][0] == "w" and part[0][1] in CLOSERS:
+                compound.append((CLOSERS[part[0][1]], True))
+            if "{" in words:
+                # `name() {` defines a function: its body does not run here
+                compound.append(("}", tokens[begin - 2:begin] == [("o", "("), ("o", ")")]))
+            # a body that may not run: its moves are not certain
+            maybe = any(c for _, c in compound) or any(w in ("then", "else", "do") for w in words)
             simples = SH.parse(" ".join(shlex.quote(t) if k == "w" else t for k, t in part))
             raw = [t for k, t in part if k == "w"]  # as written, before parse() drops runner prefixes
             part = []
@@ -506,7 +527,8 @@ class Guard:
                 part_ok = part_fail = run
             else:
                 part_ok, part_fail = self.move(simples[0], run, dirs, op, opaque=bool(subs),
-                                               builtin=moves_shell(raw), tested=tested, known=seen)
+                                               builtin=moves_shell(raw), tested=tested, known=seen,
+                                               maybe=maybe)
             if negated:
                 part_ok, part_fail = part_fail, part_ok
             ok, fail = combine(op, ok, fail, part_ok, part_fail)
@@ -534,14 +556,15 @@ class Guard:
         return None
 
     def move(self, own, run: dict[Place, bool], dirs: list[dict[Place, bool]], op: str, opaque: bool,
-             builtin: bool, tested: bool, known: dict[Place, bool]) -> tuple[dict, dict]:
+             builtin: bool, tested: bool, known: dict[Place, bool], maybe: bool) -> tuple[dict, dict]:
         """Where the chain is after `own` succeeds and after it fails. `builtin`: a cd/pushd/popd the
         shell itself runs, not one behind a runner (`sudo cd` runs in a child and moves nothing).
-        `known`: every place the chain may be in so far, for when the pushd stack is lost."""
+        `known`: every place the chain may be in so far, for when the pushd stack is lost.
+        `maybe`: `own` sits in a body that may not run (a branch, a loop, a case arm, a function)."""
         call = SH.git_call(own)
         if own.prog in DIR_CHANGERS and builtin:
             moved, certain = change_dir(own, run, dirs, opaque)
-            if own.prog != "cd" and (moved is None or not certain or op in ("&&", "||")):
+            if own.prog != "cd" and (moved is None or not certain or maybe or op in ("&&", "||")):
                 # bash pushed or popped something we cannot name, or may not have: the stack no
                 # longer matches, so a later popd is unknown too
                 dirs.clear()
@@ -558,6 +581,8 @@ class Guard:
         if moved is None:  # a target we cannot resolve: judge from the start as well, as before chains were followed
             landed = union(run, {Place(self.start): False})
             return landed, landed
+        if maybe and not tested:
+            return union(moved, run), run
         if certain and not tested:
             return moved, {place: True for place in run}
         return moved, run

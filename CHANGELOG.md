@@ -16,7 +16,9 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
   change that `&&` or `||` may skip (`false && cd <dir>; cmd`), or after a change that can fail before
   `;`, the next part is judged both where it started and where it moved, and refused if either refuses.
   Shell words before a part (`time`, `!`, `{`, `if`, `then`, `else`, `while`, `do`) no longer hide the
-  command after them. A `cd` target the guard cannot resolve (a variable, `$(...)`, `cd -`, `~-`, `~+`)
+  command after them. A change inside a body that may not run (after `then`, `else` or `do`, in a `case`
+  arm, in a function definition) is not taken as certain: the parts after it are judged both where the
+  chain was before it and where it moved. A `cd` target the guard cannot resolve (a variable, `$(...)`, `cd -`, `~-`, `~+`)
   is judged from the start as before. A `cd` behind
   a runner (`sudo cd`, `env cd`, `/usr/bin/cd`) runs in a child and moves nothing; after a `pushd` or
   `popd` it cannot follow, later parts are judged in every place the chain has been. A call that takes
