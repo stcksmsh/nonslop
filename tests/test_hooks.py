@@ -253,7 +253,20 @@ def test_guard(repo: Path) -> None:
                     "git show HEAD:bin/nonslop > x; python3 x slice new b.md", "git diff -- bin/nonslop | sh",
                     "git -c alias.add='!nonslop slice new' add bin/nonslop", "git checkout bin/nonslop",
                     "python3 -m py_compile bin/nonslop nonslop",
-                    "git show HEAD:bin/nonslop --output=x; python3 x slice new b.md"]:
+                    "git show HEAD:bin/nonslop --output=x; python3 x slice new b.md",
+                    # nor when an earlier part sets a variable, alias or option that has git run the file
+                    ("export GIT_EXTERNAL_DIFF='sh -c \"python3 \\\"\\$0\\\" slice new b.md\"'; "
+                     "git diff 4d6296a 4bdc12c -- bin/nonslop"),
+                    ("export GIT_EXTERNAL_DIFF='sh -c \"python3 \\$0 slice new b.md\"' && "
+                     "git log -p --ext-diff -- bin/nonslop"),
+                    ("export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=diff.external "
+                     "GIT_CONFIG_VALUE_0='sh -c \"python3 \\$0 slice new b.md\"'; git show 4bdc12c -- bin/nonslop"),
+                    "FOO=1; git diff -- bin/nonslop", "git diff --textconv -- bin/nonslop",
+                    # a chained message stands only beside calls that stage, show or push
+                    "git add x && git commit -m 'nonslop slice new b.md' && git log -1 --format=%s | sed e",
+                    "git commit -m 'nonslop' && git -c alias.y='!git log -1 --format=%s | sh' y",
+                    "git commit -m 'nonslop' && sh x", "git commit -m 'nonslop' && git log -1 --format=%s",
+                    "git add x\ngit commit -m 'nonslop'", "FOO=1; git commit -m 'nonslop'"]:
         out = bash(command, agent="a1")
         check(f"guard denies a subagent `{command}`", '"deny"' in out and "slice" in out, out)
     for command in ["nonslop status", "nonslop slice verify claude/x", "nonslop slice show claude/x",
@@ -269,7 +282,9 @@ def test_guard(repo: Path) -> None:
                     "python3 -m py_compile bin/nonslop", "git add bin/nonslop scripts/guard.py",
                     "git diff origin/main -- bin/nonslop", "git log -- bin/nonslop", "git show HEAD:bin/nonslop",
                     "git checkout -- bin/nonslop && python3 -m py_compile bin/nonslop",
-                    "gh pr create --title \"Guard: xargs fix\" --body \"$(cat <<'EOF'\nSubagents run nonslop only\nEOF\n)\""]:
+                    "gh pr create --title \"Guard: xargs fix\" --body \"$(cat <<'EOF'\nSubagents run nonslop only\nEOF\n)\"",
+                    "git add scripts/guard.py && git commit -m 'Guard: subagents run nonslop plainly'",
+                    "git add bin/nonslop; git commit -m 'nonslop: fix' && git push -u origin claude/x"]:
         out = bash(command, agent="a1")
         check(f"guard allows a subagent `{command}`", out.strip() == "", out)
     out = bash("echo slice new | xargs nonslop")

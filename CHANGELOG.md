@@ -15,10 +15,13 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
   `cd <worktree> && nonslop status`), as a word given to `grep`, `egrep`, `fgrep`, `cat`, `head`, `tail`
   or `wc`, in a heredoc body read only as text (`git commit -F - <<'EOF'`, a `gh pr create --body`
   heredoc), in a quoted literal message (no `$`, backtick or `\`) of `git commit -m`/`--message` or
-  `gh pr|issue create|edit --title`/`-t`/`--body`/`-b` when the command is that one call alone (no `;`,
-  `&&`, `|`, `&`, redirection or heredoc) and `git` has no `-c`, or in a path argument of `git add`, `diff`,
-  `log`, `show`, `blame`, `status`, `restore`, `checkout --` (no `-c`, no `--output`) or
-  `python3 -m py_compile`, in a command with no pipe, redirection or background job.
+  `gh pr|issue create|edit --title`/`-t`/`--body`/`-b` when the call stands alone or beside `git add`,
+  `status`, `diff` or `push` joined only by `&&` or `;` (no pipe, redirection, `&` or heredoc), or in a
+  path argument of `git add`, `diff`, `log`, `show`, `blame`, `status`, `restore`, `checkout --` (no
+  `--output`) or `python3 -m py_compile`, in a command with no pipe, redirection or background job.
+  Both exceptions are off when the command sets anything a later call runs: an assignment, `export`,
+  `declare`, `typeset`, `readonly`, `local`, `set`, `env`, `alias`, `source`, `.`, `eval`, `exec`, a
+  word containing `GIT_`, or the git options `-c`, `--config-env`, `--exec-path`, `--ext-diff`, `--textconv`.
   Anything else is refused as `slice-guard` with "run nonslop as its own plain command": under `xargs`,
   `busybox xargs`, `parallel`, `env -S`, `time`, `bash -c`, `eval`, a substitution, a variable or a glob, quoted apart (`non""slop`), or in another program's words (`tar -C .claude/tmp/nonslop`).
   `slice new`, `review` and `close` stay refused in a plain call. The main session is unchanged.
