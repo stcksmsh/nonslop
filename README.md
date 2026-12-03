@@ -67,6 +67,7 @@ Then, in Claude Code: `/nonslop:coordinator`.
 ```sh
 nonslop check            # what an agent would be told now: slop checks on the diff, then the project's gates
 nonslop check --all      # whole repository, legacy code included (one-off audit, not a gate)
+nonslop gates            # run the project's gates ([verify].run, else [done].run): what CI and `slice verify` run
 nonslop rules            # the rules and wiring agents receive
 nonslop doctor           # what is wired, which tools are active
 nonslop slop selftest    # slopstop's own test on seeded slop

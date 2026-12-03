@@ -6,10 +6,12 @@ Code would send. No model, no network. Run: python3 tests/test_hooks.py
 import importlib
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -17,6 +19,8 @@ BIN = ROOT / "bin" / "nonslop"
 sys.path.insert(0, str(ROOT / "scripts"))
 gates = importlib.import_module("gates")
 slices = importlib.import_module("slices")
+guard_module = importlib.import_module("guard")
+nonslop_config = importlib.import_module("nonslop_config")
 
 CONFIG = """\
 [commands]
@@ -229,13 +233,14 @@ def test_slices(repo: Path, tree: Path) -> None:
     git(tree, "push", "-q")
     code, _, err = hook("done_check.py", payload)
     check("done-check passes a slice that is in scope, pushed and green", code == 0, err)
+    trees_before = git(repo, "worktree", "list")
     result = nonslop(repo, "slice", "verify", "claude/widget")
     head = git(tree, "rev-parse", "HEAD")
     record = slices.load({}, repo, "claude/widget")
     check("verify passes at the pushed head and clears the release",
           result.returncode == 0 and record["verify"] == {**record["verify"], "sha": head, "ok": True}
           and record["status"] == "open", result.stdout + result.stderr)
-    check("verify leaves no worktree behind", "verify" not in git(repo, "worktree", "list"))
+    check("verify leaves no worktree behind", git(repo, "worktree", "list") == trees_before)
     check("not ready without a review", any("review" in p for p in slices.merge_blockers(record, head, ["verify", "review"])))
     result = nonslop(repo, "slice", "review", "claude/widget", "clean", "--sha", "0000000")
     check("a verdict for another commit is refused as stale", result.returncode == 1 and "stale" in result.stdout, result.stdout)
@@ -308,6 +313,245 @@ def test_merge_policy(work: Path) -> None:
           bad.count("WARNING") == 1 and "'yes'" in bad and "wait for the owner" in bad and "coordinator may merge" not in bad, bad[-400:])
 
 
+def test_chain_limits(repo: Path, tree: Path) -> None:
+    """Moves repeated in nested scripts, the size cap, and the slowest command under it."""
+    def denied(cwd: Path, command: str) -> str:
+        return guard(cwd, "Bash", {"command": command}, "a1")
+
+    def timed(cwd: Path, command: str) -> tuple[float, str]:
+        payload = {"cwd": str(cwd), "session_id": "t", "agent_id": "a1", "tool_name": "Bash",
+                   "tool_input": {"command": command}}
+        began = time.monotonic()
+        try:
+            out = subprocess.run([sys.executable, str(ROOT / "scripts" / "guard.py")], input=json.dumps(payload),
+                                 capture_output=True, text=True, check=False, timeout=90).stdout
+        except subprocess.TimeoutExpired:
+            out = "hung"
+        return time.monotonic() - began, out
+
+    # a move repeated inside a `bash -c` or `eval` body still leads further
+    deep = tree / "a" / "b"
+    deep.mkdir(parents=True)
+    for command in ["cd ..; cd ..; bash -c -- 'cd ..; git push'",
+                    "cd ..; cd ..; bash -c 'if true; then cd ..; git push; fi'",
+                    "cd ..; cd ..; eval 'then cd ..; git push'"]:
+        out = denied(deep, command)
+        check(f"guard denies `{command}` from two levels inside a worktree", '"deny"' in out, out)
+
+    # past the size cap a command is judged where it starts, as on main: quickly, never weaker
+    nested = ":;" * 244000
+    for _ in range(7):
+        nested = f"bash -c {shlex.quote(nested)};"
+    for name, command in [("13000 `if` blocks", "if true; then :; fi; " * 13000 + "git push"),
+                          ("7-deep bash -c", f"{nested}; git push")]:
+        took, out = timed(repo, command)
+        check(f"guard denies a {len(command) // 1000} KB command ({name}) in under 10 s",
+              '"deny"' in out and took < 10, (took, out))
+    base = f"cd {repo} && git push"
+    for size, verdict in [(guard_module.MAX_TRACKED, "deny"), (guard_module.MAX_TRACKED + 1, "allow")]:
+        pad = size - len(base)
+        command = "true; " * (pad // 6) + " " * (pad % 6) + base
+        out = denied(tree, command)
+        check(f"a {len(command)}-character `cd` chain is judged as {verdict}",
+              len(command) == size and ('"deny"' in out) == (verdict == "deny"), out)
+
+    # the slowest command under the cap: every `git push` in every place a `cd` leads to
+    worst = ("cd a; " * 1638 + "git push; " * 900)[:guard_module.MAX_TRACKED]
+    took, out = timed(tree, worst)
+    check("the slowest command under the size cap is denied within the budget", '"deny"' in out and took < 70,
+          (took, out))
+
+
+def test_chains(repo: Path) -> None:
+    """A chained command is judged where each part runs; run last: it moves origin/main."""
+    tree = repo / ".claude" / "worktrees" / "chain"
+    git(repo, "worktree", "add", "-q", "-b", "claude/chain", str(tree), "origin/main")
+    git(repo, "branch", "claude/chain-b", "origin/main")
+    git(repo, "remote", "set-head", "origin", "main")
+    tools = tree / ".claude" / "tmp" / "g4" / "overgrown-data" / "tools"
+    tools.mkdir(parents=True)
+
+    def denied(cwd: Path, command: str, agent: str = "") -> str:
+        return guard(cwd, "Bash", {"command": command}, agent)
+
+    # the main checkout is on main
+    for cwd, command in [
+            (repo, "cd .claude/worktrees/chain && git add docs/STATE.md && git commit -m x && git push -u origin claude/chain"),
+            (repo, "git switch -q claude/chain-b && git push -u origin claude/chain-b"),
+            (repo, "cd .claude/worktrees/chain; git commit -m x"),
+            (repo, "git status"),
+            (repo, "git -C .claude/worktrees/chain push"),
+            (tree, "git push"),
+            (repo, "git push origin --delete claude/design-spec")]:
+        out = denied(cwd, command, "a1")
+        check(f"guard allows `{command}`", out.strip() == "", out)
+    for cwd, command in [
+            # start place always judged (owner, 2026-12-02)
+            (repo, "cd .claude/worktrees/chain && git push"),
+            # start place always judged (owner, 2026-12-02)
+            (repo, f"cd {tree} ; git push"),
+            # start place always judged (owner, 2026-12-02)
+            (repo, "git switch -q claude/chain-b && git push"),
+            # start place always judged (owner, 2026-12-02)
+            (repo, "git checkout -b claude/new && git push"),
+            # start place always judged (owner, 2026-12-02)
+            (repo, "pushd .claude/worktrees/chain && git push"),
+            # start place always judged (owner, 2026-12-02)
+            (repo, "builtin cd .claude/worktrees/chain && git push"),
+            # start place always judged (owner, 2026-12-02)
+            (repo, "time cd .claude/worktrees/chain && git push"),
+            # start place always judged (owner, 2026-12-02)
+            (tree, f"cd {tools}; ./gradlew test > ../../build.log"),
+            # round-5 bypasses of following moves
+            (repo, "i\\\nf false; t\\\nhen\ncd .claude/worktrees/chain\nf\\\ni\ngit push"),
+            (repo, "mkdir -p newdir && cd newdir && git push"),
+            (repo, "ln -s . lnk && cd lnk && git push"),
+            (repo, f"CDPATH={tree.parent} cd .claude/worktrees/chain && git push"),
+            (repo, f"export CDPATH={tree.parent}; cd .claude/worktrees/chain && git push"),
+            (repo, 'cat <<"E F"\ncd .claude/worktrees/chain\nE F\ngit push'),
+            (repo, "cat <<E\\OF\nE\\OF\ncd .claude/worktrees/chain\nEOF\ngit push"),
+            (repo, 'cat <<"EOF"x\nEOF\ncd .claude/worktrees/chain\nEOFx\ngit push'),
+            (repo, "source x; cd .claude/worktrees/chain && git push"),
+            (repo, "shopt -s expand_aliases\nalias cd=true\ncd .claude/worktrees/chain && git push"),
+            (repo, "{ " + "; ".join(f"cd d{i}" for i in range(24)) + "; }; git push"),
+            (repo, "{ time -p git push; }")]:
+        out = denied(cwd, command, "a1")
+        check(f"guard denies `{command}`", '"deny"' in out, out)
+    out = denied(repo, "cd .claude/worktrees/chain && git push", "a1")
+    check("a denial a `cd` would have avoided names `git -C`",
+          f"run `git -C {tree} push` as its own call" in out and out.count("\\n") == 1, out)
+    began = time.monotonic()
+    out = denied(repo, "; ".join(f"cd d{i}" for i in range(200)) + "; git push", "a1")
+    took = time.monotonic() - began
+    check("200 relative `cd`s are judged in under 2 s", '"deny"' in out and took < 2, f"{took:.1f} s {out}")
+    for cwd, command in [
+            (tree, f"cd {repo} && git push origin main"),
+            (tree, "git switch main && git push"),
+            (tree, "git checkout main; git push"),
+            (repo, "git switch claude/chain-b; git push"),
+            (tree, f"cd {repo} && git push"),
+            (tree, f"cd {repo} && echo x > src/a.py"),
+            (repo, "(cd .claude/worktrees/chain && git push) && git push"),
+            (repo, "bash -c 'cd .claude/worktrees/chain' && git push"),
+            (repo, "cd .claude/worktrees/chain | true && git push"),
+            (repo, "cd .claude/worktrees/chain || git push"),
+            (repo, "cd .claude/worktrees/missing; git push"),
+            (repo, "cd $WT && git push"),
+            (repo, "cd $(echo .claude/worktrees/chain) && git push"),
+            (repo, "pushd .claude/worktrees/chain && popd && git push"),
+            (repo, "sudo cd .claude/worktrees/chain; git push"),
+            (repo, "env cd .claude/worktrees/chain && git push"),
+            (repo, "timeout 5 cd .claude/worktrees/chain && git push"),
+            (repo, "/usr/bin/cd .claude/worktrees/chain && git push"),
+            (repo, f"pushd .claude/worktrees/chain && pushd {repo} && pushd $X && popd && git push"),
+            (repo, f"pushd .claude/worktrees/chain && pushd {repo} && popd +1 && popd && git push"),
+            # a move that `&&` or `||` may skip leaves the start place reachable after `;`
+            (repo, "false && cd .claude/worktrees/chain; git push"),
+            (repo, "true || cd .claude/worktrees/chain; git push"),
+            (repo, "false && cd .claude/worktrees/chain && true; git push"),
+            (repo, "if cd .claude/worktrees/chain; then true; else git push; fi"),
+            (repo, "cd ~- && git push"),
+            # shell words before a part, and `bash -c` scripts, are followed too
+            (tree, f"time cd {repo} && git push"),
+            (tree, f"! cd {repo} || git push"),
+            (tree, f"if cd {repo}; then git push; fi"),
+            (tree, f"{{ cd {repo}; git push; }}"),
+            (tree, f"cd {repo} && {{ git push; }}"),
+            (tree, f"bash -c 'cd {repo} && git push'"),
+            (tree, f"bash -c -- 'cd {repo}; git push'"),
+            # a move in a body that may not run (a branch, a loop, a case arm, a function) is not certain
+            (repo, "if false; then cd .claude/worktrees/chain; fi; git push"),
+            (repo, "if false; then cd .claude/worktrees/chain; fi\ngit push"),
+            (repo, "if [ -d nope ]; then cd .claude/worktrees/chain; fi && git push"),
+            (repo, "if true; then :; else cd .claude/worktrees/chain; fi; git push"),
+            (repo, "while false; do cd .claude/worktrees/chain; done; git push"),
+            (repo, "until true; do cd .claude/worktrees/chain; done; git push"),
+            (repo, "for x in; do cd .claude/worktrees/chain; done; git push"),
+            (repo, "false && if true; then cd .claude/worktrees/chain; fi; git push"),
+            (repo, "false && while true; do cd .claude/worktrees/chain; break; done; git push"),
+            (repo, "f() { cd .claude/worktrees/chain; }; git push"),
+            (repo, "case x in y) cd .claude/worktrees/chain;; esac; git push"),
+            (repo, "case x in y) cd .claude/worktrees/chain;; esac && git push"),
+            # structured: judged in every place (owner B, 2026-12-02)
+            (repo, "{ cd .claude/worktrees/chain && git push; }"),
+            # structured: judged in every place (owner B, 2026-12-02)
+            (repo, "bash -c 'cd .claude/worktrees/chain && git push'"),
+            # a command with shell structure is judged in every place it could reach, moves not followed
+            (repo, "f()\n{ cd .claude/worktrees/chain; }\ngit push"),
+            (repo, "f() \n { cd .claude/worktrees/chain; }; git push"),
+            (repo, "function f\n{ cd .claude/worktrees/chain; }; git push"),
+            (repo, "if false; then 'fi'; cd .claude/worktrees/chain; fi; git push"),
+            (repo, "if false; then \\fi; cd .claude/worktrees/chain; fi; git push"),
+            (repo, "while false; do \"done\"; cd .claude/worktrees/chain; done; git push"),
+            (repo, "case x in y) 'esac'; cd .claude/worktrees/chain;; esac; git push")]:
+        out = denied(cwd, command, "a1")
+        check(f"guard still denies `{command}`", '"deny"' in out, out)
+    out = denied(tree, "git -C ../../.. push")
+    check("guard still judges `git -C <dir> push` in that directory", '"deny"' in out and "default branch" in out, out)
+
+    out = denied(repo, "nonslop slice review claude/chain clean --sha abc1234 && gh pr merge 5 --squash")
+    check("guard denies a merge chained after recording its review", '"deny"' in out and "as its own call" in out, out)
+    out = denied(repo, "cd .claude/worktrees/chain && gh pr merge 5 --squash")
+    check("guard still refuses a chained merge it cannot prove ready", '"deny"' in out and "as its own call" not in out, out)
+    toml = repo / ".nonslop.toml"
+    saved = toml.read_text(encoding="utf-8")
+    toml.write_text(saved + "\n[merge]\nguard = false\n", encoding="utf-8")
+    out = denied(repo, "nonslop slice review claude/chain clean --sha abc1234 && gh pr merge 5 --squash")
+    toml.write_text(saved, encoding="utf-8")
+    check("[merge] guard = false also turns off the merge-chain refusal", out.strip() == "", out)
+
+    checker = guard_module.Guard({"cwd": str(repo), "tool_name": "Bash", "tool_input": {"command": "git status"}},
+                                 *nonslop_config.load_config(repo))
+    checker.deadline = 0
+    hit = checker.verdict()
+    check("guard refuses a call it ran out of time to check", hit is not None and hit[0] == "guard-timeout", hit)
+
+    flood = "git checkout a; " * 5000
+    nested = flood
+    for _ in range(3):
+        nested = f"bash -c {shlex.quote(nested)};"
+    for name, command in [("plain", f"{flood}git push"), ("3-deep bash -c", f"{nested}; git push")]:
+        payload = {"cwd": str(repo), "session_id": "t", "agent_id": "a1", "tool_name": "Bash",
+                   "tool_input": {"command": command}}
+        began = time.monotonic()
+        try:
+            out = subprocess.run([sys.executable, str(ROOT / "scripts" / "guard.py")], input=json.dumps(payload),
+                                 capture_output=True, text=True, check=False, timeout=90).stdout
+        except subprocess.TimeoutExpired:
+            out = "hung"
+        took = time.monotonic() - began
+        check(f"guard denies 5000 checkouts ({name}) within its budget", '"deny"' in out and took < 70, (took, out))
+
+    test_chain_limits(repo, tree)
+
+    squashed, stray = repo / ".claude" / "worktrees" / "squashed", repo / ".claude" / "worktrees" / "stray"
+    for path, branch, text in [(squashed, "claude/squashed", "merged\n"), (stray, "claude/stray", "lost\n")]:
+        git(repo, "worktree", "add", "-q", "-b", branch, str(path), "origin/main")
+        (path / "src" / "b.py").write_text(text, encoding="utf-8")
+        git(path, "add", "src/b.py")
+        git(path, "commit", "-qm", branch)
+    squash = git(repo, "commit-tree", git(squashed, "rev-parse", "HEAD^{tree}"), "-p", "origin/main", "-m", "squash")
+    git(repo, "push", "-q", "origin", f"{squash}:refs/heads/main")
+    git(repo, "fetch", "-q", "origin")
+    out = denied(repo, f"git worktree remove {squashed}")
+    check("guard allows removing a worktree whose branch was squash-merged", out.strip() == "", out)
+    out = denied(repo, f"git worktree remove {stray}")
+    check("guard refuses removing a worktree whose commits are on no remote nor on main", '"deny"' in out and "no remote" in out, out)
+
+    # the same tree only on a side branch merged into main, its change dropped by the merge: not on main
+    sided = repo / ".claude" / "worktrees" / "sided"
+    git(repo, "worktree", "add", "-q", "-b", "claude/sided", str(sided), "origin/main")
+    (sided / "src" / "c.py").write_text("side\n", encoding="utf-8")
+    git(sided, "add", "src/c.py")
+    git(sided, "commit", "-qm", "sided")
+    side = git(repo, "commit-tree", git(sided, "rev-parse", "HEAD^{tree}"), "-p", "origin/main", "-m", "side")
+    merge = git(repo, "commit-tree", git(repo, "rev-parse", "origin/main^{tree}"), "-p", "origin/main", "-p", side, "-m", "merge")
+    git(repo, "push", "-q", "origin", f"{merge}:refs/heads/main")
+    git(repo, "fetch", "-q", "origin")
+    out = denied(repo, f"git worktree remove {sided}")
+    check("guard reads only main's first-parent line for a squash-merged tree", '"deny"' in out and "no remote" in out, out)
+
+
 def test_style() -> None:
     _, out, _ = hook("session_start.py", {}, "--print")
     check("session start carries the Style block", "least that works" in out and "full sentences for warnings" in out, out[-400:])
@@ -326,6 +570,7 @@ def main() -> int:
         test_stats(repo)
         test_merge_policy(work)
         test_style()
+        test_chains(repo)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     print(f"\n{passed} passed, {failed} failed")
