@@ -2,7 +2,10 @@
 """Print the rules and project wiring into a fresh context.
 
   session_start.py              SessionStart hook: plain text on stdout, for the main session.
-                                Runs on startup, /clear and compaction. Includes the state file.
+                                Runs on startup, /clear and compaction. Includes the state file,
+                                a warning when it differs from the remote default branch, and after a
+                                compaction the pre-compaction snapshot (and, for the coordinator, a
+                                line telling it to resume).
   session_start.py --subagent   SubagentStart hook: the same rules as additionalContext JSON, so
                                 builders and reviewers start with them. No state file: a subagent
                                 gets its task from its prompt.
@@ -12,15 +15,30 @@ Silent in projects without .nonslop.toml.
 """
 
 import json
+import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import slices  # noqa: E402
-from nonslop_config import load_config, read_hook_input, record_session_start, start_dir  # noqa: E402
+from nonslop_config import (  # noqa: E402
+    default_branch,
+    git_out,
+    load_config,
+    main_root,
+    read_hook_input,
+    record_session_start,
+    start_dir,
+)
+from pre_compact import snapshot_path  # noqa: E402
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 STATE_MAX_LINES = 80
+FETCH_TIMEOUT_S = 4
+RESUME_LINE = ("You are the coordinator. Continue where you were: run the coordinator skill's Start steps "
+               "(`nonslop status`, reconcile), then carry on with the step in progress.")
+# How Claude Code records a typed `/nonslop:coordinator` in the transcript.
+COORDINATOR_INVOKED = re.compile(r"<command-name>/?nonslop:coordinator</command-name>")
 
 
 def section(title: str, body: str) -> str:
@@ -65,18 +83,86 @@ def render_project_rules(config: dict) -> str:
     return section("This project", "\n".join(lines))
 
 
-def render_state(config: dict, root: Path) -> str:
+def state_freshness(root: Path, relative: str, text: str) -> str:
+    """One warning line when the local state file is not what the remote default branch has.
+
+    The local file is still the one printed: a coordinator's edits stay local until merged. But a
+    stale main checkout prints an old state, so say so. Offline or slow: say nothing.
+    """
+    default = default_branch(root)
+    if git_out(["fetch", "--quiet", "origin", default], root, timeout=FETCH_TIMEOUT_S)[0] != 0:
+        return ""
+    code, remote_text = git_out(["show", f"origin/{default}:./{relative}"], root)
+    if code == 0 and remote_text == text.strip():
+        return ""
+    main = main_root(root) or root
+    code, behind = git_out(["rev-list", "--count", f"HEAD..origin/{default}"], main)
+    if code != 0:
+        where = "it is unknown whether the main checkout is behind"
+    elif behind == "0":
+        where = f"the main checkout's HEAD is not behind origin/{default}, so these are local edits not yet merged"
+    else:
+        where = f"the main checkout's HEAD is {behind} commit(s) behind origin/{default}"
+    return f"WARNING: this {relative} differs from origin/{default}:{relative}; {where}."
+
+
+def render_state(config: dict, root: Path, check_fresh: bool = False) -> str:
     relative = config.get("state", {}).get("file")
     if not relative:
         return ""
     path = root / relative
     if not path.is_file():
         return ""
-    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    text = path.read_text(encoding="utf-8", errors="replace")
+    lines = text.splitlines()
     body = "\n".join(lines[:STATE_MAX_LINES])
     if len(lines) > STATE_MAX_LINES:
         body += f"\n[truncated: {len(lines) - STATE_MAX_LINES} more lines in {relative}]"
+    if check_fresh and (warning := state_freshness(root, relative, text)):
+        body = f"{warning}\n{body}"
     return section(f"Current state ({relative})", body)
+
+
+def render_snapshot(config: dict, root: Path, session_id: str) -> str:
+    if not session_id:
+        return ""
+    try:
+        text = snapshot_path(config, root, session_id).read_text(encoding="utf-8", errors="replace")
+    except OSError:  # compacted in a session that started before snapshots existed
+        return ""
+    return section("Snapshot from before the compaction", text)
+
+
+def ran_coordinator(transcript_path: str) -> bool:
+    """Did this session invoke the coordinator skill? Only typed commands and Skill tool calls count,
+    so a builder whose prompt or tool output mentions the skill is not taken for the coordinator."""
+    if not transcript_path:
+        return False
+    try:
+        with open(transcript_path, encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                if "nonslop:coordinator" in line and coordinator_entry(line):
+                    return True
+    except OSError:
+        return False
+    return False
+
+
+def coordinator_entry(line: str) -> bool:
+    try:
+        entry = json.loads(line)
+    except json.JSONDecodeError:
+        return False
+    message = entry.get("message") if isinstance(entry, dict) else None
+    if not isinstance(message, dict):
+        return False
+    content = message.get("content")
+    if entry.get("type") == "user":
+        return isinstance(content, str) and bool(COORDINATOR_INVOKED.search(content))
+    if entry.get("type") == "assistant" and isinstance(content, list):
+        return any(isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") == "Skill"
+                   and (block.get("input") or {}).get("skill") == "nonslop:coordinator" for block in content)
+    return False
 
 
 def render_slices(config: dict, root: Path) -> str:
@@ -99,13 +185,21 @@ def render_slices(config: dict, root: Path) -> str:
     return section("Slices in flight (from the slice records)", "\n".join(lines))
 
 
-def render(config: dict, root: Path, with_state: bool) -> str:
+def render(config: dict, root: Path, with_state: bool, hook_input: dict | None = None) -> str:
+    """`hook_input` is the SessionStart payload; without one (subagent, `nonslop rules`) nothing is
+    fetched and no compaction extras are printed."""
+    hook_input = hook_input or {}
+    # A subagent's own compaction may carry its parent's session id and transcript; it is not the
+    # coordinator, and the snapshot is the parent's. `agent_id` marks hooks fired inside a subagent.
+    compacted = hook_input.get("source") == "compact" and not hook_input.get("agent_id")
     parts = [
+        RESUME_LINE if compacted and ran_coordinator(hook_input.get("transcript_path", "")) else "",
         "# nonslop",
         (PLUGIN_ROOT / "rules" / "core.md").read_text(encoding="utf-8"),
         render_commands(config),
         render_project_rules(config),
-        render_state(config, root) if with_state else "",
+        render_state(config, root, check_fresh=bool(hook_input)) if with_state else "",
+        render_snapshot(config, root, hook_input.get("session_id", "")) if compacted else "",
         render_slices(config, root) if with_state else "",
     ]
     return "\n".join(part for part in parts if part)
@@ -124,7 +218,7 @@ def main() -> int:
     else:
         if mode != "--print":
             record_session_start(config, root, start_dir(hook_input), hook_input.get("session_id", ""))
-        print(render(config, root, with_state=True))
+        print(render(config, root, with_state=True, hook_input=hook_input))
     return 0
 
 
