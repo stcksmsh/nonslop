@@ -5,6 +5,14 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
 
 "Upgrade" lists what a wired project must change by hand after updating, if anything.
 
+## 0.2.9
+
+- **New: `[slice] max_in_flight`.** The number of slices open at once is a per-project setting (default 2).
+  `nonslop slice new` refuses a slice for a new branch when that many are open (open, blocked or
+  released), names them, and `--force` does not pass it. Re-registering an open branch is not counted.
+  A value below 1 or not an integer prints one error and uses 2.
+- Upgrade: none. Add `[slice] max_in_flight = 1` where builds are heavy.
+
 ## 0.2.7
 
 - **Fixed: secret reads through a heredoc.** A heredoc body that names a secret file (`.env`, `*.pem`,

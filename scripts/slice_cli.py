@@ -53,6 +53,16 @@ def remote_head(root: Path, branch: str, fetch: bool = True) -> str | None:
 
 # ---------------------------------------------------------------- new
 
+DEFAULT_MAX_IN_FLIGHT = 2
+
+
+def max_in_flight(config: dict) -> int:
+    value = config.get("slice", {}).get("max_in_flight", DEFAULT_MAX_IN_FLIGHT)
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 1:
+        return value
+    print(f"nonslop: [slice] max_in_flight must be an integer of 1 or more, got {value!r}; using {DEFAULT_MAX_IN_FLIGHT}")
+    return DEFAULT_MAX_IN_FLIGHT
+
 def cmd_new(args: list[str]) -> int:
     force = "--force" in args
     paths = [a for a in args if not a.startswith("--")]
@@ -76,6 +86,14 @@ def cmd_new(args: list[str]) -> int:
     if existing and existing.get("status") in slices.OPEN and not force:
         print(f"nonslop: a slice record for `{fields['branch']}` is already open (status {existing['status']}). "
               "Use another branch name, close it with `nonslop slice close`, or pass --force to replace it.")
+        return 1
+    others = [r["branch"] for r in slices.all_records(config, root)
+              if r.get("status") in slices.OPEN and r["branch"] != fields["branch"]]
+    limit = max_in_flight(config)
+    if len(others) >= limit:
+        print(f"nonslop: {len(others)} slice(s) already open, the limit is {limit}: {', '.join(others)}")
+        print("Finish or close one (`nonslop slice close`), or raise `[slice] max_in_flight` in .nonslop.toml. "
+              "--force does not pass this limit.")
         return 1
     tracked = git_out(["ls-files"], root)[1].splitlines()
     clashes = slices.overlapping(fields, slices.all_records(config, root), tracked)
