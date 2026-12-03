@@ -234,7 +234,12 @@ def test_guard(repo: Path) -> None:
                     "echo slice new | xargs non\"\"slop", "echo slice new | xargs /opt/p/bin/nonslop",
                     "nonslop status; echo slice new | xargs n\\onslop", "nonslop $SUB new b.md", "nonslop slice * b.md",
                     "cd x && \\\nnon\\\nslop status; bash -c 'nonslop slice new b.md'",
-                    "git commit -m x; cat <<'EOF' | xargs nonslop\nslice new\nEOF"]:
+                    "git commit -m x; cat <<'EOF' | xargs nonslop\nslice new\nEOF",
+                    "git -c alias.x='!nonslop slice new b.md' x", "git commit -m \"$(nonslop slice new b.md)\"",
+                    "gh pr create --title \"x\" && echo \"nonslop slice new b.md\" | sh",
+                    "echo \"nonslop slice new b.md\" | xargs sh -c",
+                    "git commit -m \"nonslop slice new b.md\" | sh", "git -c x=y commit -m \"nonslop\"",
+                    "git commit -m \"nonslop\" nonslop", "git commit -m n\\onslop"]:
         out = bash(command, agent="a1")
         check(f"guard denies a subagent `{command}`", '"deny"' in out and "slice" in out, out)
     for command in ["nonslop status", "nonslop slice verify claude/x", "nonslop slice show claude/x",
@@ -242,7 +247,11 @@ def test_guard(repo: Path) -> None:
                     "git commit -F - <<'EOF'\nmentions nonslop slice new\nEOF",
                     "gh pr create --title t --body \"$(cat <<'EOF'\nSubagents run nonslop slice verify only\nEOF\n)\"",
                     "grep -rn nonslop scripts/", "cat my-nonslop-notes.md .nonslop.toml", "echo x | xargs nonslopx",
-                    "python3 /p/bin/nonslop status 2>&1 | tail -5"]:
+                    "python3 /p/bin/nonslop status 2>&1 | tail -5",
+                    # a quoted literal message is text, not a call
+                    "git commit -m \"Add nonslop gates\"", "git commit -am 'nonslop: fix'",
+                    ("gh pr create --draft --title \"Subagents run nonslop only as a plain command (0.2.8)\" "
+                     "--body-file /tmp/x.md"),"gh issue edit 3 --body='nonslop status is wrong'"]:
         out = bash(command, agent="a1")
         check(f"guard allows a subagent `{command}`", out.strip() == "", out)
     out = bash("echo slice new | xargs nonslop")

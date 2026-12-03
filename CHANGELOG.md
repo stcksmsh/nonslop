@@ -13,8 +13,11 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
   `.claude/tmp/nonslop/...`) only as the program of a plain top-level call with literal words
   (`nonslop status`, `bin/nonslop slop selftest`, `python3 bin/nonslop gates`, also in a chain such as
   `cd <worktree> && nonslop status`), as a word given to `grep`, `egrep`, `fgrep`, `cat`, `head`, `tail`
-  or `wc`, or in a heredoc body read only as text (`git commit -F - <<'EOF'`, a `gh pr create --body`
-  heredoc). Anything else is refused as `slice-guard` with "run nonslop as its own plain command": under
+  or `wc`, in a heredoc body read only as text (`git commit -F - <<'EOF'`, a `gh pr create --body`
+  heredoc), or in a quoted literal message (no `$`, backtick or `\`) of `git commit -m`/`--message` or
+  `gh pr|issue create|edit --title`/`-t`/`--body`/`-b`, when that is the only mention in the call, `git`
+  has no `-c`, and nothing in the command could re-read it (a shell, `eval`, `xargs`, `parallel`, `env`,
+  an interpreter). Anything else is refused as `slice-guard` with "run nonslop as its own plain command": under
   `xargs`, `busybox xargs`, `parallel`, `env -S`, `time`, `bash -c`, `eval`, a substitution, a variable
   or a glob, quoted apart (`non""slop`), or in another program's words (`tar -C .claude/tmp/nonslop`).
   `slice new`, `review` and `close` stay refused in a plain call. The main session is unchanged.

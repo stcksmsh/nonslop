@@ -95,6 +95,7 @@ XARGS = re.compile(r"(?<![\w.-])xargs(?![\w.-])")
 # the programs a subagent may name nonslop to: they only read, and run nothing they are given
 SEARCHERS = {"grep", "egrep", "fgrep", "cat", "head", "tail", "wc"}
 NOT_LITERAL = re.compile(r"[$`*?\[{]")  # a word the shell may expand into other words
+REREADERS = SHELLS | {"eval", "xargs", "parallel", "env", "busybox", "source", "exec"}
 MARK = "NONSLOP\x00MARK"  # a word no command holds, to see where the parser stands after a prefix
 MAX_NESTING = 8  # substitutions open around a `<<`, at most
 
@@ -358,15 +359,39 @@ def names_xargs(text: str, depth: int = 0) -> bool:
             or any(names_xargs(sub, depth + 1) for sub in subs))
 
 
-def plain_mentions(argv: list[str]) -> int:
+def messages(argv: list[str], command: str) -> list[str]:
+    """The quoted literal messages of `git commit -m` and `gh pr|issue create|edit --title|--body`, as
+    quoted in `command`: text, not calls. None under `git -c`, which can define an alias that runs one."""
+    if argv[:2] == ["git", "commit"] and not any(a == "-c" or a.startswith("--config") for a in argv):
+        flag = re.compile(r"-[a-zA-Z]*m|--message")
+    elif argv[:1] == ["gh"] and argv[1:2] in (["pr"], ["issue"]) and argv[2:3] in (["create"], ["edit"]):
+        flag = re.compile(r"--title|-t|--body|-b")
+    else:
+        return []
+    values = []
+    for i, arg in enumerate(argv):
+        name, eq, value = arg.partition("=")
+        if eq and flag.fullmatch(name):
+            values.append(value)
+        elif flag.fullmatch(arg) and i + 1 < len(argv):
+            values.append(argv[i + 1])
+    return [v for v in values if not re.search(r"[$`\\]", v) and (f'"{v}"' in command or f"'{v}'" in command)]
+
+
+def plain_mentions(argv: list[str], command: str, rereads: bool) -> int:
     """The `nonslop` words in one top-level command that may stand: all of them in a plain call
-    (`nonslop ...`, `bin/nonslop ...`, `python3 <path>/bin/nonslop ...` with literal words) or a search."""
+    (`nonslop ...`, `bin/nonslop ...`, `python3 <path>/bin/nonslop ...` with literal words) or a search;
+    in a message (see messages) when they are all there and nothing in `command` re-reads text (`rereads`)."""
     words = [dequoted(word) for word in argv]
     prog = words[1:2] if words[:1] in (["python"], ["python3"]) else words[:1]
     plain = bool(prog) and bool(NONSLOP_PROG.fullmatch(prog[0])) and not any(NOT_LITERAL.search(w) for w in words)
+    named = sum(len(NONSLOP.findall(word)) for word in words)
     if plain or (words and words[0].rsplit("/", 1)[-1] in SEARCHERS):
-        return sum(len(NONSLOP.findall(word)) for word in words)
-    return 0
+        return named
+    if rereads or any(re.search(r"[$`]", word) for word in argv):
+        return 0
+    text = sum(len(NONSLOP.findall(dequoted(value))) for value in messages(argv, command))
+    return named if text == named else 0
 
 
 def hidden_nonslop(command: str, bodies: list[str]) -> bool:
@@ -379,11 +404,14 @@ def hidden_nonslop(command: str, bodies: list[str]) -> bool:
     tokens, subs = SH._lex(command)
     if subs:
         return True
+    # a program that may run text it is given: a message must not be piped or passed to one
+    rereads = any(kind == "w" and ((name := dequoted(word).rsplit("/", 1)[-1]) in REREADERS
+                                   or INTERPRETER.fullmatch(name)) for kind, word in tokens)
     plain, argv, target = 0, [], False
     for kind, word in [*tokens, ("o", "\n")]:
         if kind == "o":
             if word in SH.SEPARATORS:
-                plain += plain_mentions(argv)
+                plain += plain_mentions(argv, command, rereads)
                 argv = []
             target = word not in SH.SEPARATORS  # a redirection: the next word is its target
         elif target:
