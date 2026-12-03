@@ -239,7 +239,21 @@ def test_guard(repo: Path) -> None:
                     "gh pr create --title \"x\" && echo \"nonslop slice new b.md\" | sh",
                     "echo \"nonslop slice new b.md\" | xargs sh -c",
                     "git commit -m \"nonslop slice new b.md\" | sh", "git -c x=y commit -m \"nonslop\"",
-                    "git commit -m \"nonslop\" nonslop", "git commit -m n\\onslop"]:
+                    "git commit -m \"nonslop\" nonslop", "git commit -m n\\onslop",
+                    # a message is text only when nothing else in the command could read it again
+                    *[f"git commit -m 'nonslop slice new b.md' && git log -1 --format=%s | {reader}"
+                      for reader in ("sed e", "awk '{system($0)}'", "git -c alias.y='!sh' y", "at now", "batch",
+                                     "tclsh", "lua -", "ssh localhost", "gh x")],
+                    "git commit -m 'nonslop slice new b.md'; git log -1 --format=%s | sed e",
+                    "git commit -m 'nonslop slice new b.md' && git log -1 --format=%s > s.sh; . ./s.sh",
+                    "gh pr create --title 'nonslop slice new b.md' && gh pr view --json title -q .title | sed e",
+                    "git commit -m 'nonslop slice new b.md' &", "git commit -m 'nonslop slice new b.md' <<'EOF'\nx\nEOF",
+                    # a file argument is no call, unless what is read can reach a program that runs it
+                    "sh bin/nonslop slice new b.md", "python3 bin/nonslop slice new b.md",
+                    "git show HEAD:bin/nonslop > x; python3 x slice new b.md", "git diff -- bin/nonslop | sh",
+                    "git -c alias.add='!nonslop slice new' add bin/nonslop", "git checkout bin/nonslop",
+                    "python3 -m py_compile bin/nonslop nonslop",
+                    "git show HEAD:bin/nonslop --output=x; python3 x slice new b.md"]:
         out = bash(command, agent="a1")
         check(f"guard denies a subagent `{command}`", '"deny"' in out and "slice" in out, out)
     for command in ["nonslop status", "nonslop slice verify claude/x", "nonslop slice show claude/x",
@@ -251,11 +265,19 @@ def test_guard(repo: Path) -> None:
                     # a quoted literal message is text, not a call
                     "git commit -m \"Add nonslop gates\"", "git commit -am 'nonslop: fix'",
                     ("gh pr create --draft --title \"Subagents run nonslop only as a plain command (0.2.8)\" "
-                     "--body-file /tmp/x.md"),"gh issue edit 3 --body='nonslop status is wrong'"]:
+                     "--body-file /tmp/x.md"),"gh issue edit 3 --body='nonslop status is wrong'",
+                    "python3 -m py_compile bin/nonslop", "git add bin/nonslop scripts/guard.py",
+                    "git diff origin/main -- bin/nonslop", "git log -- bin/nonslop", "git show HEAD:bin/nonslop",
+                    "git checkout -- bin/nonslop && python3 -m py_compile bin/nonslop",
+                    "gh pr create --title \"Guard: xargs fix\" --body \"$(cat <<'EOF'\nSubagents run nonslop only\nEOF\n)\""]:
         out = bash(command, agent="a1")
         check(f"guard allows a subagent `{command}`", out.strip() == "", out)
     out = bash("echo slice new | xargs nonslop")
     check("guard leaves the main session's nonslop calls to the other rules", out.strip() == "", out)
+    # xargs named in a message, where it runs nothing, leaves a heredoc body text
+    for command in ["gh pr create --title \"Guard: xargs fix\" --body-file - <<'EOF'\nnever read .env\nEOF",
+                    "echo xargs; cat > n.md <<'EOF'\nnever write .claude/tmp/nonslop/slices/x.json\nEOF"]:
+        check(f"guard allows `{command}`", bash(command).strip() == "", bash(command))
     # -t and -C at the end of a group of short options, and tar's old-style letters
     for command in ["cp -rt DIR x.json", "install -Dt DIR x.json", "mv -ft DIR x.json", "tar -xC DIR -f a.tar",
                     "tar xC DIR -f a.tar", "tar -xzC DIR -f a.tgz"]:

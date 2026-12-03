@@ -91,11 +91,10 @@ TEXT_ONLY = {"cat", "tee", "echo", "printf", "gh", "git", "cd", "pushd", "popd",
 # `nonslop` as a word or a path's last part; not `.nonslop.toml`, `nonslop_config` or `tmp/nonslop/`
 NONSLOP = re.compile(r"(?<![\w.-])nonslop(?![\w./-])")
 NONSLOP_PROG = re.compile(r"(?:.*/)?bin/nonslop|nonslop")
-XARGS = re.compile(r"(?<![\w.-])xargs(?![\w.-])")
 # the programs a subagent may name nonslop to: they only read, and run nothing they are given
 SEARCHERS = {"grep", "egrep", "fgrep", "cat", "head", "tail", "wc"}
 NOT_LITERAL = re.compile(r"[$`*?\[{]")  # a word the shell may expand into other words
-REREADERS = SHELLS | {"eval", "xargs", "parallel", "env", "busybox", "source", "exec"}
+FILE_GIT = {"add", "diff", "log", "show", "blame", "status", "restore", "checkout"}
 MARK = "NONSLOP\x00MARK"  # a word no command holds, to see where the parser stands after a prefix
 MAX_NESTING = 8  # substitutions open around a `<<`, at most
 
@@ -350,13 +349,49 @@ def dequoted(text: str) -> str:
     return re.sub(r"\\\n|[\"'\\]", "", text)
 
 
-def names_xargs(text: str, depth: int = 0) -> bool:
-    """Whether a word of `text` or of its substitutions names xargs; heredoc bodies and comments are no words."""
+def xargs_runs(argv: list[str], fed: dict, deadline: float, depth: int = 0) -> None:
+    """Record in `fed` the command xargs runs in this raw argv (also behind other wrappers and runners),
+    as the parser's argv for it -> whether xargs may replace any of its words (`-I`, `-i`, `--replace`).
+    The parser drops `xargs` like any wrapper, so it is looked for here before that."""
+    final = SH._unwrap(list(argv), {})
+    prefix = argv[:len(argv) - len(final)]
+    at = next((i for i in reversed(range(len(prefix))) if prefix[i].rsplit("/", 1)[-1] == "xargs"), None)
+    if at is not None and final:
+        replaces = any(re.fullmatch(r"-[iI].*|--replace(=.*)?", arg) for arg in prefix[at + 1:])
+        fed[tuple(final)] = fed.get(tuple(final), False) or replaces
+    if depth < SH.MAX_DEPTH:
+        for read in runner_reads(SH.Simple(argv=final)):
+            if time.monotonic() > deadline:
+                raise OutOfTime
+            xargs_runs(read, fed, deadline, depth + 1)
+
+
+def xargs_fed(text: str, deadline: float, fed: dict, depth: int = 0) -> dict:
+    """xargs_runs for every command in `text`, its substitutions and its `bash -c`/`eval` scripts.
+    Words are read as the parser reads them, so heredoc bodies and quoted text are not commands."""
     if depth > SH.MAX_DEPTH:
-        return False
+        return fed
+    if time.monotonic() > deadline:
+        raise OutOfTime
     tokens, subs = SH._lex(text)
-    return (any(kind == "w" and XARGS.search(dequoted(word)) for kind, word in tokens)
-            or any(names_xargs(sub, depth + 1) for sub in subs))
+    groups, argv, target = [], [], False
+    for kind, word in [*tokens, ("o", "\n")]:
+        if kind == "o":
+            if word in SH.SEPARATORS:
+                groups.append(argv)
+                argv = []
+            target = word not in SH.SEPARATORS  # a redirection: the next word is its target
+        elif target:
+            target = False
+        elif argv or not (SH.ASSIGN.match(word) or word in LEADING):
+            argv.append(word)
+    for argv in groups:
+        xargs_runs(argv, fed, deadline)
+        if (body := shell_body(SH.Simple(argv=SH._unwrap(list(argv), {})))) is not None:
+            xargs_fed(body, deadline, fed, depth + 1)
+    for sub in subs:
+        xargs_fed(sub, deadline, fed, depth + 1)
+    return fed
 
 
 def messages(argv: list[str], command: str) -> list[str]:
@@ -378,20 +413,34 @@ def messages(argv: list[str], command: str) -> list[str]:
     return [v for v in values if not re.search(r"[$`\\]", v) and (f'"{v}"' in command or f"'{v}'" in command)]
 
 
-def plain_mentions(argv: list[str], command: str, rereads: bool) -> int:
+def file_call(argv: list[str]) -> bool:
+    """A call that only reads, stages or restores the files it names (`git add|diff|log|show|...`,
+    `python3 -m py_compile`); not under `git -c`, which can define an alias that runs one, nor with
+    `--output`, which writes what it reads where a later command could run it."""
+    if argv[:1] == ["git"] and argv[1:2] and argv[1] in FILE_GIT:
+        return (not any(a == "-c" or a.startswith(("--config", "--output")) for a in argv)
+                and (argv[1] != "checkout" or "--" in argv))
+    return argv[:1] in (["python"], ["python3"]) and argv[1:3] == ["-m", "py_compile"]
+
+
+def plain_mentions(argv: list[str], command: str, single: bool, chain: bool) -> int:
     """The `nonslop` words in one top-level command that may stand: all of them in a plain call
     (`nonslop ...`, `bin/nonslop ...`, `python3 <path>/bin/nonslop ...` with literal words) or a search;
-    in a message (see messages) when they are all there and nothing in `command` re-reads text (`rereads`)."""
+    in a message (see messages) when the command is that call alone (`single`); in path arguments of a
+    file_call when the command is a chain without pipes or redirections (`chain`)."""
     words = [dequoted(word) for word in argv]
     prog = words[1:2] if words[:1] in (["python"], ["python3"]) else words[:1]
     plain = bool(prog) and bool(NONSLOP_PROG.fullmatch(prog[0])) and not any(NOT_LITERAL.search(w) for w in words)
     named = sum(len(NONSLOP.findall(word)) for word in words)
     if plain or (words and words[0].rsplit("/", 1)[-1] in SEARCHERS):
         return named
-    if rereads or any(re.search(r"[$`]", word) for word in argv):
+    if any(re.search(r"[$`]", word) for word in argv):
         return 0
-    text = sum(len(NONSLOP.findall(dequoted(value))) for value in messages(argv, command))
-    return named if text == named else 0
+    if single and sum(len(NONSLOP.findall(dequoted(value))) for value in messages(argv, command)) == named:
+        return named
+    if chain and file_call(words) and sum(len(NONSLOP.findall(w)) for w in words[1:] if "/" in w) == named:
+        return named
+    return 0
 
 
 def hidden_nonslop(command: str, bodies: list[str]) -> bool:
@@ -404,14 +453,16 @@ def hidden_nonslop(command: str, bodies: list[str]) -> bool:
     tokens, subs = SH._lex(command)
     if subs:
         return True
-    # a program that may run text it is given: a message must not be piped or passed to one
-    rereads = any(kind == "w" and ((name := dequoted(word).rsplit("/", 1)[-1]) in REREADERS
-                                   or INTERPRETER.fullmatch(name)) for kind, word in tokens)
+    # text named in a call must not reach a program that may run it: no pipe, redirection or background
+    # job (and for a message no second command, nor a heredoc) where one could be read again
+    ops = {word for kind, word in tokens if kind == "o"}
+    single = not ops and not HEREDOC.search(command)
+    chain = ops <= {";", "&&", "||", "\n"}
     plain, argv, target = 0, [], False
     for kind, word in [*tokens, ("o", "\n")]:
         if kind == "o":
             if word in SH.SEPARATORS:
-                plain += plain_mentions(argv, command, rereads)
+                plain += plain_mentions(argv, command, single, chain)
                 argv = []
             target = word not in SH.SEPARATORS  # a redirection: the next word is its target
         elif target:
@@ -754,10 +805,11 @@ class Guard:
             docs, scripts = script_parts(command, self.deadline)
             everything = with_runners(SH.parse(command), self.deadline)
             everything += [s for script in scripts for s in with_runners(SH.parse(script), self.deadline)]
-            # the parser drops xargs like any wrapper, so the words are searched for it
-            # (a simple with no words at all is the parser's, from text around a substitution)
-            text_only = (not any(names_xargs(text) for text in [command, *scripts])
-                         and all(s.prog in TEXT_ONLY or not any(s.argv) for s in everything))
+            fed = xargs_fed(command, self.deadline, {})
+            for script in scripts:
+                xargs_fed(script, self.deadline, fed)
+            # a simple with no words at all is the parser's, from text around a substitution
+            text_only = not fed and all(s.prog in TEXT_ONLY or not any(s.argv) for s in everything)
             # a body read only as text runs nothing; a line continuation could move where a body starts
             bodies = [] if not text_only or "\\\n" in command else [
                 body for body, quoted in heredocs(command, self.deadline) if quoted or not re.search(r"\$\(|`", body)]
