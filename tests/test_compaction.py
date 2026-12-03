@@ -4,13 +4,11 @@ Builds a throwaway repository with a bare `origin`, wires it, and feeds each hoo
 Code would send. No model, no network. Run: python3 tests/test_compaction.py
 """
 import json
-import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+from harness import ROOT, check, run
 
 CONFIG = """\
 [state]
@@ -22,17 +20,6 @@ scratch = ".claude/tmp"
 STATE = "# State 2026-12-02\n## Goal\nShip the widget.\n"
 RESUME = "You are the coordinator. Continue where you were"
 WARNING = "WARNING: this docs/STATE.md differs from origin/main"
-passed = failed = 0
-
-
-def check(name: str, condition: bool, detail: object = "") -> None:
-    global passed, failed
-    if condition:
-        passed += 1
-        print(f"ok   {name}")
-    else:
-        failed += 1
-        print(f"FAIL {name} {str(detail)[:400]}")
 
 
 def git(cwd: Path, *args: str) -> str:
@@ -202,21 +189,17 @@ def test_not_wired(work: Path) -> None:
         check(f"not wired: {script} prints nothing", code == 0 and out == "", out[:200])
 
 
+def run_tests(work: Path) -> None:
+    origin, repo = make_repo(work)
+    test_pre_compact(repo)
+    test_session_start_compact(work, repo)
+    test_pre_compact_robust(work, repo)
+    test_freshness(work, origin, repo)
+    test_not_wired(work)
+
+
 def main() -> int:
-    scratch_root = ROOT / ".claude" / "tmp"
-    scratch_root.mkdir(parents=True, exist_ok=True)
-    work = Path(tempfile.mkdtemp(dir=scratch_root, prefix="test-compaction-"))
-    try:
-        origin, repo = make_repo(work)
-        test_pre_compact(repo)
-        test_session_start_compact(work, repo)
-        test_pre_compact_robust(work, repo)
-        test_freshness(work, origin, repo)
-        test_not_wired(work)
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
-    print(f"\n{passed} passed, {failed} failed")
-    return 1 if failed else 0
+    return run("test-compaction-", run_tests)
 
 
 if __name__ == "__main__":

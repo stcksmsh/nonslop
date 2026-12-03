@@ -7,14 +7,12 @@ import importlib
 import json
 import os
 import shlex
-import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+from harness import ROOT, check, run
 BIN = ROOT / "bin" / "nonslop"
 sys.path.insert(0, str(ROOT / "scripts"))
 gates = importlib.import_module("gates")
@@ -55,17 +53,6 @@ Out: everything else
 1. `src/widget.py` exports `widget()` returning 3.
 2. `tests/test_widget.py` fails without the change and passes with it.
 """
-passed = failed = 0
-
-
-def check(name: str, condition: bool, detail: object = "") -> None:
-    global passed, failed
-    if condition:
-        passed += 1
-        print(f"ok   {name}")
-    else:
-        failed += 1
-        print(f"FAIL {name} {str(detail)[:400]}")
 
 
 def sh(args: list[str], cwd: Path, **env: str) -> subprocess.CompletedProcess:
@@ -557,24 +544,20 @@ def test_style() -> None:
     check("session start carries the Style block", "least that works" in out and "full sentences for warnings" in out, out[-400:])
 
 
+def run_tests(work: Path) -> None:
+    repo = make_repo(work)
+    test_guard(repo)
+    tree = test_worktree(repo)
+    test_slices(repo, tree)
+    test_gates(work)
+    test_stats(repo)
+    test_merge_policy(work)
+    test_style()
+    test_chains(repo)
+
+
 def main() -> int:
-    scratch_root = ROOT / ".claude" / "tmp"
-    scratch_root.mkdir(parents=True, exist_ok=True)
-    work = Path(tempfile.mkdtemp(dir=scratch_root, prefix="test-hooks-"))
-    try:
-        repo = make_repo(work)
-        test_guard(repo)
-        tree = test_worktree(repo)
-        test_slices(repo, tree)
-        test_gates(work)
-        test_stats(repo)
-        test_merge_policy(work)
-        test_style()
-        test_chains(repo)
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
-    print(f"\n{passed} passed, {failed} failed")
-    return 1 if failed else 0
+    return run("test-hooks-", run_tests)
 
 
 if __name__ == "__main__":
