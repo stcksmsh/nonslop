@@ -12,9 +12,11 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
   command holds an interpreter, a shell, or any program not known to only pass text on (`python3 - <<'EOF'`,
   `node -`, `bash <<EOF`, `cat <<EOF | python3 -`). `cat > notes.md <<EOF` mentioning `.env` is still
   allowed. A heredoc is found only where the shell reads `<<` as an operator (not inside quotes). The
-  `$(...)` and backtick substitutions in an unquoted body, and the whole body of a heredoc fed to a shell
-  (`bash <<'EOF'`, `sh -s`), are parsed and judged like any other part of the command. A bare
-  `$(< .env)` is refused.
+  `$(...)` and backtick substitutions in an unquoted body, and the whole body of a heredoc the shell runs
+  (`bash <<'EOF'`, `sh -s`, `fish`, `busybox sh`, `source /dev/stdin`, `eval "$(cat <<'EOF' ...)"`), are
+  parsed and judged like any other part of the command, heredocs inside them included, three levels
+  deep; a deeper one, or a `<<` under more than 8 open substitutions, is refused as too deep to check.
+  A bare `$(< .env)` is refused.
 - **Fixed: runner prefixes.** The guard judges the command behind `uv run`, `npx`, `npm exec`,
   `pnpm exec`, `pnpm dlx` and `yarn exec` as if it ran directly (`uv run git push` on the default
   branch, `uv run python -c "open('.env')"`). The runner's own options are skipped; an option not known
@@ -32,8 +34,11 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
   path still fails, and builders are still kept out of gate files by the hooks.
 - **New: `nonslop slice new`, `slice review` and `slice close` are the coordinator's.** The guard refuses
   them to subagents (`agent_id` set) in every form it reads (`nonslop`, `bin/nonslop`,
-  `python3 bin/nonslop`, in chains and `bash -c`), so a builder cannot list its own gate files or record
-  its own review. `slice verify`, `slice show` and `status` stay allowed; slice records stay unwritable.
+  `python3 bin/nonslop`, `"$(command -v nonslop)"`, in chains and `bash -c`, and a `nonslop` call under
+  `xargs` that runs `slice` or whose subcommand xargs supplies), so a builder cannot list its own gate
+  files or record its own review. `slice verify`, `slice show` and `status` stay allowed. Writes into
+  `<scratch>/nonslop/` are refused where the guard sees them: edits, redirections, `cp`/`mv`/`tee`,
+  `cp -t`, `tar -x -C`, and interpreter code that writes, inline or in a heredoc.
 - **Fixed (slopstop): `test-weakened` no longer counts a helper definition** such as `def check(` (also
   `function`, `fun`, `func`, `fn`) as an assertion, so moving a helper out of a test file is not a removed
   assertion. Removing a call still is.

@@ -48,7 +48,10 @@ SECRET_EXEMPT = re.compile(r"\.(example|sample|template|dist|defaults|pub)$", re
 READERS = {"cat", "less", "more", "head", "tail", "grep", "egrep", "fgrep", "rg", "ag", "awk", "sed", "cut", "sort",
            "uniq", "strings", "xxd", "od", "hexdump", "base64", "nl", "tac", "bat", "jq", "yq", "source", ".",
            "diff", "cmp", "tee", "envsubst", "dotenv"}
-INTERPRETER = re.compile(r"python(3(\.\d+)?)?|node|deno|bun|ruby|perl|php|sh|bash|zsh|dash")
+INTERPRETER = re.compile(r"python(3(\.\d+)?)?|node|deno|bun|ruby|perl|php|sh|bash|zsh|dash|fish")
+SHELLS = SH.SHELLS | {"fish"}
+BUSYBOX_SHELLS = {"sh", "ash", "hush"}  # `busybox sh ...` runs a shell
+STDIN = {"/dev/stdin", "/dev/fd/0", "-"}
 # a file name inside inline code: a quoted literal, or a word between shell separators
 CODE_NAME = re.compile(r"""'([^']+)'|"([^"]+)"|([^\s;&|<>'"`]+)""")
 PATH_LIKE = re.compile(r"[\w./~@+-]+")
@@ -84,6 +87,7 @@ DELIMITER = re.compile(r"""(?:'[^']*'|"[^"\\$`]*"|\\[^\n]|[\w.@%+=:,/-])+""")
 # programs that only pass a heredoc's text on or store it: a body naming a secret is not read by them
 TEXT_ONLY = {"cat", "tee", "echo", "printf", "gh", "git", "cd", "pushd", "popd", "mkdir", "true", ":"}
 MARK = "NONSLOP\x00MARK"  # a word no command holds, to see where the parser stands after a prefix
+MAX_NESTING = 8  # substitutions open around a `<<`, at most
 
 
 @dataclass(frozen=True)
@@ -121,17 +125,32 @@ def unwrapped(command: str, depth: int, deadline: float, seen: dict | None = Non
     return simples + [s for body in bodies for s in unwrapped(body, depth + 1, deadline, seen)]
 
 
+def shell_argv(simple) -> list[str] | None:
+    """The argv of a shell call (`bash ...`, `fish ...`, also `busybox sh ...`), None for any other."""
+    if simple.prog == "busybox" and simple.argv[1:2] and simple.argv[1] in BUSYBOX_SHELLS:
+        return simple.argv[1:]
+    return simple.argv if simple.prog in SHELLS else None
+
+
+def runs_stdin(simple) -> bool:
+    """Whether the shell runs what this command reads on stdin as a script: a shell, `eval` (of a
+    substitution that may print it), or `source`/`.` of stdin."""
+    if simple.prog in ("source", "."):
+        return len(simple.argv) < 2 or simple.argv[1] in STDIN
+    return simple.prog == "eval" or shell_argv(simple) is not None
+
+
 def shell_body(simple) -> str | None:
     """The script of `bash -c '<script>'` or `eval <script>`."""
     if simple.prog == "eval":
         return " ".join(simple.argv[1:])
-    if simple.prog in SH.SHELLS:
-        for i, arg in enumerate(simple.argv[1:-1], start=1):
+    if (argv := shell_argv(simple)) is not None:
+        for i, arg in enumerate(argv[1:-1], start=1):
             if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", arg):
                 script = i + 1
-                if simple.argv[script] == "--" and script + 1 < len(simple.argv):
+                if argv[script] == "--" and script + 1 < len(argv):
                     script += 1
-                return simple.argv[script]
+                return argv[script]
     return None
 
 
@@ -152,11 +171,16 @@ def interpreter_secret(args: list[str]) -> str | None:
 
 def heredoc_operator(prefix: str) -> bool:
     """Whether the shell reads a `<<` right after `prefix` as an operator: by the same quoting,
-    comment and heredoc-body rules as the command parser, also inside a substitution."""
-    tokens, subs = SH._lex(prefix + " " + MARK)
-    if tokens and tokens[-1] == ("w", MARK):
-        return True
-    return bool(subs) and subs[-1].endswith(" " + MARK) and heredoc_operator(subs[-1][:-len(MARK) - 1])
+    comment and heredoc-body rules as the command parser, also inside a substitution. Past
+    MAX_NESTING open substitutions the command is not read (OutOfTime)."""
+    for _ in range(MAX_NESTING):
+        tokens, subs = SH._lex(prefix + " " + MARK)
+        if tokens and tokens[-1] == ("w", MARK):
+            return True
+        if not (subs and subs[-1].endswith(" " + MARK)):
+            return False
+        prefix = subs[-1][:-len(MARK) - 1]
+    raise OutOfTime
 
 
 def heredocs(command: str, deadline: float) -> list[tuple[str, bool]]:
@@ -199,6 +223,26 @@ def substitutions(body: str, deadline: float) -> list[str]:
             found += SH._lex(body[i:])[1][:1]
     ticks = [i for i, c in enumerate(body) if c == "`"]
     return found + [body[a + 1:b] for a, b in itertools.pairwise(ticks)]
+
+
+def script_parts(command: str, deadline: float, depth: int = 0) -> tuple[list[tuple[str, bool]], list[str]]:
+    """The heredocs in `command` (body, quoted delimiter) and the scripts the shell runs from them:
+    the substitutions of an unquoted body, and all of a body fed to a shell, `source` or `eval`.
+    Each script is read the same way in turn; one nested deeper than SH.MAX_DEPTH is not read at all
+    (OutOfTime)."""
+    if time.monotonic() > deadline:
+        raise OutOfTime
+    docs = heredocs(command, deadline)
+    scripts = [sub for body, quoted in docs if not quoted for sub in substitutions(body, deadline)]
+    if any(runs_stdin(s) for s in with_runners(SH.parse(command), deadline)):
+        scripts += [body for body, _ in docs]
+    if scripts and depth >= SH.MAX_DEPTH:
+        raise OutOfTime
+    for script in list(scripts):
+        inner_docs, inner_scripts = script_parts(script, deadline, depth + 1)
+        docs += inner_docs
+        scripts += inner_scripts
+    return docs, scripts
 
 
 def body_secret(body: str) -> str | None:
@@ -264,7 +308,8 @@ def with_runners(simples: list, deadline: float, seen: dict | None = None, depth
         for argv in runner_reads(simple):
             if time.monotonic() > deadline:
                 raise OutOfTime
-            if seen.get(key := tuple(argv), depth + 1) <= depth:
+            key = (tuple(argv), tuple(simple.writes), tuple(simple.reads), tuple(sorted(simple.env.items())))
+            if seen.get(key, depth + 1) <= depth:
                 continue
             seen[key] = depth
             inner = SH.parse(shlex.join(argv))
@@ -284,8 +329,48 @@ def slice_subcommand(simple) -> str | None:
     """The word after `nonslop slice` (also `python3 bin/nonslop slice`), "" when there is none;
     None when this is not a `nonslop slice` call."""
     argv = simple.argv
+    # an empty program is a substitution, as in `"$(command -v nonslop)" slice ...`
     return next((argv[i + 2] if i + 2 < len(argv) else "" for i, arg in enumerate(argv)
-                 if arg.rsplit("/", 1)[-1] == "nonslop" and argv[i + 1:i + 2] == ["slice"]), None)
+                 if (arg.rsplit("/", 1)[-1] == "nonslop" or i == 0 and not arg) and argv[i + 1:i + 2] == ["slice"]),
+                None)
+
+
+def xargs_feeds(command: str) -> bool | None:
+    """Whether `command` holds `xargs` (None when not), which the parser reads through to the command it
+    runs; True when xargs may replace any word of it (`-I`, `-i`, `--replace`)."""
+    if not re.search(r"\bxargs\b", command):
+        return None
+    return bool(re.search(r"\bxargs\b.*\s(-[iI]|--replace)", command, re.S))
+
+
+def xargs_nonslop(simple, xargs: bool | None) -> bool:
+    """In a command with `xargs`: a `nonslop` call that runs `slice`, or whose subcommand xargs may
+    supply from words not seen here."""
+    if xargs is None:
+        return False
+    argv = simple.argv
+    at = next((i for i, arg in enumerate(argv) if arg.rsplit("/", 1)[-1] == "nonslop"), None)
+    if at is None:
+        return False
+    word = argv[at + 1] if at + 1 < len(argv) else ""
+    return xargs or word == "slice" or not re.fullmatch(r"[a-z][\w-]*", word)
+
+
+def target_dirs(simple) -> list[str]:
+    """Directories written into that the write targets do not show: `cp -t <dir>`, `tar -x -C <dir>`."""
+    argv, out = simple.argv, []
+    if simple.prog in ("cp", "mv", "ln", "install"):
+        names, joined = ("-t", "--target-directory"), ("--target-directory=", "-t")
+    elif simple.prog == "tar" and any(re.fullmatch(r"-?[A-Za-z]*x[A-Za-z]*|--extract|--get", a) for a in argv[1:]):
+        names, joined = ("-C", "--directory"), ("--directory=", "-C")
+    else:
+        return []
+    for i, arg in enumerate(argv[1:], start=1):
+        if arg in names and i + 1 < len(argv):
+            out.append(argv[i + 1])
+        elif arg.startswith(joined) and arg not in names:
+            out.append(arg.removeprefix(joined[0]).removeprefix(joined[1]))
+    return out
 
 
 def records_slice(simple) -> bool:
@@ -330,6 +415,7 @@ class Guard:
         self.deadline = time.monotonic() + CHECK_BUDGET
         self.subagent = bool(hook_input.get("agent_id"))
         self.merges: dict[tuple[str, str], dict] = {}  # merges let through, for the merge log
+        self.xargs: bool | None = None  # xargs_feeds of the Bash command being judged
         self.top = worktree_root(self.cwd) or root
         self.main = main_root(self.cwd)
         self.linked = self.main is not None and self.top.resolve() != self.main.resolve()
@@ -580,18 +666,16 @@ class Guard:
         return self.bash_verdict(command)
 
     def bash_verdict(self, command: str) -> tuple[str, str] | None:
+        self.xargs = xargs_feeds(command)
         try:
-            docs = heredocs(command, self.deadline)
+            docs, scripts = script_parts(command, self.deadline)
             everything = with_runners(SH.parse(command), self.deadline)
-            # what the shell runs from a heredoc: the substitutions of an unquoted body, and all of a
-            # body fed to a shell (`bash <<EOF`), which is its script
-            scripts = [sub for body, quoted in docs if not quoted for sub in substitutions(body, self.deadline)]
-            if any(s.prog in SH.SHELLS for s in everything):
-                scripts += [body for body, _ in docs]
             everything += [s for script in scripts for s in with_runners(SH.parse(script), self.deadline)]
         except OutOfTime:
             return self.timeout_verdict()
-        if hit := self.heredoc_secret(docs, everything, command):
+        # a simple with no words at all is the parser's, from text around a substitution
+        text_only = self.xargs is None and all(s.prog in TEXT_ONLY or not any(s.argv) for s in everything)
+        if hit := self.heredoc_secret(docs, text_only) or (not text_only and self.heredoc_write(docs)):
             return hit
         if (not self.subagent and self.config.get("merge", {}).get("guard", True) is not False
                 and any(self.merged_pr(s) is not None for s in everything)
@@ -613,22 +697,30 @@ class Guard:
             return self.timeout_verdict()
         return self.judge_all(simples, places)
 
-    def heredoc_secret(self, docs: list[tuple[str, bool]], everything: list, command: str) -> tuple[str, str] | None:
+    def heredoc_secret(self, docs: list[tuple[str, bool]], text_only: bool) -> tuple[str, str] | None:
         """A heredoc body that names a secret file, in a command where something may read it: an
         interpreter or shell, or any program not known to only pass text on. An unquoted body that
         runs substitutions is read by the shell itself."""
         if not self.config.get("guard", {}).get("secret_read", True):
             return None
-        text_only = all(s.prog in TEXT_ONLY for s in everything) and not re.search(r"\bxargs\b", command)
         for body, quoted in docs:
             hit = body_secret(body)
             if hit and (not text_only or (not quoted and ("$(" in body or "`" in body))):
                 return "secret-read", self.secret_message(hit)
         return None
 
+    def heredoc_write(self, docs: list[tuple[str, bool]]) -> tuple[str, str] | None:
+        """A heredoc body with code that writes, naming a path no edit may touch (nonslop's state)."""
+        for body, _ in docs:
+            if slop.CODE_WRITES.search(body):
+                for name in re.findall(r"[\w./@~-]+", body):
+                    if "/" in name and (reason := self.path_reason(name)):
+                        return "path-guard", reason
+        return None
+
     @staticmethod
     def timeout_verdict() -> tuple[str, str]:
-        return "guard-timeout", ("this command took too long to check, so it was not checked. "
+        return "guard-timeout", ("this command took too long to check, or nests too deeply, so it was not checked. "
                                  "Split it into smaller calls.")
 
     def places(self, simples: list) -> list[Place] | None:
@@ -689,20 +781,23 @@ class Guard:
         if reason := self.merge_reason(simple):
             return "merge-guard", reason
         # a builder that wrote its own slice record could list any gate file, or record its own review
-        if self.subagent and slice_subcommand(simple) not in (None, "", "verify", "show"):
-            return "slice-guard", (f"`nonslop slice {slice_subcommand(simple)}` is the coordinator's. "
-                                   "Subagents may run `slice verify` and `slice show`; report DONE or BLOCKED.")
+        if self.subagent and (slice_subcommand(simple) not in (None, "", "verify", "show")
+                              or xargs_nonslop(simple, self.xargs)):
+            return "slice-guard", ("`nonslop slice new`, `review` and `close` are the coordinator's, and so is a "
+                                   "`nonslop` call whose words cannot be seen. Subagents may run `slice verify` "
+                                   "and `slice show`; report DONE or BLOCKED.")
         call = SH.git_call(simple)
         if call and (reason := self.git_reason(call)):
             return "destructive-git", reason
-        for target in slop.write_targets(simple, SH):
+        for target in slop.write_targets(simple, SH) + target_dirs(simple):
             if reason := self.path_reason(target):
                 return "path-guard", reason
         if secrets and (simple.prog in READERS or not simple.argv):  # no program: `$(< .env)` reads it
             operands = [a for a in simple.argv[1:] if not a.startswith("-")] + simple.reads
             if hit := next((a for a in operands if is_secret(a)), None):
                 return "secret-read", self.secret_message(hit)
-        if secrets and INTERPRETER.fullmatch(simple.prog) and (hit := interpreter_secret(simple.argv[1:])):
+        if (secrets and (INTERPRETER.fullmatch(simple.prog) or shell_argv(simple))
+                and (hit := interpreter_secret(simple.argv[1:]))):
             return "secret-read", self.secret_message(hit)
         return None
 

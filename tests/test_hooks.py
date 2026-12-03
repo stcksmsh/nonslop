@@ -170,7 +170,27 @@ def test_guard(repo: Path) -> None:
         check(f"guard denies secret read `{command}`", '"deny"' in out and "secret" in out, out)
     for command in ["echo \"<<'Q'\"; cat > n.md <<EOF\nplain\nEOF", "python3 - <<'EOF'\nprint(args.key)\nEOF"]:
         check(f"guard allows `{command}`", bash(command).strip() == "", bash(command))
-    for command in ["uv run git push", "uv --cache-dir run run git push"]:
+    # a second runner call keeps its own redirections; a heredoc inside a script is read as the shell
+    # reads it; stdin run by `source`, `eval` or another shell is a script
+    for command in ["uv run cat x; uv run cat x < .env", "npx cat x; npx cat x < .env",
+                    "bash <<'EOF'\nbash <<'E2'\ncat $HOME/app/.env\nE2\nEOF",
+                    "bash <<'EOF'\ncat <<'E2' | sh\ncat $HOME/app/.env\nE2\nEOF",
+                    "cat > n.md <<EOF\n$(bash <<'E2'\ncat $HOME/app/.env\nE2\n)\nEOF",
+                    "source /dev/stdin <<'EOF'\ncat $HOME/app/.env\nEOF", ". /dev/stdin <<'EOF'\ncat $HOME/app/.env\nEOF",
+                    "source - <<'EOF'\ncat $HOME/app/.env\nEOF", "eval \"$(cat <<'EOF'\ncat $HOME/app/.env\nEOF\n)\"",
+                    "fish <<'EOF'\ncat $HOME/app/.env\nEOF", "busybox sh <<'EOF'\ncat $HOME/app/.env\nEOF",
+                    "busybox ash -c 'cat .env'", "fish -c 'cat .env'",
+                    "python3 - <<'EOF'\n# don't\nprint(open('.env').read())\nEOF"]:
+        out = bash(command)
+        check(f"guard denies secret read `{command}`", '"deny"' in out and "secret" in out, out)
+    # text around a substitution is no program that reads the body
+    for command in ["gh pr create --title t --body \"$(cat <<'EOF'\nFixes the guard; don't read .env\nEOF\n)\"",
+                    "x=$(cat <<'EOF'\nKeep .env out\nEOF\n)"]:
+        check(f"guard allows `{command}`", bash(command).strip() == "", bash(command))
+    out = bash("echo " + "$(" * 2000 + " cat <<EOF\nx\nEOF")
+    check("guard refuses a heredoc under 2000 open substitutions", '"deny"' in out and "internal error" not in out, out)
+    for command in ["uv run git push", "uv --cache-dir run run git push", "bash <<'EOF'\nbash <<'E2'\ngit push\nE2\nEOF",
+                    "eval \"$(cat <<'EOF'\ngit push\nEOF\n)\"", "busybox sh -c 'git push'"]:
         out = bash(command)
         check(f"guard denies `{command}` on the default branch", '"deny"' in out and "default branch" in out, out)
     # nested runners with options of unknown arity multiply their readings: refused, and quickly
@@ -189,10 +209,18 @@ def test_guard(repo: Path) -> None:
     for command in ["python3 bin/nonslop slice new .claude/tmp/b.md --force", "nonslop slice review claude/x clean --sha abc",
                     "bin/nonslop slice close claude/x merged", "true && bash -c 'nonslop slice new b.md'",
                     "echo '{}' > .claude/tmp/nonslop/slices/claude_x.json",
-                    "python3 -c \"open('.claude/tmp/nonslop/slices/claude_x.json', 'w').write('{}')\""]:
+                    "python3 -c \"open('.claude/tmp/nonslop/slices/claude_x.json', 'w').write('{}')\"",
+                    "cp -t .claude/tmp/nonslop/slices x.json", "cp --target-directory=.claude/tmp/nonslop/slices x.json",
+                    "tar -xf r.tar -C .claude/tmp/nonslop/slices", "tar --directory=.claude/tmp/nonslop xf r.tar",
+                    "python3 - <<'EOF'\nopen('.claude/tmp/nonslop/slices/claude_x.json', 'w').write('{}')\nEOF",
+                    "echo new b.md | xargs nonslop slice", "xargs nonslop slice < args.txt", "xargs bin/nonslop < args.txt",
+                    "xargs -I{} nonslop {} < args.txt", "\"$(command -v nonslop)\" slice new b.md"]:
         out = bash(command, agent="a1")
         check(f"guard denies a subagent `{command}`", '"deny"' in out, out)
-    for command in ["python3 bin/nonslop slice verify claude/x", "nonslop slice show claude/x", "nonslop status"]:
+    for command in ["python3 bin/nonslop slice verify claude/x", "nonslop slice show claude/x", "nonslop status",
+                    "tar -C .claude/tmp/nonslop -czf logs.tgz .", "echo claude/x | xargs nonslop status",
+                    "python3 - <<'EOF'\nprint(open('.claude/tmp/nonslop/slices/claude_x.json').read())\nEOF",
+                    "cat > n.md <<'EOF'\nnever write .claude/tmp/nonslop/slices/claude_x.json\nEOF"]:
         out = bash(command, agent="a1")
         check(f"guard allows a subagent `{command}`", out.strip() == "", out)
     out = guard(repo, "Edit", {"file_path": str(repo / ".claude/tmp/nonslop/slices/claude_x.json"), "old_string": "a",
