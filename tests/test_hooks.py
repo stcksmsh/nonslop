@@ -156,8 +156,48 @@ def test_guard(repo: Path) -> None:
                     "cat > notes.md <<EOF\nnever print .env into the conversation\nEOF",
                     "npx -y cowsay hi", "uv run python -c \"print(1)\""]:
         check(f"guard allows `{command}`", bash(command).strip() == "", bash(command))
-    out = bash("uv run git push")
-    check("guard denies `uv run git push` on the default branch", '"deny"' in out and "default branch" in out, out)
+    # a `<<` inside quotes is no heredoc; a body fed to a shell is its script; substitutions in an
+    # unquoted body are parsed as the shell parses them; an apostrophe in a comment hides nothing
+    for command in ["echo \"<<'Q'\"; python3 - <<EOF\n$(cat \"$PWD/.env\")\nEOF",
+                    "echo \"<<'Q'\" ; cat > n.md <<EOF\n$(cat .env)\nEOF",
+                    "bash <<'EOF'\ncat $HOME/app/.env\nEOF", "sh <<'EOF'\ncat \"$PWD/.env\"\nEOF",
+                    "bash -s <<'EOF'\ncat $HOME/app/.env\nEOF",
+                    "cat > n.md <<EOF\n$(cat .e\"\"nv)\nEOF", "python3 - <<EOF\n$(cat .e''nv)\nEOF",
+                    "cat > n.md <<EOF\ndon't $(cat .e\"\"nv)\nEOF",
+                    "python3 - <<'EOF'\n# it's\nprint(open(\".env\").read())\n# don't\nEOF",
+                    "uv --cache-dir run run cat .env"]:
+        out = bash(command)
+        check(f"guard denies secret read `{command}`", '"deny"' in out and "secret" in out, out)
+    for command in ["echo \"<<'Q'\"; cat > n.md <<EOF\nplain\nEOF", "python3 - <<'EOF'\nprint(args.key)\nEOF"]:
+        check(f"guard allows `{command}`", bash(command).strip() == "", bash(command))
+    for command in ["uv run git push", "uv --cache-dir run run git push"]:
+        out = bash(command)
+        check(f"guard denies `{command}` on the default branch", '"deny"' in out and "default branch" in out, out)
+    # nested runners with options of unknown arity multiply their readings: refused, and quickly
+    for command in [" ".join(["npx -x"] * 200) + " true", "npx -c " * 100 + "true",
+                    "cat > n.md <<EOF\n$(" + "npx -x " * 60 + "true)\nEOF"]:
+        payload = {"cwd": str(repo), "session_id": "t", "tool_name": "Bash", "tool_input": {"command": command}}
+        started = time.monotonic()
+        try:
+            out = subprocess.run([sys.executable, str(ROOT / "scripts" / "guard.py")], input=json.dumps(payload),
+                                 capture_output=True, text=True, check=False, timeout=90).stdout
+        except subprocess.TimeoutExpired:
+            out = "timed out after 90 s"
+        took = time.monotonic() - started
+        check(f"guard refuses `{command[:30]}...` in under 70 s ({took:.1f} s)", '"deny"' in out and took < 70, out)
+    # only the coordinator writes slice records: a builder could list gate files or record its own review
+    for command in ["python3 bin/nonslop slice new .claude/tmp/b.md --force", "nonslop slice review claude/x clean --sha abc",
+                    "bin/nonslop slice close claude/x merged", "true && bash -c 'nonslop slice new b.md'",
+                    "echo '{}' > .claude/tmp/nonslop/slices/claude_x.json",
+                    "python3 -c \"open('.claude/tmp/nonslop/slices/claude_x.json', 'w').write('{}')\""]:
+        out = bash(command, agent="a1")
+        check(f"guard denies a subagent `{command}`", '"deny"' in out, out)
+    for command in ["python3 bin/nonslop slice verify claude/x", "nonslop slice show claude/x", "nonslop status"]:
+        out = bash(command, agent="a1")
+        check(f"guard allows a subagent `{command}`", out.strip() == "", out)
+    out = guard(repo, "Edit", {"file_path": str(repo / ".claude/tmp/nonslop/slices/claude_x.json"), "old_string": "a",
+                               "new_string": "b"}, "a1")
+    check("guard denies a subagent Edit of a slice record", '"deny"' in out, out)
     out = bash("git commit --amend -m x")
     check("guard denies amending a pushed commit", '"deny"' in out, out)
     out = bash("git rebase origin/main")

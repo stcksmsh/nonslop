@@ -16,6 +16,7 @@ that could not look must not answer "allowed") unless SLOP_FAIL_OPEN=1; either w
 """
 
 import importlib
+import itertools
 import json
 import os
 import re
@@ -76,11 +77,13 @@ RUNNER_FLAGS = {"-y", "--yes", "--no", "-q", "--quiet", "-v", "--verbose", "--fr
                 "--recursive", "-r", "--parallel", "--silent", "-s"}
 # runner options that make the rest a shell script: `npx -c '<script>'`, `pnpm exec --shell-mode ...`
 RUNNER_SHELL = {"-c", "--call", "--shell-mode"}
+RUNNER_UNKNOWN = 16  # options of one runner call read both ways, at most
 HEREDOC = re.compile(r"""(?<!<)<<(?!<)(-?)[ \t]*((?:'[^'\n]*'|"[^"\n]*"|[^\s<>|;&()'"])*)""")
 # a delimiter whose quoting shlex removes as the shell does; any other is not trusted to end its body
 DELIMITER = re.compile(r"""(?:'[^']*'|"[^"\\$`]*"|\\[^\n]|[\w.@%+=:,/-])+""")
 # programs that only pass a heredoc's text on or store it: a body naming a secret is not read by them
 TEXT_ONLY = {"cat", "tee", "echo", "printf", "gh", "git", "cd", "pushd", "popd", "mkdir", "true", ":"}
+MARK = "NONSLOP\x00MARK"  # a word no command holds, to see where the parser stands after a prefix
 
 
 @dataclass(frozen=True)
@@ -95,11 +98,14 @@ class OutOfTime(Exception):
     """The time budget ran out before the command was fully read."""
 
 
-def unwrapped(command: str, depth: int, deadline: float) -> list:
+def unwrapped(command: str, depth: int, deadline: float, seen: dict | None = None) -> list:
     """Every simple command in `command`, without the shell words before each (`else git push` is
-    `git push`), including those in substitutions and `bash -c`/`eval` scripts."""
-    if depth > SH.MAX_DEPTH:
+    `git push`), including those in substitutions and `bash -c`/`eval` scripts. A script already
+    read at this depth or above is not read again."""
+    seen = {} if seen is None else seen
+    if depth > SH.MAX_DEPTH or seen.get(command, depth + 1) <= depth:
         return []
+    seen[command] = depth
     if time.monotonic() > deadline:
         raise OutOfTime
     tokens, subs = SH._lex(command)
@@ -110,9 +116,9 @@ def unwrapped(command: str, depth: int, deadline: float) -> list:
             continue
         first, timed = kind == "o" and text in SH.SEPARATORS, False
         words.append(shlex.quote(text) if kind == "w" else text)
-    simples = with_runners(SH.parse(" ".join(words)))
+    simples = with_runners(SH.parse(" ".join(words)), deadline)
     bodies = subs + [body for simple in simples if (body := shell_body(simple)) is not None]
-    return simples + [s for body in bodies for s in unwrapped(body, depth + 1, deadline)]
+    return simples + [s for body in bodies for s in unwrapped(body, depth + 1, deadline, seen)]
 
 
 def shell_body(simple) -> str | None:
@@ -144,37 +150,68 @@ def interpreter_secret(args: list[str]) -> str | None:
     return None
 
 
-def heredocs(command: str) -> list[tuple[str, bool]]:
-    """(body, quoted delimiter) of each heredoc in `command`. A `<<` inside quotes is read as one
-    too, and a body whose delimiter cannot be told runs to the end: reading too much only adds checks."""
-    lines, out, i = command.split("\n"), [], 0
+def heredoc_operator(prefix: str) -> bool:
+    """Whether the shell reads a `<<` right after `prefix` as an operator: by the same quoting,
+    comment and heredoc-body rules as the command parser, also inside a substitution."""
+    tokens, subs = SH._lex(prefix + " " + MARK)
+    if tokens and tokens[-1] == ("w", MARK):
+        return True
+    return bool(subs) and subs[-1].endswith(" " + MARK) and heredoc_operator(subs[-1][:-len(MARK) - 1])
+
+
+def heredocs(command: str, deadline: float) -> list[tuple[str, bool]]:
+    """(body, quoted delimiter) of each heredoc in `command`. A body whose delimiter cannot be told,
+    or that the command parser would end elsewhere, runs to the end: reading too much only adds checks."""
+    lines, out, i, offset = command.split("\n"), [], 0, 0
     while i < len(lines):
-        found = HEREDOC.findall(lines[i])
+        line, start = lines[i], offset
+        offset += len(line) + 1
         i += 1
-        for dash, word in found:
+        for match in HEREDOC.finditer(line):
+            if time.monotonic() > deadline:
+                raise OutOfTime
+            if not heredoc_operator(command[:start + match.start()]):
+                continue
+            dash, word = match.groups()
             delimiter = shlex.split(word)[0] if DELIMITER.fullmatch(word) else None
+            parsed = re.fullmatch(r"(['\"]?)([^\s'\"<>|;&()]+)\1", word)
+            if parsed is None or parsed[2].lstrip("\\") != delimiter:
+                delimiter = None
             body = []
             while i < len(lines) and (lines[i].lstrip("\t") if dash else lines[i]) != delimiter:
                 body.append(lines[i])
+                offset += len(lines[i]) + 1
                 i += 1
+            offset += len(lines[i]) + 1 if i < len(lines) else 0
             i += 1
             out.append(("\n".join(body), delimiter is not None and word != delimiter))
     return out
 
 
-def expanded_script(body: str) -> str | None:
-    """An unquoted heredoc body that runs `$(...)` or backticks, as shell text with nothing left to
-    hide a command in: quotes, backslashes, `#` and nested `<<` are blanked. Prose around the
-    substitutions is judged too; that only adds checks."""
-    if "$(" not in body and "`" not in body:
-        return None
-    return re.sub(r"['\"\\#]", " ", body).replace("<<", "< ")
+def substitutions(body: str, deadline: float) -> list[str]:
+    """The `$(...)` and backtick commands the shell runs in an unquoted heredoc body. Quotes around
+    them are text, so each one is read from where it starts; a backtick may open or close one."""
+    found = []
+    for i in range(len(body)):
+        if body.startswith("$(", i):
+            if time.monotonic() > deadline:
+                raise OutOfTime
+            found += SH._lex(body[i:])[1][:1]
+    ticks = [i for i, c in enumerate(body) if c == "`"]
+    return found + [body[a + 1:b] for a, b in itertools.pairwise(ticks)]
+
+
+def body_secret(body: str) -> str | None:
+    """A secret file named in a heredoc body: also when an apostrophe in a comment pairs with one
+    on another line, as in `# it's`."""
+    return interpreter_secret([body, *body.split("\n"), *re.split(r"['\"`]", body)])
 
 
 def option_ends(args: list[str], values: set[str]) -> set[int]:
     """Where the wrapped command may start in a runner's arguments. An option not known to take no
-    value may take one, so both readings are kept."""
-    todo, seen, found = [0], set(), set()
+    value may take one, so both readings are kept. Past RUNNER_UNKNOWN such options the call is not
+    read at all (OutOfTime): the readings multiply through nested runners."""
+    todo, seen, found, unknown = [0], set(), set(), 0
     while todo:
         i = todo.pop()
         if i in seen or i >= len(args):
@@ -190,6 +227,9 @@ def option_ends(args: list[str], values: set[str]) -> set[int]:
         elif arg in RUNNER_FLAGS or arg.startswith("--") and "=" in arg:
             todo.append(i + 1)
         else:
+            unknown += 1
+            if unknown > RUNNER_UNKNOWN:
+                raise OutOfTime
             todo += [i + 1, i + 2]
     return {i for i in found if i < len(args)}
 
@@ -197,34 +237,42 @@ def option_ends(args: list[str], values: set[str]) -> set[int]:
 def runner_reads(simple) -> list[list[str]]:
     """The commands a package-manager runner (`uv run`, `npx`, `pnpm exec`, ...) may run, each as the
     argv it would have if run directly."""
-    argv = simple.argv
+    argv, reads = simple.argv, []
     for (prog, sub), values in RUNNERS.items():
-        if simple.prog != prog or (sub and sub not in argv[1:]):
+        if simple.prog != prog:
             continue
-        args = argv[argv.index(sub, 1) + 1:] if sub else argv[1:]
-        reads = [args[i:] for i in sorted(option_ends(args, values))]
-        if any(a in RUNNER_SHELL or a.startswith("--call=") for a in args):
-            reads += [["sh", "-c", " ".join(args[i:])] for i in range(len(args))]
+        # the runner's own options before `sub` are not known, so `sub` may be any word equal to it
+        starts = [j + 1 for j in range(1, len(argv)) if argv[j] == sub] if sub else [1]
+        for args in (argv[j:] for j in starts):
+            reads += [args[i:] for i in sorted(option_ends(args, values))]
+            reads += [["sh", "-c", " ".join(args[k + 1:])] for k, a in enumerate(args) if a in RUNNER_SHELL]
             reads += [["sh", "-c", a.partition("=")[2]] for a in args if a.startswith("--call=")]
-        return reads
-    return []
+    return reads
 
 
-def with_runners(simples: list, depth: int = 0) -> list:
+def with_runners(simples: list, deadline: float, seen: dict | None = None, depth: int = 0) -> list:
     """`simples` plus, for each runner among them, the commands it runs (also inside `sh -c` bodies),
-    carrying the runner's environment and redirections."""
+    carrying the runner's environment and redirections. A command already read at this depth or
+    above is not read again: the readings of nested runners overlap, and reading each anew grows
+    exponentially."""
+    seen = {} if seen is None else seen
     out = []
     for simple in simples:
         out.append(simple)
         if depth >= SH.MAX_DEPTH:
             continue
         for argv in runner_reads(simple):
+            if time.monotonic() > deadline:
+                raise OutOfTime
+            if seen.get(key := tuple(argv), depth + 1) <= depth:
+                continue
+            seen[key] = depth
             inner = SH.parse(shlex.join(argv))
             if inner:
                 inner[0].env = {**simple.env, **inner[0].env}
                 inner[0].writes += simple.writes
                 inner[0].reads += simple.reads
-            out += with_runners(inner, depth + 1)
+            out += with_runners(inner, deadline, seen, depth + 1)
     return out
 
 
@@ -232,10 +280,17 @@ def inside(path: Path, parent: Path | None) -> bool:
     return parent is not None and (path == parent or parent in path.parents)
 
 
-def records_slice(simple) -> bool:
-    """`nonslop slice ...` (also as `python3 bin/nonslop slice ...`): records a verify or review."""
+def slice_subcommand(simple) -> str | None:
+    """The word after `nonslop slice` (also `python3 bin/nonslop slice`), "" when there is none;
+    None when this is not a `nonslop slice` call."""
     argv = simple.argv
-    return any(arg.rsplit("/", 1)[-1] == "nonslop" and argv[i + 1:i + 2] == ["slice"] for i, arg in enumerate(argv))
+    return next((argv[i + 2] if i + 2 < len(argv) else "" for i, arg in enumerate(argv)
+                 if arg.rsplit("/", 1)[-1] == "nonslop" and argv[i + 1:i + 2] == ["slice"]), None)
+
+
+def records_slice(simple) -> bool:
+    """`nonslop slice ...`: records a verify or review."""
+    return slice_subcommand(simple) is not None
 
 
 def created_branch(args: list[str]) -> str | None:
@@ -525,9 +580,17 @@ class Guard:
         return self.bash_verdict(command)
 
     def bash_verdict(self, command: str) -> tuple[str, str] | None:
-        docs = heredocs(command)
-        scripts = [script for body, quoted in docs if not quoted and (script := expanded_script(body)) is not None]
-        everything = with_runners(SH.parse(command)) + [s for script in scripts for s in with_runners(SH.parse(script))]
+        try:
+            docs = heredocs(command, self.deadline)
+            everything = with_runners(SH.parse(command), self.deadline)
+            # what the shell runs from a heredoc: the substitutions of an unquoted body, and all of a
+            # body fed to a shell (`bash <<EOF`), which is its script
+            scripts = [sub for body, quoted in docs if not quoted for sub in substitutions(body, self.deadline)]
+            if any(s.prog in SH.SHELLS for s in everything):
+                scripts += [body for body, _ in docs]
+            everything += [s for script in scripts for s in with_runners(SH.parse(script), self.deadline)]
+        except OutOfTime:
+            return self.timeout_verdict()
         if hit := self.heredoc_secret(docs, everything, command):
             return hit
         if (not self.subagent and self.config.get("merge", {}).get("guard", True) is not False
@@ -538,8 +601,9 @@ class Guard:
         if len(command) > MAX_TRACKED:
             return self.judge_all(everything, [Place(self.start)])
         try:
-            simples = unwrapped(command, 0, self.deadline)
-            simples += [s for script in scripts for s in unwrapped(script, 1, self.deadline)]
+            read: dict = {}
+            simples = unwrapped(command, 0, self.deadline, read)
+            simples += [s for script in scripts for s in unwrapped(script, 1, self.deadline, read)]
         except OutOfTime:
             return self.timeout_verdict()
         seen = {repr(simple) for simple in simples}
@@ -557,8 +621,8 @@ class Guard:
             return None
         text_only = all(s.prog in TEXT_ONLY for s in everything) and not re.search(r"\bxargs\b", command)
         for body, quoted in docs:
-            hit = interpreter_secret([body])
-            if hit and (not text_only or (not quoted and expanded_script(body) is not None)):
+            hit = body_secret(body)
+            if hit and (not text_only or (not quoted and ("$(" in body or "`" in body))):
                 return "secret-read", self.secret_message(hit)
         return None
 
@@ -624,6 +688,10 @@ class Guard:
         secrets = self.config.get("guard", {}).get("secret_read", True)
         if reason := self.merge_reason(simple):
             return "merge-guard", reason
+        # a builder that wrote its own slice record could list any gate file, or record its own review
+        if self.subagent and slice_subcommand(simple) not in (None, "", "verify", "show"):
+            return "slice-guard", (f"`nonslop slice {slice_subcommand(simple)}` is the coordinator's. "
+                                   "Subagents may run `slice verify` and `slice show`; report DONE or BLOCKED.")
         call = SH.git_call(simple)
         if call and (reason := self.git_reason(call)):
             return "destructive-git", reason
