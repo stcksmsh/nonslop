@@ -5,6 +5,27 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
 
 "Upgrade" lists what a wired project must change by hand after updating, if anything.
 
+## 0.2.4
+
+- **Changed: a chained command is judged in the start place and in every directory it moves to.** Each
+  part of a call is checked where the call started and in every place a `cd`, `pushd`, `git switch` or
+  `git checkout` in the call could lead to, and refused if any of them refuses. The guard does not trust a
+  `cd` to have run, so `cd <worktree> && git push` from the main checkout is still refused; the denial then
+  says to run `git -C <worktree> push` as its own call, which is allowed. Shell words before a command
+  (`if`, `then`, `{`, `!`, `time`, `time -p`) and `bash -c`/`eval` scripts are looked through, so the
+  command behind them is judged. A call that takes more than 60 s to check is refused rather than left to
+  the hook's timeout. A command longer than 16384 characters (usually a large file write) is judged in the
+  start place only, as before this release, so its check stays fast.
+- **Changed: `gh pr merge` chained after `nonslop slice review`/`verify` in one call is refused** with
+  "run `gh pr merge` as its own call, after the review/verify is recorded": the guard checks the merge
+  before the rest of the call has run, so the chain used to fail as "no review recorded". `[merge]
+  guard = false` turns this off with the rest of the merge guard.
+- **Fixed: removing the worktree of a squash-merged branch.** `git worktree remove` no longer refuses a
+  clean worktree whose branch head is on no remote when that head's tree is a commit on
+  `origin/<default>`'s first-parent line. A worktree with commits whose content is on no remote is still refused.
+
+Upgrade: nothing.
+
 ## 0.2.3
 
 - **Removed: the bundled `caveman` and `ponytail` skills.** Each cost about 1,000 input tokens on every
