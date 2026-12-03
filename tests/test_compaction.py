@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from harness import ROOT, check, run
+from harness import ROOT, run
 
 CONFIG = """\
 [state]
@@ -20,6 +20,17 @@ scratch = ".claude/tmp"
 STATE = "# State 2026-12-02\n## Goal\nShip the widget.\n"
 RESUME = "You are the coordinator. Continue where you were"
 WARNING = "WARNING: this docs/STATE.md differs from origin/main"
+passed = failed = 0
+
+
+def check(name: str, condition: bool, detail: object = "") -> None:
+    global passed, failed
+    if condition:
+        passed += 1
+        print(f"ok   {name}")
+    else:
+        failed += 1
+        print(f"FAIL {name} {str(detail)[:400]}")
 
 
 def git(cwd: Path, *args: str) -> str:
@@ -199,7 +210,7 @@ def run_tests(work: Path) -> None:
 
 
 def main() -> int:
-    return run("test-compaction-", run_tests)
+    return run("test-compaction-", run_tests, lambda: (passed, failed))
 
 
 if __name__ == "__main__":

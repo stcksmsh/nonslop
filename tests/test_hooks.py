@@ -12,7 +12,7 @@ import sys
 import time
 from pathlib import Path
 
-from harness import ROOT, check, run
+from harness import ROOT, run
 BIN = ROOT / "bin" / "nonslop"
 sys.path.insert(0, str(ROOT / "scripts"))
 gates = importlib.import_module("gates")
@@ -53,6 +53,17 @@ Out: everything else
 1. `src/widget.py` exports `widget()` returning 3.
 2. `tests/test_widget.py` fails without the change and passes with it.
 """
+passed = failed = 0
+
+
+def check(name: str, condition: bool, detail: object = "") -> None:
+    global passed, failed
+    if condition:
+        passed += 1
+        print(f"ok   {name}")
+    else:
+        failed += 1
+        print(f"FAIL {name} {str(detail)[:400]}")
 
 
 def sh(args: list[str], cwd: Path, **env: str) -> subprocess.CompletedProcess:
@@ -557,7 +568,7 @@ def run_tests(work: Path) -> None:
 
 
 def main() -> int:
-    return run("test-hooks-", run_tests)
+    return run("test-hooks-", run_tests, lambda: (passed, failed))
 
 
 if __name__ == "__main__":
