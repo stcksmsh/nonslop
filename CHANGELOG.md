@@ -14,7 +14,8 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
   says to run `git -C <worktree> push` as its own call, which is allowed. Shell words before a command
   (`if`, `then`, `{`, `!`, `time`, `time -p`) and `bash -c`/`eval` scripts are looked through, so the
   command behind them is judged. A call that takes more than 60 s to check is refused rather than left to
-  the hook's timeout.
+  the hook's timeout. A command longer than 16384 characters (usually a large file write) is judged in the
+  start place only, as before this release, so its check stays fast.
 - **Changed: `gh pr merge` chained after `nonslop slice review`/`verify` in one call is refused** with
   "run `gh pr merge` as its own call, after the review/verify is recorded": the guard checks the merge
   before the rest of the call has run, so the chain used to fail as "no review recorded". `[merge]

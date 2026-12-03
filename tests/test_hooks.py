@@ -312,6 +312,55 @@ def test_merge_policy(work: Path) -> None:
           bad.count("WARNING") == 1 and "'yes'" in bad and "wait for the owner" in bad and "coordinator may merge" not in bad, bad[-400:])
 
 
+def test_chain_limits(repo: Path, tree: Path) -> None:
+    """Moves repeated in nested scripts, the size cap, and the slowest command under it."""
+    def denied(cwd: Path, command: str) -> str:
+        return guard(cwd, "Bash", {"command": command}, "a1")
+
+    def timed(cwd: Path, command: str) -> tuple[float, str]:
+        payload = {"cwd": str(cwd), "session_id": "t", "agent_id": "a1", "tool_name": "Bash",
+                   "tool_input": {"command": command}}
+        began = time.monotonic()
+        try:
+            out = subprocess.run([sys.executable, str(ROOT / "scripts" / "guard.py")], input=json.dumps(payload),
+                                 capture_output=True, text=True, check=False, timeout=90).stdout
+        except subprocess.TimeoutExpired:
+            out = "hung"
+        return time.monotonic() - began, out
+
+    # a move repeated inside a `bash -c` or `eval` body still leads further
+    deep = tree / "a" / "b"
+    deep.mkdir(parents=True)
+    for command in ["cd ..; cd ..; bash -c -- 'cd ..; git push'",
+                    "cd ..; cd ..; bash -c 'if true; then cd ..; git push; fi'",
+                    "cd ..; cd ..; eval 'then cd ..; git push'"]:
+        out = denied(deep, command)
+        check(f"guard denies `{command}` from two levels inside a worktree", '"deny"' in out, out)
+
+    # past the size cap a command is judged where it starts, as on main: quickly, never weaker
+    nested = ":;" * 244000
+    for _ in range(7):
+        nested = f"bash -c {shlex.quote(nested)};"
+    for name, command in [("13000 `if` blocks", "if true; then :; fi; " * 13000 + "git push"),
+                          ("7-deep bash -c", f"{nested}; git push")]:
+        took, out = timed(repo, command)
+        check(f"guard denies a {len(command) // 1000} KB command ({name}) in under 10 s",
+              '"deny"' in out and took < 10, (took, out))
+    base = f"cd {repo} && git push"
+    for size, verdict in [(guard_module.MAX_TRACKED, "deny"), (guard_module.MAX_TRACKED + 1, "allow")]:
+        pad = size - len(base)
+        command = "true; " * (pad // 6) + " " * (pad % 6) + base
+        out = denied(tree, command)
+        check(f"a {len(command)}-character `cd` chain is judged as {verdict}",
+              len(command) == size and ('"deny"' in out) == (verdict == "deny"), out)
+
+    # the slowest command under the cap: every `git push` in every place a `cd` leads to
+    worst = ("cd a; " * 1638 + "git push; " * 900)[:guard_module.MAX_TRACKED]
+    took, out = timed(tree, worst)
+    check("the slowest command under the size cap is denied within the budget", '"deny"' in out and took < 70,
+          (took, out))
+
+
 def test_chains(repo: Path) -> None:
     """A chained command is judged where each part runs; run last: it moves origin/main."""
     tree = repo / ".claude" / "worktrees" / "chain"
@@ -471,6 +520,8 @@ def test_chains(repo: Path) -> None:
             out = "hung"
         took = time.monotonic() - began
         check(f"guard denies 5000 checkouts ({name}) within its budget", '"deny"' in out and took < 70, (took, out))
+
+    test_chain_limits(repo, tree)
 
     squashed, stray = repo / ".claude" / "worktrees" / "squashed", repo / ".claude" / "worktrees" / "stray"
     for path, branch, text in [(squashed, "claude/squashed", "merged\n"), (stray, "claude/stray", "lost\n")]:

@@ -52,6 +52,8 @@ INTERPRETER = re.compile(r"python(3(\.\d+)?)?|node|deno|bun|ruby|perl|php|sh|bas
 CODE_NAME = re.compile(r"""'([^']+)'|"([^"]+)"|([^\s;&|<>'"`]+)""")
 PATH_LIKE = re.compile(r"[\w./~@+-]+")
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
+# a longer command is judged only where it starts: following its moves could outrun the time budget
+MAX_TRACKED = 16384
 CHECK_BUDGET = 60  # seconds; one more step's git or gh calls must still fit in the hook's 120 s
 CREATE_BRANCH = ("-c", "-C", "-b", "-B", "--create", "--force-create", "--orphan")
 # the shell's own words before a command; the command after them is the one that runs
@@ -67,11 +69,17 @@ class Place:
     switched: tuple[tuple[str, str], ...] = ()
 
 
-def unwrapped(command: str, depth: int) -> list:
+class OutOfTime(Exception):
+    """The time budget ran out before the command was fully read."""
+
+
+def unwrapped(command: str, depth: int, deadline: float) -> list:
     """Every simple command in `command`, without the shell words before each (`else git push` is
     `git push`), including those in substitutions and `bash -c`/`eval` scripts."""
     if depth > SH.MAX_DEPTH:
         return []
+    if time.monotonic() > deadline:
+        raise OutOfTime
     tokens, subs = SH._lex(command)
     words, first, timed = [], True, False
     for kind, text in tokens:
@@ -82,10 +90,7 @@ def unwrapped(command: str, depth: int) -> list:
         words.append(shlex.quote(text) if kind == "w" else text)
     simples = SH.parse(" ".join(words))
     bodies = subs + [body for simple in simples if (body := shell_body(simple)) is not None]
-    # SH.parse already returns the simples nested in substitutions and `bash -c` bodies; only what it
-    # missed is added, so a deep nesting is not judged 2x, 4x, 8x.
-    seen = {repr(s) for s in simples}
-    return simples + [s for body in bodies for s in unwrapped(body, depth + 1) if repr(s) not in seen]
+    return simples + [s for body in bodies for s in unwrapped(body, depth + 1, deadline)]
 
 
 def shell_body(simple) -> str | None:
@@ -415,8 +420,14 @@ class Guard:
                 and any(records_slice(s) for s in everything)):
             return "merge-guard", ("run `gh pr merge` as its own call, after the review/verify is recorded. "
                                    "In one call the merge is checked before the rest of the call has run.")
-        simples = unwrapped(command, 0)
-        simples += [simple for simple in everything if simple not in simples]
+        if len(command) > MAX_TRACKED:
+            return self.judge_all(everything, [Place(self.start)])
+        try:
+            simples = unwrapped(command, 0, self.deadline)
+        except OutOfTime:
+            return self.timeout_verdict()
+        seen = {repr(simple) for simple in simples}
+        simples += [simple for simple in everything if repr(simple) not in seen]
         places = self.places(simples)
         if places is None:
             return self.timeout_verdict()
