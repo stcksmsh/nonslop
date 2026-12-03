@@ -59,6 +59,28 @@ CREATE_BRANCH = ("-c", "-C", "-b", "-B", "--create", "--force-create", "--orphan
 # the shell's own words before a command; the command after them is the one that runs
 LEADING = {"if", "then", "elif", "else", "fi", "for", "select", "while", "until", "do", "done", "case", "esac",
            "function", "{", "}", "!", "time"}
+# package-manager runners: (program, subcommand) -> their options that take a value
+RUNNERS = {
+    ("uv", "run"): {"--with", "-w", "--with-editable", "--with-requirements", "--python", "-p", "--project",
+                    "--directory", "--package", "--extra", "--group", "--only-group", "--env-file", "--index",
+                    "--index-url", "-i", "--extra-index-url", "--default-index"},
+    ("npx", ""): {"-p", "--package", "-w", "--workspace"},
+    ("npm", "exec"): {"-p", "--package", "-w", "--workspace"},
+    ("pnpm", "exec"): {"--filter", "-F", "--dir", "-C"},
+    ("pnpm", "dlx"): {"--package", "--dir", "-C"},
+    ("yarn", "exec"): set(),
+}
+# runner options known to take no value; any other option may take one, and both readings are judged
+RUNNER_FLAGS = {"-y", "--yes", "--no", "-q", "--quiet", "-v", "--verbose", "--frozen", "--locked", "--no-sync",
+                "--isolated", "--all-extras", "--no-dev", "--offline", "--active", "--no-project", "--exact",
+                "--recursive", "-r", "--parallel", "--silent", "-s"}
+# runner options that make the rest a shell script: `npx -c '<script>'`, `pnpm exec --shell-mode ...`
+RUNNER_SHELL = {"-c", "--call", "--shell-mode"}
+HEREDOC = re.compile(r"""(?<!<)<<(?!<)(-?)[ \t]*((?:'[^'\n]*'|"[^"\n]*"|[^\s<>|;&()'"])*)""")
+# a delimiter whose quoting shlex removes as the shell does; any other is not trusted to end its body
+DELIMITER = re.compile(r"""(?:'[^']*'|"[^"\\$`]*"|\\[^\n]|[\w.@%+=:,/-])+""")
+# programs that only pass a heredoc's text on or store it: a body naming a secret is not read by them
+TEXT_ONLY = {"cat", "tee", "echo", "printf", "gh", "git", "cd", "pushd", "popd", "mkdir", "true", ":"}
 
 
 @dataclass(frozen=True)
@@ -88,7 +110,7 @@ def unwrapped(command: str, depth: int, deadline: float) -> list:
             continue
         first, timed = kind == "o" and text in SH.SEPARATORS, False
         words.append(shlex.quote(text) if kind == "w" else text)
-    simples = SH.parse(" ".join(words))
+    simples = with_runners(SH.parse(" ".join(words)))
     bodies = subs + [body for simple in simples if (body := shell_body(simple)) is not None]
     return simples + [s for body in bodies for s in unwrapped(body, depth + 1, deadline)]
 
@@ -120,6 +142,90 @@ def interpreter_secret(args: list[str]) -> str | None:
         if hit := next((n for n in names if PATH_LIKE.fullmatch(n) and is_secret(n)), None):
             return hit
     return None
+
+
+def heredocs(command: str) -> list[tuple[str, bool]]:
+    """(body, quoted delimiter) of each heredoc in `command`. A `<<` inside quotes is read as one
+    too, and a body whose delimiter cannot be told runs to the end: reading too much only adds checks."""
+    lines, out, i = command.split("\n"), [], 0
+    while i < len(lines):
+        found = HEREDOC.findall(lines[i])
+        i += 1
+        for dash, word in found:
+            delimiter = shlex.split(word)[0] if DELIMITER.fullmatch(word) else None
+            body = []
+            while i < len(lines) and (lines[i].lstrip("\t") if dash else lines[i]) != delimiter:
+                body.append(lines[i])
+                i += 1
+            i += 1
+            out.append(("\n".join(body), delimiter is not None and word != delimiter))
+    return out
+
+
+def expanded_script(body: str) -> str | None:
+    """An unquoted heredoc body that runs `$(...)` or backticks, as shell text with nothing left to
+    hide a command in: quotes, backslashes, `#` and nested `<<` are blanked. Prose around the
+    substitutions is judged too; that only adds checks."""
+    if "$(" not in body and "`" not in body:
+        return None
+    return re.sub(r"['\"\\#]", " ", body).replace("<<", "< ")
+
+
+def option_ends(args: list[str], values: set[str]) -> set[int]:
+    """Where the wrapped command may start in a runner's arguments. An option not known to take no
+    value may take one, so both readings are kept."""
+    todo, seen, found = [0], set(), set()
+    while todo:
+        i = todo.pop()
+        if i in seen or i >= len(args):
+            continue
+        seen.add(i)
+        arg = args[i]
+        if arg == "--":
+            found.add(i + 1)
+        elif not arg.startswith("-") or arg == "-":
+            found.add(i)
+        elif arg in values:
+            todo.append(i + 2)
+        elif arg in RUNNER_FLAGS or arg.startswith("--") and "=" in arg:
+            todo.append(i + 1)
+        else:
+            todo += [i + 1, i + 2]
+    return {i for i in found if i < len(args)}
+
+
+def runner_reads(simple) -> list[list[str]]:
+    """The commands a package-manager runner (`uv run`, `npx`, `pnpm exec`, ...) may run, each as the
+    argv it would have if run directly."""
+    argv = simple.argv
+    for (prog, sub), values in RUNNERS.items():
+        if simple.prog != prog or (sub and sub not in argv[1:]):
+            continue
+        args = argv[argv.index(sub, 1) + 1:] if sub else argv[1:]
+        reads = [args[i:] for i in sorted(option_ends(args, values))]
+        if any(a in RUNNER_SHELL or a.startswith("--call=") for a in args):
+            reads += [["sh", "-c", " ".join(args[i:])] for i in range(len(args))]
+            reads += [["sh", "-c", a.partition("=")[2]] for a in args if a.startswith("--call=")]
+        return reads
+    return []
+
+
+def with_runners(simples: list, depth: int = 0) -> list:
+    """`simples` plus, for each runner among them, the commands it runs (also inside `sh -c` bodies),
+    carrying the runner's environment and redirections."""
+    out = []
+    for simple in simples:
+        out.append(simple)
+        if depth >= SH.MAX_DEPTH:
+            continue
+        for argv in runner_reads(simple):
+            inner = SH.parse(shlex.join(argv))
+            if inner:
+                inner[0].env = {**simple.env, **inner[0].env}
+                inner[0].writes += simple.writes
+                inner[0].reads += simple.reads
+            out += with_runners(inner, depth + 1)
+    return out
 
 
 def inside(path: Path, parent: Path | None) -> bool:
@@ -168,6 +274,7 @@ class Guard:
         # 120 s timeout, where Claude Code would let the call through unchecked
         self.deadline = time.monotonic() + CHECK_BUDGET
         self.subagent = bool(hook_input.get("agent_id"))
+        self.merges: dict[tuple[str, str], dict] = {}  # merges let through, for the merge log
         self.top = worktree_root(self.cwd) or root
         self.main = main_root(self.cwd)
         self.linked = self.main is not None and self.top.resolve() != self.main.resolve()
@@ -334,6 +441,7 @@ class Guard:
             return "subagents never merge. Report DONE; the owner or the coordinator merges."
         merge = self.config.get("merge", {})
         if merge.get("guard", True) is False:
+            self.merges[(pr, "")] = {"pr": pr, "head": "", "passed": [], "note": "[merge] guard = false"}
             return None
         return self.unready_reason(pr, merge)
 
@@ -349,7 +457,9 @@ class Guard:
                     "Check `gh auth status`; if the owner said to merge anyway, they merge it.")
         branch, head = info["headRefName"], info["headRefOid"]
         prefix = self.config.get("done", {}).get("branch_prefix", "claude/")
+        allowed = {"pr": str(info["number"]), "branch": branch, "head": head}
         if not branch.startswith(prefix):
+            self.merges[(allowed["pr"], head)] = {**allowed, "passed": [], "note": "not a slice branch"}
             return None  # not a slice: the owner's own pull request
         if info.get("state") != "OPEN":
             return f"pull request #{info['number']} is {info.get('state')}, not open."
@@ -358,6 +468,7 @@ class Guard:
         if "ci" in need and (problem := self.ci_problem(str(info["number"]), merge)):
             problems.append(problem)
         if not problems:
+            self.merges[(allowed["pr"], head)] = {**allowed, "passed": list(need)}
             return None
         return (f"pull request #{info['number']} ({branch} at {head[:9]}) is not proven ready to merge:\n- "
                 + "\n- ".join(problems)
@@ -414,7 +525,11 @@ class Guard:
         return self.bash_verdict(command)
 
     def bash_verdict(self, command: str) -> tuple[str, str] | None:
-        everything = SH.parse(command)
+        docs = heredocs(command)
+        scripts = [script for body, quoted in docs if not quoted and (script := expanded_script(body)) is not None]
+        everything = with_runners(SH.parse(command)) + [s for script in scripts for s in with_runners(SH.parse(script))]
+        if hit := self.heredoc_secret(docs, everything, command):
+            return hit
         if (not self.subagent and self.config.get("merge", {}).get("guard", True) is not False
                 and any(self.merged_pr(s) is not None for s in everything)
                 and any(records_slice(s) for s in everything)):
@@ -424,6 +539,7 @@ class Guard:
             return self.judge_all(everything, [Place(self.start)])
         try:
             simples = unwrapped(command, 0, self.deadline)
+            simples += [s for script in scripts for s in unwrapped(script, 1, self.deadline)]
         except OutOfTime:
             return self.timeout_verdict()
         seen = {repr(simple) for simple in simples}
@@ -432,6 +548,19 @@ class Guard:
         if places is None:
             return self.timeout_verdict()
         return self.judge_all(simples, places)
+
+    def heredoc_secret(self, docs: list[tuple[str, bool]], everything: list, command: str) -> tuple[str, str] | None:
+        """A heredoc body that names a secret file, in a command where something may read it: an
+        interpreter or shell, or any program not known to only pass text on. An unquoted body that
+        runs substitutions is read by the shell itself."""
+        if not self.config.get("guard", {}).get("secret_read", True):
+            return None
+        text_only = all(s.prog in TEXT_ONLY for s in everything) and not re.search(r"\bxargs\b", command)
+        for body, quoted in docs:
+            hit = interpreter_secret([body])
+            if hit and (not text_only or (not quoted and expanded_script(body) is not None)):
+                return "secret-read", self.secret_message(hit)
+        return None
 
     @staticmethod
     def timeout_verdict() -> tuple[str, str]:
@@ -501,7 +630,7 @@ class Guard:
         for target in slop.write_targets(simple, SH):
             if reason := self.path_reason(target):
                 return "path-guard", reason
-        if secrets and simple.prog in READERS:
+        if secrets and (simple.prog in READERS or not simple.argv):  # no program: `$(< .env)` reads it
             operands = [a for a in simple.argv[1:] if not a.startswith("-")] + simple.reads
             if hit := next((a for a in operands if is_secret(a)), None):
                 return "secret-read", self.secret_message(hit)
@@ -542,6 +671,10 @@ def main() -> int:
                  "Do not retry it in another form; report it to the owner.")
         return 0
     if hit is None:
+        for merge in guard.merges.values():  # each merge let through: what it was checked for at which head
+            append(*loaded, "merge-guard", {"session": hook_input.get("session_id", ""), "agent": hook_input.get("agent_id", ""),
+                                            "decision": "allow", "rule": "merge-guard", "tool": hook_input.get("tool_name", ""),
+                                            **merge})
         return 0
     rule, reason = hit
     # Log the rule and the tool only: a command line can carry tokens or message bodies.

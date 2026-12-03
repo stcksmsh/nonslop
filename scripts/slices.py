@@ -92,7 +92,8 @@ def parse_brief(text: str, prefix: str) -> tuple[dict, list[str]]:
     vague = [item for item in done if re.fullmatch(r"(it )?(works|done|complete[sd]?|tests? pass(es)?)\W*", item, re.I)]
     if vague:
         problems.append(f"`Done means` item is not checkable: `{vague[0]}`; say what is observable and how")
-    fields = {"title": title, "branch": branch, "scope_in": scope_in, "scope_out": scope_out, "done": done}
+    fields = {"title": title, "branch": branch, "scope_in": scope_in, "scope_out": scope_out, "done": done,
+              "gate_files": _globs(found.get("gate files", ""))}
     return fields, problems
 
 
@@ -111,6 +112,12 @@ def in_scope(path: str, globs: list[str]) -> bool:
         if path == bare or path.startswith(bare + "/") or glob_match(path.split("/"), bare.split("/")):
             return True
     return False
+
+
+def approved_gate(path: str, record: dict) -> bool:
+    """A protected path the owner approved for this slice in its brief's `## Gate files`: the exact
+    path, or a glob that stays inside path segments (no directory prefix covers what is under it)."""
+    return any(glob_match(path.split("/"), glob.split("/")) for glob in record.get("gate_files") or [])
 
 
 def outside_scope(record: dict, changed: list[str]) -> list[str]:

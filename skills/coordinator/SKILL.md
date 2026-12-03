@@ -92,6 +92,8 @@ Draft PR. <captures / clips / renders, and how they should be made>
 
 Each "Done means" item names what can be observed and how it fails. "Works", "done" and "tests pass" are not items. `Scope In` is enforced: the builder cannot finish with changes outside it, so include the tests, and the lockfile when the slice adds a dependency.
 
+Only when the owner has approved a change to a protected gate file (`.nonslop.toml`, `.github/workflows/**`, lint configs) for this slice, add a `## Gate files` section listing exactly those paths (globs stay inside one path segment, as in Scope). `slice verify` then passes `gate-tampered` on those paths and prints `owner-approved gate change: <path>`; any other gate path still fails. The hooks still keep the builder out of gate files: you apply the approved change through the GitHub API.
+
 ## Taste
 
 Do not argue taste in text. Have the builder put variants behind a switch and produce real captures of each. Send the owner the files side by side and let him choose.

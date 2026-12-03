@@ -199,6 +199,17 @@ CASES = [
          base="def test_ok():\n    assert ok() == 1\n    assert ok() > 0\n",
          new="def test_ok():\n    ok()\n",
          want={"test-weakened", "py-test-no-assert"}),
+    dict(name="python: a check() helper moved out of a test file is not a removed assertion",
+         path="tests/test_moved_helper.py", tools=[],
+         base=("from helpers import ok\n\n\ndef check(name, cond):\n    if not cond:\n        raise SystemExit(name)\n\n\n"
+               "def test_a():\n    check('one', ok(1))\n    assert ok(2)\n"),
+         new="from helpers import check, ok\n\n\ndef test_a():\n    check('one', ok(1))\n    assert ok(2)\n",
+         want=set(), deny_all=True),
+    dict(name="python: a removed check() call is still a removed assertion", path="tests/test_dropped_check.py", tools=[],
+         base=("from helpers import ok\n\n\ndef check(name, cond):\n    if not cond:\n        raise SystemExit(name)\n\n\n"
+               "def test_a():\n    check('one', ok(1))\n    check('two', ok(2))\n    assert ok(3)\n"),
+         new="from helpers import check, ok\n\n\ndef test_a():\n    check('one', ok(1))\n    assert ok(3)\n",
+         want={"test-weakened"}),
     dict(name="python: clean change", path="app/math2.py", tools=["ruff", "ast-grep"],
          base="X = 1\n",
          new=D("""\

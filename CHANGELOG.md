@@ -5,6 +5,33 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
 
 "Upgrade" lists what a wired project must change by hand after updating, if anything.
 
+## 0.2.7
+
+- **Fixed: secret reads through a heredoc.** A heredoc body that names a secret file (`.env`, `*.pem`,
+  `*.key`, ...; `.example` and the other exempt names stay allowed) is refused as `secret-read` when the
+  command holds an interpreter, a shell, or any program not known to only pass text on (`python3 - <<'EOF'`,
+  `node -`, `bash <<EOF`, `cat <<EOF | python3 -`). `cat > notes.md <<EOF` mentioning `.env` is still
+  allowed. In an unquoted heredoc the `$(...)` and backtick substitutions the shell runs are judged like
+  any other part of the command, and a bare `$(< .env)` is refused.
+- **Fixed: runner prefixes.** The guard judges the command behind `uv run`, `npx`, `npm exec`,
+  `pnpm exec`, `pnpm dlx` and `yarn exec` as if it ran directly (`uv run git push` on the default
+  branch, `uv run python -c "open('.env')"`). The runner's own options are skipped; an option not known
+  to take no value is read both ways, and `-c`/`--call`/`--shell-mode` scripts are read as shell.
+- **Documented (since 0.2.1): interpreter arguments naming `.pem`/`.key` files are refused**, as for
+  `.env`: `python3 sign.py server.key`, `node -e "...'cert.pem'..."`.
+- **New: the merge guard logs the merges it allows** to `<scratch>/nonslop/merge-guard.jsonl`, next to
+  its denials: `decision: allow`, the PR number, branch, head sha and the checks that passed
+  (`verify`, `review`, `ci`), or a note when none applied (not a slice branch, `[merge] guard = false`).
+- **New: owner-approved gate files.** A brief may carry a `## Gate files` section listing protected paths
+  the owner approved for that slice. `nonslop slice new` stores them; `nonslop slice verify` passes
+  `gate-tampered` on exactly those paths and prints `owner-approved gate change: <path>`. Any other gate
+  path still fails, and builders are still kept out of gate files by the hooks.
+- **Fixed (slopstop): `test-weakened` no longer counts a helper definition** such as `def check(` (also
+  `function`, `fun`, `func`, `fn`) as an assertion, so moving a helper out of a test file is not a removed
+  assertion. Removing a call still is.
+
+Upgrade: none.
+
 ## 0.2.6
 
 - **New: a `PreCompact` hook (`scripts/pre_compact.py`, auto and manual).** Before a compaction it writes

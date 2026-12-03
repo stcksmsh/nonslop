@@ -350,6 +350,7 @@ ASSERT = re.compile(
     r"\bassert(_eq|_ne|_matches)?!?\b|\bassert\w*\(|\bexpect\(|\bXCTAssert|\b(EXPECT|ASSERT)_[A-Z_]+\(|"
     r"\bt\.(Error|Fatal)f?\(|\brequire\.\w+\(|\bshould\w*\(|pytest\.raises|assertThat|\bcheck\(|\bverify\("
 )
+ASSERT_DEF = re.compile(r"\b(?:def|function|fun|func|fn)\s+\w+\s*\(")
 STUB = re.compile(
     r"\btodo!\s*\(|\bunimplemented!\s*\(|raise\s+NotImplementedError|\bTODO\(\s*[\"')]|NotImplementedError\(|"
     r"UnsupportedOperationException\(\s*\"[^\"]*not\s+(yet\s+)?implemented|panic\(\s*\"[^\"]*not\s+implemented|"
@@ -404,10 +405,11 @@ def code_part(line: str, lang: str | None) -> str:
     return line if i < 0 else line[:i]
 
 def real_asserts(lines, lang: str | None) -> int:
-    """Assertions that can fail: comments and tautologies are not counted."""
+    """Assertions that can fail: comments, tautologies and the definition of a helper named like an
+    assertion (`def check(`) are not counted; its call sites are."""
     n = 0
     for line in lines:
-        code = code_part(line, lang)
+        code = ASSERT_DEF.sub("", code_part(line, lang))
         n += len(ASSERT.findall(code)) - len(TAUTOLOGY.findall(code))
     return n
 

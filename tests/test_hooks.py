@@ -139,6 +139,25 @@ def test_guard(repo: Path) -> None:
     for command in ["echo .env >> .gitignore", "python3 -c \"print(1)\"", "python3 -c \"print(d.key)\"",
                     "node -e \"require('fs').readFileSync('.env.example')\"", "git check-ignore .env", "ls -a"]:
         check(f"guard allows `{command}`", bash(command).strip() == "", bash(command))
+    # a heredoc fed to an interpreter is read like inline code; one that only becomes text is not
+    for command in ["python3 - <<'EOF'\nprint(open(\".env\").read())\nEOF",
+                    "python3 - <<EOF\nprint(open(\".env\").read())\nEOF",
+                    "node - <<'JS'\nconsole.log(require('fs').readFileSync('.env', 'utf8'))\nJS",
+                    "bash <<EOF\ncat .env\nEOF",
+                    "cat <<'EOF' | python3 -\nprint(open('.env').read())\nEOF",
+                    "cat > notes.md <<EOF\n$(cat .env)\nEOF",
+                    "uv run python -c \"print(open('.env').read())\"",
+                    "uv run --with rich python -c \"print(open('.env').read())\"",
+                    "npx -c 'cat .env'",
+                    "pnpm exec --unknown-flag cat .env"]:
+        out = bash(command)
+        check(f"guard denies secret read `{command}`", '"deny"' in out and "secret" in out, out)
+    for command in ["python3 - <<'EOF'\nprint(open(\".env.example\").read())\nEOF",
+                    "cat > notes.md <<EOF\nnever print .env into the conversation\nEOF",
+                    "npx -y cowsay hi", "uv run python -c \"print(1)\""]:
+        check(f"guard allows `{command}`", bash(command).strip() == "", bash(command))
+    out = bash("uv run git push")
+    check("guard denies `uv run git push` on the default branch", '"deny"' in out and "default branch" in out, out)
     out = bash("git commit --amend -m x")
     check("guard denies amending a pushed commit", '"deny"' in out, out)
     out = bash("git rebase origin/main")
@@ -268,6 +287,99 @@ def test_slices(repo: Path, tree: Path) -> None:
     code, _, _ = hook("done_check.py", {"cwd": str(tree), "session_id": "s3", "agent_id": "a1",
                                         "last_assistant_message": "BLOCKED\nopen: which format?"})
     check("a BLOCKED report passes and is recorded", code == 0 and slices.load({}, repo, "claude/widget")["status"] == "blocked")
+
+
+FAKE_GH = """\
+import json, sys
+args = sys.argv[1:]
+if args[:2] == ["pr", "view"]:
+    number = args[2]
+    branch = {"7": "claude/ready", "8": "claude/unready"}[number]
+    print(json.dumps({"number": int(number), "headRefName": branch, "headRefOid": "%s", "state": "OPEN", "isDraft": False}))
+elif args[:2] == ["pr", "checks"]:
+    print("ci\\tpass")
+else:
+    sys.exit(1)
+"""
+
+
+def test_merge_log(repo: Path, work: Path) -> None:
+    """The merge guard logs the merges it lets through, as it logs those it refuses."""
+    head = git(repo, "rev-parse", "HEAD")
+    bin_dir = work / "fake-bin"
+    bin_dir.mkdir()
+    (bin_dir / "gh").write_text(f"#!{sys.executable}\n" + FAKE_GH % head, encoding="utf-8")
+    (bin_dir / "gh").chmod(0o755)
+    slices.save({}, repo, {"branch": "claude/ready", "status": "open", "verify": {"sha": head, "ok": True},
+                           "reviews": [{"sha": head, "verdict": "clean"}]})
+    log = repo / ".claude" / "tmp" / "nonslop" / "merge-guard.jsonl"
+
+    def merge(number: str) -> tuple[str, dict]:
+        payload = {"cwd": str(repo), "session_id": "m", "tool_name": "Bash", "tool_input": {"command": f"gh pr merge {number} --squash"}}
+        out = subprocess.run([sys.executable, str(ROOT / "scripts" / "guard.py")], input=json.dumps(payload), capture_output=True,
+                             text=True, check=False, env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}).stdout
+        return out, json.loads(log.read_text(encoding="utf-8").splitlines()[-1])
+
+    out, last = merge("7")
+    check("guard lets a merge proven ready through", out.strip() == "", out)
+    check("the merge log records the allowed merge with its PR, head and checks",
+          last.get("decision") == "allow" and last.get("pr") == "7" and last.get("head") == head
+          and last.get("passed") == ["verify", "review", "ci"], last)
+    out, last = merge("8")
+    check("guard refuses a merge not proven ready", '"deny"' in out, out)
+    check("the merge log still records the refusal", last.get("decision") == "deny" and last.get("rule") == "merge-guard", last)
+
+
+GATE_BRIEF = """\
+# Owner-approved gate change
+
+## Task
+Change the project's gate configuration, approved by the owner.
+
+## Branch
+claude/gates, from origin/main
+
+## Scope
+In: .nonslop.toml, .github/
+{gates}
+## Done means
+1. `.nonslop.toml` carries the approved comment line.
+"""
+
+
+def test_gate_files(repo: Path) -> None:
+    """An owner-approved gate file named in the brief passes verify; nothing else does."""
+    brief = repo / ".claude" / "tmp" / "gates.md"
+    approved = GATE_BRIEF.format(gates="\n## Gate files\n- `.nonslop.toml`\n")
+    fields, problems = slices.parse_brief(approved, "claude/")
+    check("brief lists its gate files", not problems and fields["gate_files"] == [".nonslop.toml"], (fields, problems))
+    tree = repo / ".claude" / "worktrees" / "gates"
+    git(repo, "worktree", "add", "-q", "-b", "claude/gates", str(tree), "origin/main")
+    with (tree / ".nonslop.toml").open("a", encoding="utf-8") as handle:
+        handle.write("# approved by the owner\n")
+    git(tree, "commit", "-qam", "gate change")
+    git(tree, "push", "-q", "-u", "origin", "claude/gates")
+
+    def verify(text: str) -> subprocess.CompletedProcess:
+        brief.write_text(text, encoding="utf-8")
+        nonslop(repo, "slice", "new", str(brief), "--force")
+        return nonslop(repo, "slice", "verify", "claude/gates")
+
+    result = verify(approved)
+    check("verify passes a gate change the brief approves, and says so",
+          result.returncode == 0 and "owner-approved gate change: .nonslop.toml" in result.stdout, result.stdout + result.stderr)
+    result = verify(GATE_BRIEF.format(gates=""))
+    check("verify fails the same change without `## Gate files`",
+          result.returncode == 1 and "gate-tampered" in result.stdout and "owner-approved" not in result.stdout, result.stdout)
+    (tree / ".github" / "workflows").mkdir(parents=True)
+    (tree / ".github" / "workflows" / "ci.yml").write_text("on: push\n", encoding="utf-8")
+    git(tree, "add", ".github/workflows/ci.yml")
+    git(tree, "commit", "-qm", "workflow change")
+    git(tree, "push", "-q")
+    result = verify(approved)
+    check("an approved `.nonslop.toml` does not excuse `.github/workflows/ci.yml`",
+          result.returncode == 1 and "gate-tampered" in result.stdout and ".github/workflows/ci.yml" in result.stdout
+          and "owner-approved gate change: .nonslop.toml" in result.stdout, result.stdout)
 
 
 def test_gates(work: Path) -> None:
@@ -560,6 +672,8 @@ def run_tests(work: Path) -> None:
     test_guard(repo)
     tree = test_worktree(repo)
     test_slices(repo, tree)
+    test_merge_log(repo, work)
+    test_gate_files(repo)
     test_gates(work)
     test_stats(repo)
     test_merge_policy(work)

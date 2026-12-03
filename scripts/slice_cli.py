@@ -94,6 +94,28 @@ def cmd_new(args: list[str]) -> int:
 
 # ---------------------------------------------------------------- verify
 
+def slop_failures_with_approved_gates(tree: Path, base: str, record: dict, notes: list[str]) -> list[str]:
+    """The slop checks, with `gate-tampered` passed on the paths the brief's `## Gate files` lists.
+    Each one passed becomes a note, so an approved gate change is never silent."""
+    result = subprocess.run([sys.executable, str(SLOP), "check", "--base", base, "--json"], cwd=tree,
+                            capture_output=True, text=True, check=False)
+    try:
+        findings = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        findings = None
+    if result.returncode not in (0, 1) or not isinstance(findings, list):
+        return ["slop checks: " + (result.stdout.strip() or result.stderr.strip() or "no output")[:1500]]
+    blocking = []
+    for finding in findings:
+        if finding.get("sev") != "block":
+            continue
+        if finding.get("rule") == "gate-tampered" and slices.approved_gate(finding.get("file", ""), record):
+            notes.append(f"owner-approved gate change: {finding['file']}")
+            continue
+        blocking.append(f"[{finding.get('rule')}] {finding.get('file')}:{finding.get('line')} {finding.get('msg')}")
+    return [f"slop checks: {line}" for line in blocking]
+
+
 def cmd_verify(args: list[str]) -> int:
     if len(args) != 1:
         sys.exit("usage: nonslop slice verify <branch>")
@@ -122,10 +144,13 @@ def cmd_verify(args: list[str]) -> int:
             record = slices.load(config, main, branch)
             if stray := slices.outside_scope(record, changed):
                 failures.append(f"changed outside the slice's scope: {', '.join(stray[:8])}")
-            result = subprocess.run([sys.executable, str(SLOP), "check", "--base", base], cwd=tree,
-                                    capture_output=True, text=True, check=False)
-            if result.returncode != 0:
-                failures.append("slop checks: " + (result.stdout.strip() or result.stderr.strip())[:1500])
+            if record.get("gate_files"):
+                failures.extend(slop_failures_with_approved_gates(tree, base, record, notes))
+            else:
+                result = subprocess.run([sys.executable, str(SLOP), "check", "--base", base], cwd=tree,
+                                        capture_output=True, text=True, check=False)
+                if result.returncode != 0:
+                    failures.append("slop checks: " + (result.stdout.strip() or result.stderr.strip())[:1500])
         log_dir = state_dir(config, main) / "verify"
         gates = tree_config.get("verify", {}).get("run") or tree_config.get("done", {}).get("run", [])
         if gates:
