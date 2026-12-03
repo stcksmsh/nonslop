@@ -5,6 +5,22 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
 
 "Upgrade" lists what a wired project must change by hand after updating, if anything.
 
+## 0.2.8
+
+- **Changed: subagents run nonslop only as a plain command.** For a subagent (`agent_id` set) the guard
+  no longer models how nonslop can be reached indirectly. A command may name `nonslop` (a word, or a
+  path's last part such as `bin/nonslop`; not `.nonslop.toml`, `my-nonslop-notes.md` or
+  `.claude/tmp/nonslop/...`) only as the program of a plain top-level call with literal words
+  (`nonslop status`, `bin/nonslop slop selftest`, `python3 bin/nonslop gates`, also in a chain such as
+  `cd <worktree> && nonslop status`), as a word given to `grep`, `egrep`, `fgrep`, `cat`, `head`, `tail`
+  or `wc`, or in a heredoc body read only as text (`git commit -F - <<'EOF'`, a `gh pr create --body`
+  heredoc). Anything else is refused as `slice-guard` with "run nonslop as its own plain command": under
+  `xargs`, `busybox xargs`, `parallel`, `env -S`, `time`, `bash -c`, `eval`, a substitution, a variable
+  or a glob, quoted apart (`non""slop`), or in another program's words (`tar -C .claude/tmp/nonslop`).
+  `slice new`, `review` and `close` stay refused in a plain call. The main session is unchanged.
+
+Upgrade: none.
+
 ## 0.2.7
 
 - **Fixed: secret reads through a heredoc.** A heredoc body that names a secret file (`.env`, `*.pem`,

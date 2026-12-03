@@ -223,6 +223,30 @@ def test_guard(repo: Path) -> None:
                     "xargs -I{} nonslop {} < args.txt", "\"$(command -v nonslop)\" slice new b.md"]:
         out = bash(command, agent="a1")
         check(f"guard denies a subagent `{command}`", '"deny"' in out, out)
+    # a subagent runs nonslop only as a plain top-level call with literal words; any other mention is refused
+    for command in ["echo slice new | busybox xargs nonslop", "echo slice new | $(echo xargs) nonslop",
+                    "time -p xargs nonslop < f", "echo slice new | xargs sh -c 'nonslop \"$@\"' _",
+                    "echo slice new | xargs -I{} sh -c 'nonslop {}'", "echo slice new | xargs bash -c 'nonslop $0 $1'",
+                    "echo slice new | parallel nonslop", "env -S 'xargs nonslop'",
+                    "nonslop slice new b.md", "nonslop slice review claude/x clean", "nonslop slice close claude/x merged",
+                    "bash -c 'nonslop slice new b.md'", "eval nonslop slice new b.md", "$(command -v nonslop) slice new b.md",
+                    "echo claude/x | xargs nonslop status", "tar -C .claude/tmp/nonslop -czf logs.tgz .",
+                    "echo slice new | xargs non\"\"slop", "echo slice new | xargs /opt/p/bin/nonslop",
+                    "nonslop status; echo slice new | xargs n\\onslop", "nonslop $SUB new b.md", "nonslop slice * b.md",
+                    "cd x && \\\nnon\\\nslop status; bash -c 'nonslop slice new b.md'",
+                    "git commit -m x; cat <<'EOF' | xargs nonslop\nslice new\nEOF"]:
+        out = bash(command, agent="a1")
+        check(f"guard denies a subagent `{command}`", '"deny"' in out and "slice" in out, out)
+    for command in ["nonslop status", "nonslop slice verify claude/x", "nonslop slice show claude/x",
+                    "python3 bin/nonslop gates", "bin/nonslop slop selftest", "cd /w/tree && nonslop status",
+                    "git commit -F - <<'EOF'\nmentions nonslop slice new\nEOF",
+                    "gh pr create --title t --body \"$(cat <<'EOF'\nSubagents run nonslop slice verify only\nEOF\n)\"",
+                    "grep -rn nonslop scripts/", "cat my-nonslop-notes.md .nonslop.toml", "echo x | xargs nonslopx",
+                    "python3 /p/bin/nonslop status 2>&1 | tail -5"]:
+        out = bash(command, agent="a1")
+        check(f"guard allows a subagent `{command}`", out.strip() == "", out)
+    out = bash("echo slice new | xargs nonslop")
+    check("guard leaves the main session's nonslop calls to the other rules", out.strip() == "", out)
     # -t and -C at the end of a group of short options, and tar's old-style letters
     for command in ["cp -rt DIR x.json", "install -Dt DIR x.json", "mv -ft DIR x.json", "tar -xC DIR -f a.tar",
                     "tar xC DIR -f a.tar", "tar -xzC DIR -f a.tgz"]:
@@ -231,7 +255,6 @@ def test_guard(repo: Path) -> None:
             out = bash(command, agent=agent)
             check(f"guard denies `{command}` (agent {agent!r})", '"deny"' in out and "nonslop's own state" in out, out)
     for command in ["python3 bin/nonslop slice verify claude/x", "nonslop slice show claude/x", "nonslop status",
-                    "tar -C .claude/tmp/nonslop -czf logs.tgz .", "echo claude/x | xargs nonslop status",
                     "python3 - <<'EOF'\nprint(open('.claude/tmp/nonslop/slices/claude_x.json').read())\nEOF",
                     "cat > n.md <<'EOF'\nnever write .claude/tmp/nonslop/slices/claude_x.json\nEOF",
                     "cp -rt src/ x.py", "tar -xzC build -f a.tgz",

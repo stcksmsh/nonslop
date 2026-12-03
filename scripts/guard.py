@@ -9,7 +9,9 @@ Denies, in a project wired with .nonslop.toml:
     `clean`, `stash`, whole-tree `checkout`/`restore`; removing a worktree that holds unsaved work;
   - an edit that leaves the worktree for the main checkout, or touches nonslop's own state
     (`<scratch>/nonslop/`) or the installed plugin;
-  - reading secret files (`.env`, `.secrets`, private keys) into the conversation -- [guard].
+  - reading secret files (`.env`, `.secrets`, private keys) into the conversation -- [guard];
+  - a subagent running `nonslop slice new|review|close`, or naming nonslop in a command anywhere but
+    as a plain top-level call with literal words (or a word to search for).
 
 Every denial names what it matched and what to do instead. An internal error denies too (a guard
 that could not look must not answer "allowed") unless SLOP_FAIL_OPEN=1; either way it is logged.
@@ -86,6 +88,13 @@ HEREDOC = re.compile(r"""(?<!<)<<(?!<)(-?)[ \t]*((?:'[^'\n]*'|"[^"\n]*"|[^\s<>|;
 DELIMITER = re.compile(r"""(?:'[^']*'|"[^"\\$`]*"|\\[^\n]|[\w.@%+=:,/-])+""")
 # programs that only pass a heredoc's text on or store it: a body naming a secret is not read by them
 TEXT_ONLY = {"cat", "tee", "echo", "printf", "gh", "git", "cd", "pushd", "popd", "mkdir", "true", ":"}
+# `nonslop` as a word or a path's last part; not `.nonslop.toml`, `nonslop_config` or `tmp/nonslop/`
+NONSLOP = re.compile(r"(?<![\w.-])nonslop(?![\w./-])")
+NONSLOP_PROG = re.compile(r"(?:.*/)?bin/nonslop|nonslop")
+XARGS = re.compile(r"(?<![\w.-])xargs(?![\w.-])")
+# the programs a subagent may name nonslop to: they only read, and run nothing they are given
+SEARCHERS = {"grep", "egrep", "fgrep", "cat", "head", "tail", "wc"}
+NOT_LITERAL = re.compile(r"[$`*?\[{]")  # a word the shell may expand into other words
 MARK = "NONSLOP\x00MARK"  # a word no command holds, to see where the parser stands after a prefix
 MAX_NESTING = 8  # substitutions open around a `<<`, at most
 
@@ -335,62 +344,53 @@ def slice_subcommand(simple) -> str | None:
                 None)
 
 
-def xargs_runs(argv: list[str], fed: dict, deadline: float, depth: int = 0) -> None:
-    """Record in `fed` the command xargs runs in this raw argv (also behind other wrappers and runners),
-    as the parser's argv for it -> whether xargs may replace any of its words (`-I`, `-i`, `--replace`).
-    The parser drops `xargs` like any wrapper, so it is looked for here before that."""
-    final = SH._unwrap(list(argv), {})
-    prefix = argv[:len(argv) - len(final)]
-    at = next((i for i in reversed(range(len(prefix))) if prefix[i].rsplit("/", 1)[-1] == "xargs"), None)
-    if at is not None and final:
-        replaces = any(re.fullmatch(r"-[iI].*|--replace(=.*)?", arg) for arg in prefix[at + 1:])
-        fed[tuple(final)] = fed.get(tuple(final), False) or replaces
-    if depth < SH.MAX_DEPTH:
-        for read in runner_reads(SH.Simple(argv=final)):
-            if time.monotonic() > deadline:
-                raise OutOfTime
-            xargs_runs(read, fed, deadline, depth + 1)
+def dequoted(text: str) -> str:
+    """`text` without quotes, backslashes and line continuations: `non""slop` and `n\\onslop` are nonslop."""
+    return re.sub(r"\\\n|[\"'\\]", "", text)
 
 
-def xargs_fed(text: str, deadline: float, fed: dict, depth: int = 0) -> dict:
-    """xargs_runs for every command in `text`, its substitutions and its `bash -c`/`eval` scripts.
-    Words are read as the parser reads them, so heredoc bodies and quoted text are not commands."""
+def names_xargs(text: str, depth: int = 0) -> bool:
+    """Whether a word of `text` or of its substitutions names xargs; heredoc bodies and comments are no words."""
     if depth > SH.MAX_DEPTH:
-        return fed
-    if time.monotonic() > deadline:
-        raise OutOfTime
+        return False
     tokens, subs = SH._lex(text)
-    groups, argv, target = [], [], False
+    return (any(kind == "w" and XARGS.search(dequoted(word)) for kind, word in tokens)
+            or any(names_xargs(sub, depth + 1) for sub in subs))
+
+
+def plain_mentions(argv: list[str]) -> int:
+    """The `nonslop` words in one top-level command that may stand: all of them in a plain call
+    (`nonslop ...`, `bin/nonslop ...`, `python3 <path>/bin/nonslop ...` with literal words) or a search."""
+    words = [dequoted(word) for word in argv]
+    prog = words[1:2] if words[:1] in (["python"], ["python3"]) else words[:1]
+    plain = bool(prog) and bool(NONSLOP_PROG.fullmatch(prog[0])) and not any(NOT_LITERAL.search(w) for w in words)
+    if plain or (words and words[0].rsplit("/", 1)[-1] in SEARCHERS):
+        return sum(len(NONSLOP.findall(word)) for word in words)
+    return 0
+
+
+def hidden_nonslop(command: str, bodies: list[str]) -> bool:
+    """Whether `command` names nonslop anywhere but in plain_mentions: in a substitution, a script, a
+    wrapper's or another program's words, a redirection, a comment. `bodies` are heredoc bodies read
+    only as text, where it may be named."""
+    named = len(NONSLOP.findall(dequoted(command))) - sum(len(NONSLOP.findall(dequoted(b))) for b in bodies)
+    if named <= 0:
+        return False
+    tokens, subs = SH._lex(command)
+    if subs:
+        return True
+    plain, argv, target = 0, [], False
     for kind, word in [*tokens, ("o", "\n")]:
         if kind == "o":
             if word in SH.SEPARATORS:
-                groups.append(argv)
+                plain += plain_mentions(argv)
                 argv = []
             target = word not in SH.SEPARATORS  # a redirection: the next word is its target
         elif target:
             target = False
-        elif argv or not (SH.ASSIGN.match(word) or word in LEADING):
+        else:
             argv.append(word)
-    for argv in groups:
-        xargs_runs(argv, fed, deadline)
-        if (body := shell_body(SH.Simple(argv=SH._unwrap(list(argv), {})))) is not None:
-            xargs_fed(body, deadline, fed, depth + 1)
-    for sub in subs:
-        xargs_fed(sub, deadline, fed, depth + 1)
-    return fed
-
-
-def xargs_nonslop(simple, fed: dict) -> bool:
-    """A `nonslop` call that xargs runs (see xargs_runs) and that runs `slice`, or whose subcommand
-    xargs may supply from words not seen here."""
-    if tuple(simple.argv) not in fed:
-        return False
-    argv = simple.argv
-    at = next((i for i, arg in enumerate(argv) if arg.rsplit("/", 1)[-1] == "nonslop"), None)
-    if at is None:
-        return False
-    word = argv[at + 1] if at + 1 < len(argv) else ""
-    return fed[tuple(argv)] or word == "slice" or not re.fullmatch(r"[a-z][\w-]*", word)
+    return named > plain
 
 
 def short_values(argv: list[str], letter: str, takes: str, old_style: bool = False) -> list[str]:
@@ -472,7 +472,6 @@ class Guard:
         self.deadline = time.monotonic() + CHECK_BUDGET
         self.subagent = bool(hook_input.get("agent_id"))
         self.merges: dict[tuple[str, str], dict] = {}  # merges let through, for the merge log
-        self.fed: dict = {}  # xargs_fed of the Bash command being judged
         self.top = worktree_root(self.cwd) or root
         self.main = main_root(self.cwd)
         self.linked = self.main is not None and self.top.resolve() != self.main.resolve()
@@ -727,15 +726,22 @@ class Guard:
             docs, scripts = script_parts(command, self.deadline)
             everything = with_runners(SH.parse(command), self.deadline)
             everything += [s for script in scripts for s in with_runners(SH.parse(script), self.deadline)]
-            self.fed = xargs_fed(command, self.deadline, {})
-            for script in scripts:
-                xargs_fed(script, self.deadline, self.fed)
+            # the parser drops xargs like any wrapper, so the words are searched for it
+            # (a simple with no words at all is the parser's, from text around a substitution)
+            text_only = (not any(names_xargs(text) for text in [command, *scripts])
+                         and all(s.prog in TEXT_ONLY or not any(s.argv) for s in everything))
+            # a body read only as text runs nothing; a line continuation could move where a body starts
+            bodies = [] if not text_only or "\\\n" in command else [
+                body for body, quoted in heredocs(command, self.deadline) if quoted or not re.search(r"\$\(|`", body)]
         except OutOfTime:
             return self.timeout_verdict()
-        # a simple with no words at all is the parser's, from text around a substitution
-        text_only = not self.fed and all(s.prog in TEXT_ONLY or not any(s.argv) for s in everything)
         if hit := self.heredoc_secret(docs, text_only) or (not text_only and self.heredoc_write(docs)):
             return hit
+        if self.subagent and hidden_nonslop(command, bodies):
+            return "slice-guard", ("run nonslop as its own plain command (`nonslop status`, "
+                                   "`python3 bin/nonslop slice verify claude/x`) with literal words: not through "
+                                   "xargs, a shell, `eval`, a substitution, a variable or another program, and not "
+                                   "named in its words except to search for it (`grep -rn nonslop scripts/`).")
         if (not self.subagent and self.config.get("merge", {}).get("guard", True) is not False
                 and any(self.merged_pr(s) is not None for s in everything)
                 and any(records_slice(s) for s in everything)):
@@ -840,11 +846,9 @@ class Guard:
         if reason := self.merge_reason(simple):
             return "merge-guard", reason
         # a builder that wrote its own slice record could list any gate file, or record its own review
-        if self.subagent and (slice_subcommand(simple) not in (None, "", "verify", "show")
-                              or xargs_nonslop(simple, self.fed)):
-            return "slice-guard", ("`nonslop slice new`, `review` and `close` are the coordinator's, and so is a "
-                                   "`nonslop` call whose words cannot be seen. Subagents may run `slice verify` "
-                                   "and `slice show`; report DONE or BLOCKED.")
+        if self.subagent and slice_subcommand(simple) not in (None, "", "verify", "show"):
+            return "slice-guard", ("`nonslop slice new`, `review` and `close` are the coordinator's. Subagents "
+                                   "may run `slice verify` and `slice show`; report DONE or BLOCKED.")
         call = SH.git_call(simple)
         if call and (reason := self.git_reason(call)):
             return "destructive-git", reason
