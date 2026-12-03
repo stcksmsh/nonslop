@@ -185,8 +185,14 @@ def test_guard(repo: Path) -> None:
         check(f"guard denies secret read `{command}`", '"deny"' in out and "secret" in out, out)
     # text around a substitution is no program that reads the body
     for command in ["gh pr create --title t --body \"$(cat <<'EOF'\nFixes the guard; don't read .env\nEOF\n)\"",
-                    "x=$(cat <<'EOF'\nKeep .env out\nEOF\n)"]:
+                    "x=$(cat <<'EOF'\nKeep .env out\nEOF\n)",
+                    "gh pr create --title t --body \"$(cat <<'EOF'\nGuard: xargs feeding; .env reads refused\nEOF\n)\"",
+                    "git commit -F - <<'EOF'\nGuard: xargs feeding; .env reads refused\nEOF",
+                    "gh pr create --title t --body \"$(cat <<'EOF'\nUnder xargs, a write into "
+                    ".claude/tmp/nonslop/slices is refused.\nEOF\n)\""]:
         check(f"guard allows `{command}`", bash(command).strip() == "", bash(command))
+    out = bash("cat <<'EOF' | xargs cat\n.env\nEOF")
+    check("guard denies a heredoc fed to xargs naming a secret", '"deny"' in out and "secret" in out, out)
     out = bash("echo " + "$(" * 2000 + " cat <<EOF\nx\nEOF")
     check("guard refuses a heredoc under 2000 open substitutions", '"deny"' in out and "internal error" not in out, out)
     for command in ["uv run git push", "uv --cache-dir run run git push", "bash <<'EOF'\nbash <<'E2'\ngit push\nE2\nEOF",
@@ -217,10 +223,19 @@ def test_guard(repo: Path) -> None:
                     "xargs -I{} nonslop {} < args.txt", "\"$(command -v nonslop)\" slice new b.md"]:
         out = bash(command, agent="a1")
         check(f"guard denies a subagent `{command}`", '"deny"' in out, out)
+    # -t and -C at the end of a group of short options, and tar's old-style letters
+    for command in ["cp -rt DIR x.json", "install -Dt DIR x.json", "mv -ft DIR x.json", "tar -xC DIR -f a.tar",
+                    "tar xC DIR -f a.tar", "tar -xzC DIR -f a.tgz"]:
+        command = command.replace("DIR", ".claude/tmp/nonslop/slices")
+        for agent in ("a1", ""):
+            out = bash(command, agent=agent)
+            check(f"guard denies `{command}` (agent {agent!r})", '"deny"' in out and "nonslop's own state" in out, out)
     for command in ["python3 bin/nonslop slice verify claude/x", "nonslop slice show claude/x", "nonslop status",
                     "tar -C .claude/tmp/nonslop -czf logs.tgz .", "echo claude/x | xargs nonslop status",
                     "python3 - <<'EOF'\nprint(open('.claude/tmp/nonslop/slices/claude_x.json').read())\nEOF",
-                    "cat > n.md <<'EOF'\nnever write .claude/tmp/nonslop/slices/claude_x.json\nEOF"]:
+                    "cat > n.md <<'EOF'\nnever write .claude/tmp/nonslop/slices/claude_x.json\nEOF",
+                    "cp -rt src/ x.py", "tar -xzC build -f a.tgz",
+                    "find . -name '*.py' | xargs grep -n TODO; nonslop slice verify"]:
         out = bash(command, agent="a1")
         check(f"guard allows a subagent `{command}`", out.strip() == "", out)
     out = guard(repo, "Edit", {"file_path": str(repo / ".claude/tmp/nonslop/slices/claude_x.json"), "old_string": "a",

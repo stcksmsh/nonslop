@@ -335,41 +335,98 @@ def slice_subcommand(simple) -> str | None:
                 None)
 
 
-def xargs_feeds(command: str) -> bool | None:
-    """Whether `command` holds `xargs` (None when not), which the parser reads through to the command it
-    runs; True when xargs may replace any word of it (`-I`, `-i`, `--replace`)."""
-    if not re.search(r"\bxargs\b", command):
-        return None
-    return bool(re.search(r"\bxargs\b.*\s(-[iI]|--replace)", command, re.S))
+def xargs_runs(argv: list[str], fed: dict, deadline: float, depth: int = 0) -> None:
+    """Record in `fed` the command xargs runs in this raw argv (also behind other wrappers and runners),
+    as the parser's argv for it -> whether xargs may replace any of its words (`-I`, `-i`, `--replace`).
+    The parser drops `xargs` like any wrapper, so it is looked for here before that."""
+    final = SH._unwrap(list(argv), {})
+    prefix = argv[:len(argv) - len(final)]
+    at = next((i for i in reversed(range(len(prefix))) if prefix[i].rsplit("/", 1)[-1] == "xargs"), None)
+    if at is not None and final:
+        replaces = any(re.fullmatch(r"-[iI].*|--replace(=.*)?", arg) for arg in prefix[at + 1:])
+        fed[tuple(final)] = fed.get(tuple(final), False) or replaces
+    if depth < SH.MAX_DEPTH:
+        for read in runner_reads(SH.Simple(argv=final)):
+            if time.monotonic() > deadline:
+                raise OutOfTime
+            xargs_runs(read, fed, deadline, depth + 1)
 
 
-def xargs_nonslop(simple, xargs: bool | None) -> bool:
-    """In a command with `xargs`: a `nonslop` call that runs `slice`, or whose subcommand xargs may
-    supply from words not seen here."""
-    if xargs is None:
+def xargs_fed(text: str, deadline: float, fed: dict, depth: int = 0) -> dict:
+    """xargs_runs for every command in `text`, its substitutions and its `bash -c`/`eval` scripts.
+    Words are read as the parser reads them, so heredoc bodies and quoted text are not commands."""
+    if depth > SH.MAX_DEPTH:
+        return fed
+    if time.monotonic() > deadline:
+        raise OutOfTime
+    tokens, subs = SH._lex(text)
+    groups, argv, target = [], [], False
+    for kind, word in [*tokens, ("o", "\n")]:
+        if kind == "o":
+            if word in SH.SEPARATORS:
+                groups.append(argv)
+                argv = []
+            target = word not in SH.SEPARATORS  # a redirection: the next word is its target
+        elif target:
+            target = False
+        elif argv or not (SH.ASSIGN.match(word) or word in LEADING):
+            argv.append(word)
+    for argv in groups:
+        xargs_runs(argv, fed, deadline)
+        if (body := shell_body(SH.Simple(argv=SH._unwrap(list(argv), {})))) is not None:
+            xargs_fed(body, deadline, fed, depth + 1)
+    for sub in subs:
+        xargs_fed(sub, deadline, fed, depth + 1)
+    return fed
+
+
+def xargs_nonslop(simple, fed: dict) -> bool:
+    """A `nonslop` call that xargs runs (see xargs_runs) and that runs `slice`, or whose subcommand
+    xargs may supply from words not seen here."""
+    if tuple(simple.argv) not in fed:
         return False
     argv = simple.argv
     at = next((i for i, arg in enumerate(argv) if arg.rsplit("/", 1)[-1] == "nonslop"), None)
     if at is None:
         return False
     word = argv[at + 1] if at + 1 < len(argv) else ""
-    return xargs or word == "slice" or not re.fullmatch(r"[a-z][\w-]*", word)
+    return fed[tuple(argv)] or word == "slice" or not re.fullmatch(r"[a-z][\w-]*", word)
+
+
+def short_values(argv: list[str], letter: str, takes: str, old_style: bool = False) -> list[str]:
+    """The values given to short option `letter`, also at the end of a group (`cp -rt <dir>`, where
+    the rest of the word or the next word is its value) and in tar's old style (`tar xC <dir>`, where
+    each value-taking letter takes the next word in turn). `takes`: the letters that take a value."""
+    out = []
+    if old_style and len(argv) > 1 and not argv[1].startswith("-"):
+        values = iter(argv[2:])
+        out += [value for ch in argv[1] if ch in takes and (value := next(values, None)) and ch == letter]
+    for i, arg in enumerate(argv[1:], start=1):
+        if not re.fullmatch(r"-[^-].*", arg):
+            continue
+        for j, ch in enumerate(arg[1:], start=2):
+            if ch in takes:
+                value = arg[j:] or (argv[i + 1] if i + 1 < len(argv) else "")
+                if ch == letter and value:
+                    out.append(value)
+                break
+    return out
 
 
 def target_dirs(simple) -> list[str]:
     """Directories written into that the write targets do not show: `cp -t <dir>`, `tar -x -C <dir>`."""
-    argv, out = simple.argv, []
+    argv = simple.argv
     if simple.prog in ("cp", "mv", "ln", "install"):
-        names, joined = ("-t", "--target-directory"), ("--target-directory=", "-t")
+        long, out = "--target-directory", short_values(argv, "t", "gmoSt")
     elif simple.prog == "tar" and any(re.fullmatch(r"-?[A-Za-z]*x[A-Za-z]*|--extract|--get", a) for a in argv[1:]):
-        names, joined = ("-C", "--directory"), ("--directory=", "-C")
+        long, out = "--directory", short_values(argv, "C", "bCfFgHIKLNTVX", old_style=True)
     else:
         return []
     for i, arg in enumerate(argv[1:], start=1):
-        if arg in names and i + 1 < len(argv):
+        if arg == long and i + 1 < len(argv):
             out.append(argv[i + 1])
-        elif arg.startswith(joined) and arg not in names:
-            out.append(arg.removeprefix(joined[0]).removeprefix(joined[1]))
+        elif arg.startswith(long + "="):
+            out.append(arg.partition("=")[2])
     return out
 
 
@@ -415,7 +472,7 @@ class Guard:
         self.deadline = time.monotonic() + CHECK_BUDGET
         self.subagent = bool(hook_input.get("agent_id"))
         self.merges: dict[tuple[str, str], dict] = {}  # merges let through, for the merge log
-        self.xargs: bool | None = None  # xargs_feeds of the Bash command being judged
+        self.fed: dict = {}  # xargs_fed of the Bash command being judged
         self.top = worktree_root(self.cwd) or root
         self.main = main_root(self.cwd)
         self.linked = self.main is not None and self.top.resolve() != self.main.resolve()
@@ -666,15 +723,17 @@ class Guard:
         return self.bash_verdict(command)
 
     def bash_verdict(self, command: str) -> tuple[str, str] | None:
-        self.xargs = xargs_feeds(command)
         try:
             docs, scripts = script_parts(command, self.deadline)
             everything = with_runners(SH.parse(command), self.deadline)
             everything += [s for script in scripts for s in with_runners(SH.parse(script), self.deadline)]
+            self.fed = xargs_fed(command, self.deadline, {})
+            for script in scripts:
+                xargs_fed(script, self.deadline, self.fed)
         except OutOfTime:
             return self.timeout_verdict()
         # a simple with no words at all is the parser's, from text around a substitution
-        text_only = self.xargs is None and all(s.prog in TEXT_ONLY or not any(s.argv) for s in everything)
+        text_only = not self.fed and all(s.prog in TEXT_ONLY or not any(s.argv) for s in everything)
         if hit := self.heredoc_secret(docs, text_only) or (not text_only and self.heredoc_write(docs)):
             return hit
         if (not self.subagent and self.config.get("merge", {}).get("guard", True) is not False
@@ -782,7 +841,7 @@ class Guard:
             return "merge-guard", reason
         # a builder that wrote its own slice record could list any gate file, or record its own review
         if self.subagent and (slice_subcommand(simple) not in (None, "", "verify", "show")
-                              or xargs_nonslop(simple, self.xargs)):
+                              or xargs_nonslop(simple, self.fed)):
             return "slice-guard", ("`nonslop slice new`, `review` and `close` are the coordinator's, and so is a "
                                    "`nonslop` call whose words cannot be seen. Subagents may run `slice verify` "
                                    "and `slice show`; report DONE or BLOCKED.")
