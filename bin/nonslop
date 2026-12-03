@@ -6,6 +6,8 @@
   nonslop doctor          show what is wired and which tools are present
   nonslop check [args]    what an agent would be told now: static slop checks, then the project's gates
                           (args go to `slop check`: --all, --staged, --base <ref>, --fast, --json)
+  nonslop gates           run the project's gates ([verify].run, else [done].run) as CI and `slice verify` do;
+                          exits 1 on a failure or when none are configured
   nonslop rules           print the rules and project wiring agents receive
   nonslop slice <cmd>     slice records: new <brief.md>, verify <branch>, review <branch> <verdict>,
                           close <branch> <merged|closed>, show <branch>   (`nonslop slice` for details)
@@ -20,6 +22,7 @@ import json
 import shutil
 import subprocess
 import sys
+import tempfile
 import tomllib
 from pathlib import Path
 
@@ -176,6 +179,25 @@ def cmd_check(args: list[str]) -> int:
     return 1 if slop_failed or failures else 0
 
 
+def cmd_gates(_args: list[str]) -> int:
+    root = project_root()
+    config = load_project(root)
+    names = config.get("verify", {}).get("run") or config.get("done", {}).get("run", [])
+    if not names:
+        print("nonslop: no gates configured in [verify].run or [done].run")
+        return 1
+    # A fresh log dir per call: run_gates skips a gate that already passed on this commit, and CI must really run.
+    log_dir = Path(tempfile.mkdtemp(dir=scratch_dir(config, root), prefix="gates-"))
+    failures = run_gates(config, root, log_dir, names)
+    for failure in failures:
+        print(f"nonslop: {failure}")
+    if failures:
+        return 1
+    shutil.rmtree(log_dir, ignore_errors=True)
+    print("nonslop: gates passed")
+    return 0
+
+
 def cmd_rules(_args: list[str]) -> int:
     script = PLUGIN_ROOT / "scripts" / "session_start.py"
     return subprocess.run([sys.executable, str(script), "--print"], check=False).returncode
@@ -186,7 +208,7 @@ def cmd_slop(args: list[str]) -> int:
 
 
 def main() -> int:
-    commands = {"init": cmd_init, "doctor": cmd_doctor, "check": cmd_check, "rules": cmd_rules, "slop": cmd_slop,
+    commands = {"init": cmd_init, "doctor": cmd_doctor, "check": cmd_check, "gates": cmd_gates, "rules": cmd_rules, "slop": cmd_slop,
                 "slice": cmd_slice, "status": cmd_status, "stats": cmd_stats}
     if len(sys.argv) < 2 or sys.argv[1] not in commands:
         print(__doc__.strip())

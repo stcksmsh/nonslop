@@ -5,6 +5,15 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
 
 "Upgrade" lists what a wired project must change by hand after updating, if anything.
 
+## 0.2.5
+
+- **Added: `nonslop gates`.** Runs the gates in `[verify].run` (else `[done].run`) and exits 1 on a failure or
+  when none are configured. Every call really runs them, never a cached pass. CI and `slice verify` can share
+  one list.
+- **Added: `tests/run_all.py`.** Runs every `tests/test_*.py`, so a new test file cannot be left out of CI.
+
+Upgrade: none.
+
 ## 0.2.4
 
 - **Changed: a chained command is judged in the start place and in every directory it moves to.** Each

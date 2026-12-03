@@ -233,13 +233,14 @@ def test_slices(repo: Path, tree: Path) -> None:
     git(tree, "push", "-q")
     code, _, err = hook("done_check.py", payload)
     check("done-check passes a slice that is in scope, pushed and green", code == 0, err)
+    trees_before = git(repo, "worktree", "list")
     result = nonslop(repo, "slice", "verify", "claude/widget")
     head = git(tree, "rev-parse", "HEAD")
     record = slices.load({}, repo, "claude/widget")
     check("verify passes at the pushed head and clears the release",
           result.returncode == 0 and record["verify"] == {**record["verify"], "sha": head, "ok": True}
           and record["status"] == "open", result.stdout + result.stderr)
-    check("verify leaves no worktree behind", "verify" not in git(repo, "worktree", "list"))
+    check("verify leaves no worktree behind", git(repo, "worktree", "list") == trees_before)
     check("not ready without a review", any("review" in p for p in slices.merge_blockers(record, head, ["verify", "review"])))
     result = nonslop(repo, "slice", "review", "claude/widget", "clean", "--sha", "0000000")
     check("a verdict for another commit is refused as stale", result.returncode == 1 and "stale" in result.stdout, result.stdout)
