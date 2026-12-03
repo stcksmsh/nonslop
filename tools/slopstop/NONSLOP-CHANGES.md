@@ -98,3 +98,15 @@ New file `shellcmd.py` (stdlib only, imports nothing from nonslop). `slop.py`, `
   on the previous `slop.py`.
 
 Selftest after these: 84 passed, 0 failed, 3 skipped (detekt, biome, cppcheck missing).
+
+## 2026-12-03: a helper definition is not an assertion
+
+`slop.py` only:
+
+- New `ASSERT_DEF`. `real_asserts()` blanks a definition head (`def check(`, `function check(`,
+  `fun check(`, `func check(`, `fn check(`) before counting `ASSERT` matches, so moving an assertion-named
+  helper out of a test file no longer fires `test-weakened`. Its call sites still count.
+- Selftest: two new cases. A test file that moves `def check(` out with every call kept is clean (fails on
+  the previous `slop.py` with `test-weakened`); one that also drops a `check(...)` call still fires it.
+
+Selftest after these: 86 passed, 0 failed, 3 skipped (detekt, biome, cppcheck missing).

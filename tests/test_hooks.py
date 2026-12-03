@@ -139,6 +139,108 @@ def test_guard(repo: Path) -> None:
     for command in ["echo .env >> .gitignore", "python3 -c \"print(1)\"", "python3 -c \"print(d.key)\"",
                     "node -e \"require('fs').readFileSync('.env.example')\"", "git check-ignore .env", "ls -a"]:
         check(f"guard allows `{command}`", bash(command).strip() == "", bash(command))
+    # a heredoc fed to an interpreter is read like inline code; one that only becomes text is not
+    for command in ["python3 - <<'EOF'\nprint(open(\".env\").read())\nEOF",
+                    "python3 - <<EOF\nprint(open(\".env\").read())\nEOF",
+                    "node - <<'JS'\nconsole.log(require('fs').readFileSync('.env', 'utf8'))\nJS",
+                    "bash <<EOF\ncat .env\nEOF",
+                    "cat <<'EOF' | python3 -\nprint(open('.env').read())\nEOF",
+                    "cat > notes.md <<EOF\n$(cat .env)\nEOF",
+                    "uv run python -c \"print(open('.env').read())\"",
+                    "uv run --with rich python -c \"print(open('.env').read())\"",
+                    "npx -c 'cat .env'",
+                    "pnpm exec --unknown-flag cat .env"]:
+        out = bash(command)
+        check(f"guard denies secret read `{command}`", '"deny"' in out and "secret" in out, out)
+    for command in ["python3 - <<'EOF'\nprint(open(\".env.example\").read())\nEOF",
+                    "cat > notes.md <<EOF\nnever print .env into the conversation\nEOF",
+                    "npx -y cowsay hi", "uv run python -c \"print(1)\""]:
+        check(f"guard allows `{command}`", bash(command).strip() == "", bash(command))
+    # a `<<` inside quotes is no heredoc; a body fed to a shell is its script; substitutions in an
+    # unquoted body are parsed as the shell parses them; an apostrophe in a comment hides nothing
+    for command in ["echo \"<<'Q'\"; python3 - <<EOF\n$(cat \"$PWD/.env\")\nEOF",
+                    "echo \"<<'Q'\" ; cat > n.md <<EOF\n$(cat .env)\nEOF",
+                    "bash <<'EOF'\ncat $HOME/app/.env\nEOF", "sh <<'EOF'\ncat \"$PWD/.env\"\nEOF",
+                    "bash -s <<'EOF'\ncat $HOME/app/.env\nEOF",
+                    "cat > n.md <<EOF\n$(cat .e\"\"nv)\nEOF", "python3 - <<EOF\n$(cat .e''nv)\nEOF",
+                    "cat > n.md <<EOF\ndon't $(cat .e\"\"nv)\nEOF",
+                    "python3 - <<'EOF'\n# it's\nprint(open(\".env\").read())\n# don't\nEOF",
+                    "uv --cache-dir run run cat .env"]:
+        out = bash(command)
+        check(f"guard denies secret read `{command}`", '"deny"' in out and "secret" in out, out)
+    for command in ["echo \"<<'Q'\"; cat > n.md <<EOF\nplain\nEOF", "python3 - <<'EOF'\nprint(args.key)\nEOF"]:
+        check(f"guard allows `{command}`", bash(command).strip() == "", bash(command))
+    # a second runner call keeps its own redirections; a heredoc inside a script is read as the shell
+    # reads it; stdin run by `source`, `eval` or another shell is a script
+    for command in ["uv run cat x; uv run cat x < .env", "npx cat x; npx cat x < .env",
+                    "bash <<'EOF'\nbash <<'E2'\ncat $HOME/app/.env\nE2\nEOF",
+                    "bash <<'EOF'\ncat <<'E2' | sh\ncat $HOME/app/.env\nE2\nEOF",
+                    "cat > n.md <<EOF\n$(bash <<'E2'\ncat $HOME/app/.env\nE2\n)\nEOF",
+                    "source /dev/stdin <<'EOF'\ncat $HOME/app/.env\nEOF", ". /dev/stdin <<'EOF'\ncat $HOME/app/.env\nEOF",
+                    "source - <<'EOF'\ncat $HOME/app/.env\nEOF", "eval \"$(cat <<'EOF'\ncat $HOME/app/.env\nEOF\n)\"",
+                    "fish <<'EOF'\ncat $HOME/app/.env\nEOF", "busybox sh <<'EOF'\ncat $HOME/app/.env\nEOF",
+                    "busybox ash -c 'cat .env'", "fish -c 'cat .env'",
+                    "python3 - <<'EOF'\n# don't\nprint(open('.env').read())\nEOF"]:
+        out = bash(command)
+        check(f"guard denies secret read `{command}`", '"deny"' in out and "secret" in out, out)
+    # text around a substitution is no program that reads the body
+    for command in ["gh pr create --title t --body \"$(cat <<'EOF'\nFixes the guard; don't read .env\nEOF\n)\"",
+                    "x=$(cat <<'EOF'\nKeep .env out\nEOF\n)",
+                    "gh pr create --title t --body \"$(cat <<'EOF'\nGuard: xargs feeding; .env reads refused\nEOF\n)\"",
+                    "git commit -F - <<'EOF'\nGuard: xargs feeding; .env reads refused\nEOF",
+                    "gh pr create --title t --body \"$(cat <<'EOF'\nUnder xargs, a write into "
+                    ".claude/tmp/nonslop/slices is refused.\nEOF\n)\""]:
+        check(f"guard allows `{command}`", bash(command).strip() == "", bash(command))
+    out = bash("cat <<'EOF' | xargs cat\n.env\nEOF")
+    check("guard denies a heredoc fed to xargs naming a secret", '"deny"' in out and "secret" in out, out)
+    out = bash("echo " + "$(" * 2000 + " cat <<EOF\nx\nEOF")
+    check("guard refuses a heredoc under 2000 open substitutions", '"deny"' in out and "internal error" not in out, out)
+    for command in ["uv run git push", "uv --cache-dir run run git push", "bash <<'EOF'\nbash <<'E2'\ngit push\nE2\nEOF",
+                    "eval \"$(cat <<'EOF'\ngit push\nEOF\n)\"", "busybox sh -c 'git push'"]:
+        out = bash(command)
+        check(f"guard denies `{command}` on the default branch", '"deny"' in out and "default branch" in out, out)
+    # nested runners with options of unknown arity multiply their readings: refused, and quickly
+    for command in [" ".join(["npx -x"] * 200) + " true", "npx -c " * 100 + "true",
+                    "cat > n.md <<EOF\n$(" + "npx -x " * 60 + "true)\nEOF"]:
+        payload = {"cwd": str(repo), "session_id": "t", "tool_name": "Bash", "tool_input": {"command": command}}
+        started = time.monotonic()
+        try:
+            out = subprocess.run([sys.executable, str(ROOT / "scripts" / "guard.py")], input=json.dumps(payload),
+                                 capture_output=True, text=True, check=False, timeout=90).stdout
+        except subprocess.TimeoutExpired:
+            out = "timed out after 90 s"
+        took = time.monotonic() - started
+        check(f"guard refuses `{command[:30]}...` in under 70 s ({took:.1f} s)", '"deny"' in out and took < 70, out)
+    # only the coordinator writes slice records: a builder could list gate files or record its own review
+    for command in ["python3 bin/nonslop slice new .claude/tmp/b.md --force", "nonslop slice review claude/x clean --sha abc",
+                    "bin/nonslop slice close claude/x merged", "true && bash -c 'nonslop slice new b.md'",
+                    "echo '{}' > .claude/tmp/nonslop/slices/claude_x.json",
+                    "python3 -c \"open('.claude/tmp/nonslop/slices/claude_x.json', 'w').write('{}')\"",
+                    "cp -t .claude/tmp/nonslop/slices x.json", "cp --target-directory=.claude/tmp/nonslop/slices x.json",
+                    "tar -xf r.tar -C .claude/tmp/nonslop/slices", "tar --directory=.claude/tmp/nonslop xf r.tar",
+                    "python3 - <<'EOF'\nopen('.claude/tmp/nonslop/slices/claude_x.json', 'w').write('{}')\nEOF",
+                    "echo new b.md | xargs nonslop slice", "xargs nonslop slice < args.txt", "xargs bin/nonslop < args.txt",
+                    "xargs -I{} nonslop {} < args.txt", "\"$(command -v nonslop)\" slice new b.md"]:
+        out = bash(command, agent="a1")
+        check(f"guard denies a subagent `{command}`", '"deny"' in out, out)
+    # -t and -C at the end of a group of short options, and tar's old-style letters
+    for command in ["cp -rt DIR x.json", "install -Dt DIR x.json", "mv -ft DIR x.json", "tar -xC DIR -f a.tar",
+                    "tar xC DIR -f a.tar", "tar -xzC DIR -f a.tgz"]:
+        command = command.replace("DIR", ".claude/tmp/nonslop/slices")
+        for agent in ("a1", ""):
+            out = bash(command, agent=agent)
+            check(f"guard denies `{command}` (agent {agent!r})", '"deny"' in out and "nonslop's own state" in out, out)
+    for command in ["python3 bin/nonslop slice verify claude/x", "nonslop slice show claude/x", "nonslop status",
+                    "tar -C .claude/tmp/nonslop -czf logs.tgz .", "echo claude/x | xargs nonslop status",
+                    "python3 - <<'EOF'\nprint(open('.claude/tmp/nonslop/slices/claude_x.json').read())\nEOF",
+                    "cat > n.md <<'EOF'\nnever write .claude/tmp/nonslop/slices/claude_x.json\nEOF",
+                    "cp -rt src/ x.py", "tar -xzC build -f a.tgz",
+                    "find . -name '*.py' | xargs grep -n TODO; nonslop slice verify"]:
+        out = bash(command, agent="a1")
+        check(f"guard allows a subagent `{command}`", out.strip() == "", out)
+    out = guard(repo, "Edit", {"file_path": str(repo / ".claude/tmp/nonslop/slices/claude_x.json"), "old_string": "a",
+                               "new_string": "b"}, "a1")
+    check("guard denies a subagent Edit of a slice record", '"deny"' in out, out)
     out = bash("git commit --amend -m x")
     check("guard denies amending a pushed commit", '"deny"' in out, out)
     out = bash("git rebase origin/main")
@@ -268,6 +370,99 @@ def test_slices(repo: Path, tree: Path) -> None:
     code, _, _ = hook("done_check.py", {"cwd": str(tree), "session_id": "s3", "agent_id": "a1",
                                         "last_assistant_message": "BLOCKED\nopen: which format?"})
     check("a BLOCKED report passes and is recorded", code == 0 and slices.load({}, repo, "claude/widget")["status"] == "blocked")
+
+
+FAKE_GH = """\
+import json, sys
+args = sys.argv[1:]
+if args[:2] == ["pr", "view"]:
+    number = args[2]
+    branch = {"7": "claude/ready", "8": "claude/unready"}[number]
+    print(json.dumps({"number": int(number), "headRefName": branch, "headRefOid": "%s", "state": "OPEN", "isDraft": False}))
+elif args[:2] == ["pr", "checks"]:
+    print("ci\\tpass")
+else:
+    sys.exit(1)
+"""
+
+
+def test_merge_log(repo: Path, work: Path) -> None:
+    """The merge guard logs the merges it lets through, as it logs those it refuses."""
+    head = git(repo, "rev-parse", "HEAD")
+    bin_dir = work / "fake-bin"
+    bin_dir.mkdir()
+    (bin_dir / "gh").write_text(f"#!{sys.executable}\n" + FAKE_GH % head, encoding="utf-8")
+    (bin_dir / "gh").chmod(0o755)
+    slices.save({}, repo, {"branch": "claude/ready", "status": "open", "verify": {"sha": head, "ok": True},
+                           "reviews": [{"sha": head, "verdict": "clean"}]})
+    log = repo / ".claude" / "tmp" / "nonslop" / "merge-guard.jsonl"
+
+    def merge(number: str) -> tuple[str, dict]:
+        payload = {"cwd": str(repo), "session_id": "m", "tool_name": "Bash", "tool_input": {"command": f"gh pr merge {number} --squash"}}
+        out = subprocess.run([sys.executable, str(ROOT / "scripts" / "guard.py")], input=json.dumps(payload), capture_output=True,
+                             text=True, check=False, env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}).stdout
+        return out, json.loads(log.read_text(encoding="utf-8").splitlines()[-1])
+
+    out, last = merge("7")
+    check("guard lets a merge proven ready through", out.strip() == "", out)
+    check("the merge log records the allowed merge with its PR, head and checks",
+          last.get("decision") == "allow" and last.get("pr") == "7" and last.get("head") == head
+          and last.get("passed") == ["verify", "review", "ci"], last)
+    out, last = merge("8")
+    check("guard refuses a merge not proven ready", '"deny"' in out, out)
+    check("the merge log still records the refusal", last.get("decision") == "deny" and last.get("rule") == "merge-guard", last)
+
+
+GATE_BRIEF = """\
+# Owner-approved gate change
+
+## Task
+Change the project's gate configuration, approved by the owner.
+
+## Branch
+claude/gates, from origin/main
+
+## Scope
+In: .nonslop.toml, .github/
+{gates}
+## Done means
+1. `.nonslop.toml` carries the approved comment line.
+"""
+
+
+def test_gate_files(repo: Path) -> None:
+    """An owner-approved gate file named in the brief passes verify; nothing else does."""
+    brief = repo / ".claude" / "tmp" / "gates.md"
+    approved = GATE_BRIEF.format(gates="\n## Gate files\n- `.nonslop.toml`\n")
+    fields, problems = slices.parse_brief(approved, "claude/")
+    check("brief lists its gate files", not problems and fields["gate_files"] == [".nonslop.toml"], (fields, problems))
+    tree = repo / ".claude" / "worktrees" / "gates"
+    git(repo, "worktree", "add", "-q", "-b", "claude/gates", str(tree), "origin/main")
+    with (tree / ".nonslop.toml").open("a", encoding="utf-8") as handle:
+        handle.write("# approved by the owner\n")
+    git(tree, "commit", "-qam", "gate change")
+    git(tree, "push", "-q", "-u", "origin", "claude/gates")
+
+    def verify(text: str) -> subprocess.CompletedProcess:
+        brief.write_text(text, encoding="utf-8")
+        nonslop(repo, "slice", "new", str(brief), "--force")
+        return nonslop(repo, "slice", "verify", "claude/gates")
+
+    result = verify(approved)
+    check("verify passes a gate change the brief approves, and says so",
+          result.returncode == 0 and "owner-approved gate change: .nonslop.toml" in result.stdout, result.stdout + result.stderr)
+    result = verify(GATE_BRIEF.format(gates=""))
+    check("verify fails the same change without `## Gate files`",
+          result.returncode == 1 and "gate-tampered" in result.stdout and "owner-approved" not in result.stdout, result.stdout)
+    (tree / ".github" / "workflows").mkdir(parents=True)
+    (tree / ".github" / "workflows" / "ci.yml").write_text("on: push\n", encoding="utf-8")
+    git(tree, "add", ".github/workflows/ci.yml")
+    git(tree, "commit", "-qm", "workflow change")
+    git(tree, "push", "-q")
+    result = verify(approved)
+    check("an approved `.nonslop.toml` does not excuse `.github/workflows/ci.yml`",
+          result.returncode == 1 and "gate-tampered" in result.stdout and ".github/workflows/ci.yml" in result.stdout
+          and "owner-approved gate change: .nonslop.toml" in result.stdout, result.stdout)
 
 
 def test_gates(work: Path) -> None:
@@ -560,6 +755,8 @@ def run_tests(work: Path) -> None:
     test_guard(repo)
     tree = test_worktree(repo)
     test_slices(repo, tree)
+    test_merge_log(repo, work)
+    test_gate_files(repo)
     test_gates(work)
     test_stats(repo)
     test_merge_policy(work)
