@@ -110,3 +110,9 @@ Selftest after these: 84 passed, 0 failed, 3 skipped (detekt, biome, cppcheck mi
   the previous `slop.py` with `test-weakened`); one that also drops a `check(...)` call still fires it.
 
 Selftest after these: 86 passed, 0 failed, 3 skipped (detekt, biome, cppcheck missing).
+
+## 2026-12-05: Stop does not block on advisory findings
+
+`stop_verdict` returns 0 when no finding is `block`, resets the strike state and logs the findings as
+`warn`, instead of exiting 2 with the advisory list. Advisories still reach the agent from the post hook.
+Selftest case: "stop lets advisory-only findings through silently and logs them as warn".

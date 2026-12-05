@@ -613,6 +613,16 @@ def main(kit: Path) -> int:
         rc, _, err = run_hook("stop", {"cwd": str(root), "session_id": "s2"})
         check("stop on clean feature branch passes", rc == 0, err[:200])
 
+        (root / "src/advisory.rs").write_text("// placeholder until the real thing\npub fn adv() -> u8 { 1 }\n")
+        git(root, "add", "-A")
+        git(root, "commit", "-qm", "advisory only")
+        before = len(hits())
+        rc, out, err = run_hook("stop", {"cwd": str(root), "session_id": "s3", "stop_hook_active": False})
+        new = hits()[before:]
+        check("stop lets advisory-only findings through silently and logs them as warn",
+              rc == 0 and err.strip() == "" and out.strip() == "" and new
+              and all(h.get("event") == "stop" and h.get("decision") == "warn" for h in new), f"{rc} {err[:200]} {new}")
+
         r = subprocess.run([sys.executable, str(kit / "slop.py"), "check", "--base", "no-such-ref"],
                            capture_output=True, text=True, cwd=root)
         check("check with an unknown base fails instead of reporting clean",

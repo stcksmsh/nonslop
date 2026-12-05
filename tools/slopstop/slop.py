@@ -1312,9 +1312,10 @@ def stop_verdict(inp: dict, root: Path, cfg: dict) -> tuple[int, list[Finding]]:
     blocking = [f for f in fs if f.sev == "block"]
     fps = sorted(f.fp() for f in fs)
     active = bool(inp.get("stop_hook_active"))
-    if not fs or (not blocking and active):
+    if not blocking:
+        # Advisories reach the agent through PostToolUse; blocking Stop on them cost tokens for few edits.
         sf.write_text(json.dumps({**st, "strikes": 0, "fps": []}))
-        return 0, []
+        return 0, [] if active else fs
     if active and set(fps) <= set(st.get("fps", [])):
         st["strikes"] = st.get("strikes", 0) + 1
     else:
@@ -1327,8 +1328,6 @@ def stop_verdict(inp: dict, root: Path, cfg: dict) -> tuple[int, list[Finding]]:
         return 0, fs
     head = (f"slopstop: {len(blocking)} blocking issue(s) in this change. Fix them before finishing. "
             "Do not suppress, skip tests or edit lint config; if a finding is wrong, say so to the user.")
-    if not blocking:
-        head = "slopstop: advisory findings in this change. Fix what's real; if all are intentional, just finish."
     print(fmt(fs, cfg, head), file=sys.stderr)
     return 2, fs
 

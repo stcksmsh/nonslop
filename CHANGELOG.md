@@ -5,6 +5,13 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
 
 "Upgrade" lists what a wired project must change by hand after updating, if anything.
 
+## 0.2.10
+
+- **Changed: Stop no longer blocks on advisory findings.** When the slop check at Stop or SubagentStop
+  finds only advisory (`warn`) findings, the hook exits 0 and logs them; they are still reported while
+  the agent edits. Blocking findings behave as before. The usage report found advisory-only Stop exits
+  in 80 of 230 runs, with an edit following in 28.
+
 ## 0.2.9
 
 - **New: `[slice] max_in_flight`.** The number of slices open at once is a per-project setting (default 2).
