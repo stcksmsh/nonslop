@@ -57,7 +57,8 @@ DEFAULT_MAX_IN_FLIGHT = 2
 
 
 def max_in_flight(config: dict) -> int:
-    value = config.get("slice", {}).get("max_in_flight", DEFAULT_MAX_IN_FLIGHT)
+    section = config.get("slice", {})
+    value = section.get("max_in_flight", DEFAULT_MAX_IN_FLIGHT) if isinstance(section, dict) else None
     if isinstance(value, int) and not isinstance(value, bool) and value >= 1:
         return value
     print(f"nonslop: [slice] max_in_flight must be an integer of 1 or more, got {value!r}; using {DEFAULT_MAX_IN_FLIGHT}")

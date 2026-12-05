@@ -54,8 +54,9 @@ def body(work: Path) -> None:
           result.returncode != 0 and "claude/a" in result.stdout and "max_in_flight" in result.stdout,
           result.stdout + result.stderr)
     result = new(one, "b", "--force")
-    check("limit 1: --force does not pass the limit", result.returncode != 0 and "claude/b" not in result.stdout.split("limit")[0],
-          result.stdout + result.stderr)
+    check("limit 1: --force does not pass the limit, and the refusal says why",
+          result.returncode != 0 and "limit is 1: claude/a" in result.stdout and "max_in_flight" in result.stdout
+          and "--force does not pass" in result.stdout, result.stdout + result.stderr)
     check("limit 1: refused slice left no record", nonslop(one, "slice", "show", "claude/b").returncode != 0
           or "open" not in nonslop(one, "slice", "show", "claude/b").stdout)
     result = new(one, "a", "--force")
@@ -75,6 +76,11 @@ def body(work: Path) -> None:
     check("max_in_flight = 0: limit 2, one config error on the refusing call",
           [r.returncode == 0 for r in results] == [True, True, False] and errors == 1,
           "\n".join(r.stdout for r in results))
+
+    scalar = make_repo(work, "scalar", "slice = 3\n")
+    result = new(scalar, "a")
+    check("[slice] not a table: one error line, slice accepted",
+          result.returncode == 0 and result.stdout.count("max_in_flight must be") == 1, result.stdout + result.stderr)
 
     word = make_repo(work, "word", '[slice]\nmax_in_flight = "two"\n')
     result = new(word, "a")
