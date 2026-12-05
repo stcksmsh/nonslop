@@ -60,12 +60,22 @@ def sections(text: str) -> dict[str, str]:
     return {name: "\n".join(lines).strip() for name, lines in out.items()}
 
 
-def _globs(text: str) -> list[str]:
-    words = re.split(r"[,\s]+", text.replace("`", " "))
-    return [word.removeprefix("./") for word in words if word and word not in ("-", "*") and not word.startswith("<")]
+def _globs(text: str, root: Path | None, prose: list[str]) -> list[str]:
+    """Paths in a scope line. A word is a path when it has `/`, `.` or a glob character, or names
+    something in the repository; other words go to `prose` so the brief is refused, not silently cut."""
+    words = re.split(r"[,\s]+", text.replace("`", " ").replace("(", " ").replace(")", " "))
+    out = []
+    for word in words:
+        if not word or word in ("-", "*") or word.startswith("<"):
+            continue
+        if re.search(r"[/.*?\[]", word) or (root is not None and (root / word).exists()):
+            out.append(word.removeprefix("./"))
+        else:
+            prose.append(word)
+    return out
 
 
-def parse_brief(text: str, prefix: str) -> tuple[dict, list[str]]:
+def parse_brief(text: str, prefix: str, root: Path | None = None) -> tuple[dict, list[str]]:
     """Read a builder prompt. Returns (record fields, problems); any problem means do not dispatch."""
     found = sections(text)
     problems = [f"section `## {name.capitalize()}` is missing or empty" for name in REQUIRED_SECTIONS
@@ -76,14 +86,16 @@ def parse_brief(text: str, prefix: str) -> tuple[dict, list[str]]:
         problems.append(f"branch `{branch}` does not start with `{prefix}`, so it would not be checked as a slice")
     scope_in: list[str] = []
     scope_out: list[str] = []
+    words: dict[str, list[str]] = {"In:": [], "Out:": [], "Gate files:": []}
     target = None
     for line in found.get("scope", "").splitlines():
         label = re.match(r"^\s*(in|out)\s*:\s*(.*)$", line, re.I)
         if label:
             target = scope_in if label[1].lower() == "in" else scope_out
-            target.extend(_globs(label[2]))
+            kind = "In:" if label[1].lower() == "in" else "Out:"
+            target.extend(_globs(label[2], root, words[kind]))
         elif target is not None and line.strip():
-            target.extend(_globs(line.lstrip(" -*")))
+            target.extend(_globs(line.lstrip(" -*"), root, words[kind]))
     if found.get("scope") and not scope_in:
         problems.append("`## Scope` has no `In:` paths; name the files or directories the slice may change")
     done = [match[1].strip() for match in re.finditer(r"^\s*(?:\d+[.)]|[-*])\s+(.+)$", found.get("done means", ""), re.M)]
@@ -92,8 +104,15 @@ def parse_brief(text: str, prefix: str) -> tuple[dict, list[str]]:
     vague = [item for item in done if re.fullmatch(r"(it )?(works|done|complete[sd]?|tests? pass(es)?)\W*", item, re.I)]
     if vague:
         problems.append(f"`Done means` item is not checkable: `{vague[0]}`; say what is observable and how")
+    gate_files = _globs(found.get("gate files", ""), root, words["Gate files:"])
+    scope_out.extend(words["Out:"])  # prose by design: recorded, never enforced
+    for kind, bad in words.items():
+        if bad and kind != "Out:":
+            where = "`## Gate files`" if kind == "Gate files:" else f"`## Scope` `{kind}`"
+            problems.append(f"{where} holds words that are not paths: {', '.join(bad)}; put prose elsewhere in the "
+                            "brief (a path that does not exist yet needs `/` or an extension, e.g. `./LICENSE`)")
     fields = {"title": title, "branch": branch, "scope_in": scope_in, "scope_out": scope_out, "done": done,
-              "gate_files": _globs(found.get("gate files", ""))}
+              "gate_files": gate_files}
     return fields, problems
 
 

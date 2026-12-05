@@ -5,6 +5,15 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
 
 "Upgrade" lists what a wired project must change by hand after updating, if anything.
 
+## 0.2.13
+
+- **Fixed: `slice new` refuses prose in the scope.** A parenthetical or sentence under `In:` or
+  `## Gate files` was split into words and recorded as paths, so the done-check scope test ran against
+  junk. A word now counts as a path when it contains `/`, `.` or a glob character, or names something in
+  the repository; any other word makes the brief refused, naming the words. Parentheses around a path are
+  stripped. A new file with no `/` or extension (`LICENSE`) must be written `./LICENSE`.
+  `Out:` stays free text.
+
 ## 0.2.12
 
 - **Fixed: done-check no longer blocks finished work on false grounds.** A builder whose worktree sits on
