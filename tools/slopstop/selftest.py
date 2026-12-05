@@ -15,6 +15,11 @@ import tempfile
 import textwrap
 from pathlib import Path
 
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+
 D = textwrap.dedent
 
 CASES = [
@@ -646,6 +651,32 @@ def main(kit: Path) -> int:
         det = [h for h in hits() if h.get("session") == "det1"]
         check("a hit on a detached HEAD has an empty branch", det and all(h.get("branch") == "" for h in det), str(det))
         git(root, "checkout", "-q", "feature")
+
+        def released_now():
+            try:
+                return json.loads((root / ".git/slopstop/released.json").read_text())
+            except (OSError, json.JSONDecodeError):
+                return {}
+
+        if fcntl:
+            # Another worktree's Stop holds the lock: this release must wait for it, not race it.
+            with (root / ".git/slopstop/released.json.lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                writer = subprocess.Popen([sys.executable, "-c", "import sys; from pathlib import Path; "
+                                           f"sys.path.insert(0, {str(kit)!r}); import slop; "
+                                           f"slop.record_release(Path({str(root)!r}), 'lk', [])"], cwd=root)
+                try:
+                    writer.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    pass
+                waited = "feature" not in released_now()
+            writer.wait(timeout=30)
+            check("a release waits for the lock another worktree holds, then lands",
+                  waited and released_now().get("feature", {}).get("session") == "lk" and "wt" in released_now(),
+                  str(released_now())[:200])
+        else:
+            skips += 1
+            print("SKIP release lock (no fcntl)")
 
         r = subprocess.run([sys.executable, str(kit / "slop.py"), "check", "--base", "no-such-ref"],
                            capture_output=True, text=True, cwd=root)

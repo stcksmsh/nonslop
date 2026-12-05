@@ -11,7 +11,8 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
   `released.json` under the current worktree's git dir, which `git worktree remove` deletes, so
   `nonslop stats` lost nearly every builder's hits. Both now live in `slopstop/` under the git common dir,
   shared by all worktrees. Each hit record gains a `branch` field (empty on a detached HEAD).
-  `released.json` is replaced atomically so a concurrent reader never sees a partial file. The slice
+  `released.json` is updated under a file lock, so two worktrees' Stops cannot drop each other's
+  entries, and replaced atomically, so a reader never sees a partial file. The slice
   Stop wrapper reads releases from the new place; `nonslop stats` still counts logs written by 0.2.10
   and earlier under `.git/worktrees/*/slopstop/`. `stop.json` stays per worktree.
 

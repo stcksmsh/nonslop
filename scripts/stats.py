@@ -1,8 +1,9 @@
 """`nonslop stats`: what the gates did and what the work cost, from logs that already exist.
 
 Nothing here is estimated and no model is called. Sources:
-  - slopstop's hit log (`.git/slopstop/hits.jsonl`, also in each worktree's git dir): every hook
-    call with its wall time, every finding with rule and decision;
+  - slopstop's hit log (`slopstop/hits.jsonl` in the git common dir, shared by every worktree; the
+    per-worktree `worktrees/*/slopstop/hits.jsonl` are legacy logs from 0.2.10 and earlier): every hook
+    call with its wall time and branch, every finding with rule and decision;
   - the nonslop hook logs in the scratch dir (done-check, slop-stop, guard, merge-guard);
   - Claude Code's session transcripts (`~/.claude*/projects/<project>/`, subagents included): the
     token counts the API reported, per git branch;

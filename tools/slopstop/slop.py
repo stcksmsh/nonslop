@@ -28,6 +28,10 @@ try:
     import tomllib
 except ImportError:  # py<3.11
     tomllib = None
+try:
+    import fcntl
+except ImportError:  # Windows: no advisory locks; releases are then last-writer-wins
+    fcntl = None
 
 KIT = Path(__file__).resolve().parent
 RULES = KIT / "rules"
@@ -1302,16 +1306,22 @@ def record_release(root: Path, session: str, fs: list[Finding]) -> None:
              "findings": [f"{f.file}:{f.line} [{f.rule}] {f.sev}" for f in fs]}
     try:
         path = shared_dir(root) / "released.json"
-        try:
-            data = json.loads(path.read_text())
-        except (OSError, json.JSONDecodeError):
-            data = {}
-        data[branch] = entry
-        # Other worktrees share this file: replace it whole so a reader never sees half of it and
-        # mistakes it for empty, which would drop their branches on the next write.
-        tmp = path.with_name(f"released.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(data, indent=1))
-        os.replace(tmp, path)
+        # Other worktrees' Stops share this file: the lock keeps their read-modify-writes from dropping
+        # each other's branches, and the replace keeps readers that do not lock from seeing half a file.
+        with path.with_name("released.json.lock").open("a") as lock:
+            if fcntl:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                data = json.loads(path.read_text())
+            except (OSError, json.JSONDecodeError):
+                data = {}
+            data[branch] = entry
+            tmp = path.with_name(f"released.{os.getpid()}.tmp")
+            try:
+                tmp.write_text(json.dumps(data, indent=1))
+                os.replace(tmp, path)
+            finally:
+                tmp.unlink(missing_ok=True)
     except OSError:
         pass
 

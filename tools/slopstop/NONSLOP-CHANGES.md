@@ -126,9 +126,12 @@ Selftest case: "stop lets advisory-only findings through silently and logs them 
   are written there, so they outlive `git worktree remove`. `stop.json` stays per worktree.
 - New `append_hits()`: one unbuffered `O_APPEND` write per record line, since several worktrees append
   to the same file. New `current_branch()`; every hit record gains a `branch` field ("" when detached).
-- `record_release` writes a temporary file and `os.replace`s it, so a concurrent reader never parses a
-  partial file as empty and drops other branches' entries.
-- Selftest: three new cases (worktree hits survive removal with their branch; a worktree's release lands
-  beside `main`'s; a detached HEAD logs an empty branch). All three fail on the previous `slop.py`.
+- `record_release` holds an exclusive `fcntl.flock` on `released.json.lock` around its read-modify-write,
+  so two worktrees' Stops cannot drop each other's branches (no lock where `fcntl` is missing). It writes a
+  temporary file, `os.replace`s it and removes the temporary file if that fails, so readers that do not
+  lock never see half a file.
+- Selftest: four new cases (worktree hits survive removal with their branch; a worktree's release lands
+  beside `main`'s; a detached HEAD logs an empty branch; a release waits for a held lock). All four fail on
+  the previous `slop.py`.
 
-Selftest after these: 90 passed, 0 failed, 3 skipped (detekt, biome, cppcheck missing).
+Selftest after these: 91 passed, 0 failed, 3 skipped (detekt, biome, cppcheck missing).
