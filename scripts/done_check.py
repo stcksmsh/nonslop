@@ -240,6 +240,8 @@ def check(hook_input: dict, report: str | None) -> int:
             append(*loaded, "done-check", {"session": session, "agent": agent,
                                            "decision": "skip", "reason": "BLOCKED report"})
             note_blocked(loaded[0], cwd)
+            if report is None and agent:
+                handback_checked(loaded[0], cwd, "done-check", agent, "")  # the turn is over: drop its notes
         return 0
     loaded = load_config(cwd)
     if loaded is None:
@@ -297,7 +299,8 @@ def check(hook_input: dict, report: str | None) -> int:
         log("undelivered", branch=branch, failures=failures)
         return 0
     released = retries_exhausted(state_file, key, failures, done.get("stop_retries", 2))
-    if report is not None and handback_denials(config, cwd, agent) >= HANDBACK_DENIALS:
+    current = hook_input.get("tool_use_id", "")
+    if report is not None and handback_denials(config, cwd, agent, current=current) >= HANDBACK_DENIALS:
         released = True
     if released:
         if branch.startswith(prefix):

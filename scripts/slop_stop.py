@@ -15,7 +15,7 @@ shows the findings to the builder. slopstop counts a repeat only when
 once this agent has had a hand-back denied by this check. After
 [nonslop_config.HANDBACK_DENIALS] denied hand-backs the next one is let through
 as a release. The SubagentStop after a checked hand-back does not check again;
-one after an unchecked hand-back logs a block as `undelivered` and exits 0.
+one after an unchecked, delivered hand-back logs a block as `undelivered` and exits 0.
 """
 
 import json
@@ -82,7 +82,8 @@ def check(hook_input: dict, on_handback: bool, config: dict, root: Path) -> int:
         # The report went out before this SubagentStop: a block would reach nobody.
         log("undelivered", branch=branch, code=result.returncode)
         return 0
-    if result.returncode == 2 and on_handback and handback_denials(config, cwd, agent) >= HANDBACK_DENIALS:
+    earlier = handback_denials(config, cwd, agent, current=hook_input.get("tool_use_id", "")) if on_handback else 0
+    if result.returncode == 2 and earlier >= HANDBACK_DENIALS:
         slices.touch(config, cwd, branch, status="released",
                      slop_released={"ts": round(time.time()), "session": session,
                                     "sha": git_out(["rev-parse", "HEAD"], cwd)[1], "output": result.stderr})

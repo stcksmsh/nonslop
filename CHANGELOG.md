@@ -16,8 +16,9 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
   agents are left alone. Claude Code asks a subagent to retry a denied hand-back up to three times and then
   ends it without its report, so after two denied hand-backs the next one is let through and recorded as
   released.
-- The SubagentStop after a checked hand-back no longer runs the checks again. One after a hand-back that
-  was not checked logs its failures as `undelivered` instead of blocking.
+- The SubagentStop after a checked hand-back no longer runs the checks again. One after a delivered
+  hand-back that was not checked logs its failures as `undelivered` instead of blocking. A hand-back that
+  a hook denied delivered nothing, so the SubagentStop after it blocks as before.
 - The PreToolUse wiring is a `hooks/hooks.json` change that ships separately; until it lands, SubagentStop
   behaves as described above and nothing else changes.
 

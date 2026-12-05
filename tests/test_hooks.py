@@ -599,23 +599,36 @@ def test_handback(work: Path) -> None:
         return result.returncode, result.stdout, result.stderr
 
     # The payload shapes Claude Code sends (hooks reference: PreToolUse input, SubagentStop input).
-    def handback(message: str, agent: str, tool_use: str, agent_type: str = "nonslop:builder") -> dict:
-        return {"session_id": "hb", "transcript_path": str(base / "main.jsonl"), "cwd": str(tree),
-                "permission_mode": "auto", "hook_event_name": "PreToolUse", "tool_name": "SubagentHandback",
-                "tool_input": {"message": message}, "tool_use_id": tool_use, "agent_id": agent, "agent_type": agent_type}
+    def handback(message: str, agent: str, tool_use: str | None, agent_type: str = "nonslop:builder") -> dict:
+        payload = {"session_id": "hb", "transcript_path": str(base / "main.jsonl"), "cwd": str(tree),
+                   "permission_mode": "auto", "hook_event_name": "PreToolUse", "tool_name": "SubagentHandback",
+                   "tool_input": {"message": message}, "tool_use_id": tool_use, "agent_id": agent,
+                   "agent_type": agent_type}
+        return payload if tool_use is not None else {k: v for k, v in payload.items() if k != "tool_use_id"}
 
-    def subagent_stop(agent: str, last_tool: str, tool_use: str) -> dict:
+    def subagent_stop(agent: str, last_tool: str, tool_use: str, delivered: bool = True, last_message: str = "") -> dict:
+        # Records as a subagent transcript holds them: a delivered hand-back, or one a PreToolUse hook denied
+        # followed by the builder ending its turn in plain text.
         transcript = base / f"agent-{agent}.jsonl"
+        if delivered:
+            result = {"tool_use_id": tool_use, "type": "tool_result", "content": [
+                {"type": "text", "text": '{"success":true,"message":"Report delivered to your caller."}'}]}
+            outcome = {"success": True, "message": "Report delivered to your caller."}
+        else:
+            text = "PreToolUse:SubagentHandback hook error: done-check: slice is not finished"
+            result = {"type": "tool_result", "content": text, "is_error": True, "tool_use_id": tool_use}
+            outcome = f"Error: {text}"
         lines = [{"type": "assistant", "message": {"role": "assistant", "content": [
                      {"type": "tool_use", "id": tool_use, "name": last_tool, "input": {"message": "DONE 1 abc"}}]}},
-                 {"type": "user", "message": {"role": "user", "content": [
-                     {"tool_use_id": tool_use, "type": "tool_result", "content": [
-                         {"type": "text", "text": '{"success":true,"message":"Report delivered to your caller."}'}]}]}}]
+                 {"type": "user", "message": {"role": "user", "content": [result]}, "toolUseResult": outcome}]
+        if not delivered:
+            lines.append({"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "text", "text": "The hand-back was denied; stopping here."}]}})
         transcript.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
         return {"session_id": "hb", "transcript_path": str(base / "main.jsonl"), "cwd": str(tree),
                 "permission_mode": "auto", "hook_event_name": "SubagentStop", "stop_hook_active": False,
                 "agent_id": agent, "agent_type": "nonslop:builder", "agent_transcript_path": str(transcript),
-                "last_assistant_message": "", "background_tasks": [], "session_crons": []}
+                "last_assistant_message": last_message, "background_tasks": [], "session_crons": []}
 
     def last_log(event: str) -> dict:
         return json.loads((state / f"{event}.jsonl").read_text(encoding="utf-8").splitlines()[-1])
@@ -627,6 +640,10 @@ def test_handback(work: Path) -> None:
     code, _, err = script("done_check.py", handback("DONE 1 abc", "b1", "toolu_b1"))
     check("done-check denies a hand-back with an uncommitted change and tells the builder its report is held",
           code == 2 and "uncommitted" in err and "not delivered" in err, (code, err))
+    (state / "done-check.json").unlink(missing_ok=True)
+    code, _, err = script("done_check.py", subagent_stop("b1", "SubagentHandback", "toolu_b1", delivered=False))
+    check("done-check blocks the SubagentStop of a builder that ended its turn after a denied hand-back",
+          code == 2 and "uncommitted" in err, (code, err))
     # With the failure count reset each time, a release cannot be what lets these through.
     (state / "done-check.json").unlink(missing_ok=True)
     code, _, err = script("done_check.py", handback("DONE 1 abc", "r1", "toolu_r1", "nonslop:reviewer"))
@@ -641,6 +658,31 @@ def test_handback(work: Path) -> None:
     (state / "done-check.json").unlink(missing_ok=True)
     code, _, err = script("done_check.py", subagent_stop("b4", "Bash", "toolu_b4"))
     check("done-check still blocks a SubagentStop that ends without a hand-back", code == 2 and "uncommitted" in err, err)
+
+    # Both hooks judge the same hand-back at once; slop-stop may record its denial of it first.
+    (state / "done-check.json").unlink(missing_ok=True)
+    first, _, _ = script("done_check.py", handback("DONE 1 abc", "b10", "toolu_b10a"))
+    nonslop_config.note_handback(config, tree, "slop-stop", handback("DONE 1 abc", "b10", "toolu_b10b"), denied=True)
+    (state / "done-check.json").unlink(missing_ok=True)
+    second, out, _ = script("done_check.py", handback("DONE 1 abc", "b10", "toolu_b10b"))
+    (state / "done-check.json").unlink(missing_ok=True)
+    third, _, _ = script("done_check.py", handback("DONE 1 abc", "b10", "toolu_b10c"))
+    check("done-check does not count the other check's denial of the hand-back it is judging",
+          (first, second, third) == (2, 2, 0), (first, second, third, out))
+    codes = []
+    for _ in range(3):
+        (state / "done-check.json").unlink(missing_ok=True)
+        codes.append(script("done_check.py", handback("DONE 1 abc", "b11", None))[0])
+    check("done-check releases the third hand-back even when the payload carries no tool_use_id",
+          codes == [2, 2, 0], codes)
+    (state / "done-check.json").unlink(missing_ok=True)
+    script("done_check.py", handback("DONE 1 abc", "b12", "toolu_b12"))
+    notes = state / "handback" / "b12.done-check.json"
+    noted = notes.exists()
+    code, _, err = script("done_check.py", subagent_stop("b12", "Bash", "toolu_b12x",
+                                                         last_message="BLOCKED\nopen: which format?"))
+    check("a BLOCKED SubagentStop drops what done-check noted during the turn",
+          noted and code == 0 and not notes.exists(), (noted, code, err))
 
     # Three hand-backs, each failing differently: the third is let through before Claude Code drops the report.
     (state / "done-check.json").unlink(missing_ok=True)

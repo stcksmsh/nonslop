@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import tomllib
+import uuid
 from pathlib import Path
 
 CONFIG_NAME = ".nonslop.toml"
@@ -181,10 +182,12 @@ def handback_report(hook_input: dict) -> str | None:
 
 
 def last_handback(hook_input: dict) -> str:
-    """At SubagentStop: the tool_use id of the SubagentHandback call that ended the subagent's turn, or "".
+    """At SubagentStop: the tool_use id of the SubagentHandback call that delivered the subagent's report, or "".
 
     The payload does not say whether the report already went out through SubagentHandback; the
-    subagent's transcript does. Only its tail is read: the hand-back is the last tool call.
+    subagent's transcript does. Only its tail is read: the hand-back is the last tool call. A hand-back
+    counts only when its result shows delivery: one a PreToolUse hook denied delivered nothing, and the
+    builder may end its turn with plain text after it.
     """
     path = hook_input.get("agent_transcript_path")
     if not path:
@@ -195,30 +198,44 @@ def last_handback(hook_input: dict) -> str:
             lines = handle.read().splitlines()
     except OSError:
         return ""
-    last = ""
+    last, delivered = "", False
     for line in lines:
         try:
             record = json.loads(line)
         except ValueError:  # also the line the seek cut in half
             continue
-        if not isinstance(record, dict) or record.get("type") != "assistant":
+        if not isinstance(record, dict) or not isinstance(record.get("message"), dict):
             continue
-        content = (record.get("message") or {}).get("content")
+        content = record["message"].get("content")
         for block in content if isinstance(content, list) else []:
-            if isinstance(block, dict) and block.get("type") == "tool_use":
+            if not isinstance(block, dict):
+                continue
+            if record.get("type") == "assistant" and block.get("type") == "tool_use":
                 last = str(block.get("id") or "") if block.get("name") == "SubagentHandback" else ""
-    return last
+                delivered = False
+            elif (record.get("type") == "user" and block.get("type") == "tool_result" and last
+                  and block.get("tool_use_id") == last):
+                result = record.get("toolUseResult")
+                delivered = (not block.get("is_error") and isinstance(result, dict)
+                             and result.get("success") is True)
+    return last if delivered else ""
 
 
 def _handback_file(config: dict, cwd: Path, hook: str, agent: str) -> Path:
     return state_dir(config, cwd) / "handback" / f"{re.sub(r'[^A-Za-z0-9_-]', '_', agent)}.{hook}.json"
 
 
-def handback_denials(config: dict, cwd: Path, agent: str, hooks: tuple[str, ...] = FINISH_CHECKS) -> int:
-    """SubagentHandback calls in this agent's current turn that one of `hooks` denied."""
+def handback_denials(config: dict, cwd: Path, agent: str, hooks: tuple[str, ...] = FINISH_CHECKS,
+                     current: str = "") -> int:
+    """Earlier SubagentHandback calls in this agent's current turn that one of `hooks` denied.
+
+    Both hooks run on the same call at the same time, so the other one may already have recorded a
+    denial of `current`, the call being judged; it is not an earlier call and is not counted. Each hook
+    writes only its own file, and write_json replaces it in one step, so a read never sees half a file."""
     denied: set[str] = set()
     for hook in hooks:
         denied.update(read_json(_handback_file(config, cwd, hook, agent)).get("denied", []))
+    denied.discard(current)
     return len(denied)
 
 
@@ -228,7 +245,8 @@ def note_handback(config: dict, cwd: Path, hook: str, hook_input: dict, denied: 
     Each hook keeps its own file: both run on the same call at the same time."""
     path = _handback_file(config, cwd, hook, hook_input.get("agent_id", ""))
     state = read_json(path)
-    tool_use = hook_input.get("tool_use_id", "")
+    # Without an id every call would look like the same one and the release would never come.
+    tool_use = hook_input.get("tool_use_id") or f"no-id-{uuid.uuid4().hex}"
     if denied:
         state["denied"] = sorted({*state.get("denied", []), tool_use})
     else:
