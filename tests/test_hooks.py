@@ -272,6 +272,9 @@ def test_guard(repo: Path) -> None:
                     "git config diff.external ./bin/nonslop && git diff -- bin/nonslop",
                     *[f"git commit -m \"x\" && git push {option}=bin/nonslop origin HEAD"
                       for option in ("--receive-pack", "--upload-pack", "--exec")],
+                    "git config diff.external ./x.sh && git diff -- bin/nonslop",
+                    *[f"git commit -m \"nonslop slice new b.md\" && git push {option}=./x.sh origin HEAD"
+                      for option in ("--receive-pack", "--upload-pack", "--exec")],
                     "git add bin/nonslop && git commit -m \"touch nonslop\"",
                     "git checkout -- bin/nonslop && python3 -m py_compile bin/nonslop",
                     "git add scripts/guard.py && git commit -m 'Guard: subagents run nonslop plainly'",
