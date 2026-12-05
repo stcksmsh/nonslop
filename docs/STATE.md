@@ -9,21 +9,21 @@ One updateable Claude Code plugin that keeps agent-written code clean in all of 
 - 2026-12-05 cleanup: all stale worktrees and merged slice branches (local + remote) deleted; caveman/ponytail skills deleted from both config dirs.
 
 ## In flight (2026-12-05)
-- Nothing dispatched. Open PR: #13 static-corpus (draft, unreviewed, behind main).
+- Nothing dispatched. Open PR: #13 static-corpus (draft, unreviewed, behind main). This file has uncommitted edits (decisions, kabl results): land them in a docs PR first.
 
 ## Next (plan after restart)
-2. Fix slices in D4 order (one PR each, failing test first, written as the payload Claude Code sends; probe snippets per claim are in this session's probe report, re-derive from /tmp/tmp.MkoHCVzKWp/*.py if gone):
+1. Fix slices in D4 order (one PR each, failing test first, written as the payload Claude Code sends; re-derive probe snippets per claim from Hard-won facts; 2a, 2b, 2c part 1 done):
    c. rest of 2c: Stop blocks after SubagentHandback reach no one (kabl 72/222 slop-stop, 25/173 done-check): first find what the SubagentStop payload shows after a handback; scope parser reads prose words as paths.
-   d. destructive-git FPs (1/18 precise: cd-chains, squash-merged, scratch repos) — after #29 (guard.py).
+   d. destructive-git FPs (1/18 precise: cd-chains, squash-merged, scratch repos) (guard.py).
    e. C3 suppression swap (track lines, not counts: slop.py:469,1226); C4 `assert True or X`, `if False:` assert, `== → is not None` (slop.py:337,407); C7 selftest hermetic (selftest.py:79 tools, :202 helpers.py).
    f. C1 cheap forms: globs/variables in secret operands, Grep `glob` reaching secret files (guard.py:157,712,854); per D2.
    g. D3 `onFailure: "block"` on both PreToolUse hooks in hooks/hooks.json (gate file: `## Gate files` + contents API).
    h. D7 rule line in rules/core.md; D6 mutant counts over ~20 kabl slice diffs.
-3. Older backlog: #29 minors (searcher | sh, guard.py:441; `nonslop()` function in a plain chain, :437; heredoc text_only under `git -c alias/core.editor` or `git config alias` chain, :823); static corpus re-run against 0.2.x; ANSI-C `$'...'` desyncs shellcmd.py _lex (`echo $'\'' ; git push` allowed); open minors in PR #28 body; audit 2026-12-02 items (extracts `.claude/tmp/audit/`): settings denies cleanup (`nonslop clean`), "commits on no remote", gate-tampered on scratch copies, cross-repo slices, stats books subagent tokens to parent branch, stale main checkout, noisy advisories.
+2. Older backlog: `nonslop status` "finish checks currently failing" lists done-check.json entries for branches that no longer exist (6 old local branches, all contained in merged #25/#26/#29; `git branch -D` denied to the coordinator 2026-12-05); #29 minors (searcher | sh, guard.py:441; `nonslop()` function in a plain chain, :437; heredoc text_only under `git -c alias/core.editor` or `git config alias` chain, :823); static corpus re-run against 0.2.x; ANSI-C `$'...'` desyncs shellcmd.py _lex (`echo $'\'' ; git push` allowed); open minors in PR #28 body; audit 2026-12-02 items (extracts `.claude/tmp/audit/`): settings denies cleanup (`nonslop clean`), "commits on no remote", gate-tampered on scratch copies, cross-repo slices, stats books subagent tokens to parent branch, stale main checkout, noisy advisories.
 
 ## Waiting on owner
 - kabl API PR dropped 2026-12-05: superseded by owner in kabl session (multiple builds OK, check ram/cpu; target dir already shared via untracked .cargo/config.toml; kabl merge = "auto"). kabl CLAUDE.md fixed 2026-12-05 (Workflow section: coordinator only). Caveman note still at kabl .nonslop.toml line 35 (hook blocks agents): owner deletes at the keyboard.
-- aegis `[slop]` tuning (BLE001, T201); kabl allow rule, Rust 1.100.0, kabl_agents sink.
+- kabl: Rust 1.100.0 (CI pins it; local lint uses +1.99.0): owner OK in kabl session, install between slices, then owner edits kabl .nonslop.toml lint toolchain. Allow rule + kabl_agents sink already fine (checked 2026-12-05).
 
 ## Decisions
 - 2026-12-05 owner: D1..D7 = A, 29 = A (exit-0 advisory Stop; no sandbox, C1 documented speed bump; onFailure block; order 2a-h; no rule change for D5; mutants measure only; RC rule line; #29 round 4 narrows exceptions to a lone call).
@@ -32,6 +32,7 @@ One updateable Claude Code plugin that keeps agent-written code clean in all of 
 - 2026-12-02 owner: fix all 11 audit findings; one release per slice, patch bumps in merge order. Cross-repo slices get a `repo` field. CI configurable via `nonslop gates`. #25: cd tracking dropped; parts judged in start place + each move target.
 - Merge: `coordinator = "auto"` for nonslop, auto-mode classifier denies `gh pr merge` unless the owner said "merge <n>" for that PR in this conversation; then it works. aegis stays `"ask"`; kabl is `"auto"` (seen 2026-12-05). Subagents never merge.
 - Owner 2026-12-05: "merge all PRs" = merge every PR that passes verify+review+CI (not unreviewed ones like #13). Owner decisions: status says "N decisions pending"; full form when asked or blocking. Owner on RC: everything inline or sent as a file.
+- 2026-12-05 owner: aegis `[slop]` tuning = A (leave BLE001/T201; revisit with hit data when aegis is active); kabl leftovers = A (kabl session checks).
 - aegis/kabl: `allow_no_ci` false; `[verify].run` empty; `secret_read` true.
 - Not taken from open-gsd: phase pipelines, daemon state, auto-merge without checks, review panels, code index.
 
