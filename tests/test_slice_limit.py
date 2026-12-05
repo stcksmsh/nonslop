@@ -99,7 +99,7 @@ def prose_brief(repo: Path, slug: str, scope: str, extra: str = "") -> subproces
 
 
 def prose_scope(work: Path) -> None:
-    repo = make_repo(work, "prose", "")
+    repo = make_repo(work, "prose", "[slice]\nmax_in_flight = 9\n")
     (repo / "tests").mkdir()
     (repo / "tests" / "t.py").write_text("", encoding="utf-8")
     (repo / "Makefile").write_text("", encoding="utf-8")
@@ -111,11 +111,9 @@ def prose_scope(work: Path) -> None:
     check("scope prose: existing bare names, globs and (docs/) accepted as scope_in",
           result.returncode == 0 and record["scope_in"] == ["tests", "Makefile", "scripts/*.py", "docs/"],
           result.stdout + str(record))
-    result = prose_brief(repo, "p3", "In: src/a.py\nOut: everything else")
-    check("scope prose: Out words refused",
-          result.returncode != 0 and "`Out:` holds words that are not paths: everything, else" in result.stdout,
-          result.stdout)
-    result = prose_brief(repo, "p4", "In: src/a.py\nOut:")
+    result = prose_brief(repo, "p3", "In: src/a.py\nOut: everything else, and claude/x is working there")
+    check("scope prose: Out prose accepted", result.returncode == 0, result.stdout)
+    result = prose_brief(repo, "p4", "In: src/b.py\nOut:")
     check("scope prose: empty Out accepted", result.returncode == 0, result.stdout)
     result = prose_brief(repo, "p5", "In: src/a.py", "\n## Gate files\nLICENSE hooks/x.json\n")
     check("scope prose: Gate files word refused, bare new file named",

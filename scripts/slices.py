@@ -105,8 +105,9 @@ def parse_brief(text: str, prefix: str, root: Path | None = None) -> tuple[dict,
     if vague:
         problems.append(f"`Done means` item is not checkable: `{vague[0]}`; say what is observable and how")
     gate_files = _globs(found.get("gate files", ""), root, words["Gate files:"])
+    scope_out.extend(words["Out:"])  # prose by design: recorded, never enforced
     for kind, bad in words.items():
-        if bad:
+        if bad and kind != "Out:":
             where = "`## Gate files`" if kind == "Gate files:" else f"`## Scope` `{kind}`"
             problems.append(f"{where} holds words that are not paths: {', '.join(bad)}; put prose elsewhere in the "
                             "brief (a path that does not exist yet needs `/` or an extension, e.g. `./LICENSE`)")
