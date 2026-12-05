@@ -557,6 +557,21 @@ def test_done_check_mapping(work: Path) -> None:
     code, err = stop(slice_tree, "f5", "CLOSED", git(slice_tree, "rev-parse", "HEAD"))
     check("done-check fails a closed PR", code == 2 and "CLOSED" in err, err)
 
+    # merged with --delete-branch: the slice branch has no upstream left
+    gone_tree = repo / ".claude" / "worktrees" / "gone"
+    git(repo, "worktree", "add", "-q", "--no-track", "-b", "claude/gone", str(gone_tree), "origin/main")
+    (gone_tree / "src" / "gone.py").write_text("G = 1\n", encoding="utf-8")
+    git(gone_tree, "add", "src/gone.py")
+    git(gone_tree, "commit", "-qm", "gone")
+    merged_head = git(gone_tree, "rev-parse", "HEAD")
+    code, err = stop(gone_tree, "f6", "MERGED", merged_head)
+    check("done-check passes a merged slice whose remote branch was deleted", code == 0, err)
+    (gone_tree / "src" / "gone.py").write_text("G = 2\n", encoding="utf-8")
+    git(gone_tree, "commit", "-qam", "after the merge")
+    code, err = stop(gone_tree, "f7", "MERGED", merged_head)
+    check("done-check fails new commits on a merged slice whose remote branch was deleted",
+          code == 2 and "MERGED" in err and "upstream" in err, err)
+
 
 GATE_BRIEF = """\
 # Owner-approved gate change

@@ -68,21 +68,22 @@ def check_pushed(cwd: Path) -> str | None:
     return f"{out} commit(s) not pushed" if out != "0" else None
 
 
-def check_pr(cwd: Path, branch: str) -> str | None:
+def check_pr(cwd: Path, branch: str) -> tuple[str | None, bool]:
+    """(problem, merged): `merged` when the PR is merged and HEAD holds nothing it did not carry."""
     if shutil.which("gh") is None:
-        return "gh not installed, cannot verify the pull request"
+        return "gh not installed, cannot verify the pull request", False
     # Named by branch so a worktree on another local branch still finds the slice's PR.
     code, out = run(["gh", "pr", "view", branch, "--json", "number,state,headRefOid"], cwd)
     if code != 0:
-        return "no pull request for this branch: open a draft PR"
+        return "no pull request for this branch: open a draft PR", False
     try:
         pr = json.loads(out)
     except json.JSONDecodeError:
-        return None
+        return None, False
     state = pr.get("state")
     if state == "MERGED" and merged_already(cwd, pr.get("headRefOid") or ""):
-        return None  # nothing here the merged PR did not already carry
-    return None if state == "OPEN" else f"the pull request for this branch is {state}: open a new draft PR"
+        return None, True
+    return (None if state == "OPEN" else f"the pull request for this branch is {state}: open a new draft PR"), False
 
 
 def merged_already(cwd: Path, head: str) -> bool:
@@ -131,10 +132,13 @@ def collect_failures(config: dict, cwd: Path, log_dir: Path, branch: str, mapped
     failures = []
     if problem := check_scope(config, cwd, branch):
         failures.append(problem)
+    require = done.get("require", DEFAULT_REQUIRE)
+    pr_problem, merged = check_pr(cwd, branch) if "pr" in require else (None, False)
+    # A merged PR's branch is usually deleted on merge, so a finished slice has no upstream left.
     checks = {"clean_tree": lambda: check_clean_tree(cwd),
-              "pushed": lambda: None if mapped else check_pushed(cwd),
-              "pr": lambda: check_pr(cwd, branch)}
-    for name in done.get("require", DEFAULT_REQUIRE):
+              "pushed": lambda: None if mapped or merged else check_pushed(cwd),
+              "pr": lambda: pr_problem}
+    for name in require:
         check = checks.get(name)
         if check is None:
             failures.append(f"unknown check '{name}' in [done].require")

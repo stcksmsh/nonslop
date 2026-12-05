@@ -12,7 +12,8 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
   branch". When HEAD is exactly the tip of one remote slice branch, done-check now treats the stop as that
   slice: it checks the clean tree, the PR for that branch and the scope, counts HEAD as pushed, and records
   the result on that slice. HEAD at the tip of several slice branches still fails, naming them. A PR that
-  is already MERGED now passes when HEAD is its head commit or an ancestor of it; newer commits on top of a
+  is already MERGED now passes when HEAD is its head commit or an ancestor of it, without needing an
+  upstream (merging with `--delete-branch` removes the remote branch); newer commits on top of a
   merged PR, and a CLOSED PR, still fail. The PR is now looked up by branch name
   (`gh pr view <branch>`).
 
