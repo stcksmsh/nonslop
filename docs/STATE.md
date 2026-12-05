@@ -9,8 +9,7 @@ One updateable Claude Code plugin that keeps agent-written code clean in all of 
 - 2026-12-05 cleanup: all stale worktrees and merged slice branches (local + remote) deleted; caveman/ponytail skills deleted from both config dirs.
 
 ## In flight (2026-12-05)
-- Nothing dispatched. Open PR: #13 static-corpus (draft, unreviewed, behind main). This file has uncommitted edits (decisions, kabl results): land them in a docs PR first.
-
+- Nothing dispatched. Open PR: #13 static-corpus (draft, unreviewed, behind main).
 ## Next (plan after restart)
 1. Fix slices in D4 order (one PR each, failing test first, written as the payload Claude Code sends; re-derive probe snippets per claim from Hard-won facts; 2a, 2b, 2c part 1 done):
    c. rest of 2c: Stop blocks after SubagentHandback reach no one (kabl 72/222 slop-stop, 25/173 done-check): first find what the SubagentStop payload shows after a handback; scope parser reads prose words as paths.
