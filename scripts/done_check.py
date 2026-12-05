@@ -19,7 +19,9 @@ a row or not: A-B-A-B counts) the hook lets the agent stop, so it cannot loop
 forever. That is a release, not a pass: it is written to the slice record as
 `released` with the failures, where the coordinator, `nonslop status` and the
 merge guard see it. A subagent that ends on a branch without the slice prefix
-is not skipped: it has left its slice, and that is a failure.
+is not skipped: it has left its slice, and that is a failure, unless HEAD is
+exactly the tip of one remote slice branch (a worktree that pushed with
+`HEAD:<prefix><slice>`), in which case it is checked as that slice.
 """
 
 import hashlib
@@ -66,20 +68,32 @@ def check_pushed(cwd: Path) -> str | None:
     return f"{out} commit(s) not pushed" if out != "0" else None
 
 
-def check_pr(cwd: Path) -> str | None:
+def check_pr(cwd: Path, branch: str) -> str | None:
     if shutil.which("gh") is None:
         return "gh not installed, cannot verify the pull request"
-    code, out = run(["gh", "pr", "view", "--json", "number,state"], cwd)
+    # Named by branch so a worktree on another local branch still finds the slice's PR.
+    code, out = run(["gh", "pr", "view", branch, "--json", "number,state,headRefOid"], cwd)
     if code != 0:
         return "no pull request for this branch: open a draft PR"
     try:
-        state = json.loads(out).get("state")
+        pr = json.loads(out)
     except json.JSONDecodeError:
         return None
+    state = pr.get("state")
+    if state == "MERGED" and merged_already(cwd, pr.get("headRefOid") or ""):
+        return None  # nothing here the merged PR did not already carry
     return None if state == "OPEN" else f"the pull request for this branch is {state}: open a new draft PR"
 
 
-CHECKS = {"clean_tree": check_clean_tree, "pushed": check_pushed, "pr": check_pr}
+def merged_already(cwd: Path, head: str) -> bool:
+    """True when HEAD is the merged PR's head commit or an ancestor of it."""
+    return bool(head) and git_out(["merge-base", "--is-ancestor", "HEAD", head], cwd)[0] == 0
+
+
+def remote_slice_tips(cwd: Path, prefix: str) -> list[str]:
+    """Slice branches on origin whose tip is exactly HEAD, as `<prefix><slice>`."""
+    code, out = git_out(["for-each-ref", "--points-at", "HEAD", "--format=%(refname:strip=3)", "refs/remotes/origin/"], cwd)
+    return [name for name in out.splitlines() if name.startswith(prefix)] if code == 0 else []
 
 
 def check_free_space(cwd: Path, done: dict) -> str | None:
@@ -111,16 +125,20 @@ def check_scope(config: dict, cwd: Path, branch: str) -> str | None:
             "Take those changes out, or end with BLOCKED and say why the slice needs them")
 
 
-def collect_failures(config: dict, cwd: Path, log_dir: Path, branch: str) -> list[str]:
+def collect_failures(config: dict, cwd: Path, log_dir: Path, branch: str, mapped: bool = False) -> list[str]:
+    """`mapped`: HEAD was found as the tip of origin/<branch> while on another local branch, so it is pushed."""
     done = config.get("done", {})
     failures = []
     if problem := check_scope(config, cwd, branch):
         failures.append(problem)
+    checks = {"clean_tree": lambda: check_clean_tree(cwd),
+              "pushed": lambda: None if mapped else check_pushed(cwd),
+              "pr": lambda: check_pr(cwd, branch)}
     for name in done.get("require", DEFAULT_REQUIRE):
-        check = CHECKS.get(name)
+        check = checks.get(name)
         if check is None:
             failures.append(f"unknown check '{name}' in [done].require")
-        elif problem := check(cwd):
+        elif problem := check():
             failures.append(problem)
     if not failures:  # gates are slow; do not run them on a slice that is visibly unfinished
         failures.extend(run_gates(config, cwd, log_dir))
@@ -207,13 +225,23 @@ def main() -> int:
     code, branch = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd)
     log_dir = scratch_dir(config, root)
     state_file = state_dir(config, cwd) / "done-check.json"
-    if code != 0 or not branch.startswith(prefix):
+    tips = []
+    if (code != 0 or not branch.startswith(prefix)) and hook_input.get("agent_id"):
+        # A worktree on its own branch that pushed with `HEAD:<prefix><slice>` is that slice.
+        tips = remote_slice_tips(cwd, prefix)
+    if len(tips) == 1:
+        branch = tips[0]
+        key = branch
+        failures = collect_failures(config, cwd, log_dir, branch, mapped=True)
+    elif code != 0 or not branch.startswith(prefix):
         if not hook_input.get("agent_id"):
             log("skip", reason="not a slice branch", branch=branch)
             return 0
         # A subagent that changed something and is not on a slice branch has left its slice.
         failures = [f"you are on `{branch or 'no branch'}`, not on a slice branch (`{prefix}<slice>`): "
                     "move your work to the branch named in your prompt, from the default branch on the remote"]
+        if tips:
+            failures[0] += f"; HEAD is the tip of several remote slice branches ({', '.join(tips)}), so none is assumed"
         key = f"{branch}:offbranch"
     else:
         key = branch
