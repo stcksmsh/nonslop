@@ -95,7 +95,6 @@ NONSLOP_PROG = re.compile(r"(?:.*/)?bin/nonslop|nonslop")
 SEARCHERS = {"grep", "egrep", "fgrep", "cat", "head", "tail", "wc"}
 NOT_LITERAL = re.compile(r"[$`*?\[{]")  # a word the shell may expand into other words
 FILE_GIT = {"add", "diff", "log", "show", "blame", "status", "restore", "checkout"}
-QUIET_GIT = {"add", "status", "diff", "push"}  # may stand beside a message
 # words that set what a later call runs: a variable, an alias, a sourced file, git's config or helpers
 SETTERS = {"export", "declare", "typeset", "readonly", "local", "set", "env", "alias", "source", ".", "eval", "exec"}
 GIT_RUNS = re.compile(r"--ext-diff|--textconv|-c|--config-env(=.*)?|--exec-path(=.*)?")
@@ -427,11 +426,11 @@ def file_call(argv: list[str]) -> bool:
     return argv[:1] in (["python"], ["python3"]) and argv[1:3] == ["-m", "py_compile"]
 
 
-def plain_mentions(argv: list[str], command: str, message: bool, chain: bool) -> int:
+def plain_mentions(argv: list[str], command: str, lone: bool) -> int:
     """The `nonslop` words in one top-level command that may stand: all of them in a plain call
     (`nonslop ...`, `bin/nonslop ...`, `python3 <path>/bin/nonslop ...` with literal words) or a search;
-    in a message (see messages) when nothing else in the command could run it (`message`); in path
-    arguments of a file_call when the command is a chain that sets nothing a later call runs (`chain`)."""
+    and, when the command is this one call alone and sets nothing (`lone`), those in a message (see
+    messages) or in path arguments of a file_call."""
     words = [dequoted(word) for word in argv]
     prog = words[1:2] if words[:1] in (["python"], ["python3"]) else words[:1]
     plain = bool(prog) and bool(NONSLOP_PROG.fullmatch(prog[0])) and not any(NOT_LITERAL.search(w) for w in words)
@@ -440,9 +439,10 @@ def plain_mentions(argv: list[str], command: str, message: bool, chain: bool) ->
         return named
     if any(re.search(r"[$`]", word) for word in argv):
         return 0
-    if message and sum(len(NONSLOP.findall(dequoted(value))) for value in messages(argv, command)) == named:
+    if (lone and not HEREDOC.search(command)
+            and sum(len(NONSLOP.findall(dequoted(value))) for value in messages(argv, command)) == named):
         return named
-    if chain and file_call(words) and sum(len(NONSLOP.findall(w)) for w in words[1:] if "/" in w) == named:
+    if lone and file_call(words) and sum(len(NONSLOP.findall(w)) for w in words[1:] if "/" in w) == named:
         return named
     return 0
 
@@ -469,21 +469,18 @@ def hidden_nonslop(command: str, bodies: list[str]) -> bool:
         else:
             argv.append(word)
     groups = [argv for argv in groups if argv]
-    words = [dequoted(word) for kind, word in tokens if kind == "w"]
     ops = {word for kind, word in tokens if kind == "o"}
-    # text named in a call must not reach a program that may run it: no pipe, redirection or background
-    # job where one could read it again, nor a variable, alias or git option set earlier that has git run it
-    chain = ops <= {";", "&&", "||", "\n"} and not (
-        any(w in SETTERS or "GIT_" in w or GIT_RUNS.fullmatch(w) for w in words)
-        or any(SH.ASSIGN.match(argv[0]) for argv in groups))
-    # a message also needs every other call in the command to only stage, show or push
-    message = chain and ops <= {";", "&&"} and not HEREDOC.search(command)
-    plain = 0
-    for i, argv in enumerate(groups):
-        others = [[dequoted(w) for w in h] for j, h in enumerate(groups) if j != i]
-        quiet = all(h[:1] == ["git"] and h[1:2] and h[1] in QUIET_GIT for h in others)
-        plain += plain_mentions(argv, command, message and quiet, chain)
-    return named > plain
+    # text named in a message or a file argument must not reach a program that may run it, so those hold
+    # only for one call alone: no other call, pipe, redirection or background job that could read it again
+    # or that sets what git runs (git config, push --receive-pack, a variable), and no setter in its own
+    # words outside the message
+    lone = False
+    if len(groups) == 1 and ops <= {"\n"}:
+        values = messages(groups[0], command)
+        own = [dequoted(w) for w in groups[0] if w not in values]
+        lone = not (any(w in SETTERS or "GIT_" in w or GIT_RUNS.fullmatch(w) for w in own)
+                    or SH.ASSIGN.match(groups[0][0]))
+    return named > sum(plain_mentions(argv, command, lone) for argv in groups)
 
 
 def short_values(argv: list[str], letter: str, takes: str, old_style: bool = False) -> list[str]:
