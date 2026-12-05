@@ -116,3 +116,22 @@ Selftest after these: 86 passed, 0 failed, 3 skipped (detekt, biome, cppcheck mi
 `stop_verdict` returns 0 when no finding is `block`, resets the strike state and logs the findings as
 `warn`, instead of exiting 2 with the advisory list. Advisories still reach the agent from the post hook.
 Selftest case: "stop lets advisory-only findings through silently and logs them as warn".
+
+## 2026-12-05: hit log and release record in the common dir
+
+`slop.py` only:
+
+- New `shared_dir()`: `<git common dir>/slopstop/`, falling back to the per-worktree dir when git gives
+  no answer. `hits.jsonl` (from `log_hits` and `hook_crashed`) and `released.json` (`record_release`)
+  are written there, so they outlive `git worktree remove`. `stop.json` stays per worktree.
+- New `append_hits()`: one unbuffered `O_APPEND` write per record line, since several worktrees append
+  to the same file. New `current_branch()`; every hit record gains a `branch` field ("" when detached).
+- `record_release` holds an exclusive `fcntl.flock` on `released.json.lock` around its read-modify-write,
+  so two worktrees' Stops cannot drop each other's branches (no lock where `fcntl` is missing). It writes a
+  temporary file, `os.replace`s it and removes the temporary file if that fails, so readers that do not
+  lock never see half a file.
+- Selftest: four new cases (worktree hits survive removal with their branch; a worktree's release lands
+  beside `main`'s; a detached HEAD logs an empty branch; a release waits for a held lock). All four fail on
+  the previous `slop.py`.
+
+Selftest after these: 91 passed, 0 failed, 3 skipped (detekt, biome, cppcheck missing).

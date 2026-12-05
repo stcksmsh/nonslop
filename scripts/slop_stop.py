@@ -57,7 +57,7 @@ def main() -> int:
 def note_release(config: dict, cwd: Path, branch: str) -> None:
     """slopstop lets an agent go after repeated identical findings and notes it in its own state.
     Copy that into the slice record, which outlives the worktree."""
-    code, git_dir = git_out(["rev-parse", "--path-format=absolute", "--git-dir"], cwd)
+    code, git_dir = git_out(["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd)
     released = read_json(Path(git_dir) / "slopstop" / "released.json").get(branch) if code == 0 else None
     if released and released.get("sha") == git_out(["rev-parse", "HEAD"], cwd)[1]:
         slices.touch(config, cwd, branch, status="released", slop_released=released)

@@ -574,6 +574,41 @@ def test_stats(repo: Path) -> None:
           and "released" in data.get("hook_logs", {}).get("done-check", {}), result.stdout[:600] + result.stderr)
 
 
+def test_shared_slop_logs(repo: Path) -> None:
+    """slopstop keeps hits and releases in the common git dir, which outlives a builder's worktree."""
+    tree = repo / ".claude" / "worktrees" / "rel"
+    git(repo, "worktree", "add", "-q", "-b", "claude/rel", str(tree), "origin/main")
+    common = Path(git(tree, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    own = Path(git(tree, "rev-parse", "--path-format=absolute", "--git-dir"))
+
+    (common / "slopstop").mkdir(exist_ok=True)
+    released = {"claude/rel": {"ts": int(time.time()), "session": "r", "sha": git(tree, "rev-parse", "HEAD"),
+                               "findings": ["src/a.py:1 [stub-added] block"]}}
+    (common / "slopstop" / "released.json").write_text(json.dumps(released), encoding="utf-8")
+    config = nonslop_config.load_config(tree)[0]
+    importlib.import_module("slop_stop").note_release(config, tree, "claude/rel")
+    record = slices.load(config, tree, "claude/rel")
+    check("slop-stop reads a release from the common git dir", record.get("status") == "released"
+          and record.get("slop_released", {}).get("findings") == released["claude/rel"]["findings"], record)
+
+    now = time.time()
+    with (common / "slopstop" / "hits.jsonl").open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"ts": now, "event": "pre", "branch": "claude/rel", "rule": "shared-rule",
+                                 "decision": "deny"}) + "\n")
+    (own / "slopstop").mkdir(exist_ok=True)
+    with (own / "slopstop" / "hits.jsonl").open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"ts": now, "event": "pre", "rule": "legacy-rule", "decision": "deny"}) + "\n")
+    result = nonslop(repo, "stats", "--json")
+    try:
+        rules = json.loads(result.stdout)["gates"]["rules"]
+    except (json.JSONDecodeError, KeyError):
+        rules = {}
+    check("stats counts the common-dir log and a legacy per-worktree log, each once",
+          rules.get("shared-rule") == {"pre:deny": 1} and rules.get("legacy-rule") == {"pre:deny": 1},
+          result.stdout[:600] + result.stderr)
+    git(repo, "worktree", "remove", "--force", str(tree))
+
+
 def test_merge_policy(work: Path) -> None:
     def rules(value: str | None) -> str:
         project = work / f"policy-{value}"
@@ -843,6 +878,7 @@ def run_tests(work: Path) -> None:
     test_gate_files(repo)
     test_gates(work)
     test_stats(repo)
+    test_shared_slop_logs(repo)
     test_merge_policy(work)
     test_style()
     test_chains(repo)

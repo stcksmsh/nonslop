@@ -15,6 +15,11 @@ import tempfile
 import textwrap
 from pathlib import Path
 
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+
 D = textwrap.dedent
 
 CASES = [
@@ -622,6 +627,56 @@ def main(kit: Path) -> int:
         check("stop lets advisory-only findings through silently and logs them as warn",
               rc == 0 and err.strip() == "" and out.strip() == "" and new
               and all(h.get("event") == "stop" and h.get("decision") == "warn" for h in new), f"{rc} {err[:200]} {new}")
+
+        # A builder's worktree is removed once its slice lands; its hits and releases must outlive it.
+        tree = root / "wt-tree"
+        git(root, "worktree", "add", "-q", "-b", "wt", str(tree), "main~1")
+        git(tree, "checkout", "main", "--", ".")
+        wt_payload = {"cwd": str(tree), "session_id": "wt1", "stop_hook_active": False}
+        wt_rcs = [run_hook("stop", wt_payload)[0]]
+        wt_payload["stop_hook_active"] = True
+        wt_rcs += [run_hook("stop", wt_payload)[0] for _ in range(3)]
+        git(root, "worktree", "remove", "--force", str(tree))
+        wt_hits = [h for h in hits() if h.get("session") == "wt1"]
+        check("a worktree's hits survive `git worktree remove`, tagged with its branch",
+              wt_rcs[0] == 2 and wt_hits and all(h.get("branch") == "wt" for h in wt_hits), f"{wt_rcs} {wt_hits[:2]}")
+        try:
+            released = json.loads((root / ".git/slopstop/released.json").read_text())
+        except (OSError, json.JSONDecodeError):
+            released = {}
+        check("a worktree's release lands in the shared git dir beside other branches' releases",
+              bool(released.get("wt", {}).get("findings")) and "main" in released, str(released)[:200])
+        git(root, "checkout", "-q", "--detach")
+        run_hook("pre", {"cwd": str(root), "session_id": "det1", "tool_name": "Bash", "tool_input": {"command": "true"}})
+        det = [h for h in hits() if h.get("session") == "det1"]
+        check("a hit on a detached HEAD has an empty branch", det and all(h.get("branch") == "" for h in det), str(det))
+        git(root, "checkout", "-q", "feature")
+
+        def released_now():
+            try:
+                return json.loads((root / ".git/slopstop/released.json").read_text())
+            except (OSError, json.JSONDecodeError):
+                return {}
+
+        if fcntl:
+            # Another worktree's Stop holds the lock: this release must wait for it, not race it.
+            with (root / ".git/slopstop/released.json.lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                writer = subprocess.Popen([sys.executable, "-c", "import sys; from pathlib import Path; "
+                                           f"sys.path.insert(0, {str(kit)!r}); import slop; "
+                                           f"slop.record_release(Path({str(root)!r}), 'lk', [])"], cwd=root)
+                try:
+                    writer.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    pass
+                waited = "feature" not in released_now()
+            writer.wait(timeout=30)
+            check("a release waits for the lock another worktree holds, then lands",
+                  waited and released_now().get("feature", {}).get("session") == "lk" and "wt" in released_now(),
+                  str(released_now())[:200])
+        else:
+            skips += 1
+            print("SKIP release lock (no fcntl)")
 
         r = subprocess.run([sys.executable, str(kit / "slop.py"), "check", "--base", "no-such-ref"],
                            capture_output=True, text=True, cwd=root)

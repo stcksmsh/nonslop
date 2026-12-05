@@ -5,6 +5,17 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
 
 "Upgrade" lists what a wired project must change by hand after updating, if anything.
 
+## 0.2.11
+
+- **Fixed: the hit log and release record survive worktree removal.** slopstop wrote `hits.jsonl` and
+  `released.json` under the current worktree's git dir, which `git worktree remove` deletes, so
+  `nonslop stats` lost nearly every builder's hits. Both now live in `slopstop/` under the git common dir,
+  shared by all worktrees. Each hit record gains a `branch` field (empty on a detached HEAD).
+  `released.json` is updated under a file lock, so two worktrees' Stops cannot drop each other's
+  entries, and replaced atomically, so a reader never sees a partial file. The slice
+  Stop wrapper reads releases from the new place; `nonslop stats` still counts logs written by 0.2.10
+  and earlier under `.git/worktrees/*/slopstop/`. `stop.json` stays per worktree.
+
 ## 0.2.10
 
 - **Changed: Stop no longer blocks on advisory findings.** When the slop check at Stop or SubagentStop

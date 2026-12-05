@@ -28,6 +28,10 @@ try:
     import tomllib
 except ImportError:  # py<3.11
     tomllib = None
+try:
+    import fcntl
+except ImportError:  # Windows: no advisory locks; releases are then last-writer-wins
+    fcntl = None
 
 KIT = Path(__file__).resolve().parent
 RULES = KIT / "rules"
@@ -1177,16 +1181,16 @@ def opted_in(root: Path) -> bool:
 def log_hits(root: Path, inp: dict, event: str, t0: float, decision: str,
              hits: list[tuple[str, str, str, str]]) -> None:
     """Append one line per finding (rule, severity, decision, file) plus one timed line for the whole
-    hook call to .git/slopstop/hits.jsonl, the raw data for `nonslop stats`. A failed write must never
-    change what the hook decides, so it is dropped."""
+    hook call to hits.jsonl in the shared git dir, the raw data for `nonslop stats`. A failed write must
+    never change what the hook decides, so it is dropped."""
     if not git_root(root):
         return
-    base = {"ts": round(time.time(), 3), "session": inp.get("session_id", ""), "event": event}
+    base = {"ts": round(time.time(), 3), "session": inp.get("session_id", ""), "event": event,
+            "branch": current_branch(root)}
     recs = [{**base, "rule": r, "severity": s, "decision": d, "file": f} for r, s, d, f in hits]
     recs.append({**base, "rule": None, "decision": decision, "ms": int((time.monotonic() - t0) * 1000)})
     try:
-        with state_file(root).with_name("hits.jsonl").open("a") as fh:
-            fh.write("".join(json.dumps(r) + "\n" for r in recs))
+        append_hits(root, recs)
     except OSError:
         pass
 
@@ -1270,20 +1274,54 @@ def state_file(root: Path) -> Path:
     d.mkdir(parents=True, exist_ok=True)
     return d / "stop.json"
 
+def shared_dir(root: Path) -> Path:
+    """Where the hit log and the release record live: the git common dir, which every worktree of the
+    repository shares and which outlives `git worktree remove`. stop.json stays per worktree."""
+    gd = sh(["git", "rev-parse", "--git-common-dir"], root).stdout.strip()
+    if not gd:
+        return state_file(root).parent
+    d = (root / gd / "slopstop") if not os.path.isabs(gd) else Path(gd) / "slopstop"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+def append_hits(root: Path, recs: list[dict]) -> None:
+    """Every worktree appends to the same hits.jsonl: one unbuffered write per line keeps lines whole."""
+    fd = os.open(shared_dir(root) / "hits.jsonl", os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+    try:
+        for r in recs:
+            os.write(fd, (json.dumps(r) + "\n").encode())
+    finally:
+        os.close(fd)
+
+def current_branch(root: Path) -> str:
+    """The checked-out branch, or "" on a detached HEAD."""
+    return sh(["git", "symbolic-ref", "-q", "--short", "HEAD"], root).stdout.strip()
+
 def record_release(root: Path, session: str, fs: list[Finding]) -> None:
     """Stop let the agent go with findings open. Leave that on disk, per branch and commit, so whoever
     takes the work next (a coordinator, `nonslop status`, a merge guard) sees it was not cleared."""
-    path = state_file(root).with_name("released.json")
-    try:
-        data = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError):
-        data = {}
     branch = sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], root).stdout.strip()
-    data[branch] = {"ts": round(time.time()), "session": session,
-                    "sha": sh(["git", "rev-parse", "HEAD"], root).stdout.strip(),
-                    "findings": [f"{f.file}:{f.line} [{f.rule}] {f.sev}" for f in fs]}
+    entry = {"ts": round(time.time()), "session": session,
+             "sha": sh(["git", "rev-parse", "HEAD"], root).stdout.strip(),
+             "findings": [f"{f.file}:{f.line} [{f.rule}] {f.sev}" for f in fs]}
     try:
-        path.write_text(json.dumps(data, indent=1))
+        path = shared_dir(root) / "released.json"
+        # Other worktrees' Stops share this file: the lock keeps their read-modify-writes from dropping
+        # each other's branches, and the replace keeps readers that do not lock from seeing half a file.
+        with path.with_name("released.json.lock").open("a") as lock:
+            if fcntl:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                data = json.loads(path.read_text())
+            except (OSError, json.JSONDecodeError):
+                data = {}
+            data[branch] = entry
+            tmp = path.with_name(f"released.{os.getpid()}.tmp")
+            try:
+                tmp.write_text(json.dumps(data, indent=1))
+                os.replace(tmp, path)
+            finally:
+                tmp.unlink(missing_ok=True)
     except OSError:
         pass
 
@@ -1544,9 +1582,8 @@ def hook_crashed(ev: str, inp: dict, error: BaseException) -> int:
         root = hook_root(inp if isinstance(inp, dict) else {})
         wired = opted_in(root)
         if wired:
-            with state_file(root).with_name("hits.jsonl").open("a") as fh:
-                fh.write(json.dumps({"ts": round(time.time(), 3), "event": ev, "rule": None, "decision": "crash",
-                                     "error": f"{type(error).__name__}: {error}"[:300]}) + "\n")
+            append_hits(root, [{"ts": round(time.time(), 3), "event": ev, "branch": current_branch(root),
+                                "rule": None, "decision": "crash", "error": f"{type(error).__name__}: {error}"[:300]}])
     except INTERNAL_ERRORS as second:  # not even the repository could be read: nothing to protect or log to
         print(f"slopstop internal error while reporting: {type(second).__name__}: {second}", file=sys.stderr)
         return 0
