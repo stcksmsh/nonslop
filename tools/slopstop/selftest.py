@@ -623,6 +623,30 @@ def main(kit: Path) -> int:
               rc == 0 and err.strip() == "" and out.strip() == "" and new
               and all(h.get("event") == "stop" and h.get("decision") == "warn" for h in new), f"{rc} {err[:200]} {new}")
 
+        # A builder's worktree is removed once its slice lands; its hits and releases must outlive it.
+        tree = root / "wt-tree"
+        git(root, "worktree", "add", "-q", "-b", "wt", str(tree), "main~1")
+        git(tree, "checkout", "main", "--", ".")
+        wt_payload = {"cwd": str(tree), "session_id": "wt1", "stop_hook_active": False}
+        wt_rcs = [run_hook("stop", wt_payload)[0]]
+        wt_payload["stop_hook_active"] = True
+        wt_rcs += [run_hook("stop", wt_payload)[0] for _ in range(3)]
+        git(root, "worktree", "remove", "--force", str(tree))
+        wt_hits = [h for h in hits() if h.get("session") == "wt1"]
+        check("a worktree's hits survive `git worktree remove`, tagged with its branch",
+              wt_rcs[0] == 2 and wt_hits and all(h.get("branch") == "wt" for h in wt_hits), f"{wt_rcs} {wt_hits[:2]}")
+        try:
+            released = json.loads((root / ".git/slopstop/released.json").read_text())
+        except (OSError, json.JSONDecodeError):
+            released = {}
+        check("a worktree's release lands in the shared git dir beside other branches' releases",
+              bool(released.get("wt", {}).get("findings")) and "main" in released, str(released)[:200])
+        git(root, "checkout", "-q", "--detach")
+        run_hook("pre", {"cwd": str(root), "session_id": "det1", "tool_name": "Bash", "tool_input": {"command": "true"}})
+        det = [h for h in hits() if h.get("session") == "det1"]
+        check("a hit on a detached HEAD has an empty branch", det and all(h.get("branch") == "" for h in det), str(det))
+        git(root, "checkout", "-q", "feature")
+
         r = subprocess.run([sys.executable, str(kit / "slop.py"), "check", "--base", "no-such-ref"],
                            capture_output=True, text=True, cwd=root)
         check("check with an unknown base fails instead of reporting clean",

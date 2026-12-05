@@ -107,7 +107,7 @@ Both Stop checks give up after `stop_retries` repeats of the same failures, so a
 
 A hook that denies says what it matched and what to do instead. If a denying hook hits an internal error it denies and logs the crash instead of passing silently; the owner can set `SLOP_FAIL_OPEN=1` in Claude Code's environment if a bug there ever blocks real work.
 
-Every slopstop hook call, and each finding it reports, is logged with its timing to `.git/slopstop/hits.jsonl`; the Stop checks and the guard log their decisions to `<scratch>/nonslop/{slop-stop,done-check,guard,merge-guard}.jsonl` in the main checkout. `nonslop stats` reads them.
+Every slopstop hook call, and each finding it reports, is logged with its timing and branch to `slopstop/hits.jsonl` in the git common dir (`.git/`, shared by every worktree and kept when one is removed); the Stop checks and the guard log their decisions to `<scratch>/nonslop/{slop-stop,done-check,guard,merge-guard}.jsonl` in the main checkout. `nonslop stats` reads them.
 
 ## Layout
 
