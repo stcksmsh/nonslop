@@ -573,6 +573,121 @@ def test_done_check_mapping(work: Path) -> None:
           code == 2 and "MERGED" in err and "upstream" in err, err)
 
 
+def test_handback(work: Path) -> None:
+    """A builder that reports through SubagentHandback hears the finish checks before its report goes out."""
+    base = work / "hb"
+    base.mkdir()
+    repo = make_repo(base)
+    runs, gate_fails = base / "gate-runs.txt", base / "gate-fails"
+    (repo / "check.py").write_text(f"import os\nopen({str(runs)!r}, 'a').write('run\\n')\n"
+                                   f"print('0 passed' if os.path.exists({str(gate_fails)!r}) else '3 passed')\n",
+                                   encoding="utf-8")
+    git(repo, "commit", "-qam", "count gate runs")
+    git(repo, "push", "-q")
+    tree = repo / ".claude" / "worktrees" / "hb"
+    git(repo, "worktree", "add", "-q", "-b", "claude/hb", str(tree), "origin/main")
+    (tree / "src" / "hb.py").write_text("H = 1\n", encoding="utf-8")
+    git(tree, "add", "src/hb.py")
+    git(tree, "commit", "-qm", "hb")
+    git(tree, "push", "-q", "-u", "origin", "claude/hb")
+    config = nonslop_config.load_config(tree)[0]
+    state = nonslop_config.state_dir(config, tree)
+
+    def script(name: str, payload: dict, **env: str) -> tuple[int, str, str]:
+        result = subprocess.run([sys.executable, str(ROOT / "scripts" / name)], input=json.dumps(payload),
+                                capture_output=True, text=True, check=False, env={**os.environ, **env})
+        return result.returncode, result.stdout, result.stderr
+
+    # The payload shapes Claude Code sends (hooks reference: PreToolUse input, SubagentStop input).
+    def handback(message: str, agent: str, tool_use: str, agent_type: str = "nonslop:builder") -> dict:
+        return {"session_id": "hb", "transcript_path": str(base / "main.jsonl"), "cwd": str(tree),
+                "permission_mode": "auto", "hook_event_name": "PreToolUse", "tool_name": "SubagentHandback",
+                "tool_input": {"message": message}, "tool_use_id": tool_use, "agent_id": agent, "agent_type": agent_type}
+
+    def subagent_stop(agent: str, last_tool: str, tool_use: str) -> dict:
+        transcript = base / f"agent-{agent}.jsonl"
+        lines = [{"type": "assistant", "message": {"role": "assistant", "content": [
+                     {"type": "tool_use", "id": tool_use, "name": last_tool, "input": {"message": "DONE 1 abc"}}]}},
+                 {"type": "user", "message": {"role": "user", "content": [
+                     {"tool_use_id": tool_use, "type": "tool_result", "content": [
+                         {"type": "text", "text": '{"success":true,"message":"Report delivered to your caller."}'}]}]}}]
+        transcript.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+        return {"session_id": "hb", "transcript_path": str(base / "main.jsonl"), "cwd": str(tree),
+                "permission_mode": "auto", "hook_event_name": "SubagentStop", "stop_hook_active": False,
+                "agent_id": agent, "agent_type": "nonslop:builder", "agent_transcript_path": str(transcript),
+                "last_assistant_message": "", "background_tasks": [], "session_crons": []}
+
+    def last_log(event: str) -> dict:
+        return json.loads((state / f"{event}.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+
+    def gate_runs() -> int:
+        return len(runs.read_text(encoding="utf-8").splitlines()) if runs.exists() else 0
+
+    (tree / "notes.txt").write_text("unsaved\n", encoding="utf-8")
+    code, _, err = script("done_check.py", handback("DONE 1 abc", "b1", "toolu_b1"))
+    check("done-check denies a hand-back with an uncommitted change and tells the builder its report is held",
+          code == 2 and "uncommitted" in err and "not delivered" in err, (code, err))
+    # With the failure count reset each time, a release cannot be what lets these through.
+    (state / "done-check.json").unlink(missing_ok=True)
+    code, _, err = script("done_check.py", handback("DONE 1 abc", "r1", "toolu_r1", "nonslop:reviewer"))
+    check("done-check leaves a reviewer's hand-back alone", code == 0, err)
+    (state / "done-check.json").unlink(missing_ok=True)
+    code, _, err = script("done_check.py", handback("BLOCKED\nopen: which format?", "b2", "toolu_b2"))
+    check("done-check lets a BLOCKED hand-back through", code == 0, err)
+    (state / "done-check.json").unlink(missing_ok=True)
+    code, _, err = script("done_check.py", subagent_stop("b3", "SubagentHandback", "toolu_b3"))
+    check("done-check does not block after a hand-back it did not check, and logs it as undelivered",
+          code == 0 and last_log("done-check").get("decision") == "undelivered", (code, err))
+    (state / "done-check.json").unlink(missing_ok=True)
+    code, _, err = script("done_check.py", subagent_stop("b4", "Bash", "toolu_b4"))
+    check("done-check still blocks a SubagentStop that ends without a hand-back", code == 2 and "uncommitted" in err, err)
+
+    # Three hand-backs, each failing differently: the third is let through before Claude Code drops the report.
+    (state / "done-check.json").unlink(missing_ok=True)
+    code, _, _ = script("done_check.py", handback("DONE 1 abc", "b5", "toolu_b5a"))
+    git(tree, "add", "notes.txt")
+    git(tree, "commit", "-qm", "notes")
+    second, _, _ = script("done_check.py", handback("DONE 1 abc", "b5", "toolu_b5b"))
+    (tree / "more.txt").write_text("unsaved\n", encoding="utf-8")
+    third, out, err = script("done_check.py", handback("DONE 1 abc", "b5", "toolu_b5c"))
+    check("done-check lets the third denied-in-a-row hand-back through as a release",
+          (code, second, third) == (2, 2, 0) and "released" in out
+          and slices.load(config, tree, "claude/hb").get("status") == "released", (code, second, third, out, err))
+    (tree / "more.txt").unlink()
+    git(tree, "push", "-q")
+
+    # A failing gate is not cached as passed, so a second check would run it again.
+    gate_fails.write_text("1\n", encoding="utf-8")
+    (state / "done-check.json").unlink(missing_ok=True)
+    first, _, err = script("done_check.py", handback("DONE 1 abc", "b6", "toolu_b6a"))
+    second, out, _ = script("done_check.py", handback("DONE 1 abc", "b6", "toolu_b6b"))
+    check("done-check denies a hand-back on a failing gate, then releases it at the retry limit",
+          (first, second) == (2, 0) and "test" in err and "released" in out and gate_runs() == 2,
+          (first, second, err, out, gate_runs()))
+    code, _, err = script("done_check.py", subagent_stop("b6", "SubagentHandback", "toolu_b6b"))
+    check("the SubagentStop after a checked hand-back does not run the gates again",
+          code == 0 and gate_runs() == 2 and last_log("done-check").get("reason") == "hand-back already checked",
+          (code, err, gate_runs()))
+    gate_fails.unlink()
+    code, _, err = script("done_check.py", handback("DONE 1 abc", "b6", "toolu_b6c"))
+    check("done-check passes a finished slice's hand-back", code == 0 and gate_runs() == 3, (code, err, gate_runs()))
+
+    code, _, err = script("slop_stop.py", handback("DONE 1 abc", "b7", "toolu_b7"))
+    code_stop, _, _ = script("slop_stop.py", subagent_stop("b7", "SubagentHandback", "toolu_b7"))
+    check("slop-stop skips the SubagentStop after a hand-back it checked",
+          code == 0 and code_stop == 0 and last_log("slop-stop").get("reason") == "hand-back already checked", err)
+    (tree / "pyproject.toml").write_text('[tool.ruff.lint]\nignore = ["E501"]\n', encoding="utf-8")
+    git(tree, "add", "pyproject.toml")
+    git(tree, "commit", "-qm", "weaken lint")
+    git(tree, "push", "-q")
+    codes = [script("slop_stop.py", handback("DONE 1 abc", "b8", f"toolu_b8{n}"), SLOP_ALL="1") for n in range(3)]
+    check("slop-stop denies a hand-back with blocking findings, then lets the third through as a release",
+          [c[0] for c in codes] == [2, 2, 0] and "slopstop" in codes[0][2]
+          and slices.load(config, tree, "claude/hb").get("slop_released"), [c[0] for c in codes])
+    code, _, _ = script("slop_stop.py", handback("DONE 1 abc", "r2", "toolu_r2", "Explore"), SLOP_ALL="1")
+    check("slop-stop leaves a hand-back by an agent other than the builder alone", code == 0)
+
+
 GATE_BRIEF = """\
 # Owner-approved gate change
 
@@ -952,6 +1067,7 @@ def run_tests(work: Path) -> None:
     test_slices(repo, tree)
     test_merge_log(repo, work)
     test_done_check_mapping(work)
+    test_handback(work)
     test_gate_files(repo)
     test_gates(work)
     test_stats(repo)

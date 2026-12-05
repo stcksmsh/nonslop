@@ -163,3 +163,83 @@ def read_json(path: Path) -> dict:
     except (OSError, json.JSONDecodeError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+BUILDER = "nonslop:builder"
+# Claude Code asks a subagent to retry a denied SubagentHandback up to three times and then ends it
+# without delivering its report. The finish checks stop denying before that, so a report is never lost.
+HANDBACK_DENIALS = 2
+FINISH_CHECKS = ("slop-stop", "done-check")
+
+
+def handback_report(hook_input: dict) -> str | None:
+    """The report in the SubagentHandback call a PreToolUse hook fired on, or None for any other event."""
+    if hook_input.get("hook_event_name") != "PreToolUse" or hook_input.get("tool_name") != "SubagentHandback":
+        return None
+    tool_input = hook_input.get("tool_input")
+    return str(tool_input.get("message") or "") if isinstance(tool_input, dict) else ""
+
+
+def last_handback(hook_input: dict) -> str:
+    """At SubagentStop: the tool_use id of the SubagentHandback call that ended the subagent's turn, or "".
+
+    The payload does not say whether the report already went out through SubagentHandback; the
+    subagent's transcript does. Only its tail is read: the hand-back is the last tool call.
+    """
+    path = hook_input.get("agent_transcript_path")
+    if not path:
+        return ""
+    try:
+        with open(os.path.expanduser(path), "rb") as handle:
+            handle.seek(max(0, handle.seek(0, os.SEEK_END) - 1_000_000))
+            lines = handle.read().splitlines()
+    except OSError:
+        return ""
+    last = ""
+    for line in lines:
+        try:
+            record = json.loads(line)
+        except ValueError:  # also the line the seek cut in half
+            continue
+        if not isinstance(record, dict) or record.get("type") != "assistant":
+            continue
+        content = (record.get("message") or {}).get("content")
+        for block in content if isinstance(content, list) else []:
+            if isinstance(block, dict) and block.get("type") == "tool_use":
+                last = str(block.get("id") or "") if block.get("name") == "SubagentHandback" else ""
+    return last
+
+
+def _handback_file(config: dict, cwd: Path, hook: str, agent: str) -> Path:
+    return state_dir(config, cwd) / "handback" / f"{re.sub(r'[^A-Za-z0-9_-]', '_', agent)}.{hook}.json"
+
+
+def handback_denials(config: dict, cwd: Path, agent: str, hooks: tuple[str, ...] = FINISH_CHECKS) -> int:
+    """SubagentHandback calls in this agent's current turn that one of `hooks` denied."""
+    denied: set[str] = set()
+    for hook in hooks:
+        denied.update(read_json(_handback_file(config, cwd, hook, agent)).get("denied", []))
+    return len(denied)
+
+
+def note_handback(config: dict, cwd: Path, hook: str, hook_input: dict, denied: bool) -> None:
+    """Remember what `hook` decided on this SubagentHandback call, for the next call and for SubagentStop.
+
+    Each hook keeps its own file: both run on the same call at the same time."""
+    path = _handback_file(config, cwd, hook, hook_input.get("agent_id", ""))
+    state = read_json(path)
+    tool_use = hook_input.get("tool_use_id", "")
+    if denied:
+        state["denied"] = sorted({*state.get("denied", []), tool_use})
+    else:
+        state["checked"] = tool_use
+    write_json(path, state)
+
+
+def handback_checked(config: dict, cwd: Path, hook: str, agent: str, tool_use: str) -> bool:
+    """At SubagentStop: True when `hook` already ran on the hand-back `tool_use`. The turn is over, so
+    what was noted during it is dropped."""
+    path = _handback_file(config, cwd, hook, agent)
+    state = read_json(path)
+    path.unlink(missing_ok=True)
+    return bool(tool_use) and state.get("checked") == tool_use

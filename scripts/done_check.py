@@ -22,6 +22,17 @@ merge guard see it. A subagent that ends on a branch without the slice prefix
 is not skipped: it has left its slice, and that is a failure, unless HEAD is
 exactly the tip of one remote slice branch (a worktree that pushed with
 `HEAD:<prefix><slice>`), in which case it is checked as that slice.
+
+A builder that reports through the SubagentHandback tool has delivered its
+report before SubagentStop fires, so a block there reaches nobody. The same
+check therefore also runs as a PreToolUse hook on SubagentHandback, where exit 2
+withholds the report and shows the failures to the builder. The report is read
+from the tool input. Only nonslop:builder hand-backs are checked, as on
+SubagentStop. After [nonslop_config.HANDBACK_DENIALS] denied hand-backs the
+next one is let through as a release, because Claude Code drops the report of
+a subagent whose hand-back keeps being denied. The SubagentStop that follows a
+checked hand-back does not check again; one that follows an unchecked hand-back
+logs its failures as `undelivered` and does not block.
 """
 
 import hashlib
@@ -37,8 +48,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import slices  # noqa: E402
 from gates import run_gates  # noqa: E402
 from log_event import append  # noqa: E402
-from nonslop_config import (default_branch, git_out, load_config, read_hook_input, scratch_dir,  # noqa: E402
-                            start_dir, state_dir, unchanged_since_start, write_json)
+from nonslop_config import (BUILDER, HANDBACK_DENIALS, default_branch, git_out, handback_checked,  # noqa: E402
+                            handback_denials, handback_report, last_handback, load_config, note_handback,
+                            read_hook_input, scratch_dir, start_dir, state_dir, unchanged_since_start, write_json)
 
 DEFAULT_REQUIRE = ["clean_tree", "pushed", "pr"]
 
@@ -195,18 +207,37 @@ def note_blocked(config: dict, cwd: Path) -> None:
 
 
 def main() -> int:
-    start = time.monotonic()
     hook_input = read_hook_input()
+    report = handback_report(hook_input)
+    if hook_input.get("hook_event_name") == "PreToolUse" and (report is None or hook_input.get("agent_type") != BUILDER):
+        return 0
+    code = check(hook_input, report)
+    if report is not None:
+        cwd = start_dir(hook_input)
+        try:
+            loaded = load_config(cwd)
+        except (OSError, ValueError):
+            loaded = None
+        if loaded is not None:
+            note_handback(loaded[0], cwd, "done-check", hook_input, denied=code == 2)
+    return code
+
+
+def check(hook_input: dict, report: str | None) -> int:
+    """`report`: the SubagentHandback report this PreToolUse run is about; None on Stop and SubagentStop."""
+    start = time.monotonic()
     session = hook_input.get("session_id", "")
+    agent = hook_input.get("agent_id", "")
     cwd = start_dir(hook_input)
-    if (hook_input.get("last_assistant_message") or "").lstrip().startswith("BLOCKED"):
+    message = report if report is not None else hook_input.get("last_assistant_message") or ""
+    if message.lstrip().startswith("BLOCKED"):
         # A BLOCKED report passes whatever the config says; the log and the slice record need it.
         try:
             loaded = load_config(cwd)
         except (OSError, ValueError):
             loaded = None
         if loaded is not None:
-            append(*loaded, "done-check", {"session": session, "agent": hook_input.get("agent_id", ""),
+            append(*loaded, "done-check", {"session": session, "agent": agent,
                                            "decision": "skip", "reason": "BLOCKED report"})
             note_blocked(loaded[0], cwd)
         return 0
@@ -217,9 +248,13 @@ def main() -> int:
 
     def log(decision: str, **extra: object) -> None:
         ms = int((time.monotonic() - start) * 1000)
-        append(config, root, "done-check", {"session": session, "agent": hook_input.get("agent_id", ""),
+        append(config, root, "done-check", {"session": session, "agent": agent,
                                             "decision": decision, "ms": ms, **extra})
 
+    handback = last_handback(hook_input) if report is None and agent else ""
+    if report is None and agent and handback_checked(config, cwd, "done-check", agent, handback):
+        log("skip", reason="hand-back already checked")
+        return 0
     if unchanged_since_start(config, root, cwd, session):
         log("skip", reason="unchanged")
         return 0
@@ -230,7 +265,7 @@ def main() -> int:
     log_dir = scratch_dir(config, root)
     state_file = state_dir(config, cwd) / "done-check.json"
     tips = []
-    if (code != 0 or not branch.startswith(prefix)) and hook_input.get("agent_id"):
+    if (code != 0 or not branch.startswith(prefix)) and agent:
         # A worktree on its own branch that pushed with `HEAD:<prefix><slice>` is that slice.
         tips = remote_slice_tips(cwd, prefix)
     if len(tips) == 1:
@@ -238,7 +273,7 @@ def main() -> int:
         key = branch
         failures = collect_failures(config, cwd, log_dir, branch, mapped=True)
     elif code != 0 or not branch.startswith(prefix):
-        if not hook_input.get("agent_id"):
+        if not agent:
             log("skip", reason="not a slice branch", branch=branch)
             return 0
         # A subagent that changed something and is not on a slice branch has left its slice.
@@ -257,7 +292,14 @@ def main() -> int:
         slices.touch(config, cwd, branch, status="open", done_check={"sha": sha, "ok": True})
         log("pass", branch=branch)
         return 0
-    if retries_exhausted(state_file, key, failures, done.get("stop_retries", 2)):
+    if handback:
+        # The report went out before this SubagentStop: a block would reach nobody.
+        log("undelivered", branch=branch, failures=failures)
+        return 0
+    released = retries_exhausted(state_file, key, failures, done.get("stop_retries", 2))
+    if report is not None and handback_denials(config, cwd, agent) >= HANDBACK_DENIALS:
+        released = True
+    if released:
         if branch.startswith(prefix):
             slices.touch(config, cwd, branch, status="released",
                          done_check={"sha": sha, "ok": False, "failures": failures})
@@ -270,7 +312,11 @@ def main() -> int:
     print("nonslop done-check: slice is not finished:", file=sys.stderr)
     for problem in failures:
         print(f"  - {problem}", file=sys.stderr)
-    print("If you cannot resolve this, end with a report that starts with BLOCKED.", file=sys.stderr)
+    if report is not None:
+        print("Your report was not delivered. Fix this and call SubagentHandback again; if you cannot, "
+              "hand back a report that starts with BLOCKED.", file=sys.stderr)
+    else:
+        print("If you cannot resolve this, end with a report that starts with BLOCKED.", file=sys.stderr)
     return 2
 
 
