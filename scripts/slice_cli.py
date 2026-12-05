@@ -74,7 +74,7 @@ def cmd_new(args: list[str]) -> int:
         text = Path(paths[0]).read_text(encoding="utf-8")
     except OSError as error:
         sys.exit(f"nonslop: {error}")
-    fields, problems = slices.parse_brief(text, prefix_of(config))
+    fields, problems = slices.parse_brief(text, prefix_of(config), root)
     missing = [glob for glob in fields["scope_in"] if not any(ch in glob for ch in "*?[") and not (root / glob).exists()]
     if missing:
         print(f"note: scope names paths that do not exist yet (fine if the slice creates them): {', '.join(missing)}")

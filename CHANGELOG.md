@@ -5,7 +5,7 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
 
 "Upgrade" lists what a wired project must change by hand after updating, if anything.
 
-## 0.2.13
+## 0.2.14
 
 - **Fixed: finish checks reach a builder that reports through SubagentHandback.** Such a builder's report
   is delivered before SubagentStop fires, so a block there reached nobody (in one project 72 of 222
@@ -20,6 +20,15 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
   was not checked logs its failures as `undelivered` instead of blocking.
 - The PreToolUse wiring is a `hooks/hooks.json` change that ships separately; until it lands, SubagentStop
   behaves as described above and nothing else changes.
+
+## 0.2.13
+
+- **Fixed: `slice new` refuses prose in the scope.** A parenthetical or sentence under `In:` or
+  `## Gate files` was split into words and recorded as paths, so the done-check scope test ran against
+  junk. A word now counts as a path when it contains `/`, `.` or a glob character, or names something in
+  the repository; any other word makes the brief refused, naming the words. Parentheses around a path are
+  stripped. A new file with no `/` or extension (`LICENSE`) must be written `./LICENSE`.
+  `Out:` stays free text.
 
 ## 0.2.12
 
