@@ -6,6 +6,16 @@ default branch in a checkout full of untracked notes, where a full check is
 slow and reports files nobody is shipping. This wrapper passes the hook
 through unchanged when the branch starts with [done].branch_prefix and is
 silent otherwise.
+
+A builder that reports through the SubagentHandback tool has delivered its
+report before SubagentStop fires, so the check also runs as a PreToolUse hook
+on a nonslop:builder's SubagentHandback, where exit 2 withholds the report and
+shows the findings to the builder. slopstop counts a repeat only when
+`stop_hook_active` is set, which a PreToolUse payload lacks, so it is set here
+once this agent has had a hand-back denied by this check. After
+[nonslop_config.HANDBACK_DENIALS] denied hand-backs the next one is let through
+as a release. The SubagentStop after a checked hand-back does not check again;
+one after an unchecked, delivered hand-back logs a block as `undelivered` and exits 0.
 """
 
 import json
@@ -17,25 +27,42 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import slices  # noqa: E402
 from log_event import append  # noqa: E402
-from nonslop_config import git_out, load_config, read_hook_input, read_json, start_dir, unchanged_since_start  # noqa: E402
+from nonslop_config import (BUILDER, HANDBACK_DENIALS, git_out, handback_checked, handback_denials,  # noqa: E402
+                            handback_report, last_handback, load_config, note_handback, read_hook_input,
+                            read_json, start_dir, unchanged_since_start)
 
 SLOP = Path(__file__).resolve().parent.parent / "tools" / "slopstop" / "slop.py"
 
 
 def main() -> int:
-    start = time.monotonic()
     hook_input = read_hook_input()
+    report = handback_report(hook_input)
+    if hook_input.get("hook_event_name") == "PreToolUse" and (report is None or hook_input.get("agent_type") != BUILDER):
+        return 0
     cwd = start_dir(hook_input)
     loaded = load_config(cwd)
     if loaded is None:
         return 0
-    config, root = loaded
+    code = check(hook_input, report is not None, *loaded)
+    if report is not None:
+        note_handback(loaded[0], cwd, "slop-stop", hook_input, denied=code == 2)
+    return code
+
+
+def check(hook_input: dict, on_handback: bool, config: dict, root: Path) -> int:
+    start = time.monotonic()
+    cwd = start_dir(hook_input)
     session = hook_input.get("session_id", "")
+    agent = hook_input.get("agent_id", "")
 
     def log(decision: str, **extra: object) -> None:
         ms = int((time.monotonic() - start) * 1000)
         append(config, root, "slop-stop", {"session": session, "decision": decision, "ms": ms, **extra})
 
+    handback = last_handback(hook_input) if not on_handback and agent else ""
+    if not on_handback and agent and handback_checked(config, cwd, "slop-stop", agent, handback):
+        log("skip", reason="hand-back already checked")
+        return 0
     if unchanged_since_start(config, root, cwd, session):
         log("skip", reason="unchanged")
         return 0
@@ -46,9 +73,26 @@ def main() -> int:
     if not branch.startswith(prefix):
         log("skip", reason="not a slice branch", branch=branch)
         return 0
-    result = subprocess.run(
-        [sys.executable, str(SLOP), "hook", "stop"], input=json.dumps(hook_input), text=True, check=False
-    )
+    slop_input = hook_input
+    if on_handback:
+        slop_input = {**hook_input, "stop_hook_active": handback_denials(config, cwd, agent, ("slop-stop",)) > 0}
+    result = subprocess.run([sys.executable, str(SLOP), "hook", "stop"], input=json.dumps(slop_input), text=True,
+                            capture_output=True, check=False)
+    if result.returncode == 2 and handback:
+        # The report went out before this SubagentStop: a block would reach nobody.
+        log("undelivered", branch=branch, code=result.returncode)
+        return 0
+    earlier = handback_denials(config, cwd, agent, current=hook_input.get("tool_use_id", "")) if on_handback else 0
+    if result.returncode == 2 and earlier >= HANDBACK_DENIALS:
+        slices.touch(config, cwd, branch, status="released",
+                     slop_released={"ts": round(time.time()), "session": session,
+                                    "sha": git_out(["rev-parse", "HEAD"], cwd)[1], "output": result.stderr})
+        log("released", branch=branch, code=result.returncode)
+        print(json.dumps({"systemMessage": "nonslop: slopstop findings were still open when the builder handed "
+                                           "back; the slice is recorded as released, not done."}))
+        return 0
+    sys.stdout.write(result.stdout)
+    sys.stderr.write(result.stderr)
     log("block" if result.returncode == 2 else "pass", branch=branch, code=result.returncode)
     note_release(config, cwd, branch)
     return result.returncode

@@ -5,6 +5,23 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
 
 "Upgrade" lists what a wired project must change by hand after updating, if anything.
 
+## 0.2.14
+
+- **Fixed: finish checks reach a builder that reports through SubagentHandback.** Such a builder's report
+  is delivered before SubagentStop fires, so a block there reached nobody (in one project 72 of 222
+  slop-stop blocks and 25 of 173 done-check fails came after the hand-back). `slop_stop.py` and
+  `done_check.py` now also run as a PreToolUse hook on `SubagentHandback`: for a `nonslop:builder` they run
+  the same checks, and exit 2 withholds the report and shows the failures to the builder. The report is
+  read from the tool input, so a hand-back that starts with BLOCKED still passes. Hand-backs by other
+  agents are left alone. Claude Code asks a subagent to retry a denied hand-back up to three times and then
+  ends it without its report, so after two denied hand-backs the next one is let through and recorded as
+  released.
+- The SubagentStop after a checked hand-back no longer runs the checks again. One after a delivered
+  hand-back that was not checked logs its failures as `undelivered` instead of blocking. A hand-back that
+  a hook denied delivered nothing, so the SubagentStop after it blocks as before.
+- The PreToolUse wiring is a `hooks/hooks.json` change that ships separately; until it lands, SubagentStop
+  behaves as described above and nothing else changes.
+
 ## 0.2.13
 
 - **Fixed: `slice new` refuses prose in the scope.** A parenthetical or sentence under `In:` or
