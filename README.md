@@ -82,7 +82,7 @@ nonslop stats            # gate hits per rule, hook time, tokens per branch, rev
 
 ## A slice, start to merge
 
-1. The coordinator writes the builder prompt to a file and runs `nonslop slice new`. A brief without numbered, checkable "Done means" items or `Scope In` paths is refused, and so is a scope that overlaps a slice in flight.
+1. The coordinator writes the builder prompt to a file and runs `nonslop slice new`. A brief without numbered, checkable "Done means" items or `Scope In` paths is refused, and so is a scope that overlaps a slice in flight, or a new slice when `[slice] max_in_flight` (default 2) slices are already open; `--force` does not pass that limit.
 2. A builder implements it in its own worktree. When it tries to stop, hooks check: only files in scope changed, clean tree, pushed, open pull request, the project's gates.
 3. `nonslop slice verify <branch>` repeats the checks on the pushed commit in a fresh worktree. What the builder said it ran is not consulted.
 4. A reviewer judges the diff against the numbered items. `nonslop slice review` records its verdict with the commit.

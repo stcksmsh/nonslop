@@ -33,6 +33,9 @@ stop_retries = 1
 [done.expect]
 test = "[1-9][0-9]* passed"
 
+[slice]
+max_in_flight = 20
+
 [env]
 scratch = ".claude/tmp"
 """
