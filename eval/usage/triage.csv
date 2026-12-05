@@ -149,3 +149,8 @@ kabl:done-check@a2748066 2026-11-27 12:57 2,0,done-check:pr-merged,block,FP,same
 kabl:done-check@af3d63ea 2026-11-24 16:13,0,done-check:scope,block,MEH,lessons/tour files flagged; agent judged them needed for the fix; released
 kabl:done-check@a56a5ccd 2026-12-03 13:39,0,done-check:scope,block,TP,release.yml and ci.yml outside the W10 slice; also caught by gate-tampered; released at shutdown
 kabl:done-check@acfcdab8 2026-12-03 16:40,0,done-check:no-upstream,block,MEH,waiting for tests before pushing
+nonslop:post@a5378f F841 unknown,0,ruff:F841,block,MEH,counter assigned one edit before its use; resolved in the next edit 1.6 s later
+nonslop:done-check@main 2026-12-02 23:13,0,done-check:uncommitted,block,FP,main session cwd left in an old worktree; flagged staged files that were not its work
+nonslop:done-check@acf0db 2026-12-03 16:36,0,done-check:uncommitted,block,MEH,turn ended to wait for a test run; committed after it passed
+nonslop:done-check@acf0db 2026-12-03 17:21,0,done-check:uncommitted,block,MEH,turn ended to wait for gates; committed after they passed
+aegis:done-check@main 2026-11-22 00:51,0,done-check:no-upstream,block,FP,branch already squash-merged as PR 4 and its remote deleted; nothing left to push

@@ -83,7 +83,7 @@ Stop time per slice, from `python3 eval/usage/q.py stopwall nonslop`: 14 branche
 | ruff:F821 [block] | post:warn 73 | Use-before-define between two edits, resolved by the agent's next edit. See triage. |
 | ruff:F401 [block] | post:warn 8 | Two were imports written ahead of their use. `os` in test_compaction was removed (code change). |
 | ruff:BLE001 [block] | post:warn 1 | `except Exception` narrowed (code change). |
-| ruff:F841 [block] | post:warn 1 | Not triaged. |
+| ruff:F841 [block] | post:warn 1 | A counter assigned one edit before its use, resolved by the next edit 1.6 s later (MEH). |
 | gate-tampered [block] | pre:deny 6, stop:block 6 | See section 4 and triage. |
 | suppression-added [block] | pre:deny 1 | |
 | test-weakened [block] | pre:deny 1 | |
@@ -98,7 +98,7 @@ Stop time per slice, from `python3 eval/usage/q.py stopwall nonslop`: 14 branche
 | Six other ruff advisories | 1 each | Advisory. |
 
 **Stop blocks in transcripts**, with what followed:
-- done-check "uncommitted files": blocking ×3; 2 no change, 1 code change.
+- done-check "uncommitted files": blocking ×3; 2 no change, 1 code change. One FP: the main session's working directory had been left in an old worktree, and the check flagged staged files that were not its work. Two MEH: a builder ended its turn to wait for a test run and committed after it passed.
 - file-too-large: advisory ×1; code change.
 - ruff:T201: advisory ×1; no change.
 - gate-tampered: blocking ×1; no change. This was the claude/gates slice, whose job was the CI and `.nonslop.toml` change (FP).
@@ -184,7 +184,7 @@ The surviving hit logs hold 13 stop exit-2 lines, 10 of them advisory-only.
 - guard.jsonl has no timing and no command. Commands and outcomes come from the transcripts.
 - slop-stop.jsonl has no rule ids, so the rule behind a logged block is known only when the feedback was delivered.
 - Stop blocks after SubagentHandback leave no trace in any transcript (section 5).
-- slice-guard never fired in a real session, so its precision is n = 0: no data.
+- slice-guard is a blocking PreToolUse deny (scripts/guard.py returns `permissionDecision: "deny"`). It never fired in a real session of any project: 0 in `q.py denials` and `q.py split` for nonslop, aegis and kabl. Its 214 guard.jsonl lines all come from test runs. Its precision has no data (n = 0).
 - `permission-denied.jsonl` holds 8 auto-mode classifier denials. They are not nonslop decisions and are left out.
 
 ## aegis 1. stats
@@ -205,7 +205,7 @@ The surviving hit logs hold 13 stop exit-2 lines, 10 of them advisory-only.
 ## aegis 3. findings per rule
 
 `python3 eval/usage/q.py rules aegis`. No hit logs. Two Stop blocks in transcripts, both in the main session, and neither followed by a change:
-- done-check "branch has no upstream": blocking 1.
+- done-check "branch has no upstream": blocking 1. FP: the branch had already been squash-merged as PR #4 and its remote deleted, so there was nothing to push. The agent's attempt to delete the branch was denied, and the owner removed the worktree.
 - gate-tampered (`.claude/settings.json`, `.nonslop.toml`): blocking 1. This was the session that wired nonslop. MEH: whether the owner asked for the edit is not recorded.
 
 ## aegis 4. guard denials
@@ -415,7 +415,7 @@ The surviving hit logs record only 1 stop exit-2.
 
 ## Triage
 
-`eval/usage/triage.csv` has 150 rows with `file,line,rule,severity,label,reason`. The `file` column is prefixed with the project. Bash denials use line 0. Precision is TP / n.
+`eval/usage/triage.csv` has 155 rows with `file,line,rule,severity,label,reason`. The `file` column is prefixed with the project. Bash denials use line 0. Precision is TP / n.
 
 ```
 python3 -c "import csv,collections as C;c=C.defaultdict(C.Counter);[c[(r['file'].split(':')[0],r['rule'])].update([r['label']]) for r in csv.DictReader(open('eval/usage/triage.csv'))];[print(k,dict(v),sum(v.values())) for k,v in sorted(c.items())]"
@@ -433,21 +433,23 @@ Rules with n ≥ 10 have a precision:
 
 Rules with n < 10 show counts only; no precision is claimed for them:
 - kabl: done-check disk TP 9/9; done-check not pushed MEH 9/9; done-check not on slice branch FP 8/8; done-check PR merged FP 7/7; merge-guard TP 4, FP 2, MEH 1; near-duplicate-code TP 4/4; path-guard FP 4/4; test-weakened FP 1, MEH 1; done-check scope TP 1, MEH 1; gate-bypass TP 1/1; clippy errors TP 2, MEH 3; doc-restates-sig MEH 1; done-check no upstream MEH 1.
-- nonslop: gate-tampered TP 1, FP 7, MEH 1 (n 9, pre 7 + stop 2); destructive-git FP 6, MEH 2; ruff F821 MEH 5 incidents (73 hits); secret-read TP 1, FP 3; F401 TP 1, MEH 2; suppression-added TP 1, FP 1; path-guard FP 2; merge-guard FP 1; test-weakened TP 1; BLE001 TP 1.
-- aegis: gate-tampered MEH 2.
-- slice-guard: n = 0.
+- nonslop: gate-tampered TP 1, FP 7, MEH 1 (n 9, pre 7 + stop 2); destructive-git FP 6, MEH 2; ruff F821 MEH 5 incidents (73 hits); secret-read TP 1, FP 3; F401 TP 1, MEH 2; suppression-added TP 1, FP 1; path-guard FP 2; merge-guard FP 1; test-weakened TP 1; BLE001 TP 1; F841 MEH 1/1; done-check uncommitted FP 1, MEH 2 (all 3).
+- aegis: gate-tampered MEH 2; done-check no upstream FP 1/1.
+- slice-guard: blocking (PreToolUse deny), never fired in a real session, so n = 0 and there is no sample to triage.
 
 Combining projects: gate-tampered is TP 11 of 23 (0.48) and destructive-git is TP 1 of 18 (0.06). Nearly every gate-tampered FP is an agent writing scratch copies of a config file under `.claude/tmp`. Every destructive-git FP is a cd-chain, a squash-merged branch or a scratch repo.
 
 ## Claims
 
-- **C2 (hook latency risks the 60 s PreToolUse budget): refuted.**
+- **C2 (a PreToolUse hook that times out or crashes lets the call through, because hooks/hooks.json sets no `onFailure: "block"`): confirmed (fail-open exists) / never observed in logs.**
+  - Docs and config: the Claude Code hooks reference says a timed-out PreToolUse `command`, `http` or `mcp_tool` hook does not block the tool call, and that `onFailure: "block"` (Claude Code >= 2.1.295) makes it block. `grep -c onFailure hooks/hooks.json` prints 0, and its PreToolUse hooks have timeouts of 60 s (slopstop pre) and 120 s (guard.py). The docs quote comes from the coordinator's probe on 2026-12-05; this report did not fetch the page itself.
+  - Logs: the fail-open path has never been taken. No hook came near the budget, and nothing timed out. Latency data follows.
   - slopstop pre max is 216 ms over 4,938 kabl calls and 112 ms over 1,566 nonslop calls. post max is 304 ms.
   - 0 guard-timeout denials and 0 PreToolUse `hook_cancelled` or `timedOut` in real sessions.
   - Denied calls took tool_use → denial max 3.5 s (kabl, n 44) and 2.3 s (nonslop, n 25). That is the whole PreToolUse chain plus the permission check.
   - Caveat: guard.py logs no timing on allowed calls, so its own latency is bounded only by these round trips.
   - The 60 s concern applies to Stop instead: kabl slop-stop takes p95 149 s and max 504 s against a 900 s timeout.
-  - Query: `python3 eval/usage/q.py c2 kabl`, `python3 eval/usage/q.py c2 nonslop`, `python3 eval/usage/q.py hooks kabl`.
+  - Query: `grep -c onFailure hooks/hooks.json`, `python3 eval/usage/q.py c2 kabl`, `python3 eval/usage/q.py c2 nonslop`, `python3 eval/usage/q.py hooks kabl`.
 - **C6 (advisory-only Stop blocks cost a full continuation): confirmed.**
   - kabl: 80 of 230 exit-2 stops were advisory-only. The turns after them cost 816 requests, 347,638 output tokens, 4.1 M input + cache write and 98.9 M cache read. Only 28 of the 80 were followed by an edit. Another 58 mixed advisory findings with done-check failures.
   - nonslop: 1 of 5 (8,089 output). The surviving hit logs hold 10 advisory-only stops out of 13.
