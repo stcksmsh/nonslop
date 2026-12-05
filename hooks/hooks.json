@@ -56,6 +56,21 @@
             "timeout": 120
           }
         ]
+      },
+      {
+        "matcher": "^SubagentHandback$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}\"/scripts/slop_stop.py",
+            "timeout": 900
+          },
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}\"/scripts/done_check.py",
+            "timeout": 1900
+          }
+        ]
       }
     ],
     "PostToolUse": [
