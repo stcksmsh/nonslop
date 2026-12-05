@@ -1,4 +1,5 @@
 """Checks the [slice] max_in_flight limit of `nonslop slice new`. Run: python3 tests/test_slice_limit.py"""
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -86,6 +87,40 @@ def body(work: Path) -> None:
     result = new(word, "a")
     check("max_in_flight = \"two\": one error line, slice accepted",
           result.returncode == 0 and result.stdout.count("max_in_flight must be") == 1, result.stdout)
+
+    prose_scope(work)
+
+
+def prose_brief(repo: Path, slug: str, scope: str, extra: str = "") -> subprocess.CompletedProcess:
+    path = repo / f"{slug}.md"
+    path.write_text(f"# {slug}\n\n## Task\nt\n\n## Branch\nclaude/{slug}\n\n## Scope\n{scope}\n\n"
+                    f"## Done means\n1. src/{slug}.py prints {slug} when run with python3\n{extra}", encoding="utf-8")
+    return nonslop(repo, "slice", "new", path)
+
+
+def prose_scope(work: Path) -> None:
+    repo = make_repo(work, "prose", "")
+    (repo / "tests").mkdir()
+    (repo / "tests" / "t.py").write_text("", encoding="utf-8")
+    (repo / "Makefile").write_text("", encoding="utf-8")
+    result = prose_brief(repo, "p1", "In: scripts/x.py (only to factor the Windows path)")
+    check("scope prose: In words refused and named",
+          result.returncode != 0 and "only, to, factor, the, Windows, path" in result.stdout, result.stdout)
+    result = prose_brief(repo, "p2", "In: tests, Makefile, scripts/*.py, (docs/)")
+    record = json.loads(next((repo / ".claude").rglob("claude_p2.json")).read_text(encoding="utf-8"))
+    check("scope prose: existing bare names, globs and (docs/) accepted as scope_in",
+          result.returncode == 0 and record["scope_in"] == ["tests", "Makefile", "scripts/*.py", "docs/"],
+          result.stdout + str(record))
+    result = prose_brief(repo, "p3", "In: src/a.py\nOut: everything else")
+    check("scope prose: Out words refused",
+          result.returncode != 0 and "`Out:` holds words that are not paths: everything, else" in result.stdout,
+          result.stdout)
+    result = prose_brief(repo, "p4", "In: src/a.py\nOut:")
+    check("scope prose: empty Out accepted", result.returncode == 0, result.stdout)
+    result = prose_brief(repo, "p5", "In: src/a.py", "\n## Gate files\nLICENSE hooks/x.json\n")
+    check("scope prose: Gate files word refused, bare new file named",
+          result.returncode != 0 and "`## Gate files` holds words that are not paths: LICENSE;" in result.stdout,
+          result.stdout)
 
 
 if __name__ == "__main__":
