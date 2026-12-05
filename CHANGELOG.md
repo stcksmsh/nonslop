@@ -5,6 +5,18 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
 
 "Upgrade" lists what a wired project must change by hand after updating, if anything.
 
+## 0.2.12
+
+- **Fixed: done-check no longer blocks finished work on false grounds.** A builder whose worktree sits on
+  its own branch and pushed with `git push origin HEAD:claude/<slice>` was failed as "not on a slice
+  branch". When HEAD is exactly the tip of one remote slice branch, done-check now treats the stop as that
+  slice: it checks the clean tree, the PR for that branch and the scope, counts HEAD as pushed, and records
+  the result on that slice. HEAD at the tip of several slice branches still fails, naming them. A PR that
+  is already MERGED now passes when HEAD is its head commit or an ancestor of it, without needing an
+  upstream (merging with `--delete-branch` removes the remote branch); newer commits on top of a
+  merged PR, and a CLOSED PR, still fail. The PR is now looked up by branch name
+  (`gh pr view <branch>`).
+
 ## 0.2.11
 
 - **Fixed: the hit log and release record survive worktree removal.** slopstop wrote `hits.jsonl` and

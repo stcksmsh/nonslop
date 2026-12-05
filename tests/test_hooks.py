@@ -497,6 +497,82 @@ def test_merge_log(repo: Path, work: Path) -> None:
     check("the merge log still records the refusal", last.get("decision") == "deny" and last.get("rule") == "merge-guard", last)
 
 
+FAKE_GH_PR = """\
+import os, sys
+if sys.argv[1:3] == ["pr", "view"]:
+    print(open(os.environ["FAKE_PR"], encoding="utf-8").read())
+else:
+    sys.exit(1)
+"""
+
+
+def test_done_check_mapping(work: Path) -> None:
+    """A worktree branch pushed as a slice branch is that slice; a PR already merged at HEAD is done."""
+    base = work / "fps"
+    base.mkdir()
+    repo = make_repo(base)
+    (repo / ".nonslop.toml").write_text(CONFIG.replace('["clean_tree", "pushed"]', '["clean_tree", "pushed", "pr"]'),
+                                        encoding="utf-8")
+    git(repo, "commit", "-qam", "require a PR")
+    git(repo, "push", "-q")
+    bin_dir = base / "fake-bin"
+    bin_dir.mkdir()
+    (bin_dir / "gh").write_text(f"#!{sys.executable}\n" + FAKE_GH_PR, encoding="utf-8")
+    (bin_dir / "gh").chmod(0o755)
+    pr_file = base / "pr.json"
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "FAKE_PR": str(pr_file)}
+
+    def stop(cwd: Path, session: str, state: str, head: str) -> tuple[int, str]:
+        pr_file.write_text(json.dumps({"number": 1, "state": state, "headRefOid": head}), encoding="utf-8")
+        payload = {"cwd": str(cwd), "session_id": session, "agent_id": "a1", "last_assistant_message": "DONE 1 abc"}
+        result = subprocess.run([sys.executable, str(ROOT / "scripts" / "done_check.py")], input=json.dumps(payload),
+                                capture_output=True, text=True, check=False, env=env)
+        return result.returncode, result.stderr
+
+    tree = repo / ".claude" / "worktrees" / "x"
+    git(repo, "worktree", "add", "-q", "-b", "worktree-x", str(tree), "origin/main")
+    (tree / "src" / "s.py").write_text("S = 1\n", encoding="utf-8")
+    git(tree, "add", "src/s.py")
+    git(tree, "commit", "-qm", "s")
+    git(tree, "push", "-q", "origin", "HEAD:claude/s")
+    head = git(tree, "rev-parse", "HEAD")
+    code, err = stop(tree, "f1", "OPEN", head)
+    record = slices.load({}, repo, "claude/s")
+    check("done-check takes a worktree branch at a remote slice tip as that slice, and records it there",
+          code == 0 and record.get("done_check", {}).get("sha") == head, (code, err, record))
+    (tree / "src" / "s.py").write_text("S = 2\n", encoding="utf-8")
+    git(tree, "commit", "-qam", "unpushed")
+    code, err = stop(tree, "f2", "OPEN", head)
+    check("done-check still fails a worktree branch that is no remote slice tip", code == 2 and "not on a slice branch" in err, err)
+
+    slice_tree = repo / ".claude" / "worktrees" / "s"
+    git(repo, "worktree", "add", "-q", "--track", "-b", "claude/s", str(slice_tree), "origin/claude/s")
+    code, err = stop(slice_tree, "f3", "MERGED", head)
+    check("done-check passes a slice whose PR was merged at HEAD", code == 0, err)
+    (slice_tree / "src" / "s.py").write_text("S = 3\n", encoding="utf-8")
+    git(slice_tree, "commit", "-qam", "after the merge")
+    git(slice_tree, "push", "-q")
+    code, err = stop(slice_tree, "f4", "MERGED", head)
+    check("done-check fails new commits on top of a merged PR", code == 2 and "MERGED" in err, err)
+    code, err = stop(slice_tree, "f5", "CLOSED", git(slice_tree, "rev-parse", "HEAD"))
+    check("done-check fails a closed PR", code == 2 and "CLOSED" in err, err)
+
+    # merged with --delete-branch: the slice branch has no upstream left
+    gone_tree = repo / ".claude" / "worktrees" / "gone"
+    git(repo, "worktree", "add", "-q", "--no-track", "-b", "claude/gone", str(gone_tree), "origin/main")
+    (gone_tree / "src" / "gone.py").write_text("G = 1\n", encoding="utf-8")
+    git(gone_tree, "add", "src/gone.py")
+    git(gone_tree, "commit", "-qm", "gone")
+    merged_head = git(gone_tree, "rev-parse", "HEAD")
+    code, err = stop(gone_tree, "f6", "MERGED", merged_head)
+    check("done-check passes a merged slice whose remote branch was deleted", code == 0, err)
+    (gone_tree / "src" / "gone.py").write_text("G = 2\n", encoding="utf-8")
+    git(gone_tree, "commit", "-qam", "after the merge")
+    code, err = stop(gone_tree, "f7", "MERGED", merged_head)
+    check("done-check fails new commits on a merged slice whose remote branch was deleted",
+          code == 2 and "MERGED" in err and "upstream" in err, err)
+
+
 GATE_BRIEF = """\
 # Owner-approved gate change
 
@@ -875,6 +951,7 @@ def run_tests(work: Path) -> None:
     tree = test_worktree(repo)
     test_slices(repo, tree)
     test_merge_log(repo, work)
+    test_done_check_mapping(work)
     test_gate_files(repo)
     test_gates(work)
     test_stats(repo)
