@@ -986,8 +986,12 @@ def test_chains(repo: Path) -> None:
     # a move the chain cannot follow, or a git call pointed at another repository, ends it (review of 0.2.17)
     link = tree / "l"
     link.symlink_to(repo / ".claude")
+    (tree / "z").mkdir()
+    (repo / ".claude" / "tmp" / "z").mkdir(parents=True)
     cdpath = os.environ.pop("CDPATH", None)
     for cwd, command in [
+            # git applies each -C from the one before
+            (repo, f"cd {tree} && git -C ../../../.claude/tmp -C z push"),
             (repo, f"cd -P {link}/.. && git push"),
             (repo, f"cd {link} && cd -P .. && git push"),
             (repo, f"cd {link} && git push"),
@@ -1011,6 +1015,7 @@ def test_chains(repo: Path) -> None:
         if cdpath is not None:
             os.environ["CDPATH"] = cdpath
     link.unlink()
+    (tree / "z").rmdir()
     out = denied(repo, "cd .claude/worktrees/chain; git push", "a1")
     check("a denial a `cd` would have avoided names `git -C`",
           f"run `git -C {tree} push` as its own call" in out and out.count("\\n") == 1, out)
@@ -1175,7 +1180,10 @@ def test_scratch_repo(repo: Path) -> None:
 
     origin = git(repo, "remote", "get-url", "origin")
     # anything in the command that may change the push's destination or repository voids the exemption
-    for command in [f"cd {fixture} && git remote set-url origin {origin} && git push origin main",
+    (repo / ".claude" / "tmp" / "q" / fixture.relative_to(repo)).mkdir(parents=True)
+    (fixture / "a" / "b").mkdir(parents=True)
+    for command in [f"git -C .claude/tmp/q -C {fixture.relative_to(repo)} push origin main",
+                    f"cd {fixture}/a/b && git -C ../.. -C ../.. push origin main",f"cd {fixture} && git remote set-url origin {origin} && git push origin main",
                     f"git -C {fixture} config remote.origin.url {origin}; git -C {fixture} push origin main",
                     f"GIT_DIR={repo}/.git git -C {fixture} push origin main",
                     f"env GIT_DIR={repo}/.git git -C {fixture} push origin main",

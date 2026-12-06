@@ -13,7 +13,10 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
   git push` from a main checkout on the default branch is no longer refused. `;`, `||`, `|`, a newline
   (also the one after a heredoc), subshells, shell words, assignments, builtins that change the shell's
   state and moves whose target does not exist yet still end the chain: what follows is judged in every
-  place, as before. An explicit default-branch refspec is refused wherever it runs.
+  place, as before. An explicit default-branch refspec is refused wherever it runs. The chain also ends at
+  a `cd`/`pushd` with an option, through a symlink or under an inherited `CDPATH`, and at a wrapped or
+  redirected git call (`env`, `GIT_*=`, `--git-dir`, `--work-tree`, `-c`). Stacked `git -C` values are
+  composed the way git applies them.
 - **Fixed: pushes inside a scratch test repository.** A repository under the scratch dir that is not the
   project (a fixture made with `git init`) may push to its own default branch. A project worktree placed
   under the scratch dir, and a push whose destination is one of the project's remotes or the project

@@ -683,6 +683,13 @@ def main(kit: Path) -> int:
         check("check with an unknown base fails instead of reporting clean",
               r.returncode not in (0, 2) and "failed" in r.stderr, (r.stdout + r.stderr)[:200])
 
+        import shellcmd  # noqa: E402
+        dirs = {cmd: shellcmd.git_call(shellcmd.parse(cmd)[0]).directory
+                for cmd in ("git -C a -C ../b push", "git -C a -C /x -C y push", "git -C a -C '' push",
+                            "git -C '' push", "git push")}
+        check("git -C values compose the way git applies them",
+              list(dirs.values()) == ["a/../b", "/x/y", "a", None, None], str(dirs))
+
     print(f"\n{passes} passed, {fails} failed, {skips} skipped")
     return 1 if fails else 0
 
