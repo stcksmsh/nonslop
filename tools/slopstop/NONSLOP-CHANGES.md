@@ -142,3 +142,24 @@ Selftest after these: 91 passed, 0 failed, 3 skipped (detekt, biome, cppcheck mi
   one before and an absolute one replacing it, and skips an empty one. `Git.directory` is now that
   composed path (`git -C a -C ../b` -> `a/../b`), so a caller checks the directory git really runs in.
 - Selftest: one new case (stacked, absolute and empty `-C` values). It fails on the previous `shellcmd.py`.
+
+## 2026-12-06: suppression swaps and assertions that cannot fail
+
+`slop.py`:
+
+- New `suppression_key()` and `new_suppressions()`. A suppression's key is its marker and codes without
+  spacing (an attribute or annotation stops at its first `)`). The diff check (`lexical_checks`) and the
+  edit check (`pre_verdict`) report the suppressions whose key appears more often after the change than
+  before, instead of comparing totals, so `noqa: F401` removed and `type: ignore` added is
+  `suppression-added`; a moved or re-indented identical suppression is not. `allow_suppress` still exempts
+  a line.
+- `TAUTOLOGY` also matches `assert True or ...`, `assert 1 or ...` and `assert not False or ...`.
+- `real_asserts()` skips the block under a Python `if False:` / `if 0:` (and code on the same line).
+- New `assert_subjects()` and `presence_swap()`: an `assert X == Y`, `assert_eq!(X, Y)` or
+  `assertEqual(X, Y)` replaced in the same change by `assert X`, `assert X is not None` or
+  `assert!(X.is_some())` on the same `X` is `test-weakened`, in both the diff and the edit check.
+- Selftest: three new cases that fail on the previous `slop.py` (`assert True or`, assertion moved under
+  `if False:`, comparison weakened to a presence check) and two that stay quiet (presence check on another
+  value; `assert x or y` and code after an `if False:` block).
+
+Selftest after these: 97 passed, 0 failed, 3 skipped (detekt, biome, cppcheck missing).

@@ -1218,6 +1218,27 @@ def test_scratch_repo(repo: Path) -> None:
     git(repo, "worktree", "remove", str(verify))
 
 
+def test_slop_pre_asserts(repo: Path) -> None:
+    """slopstop's PreToolUse check denies an Edit that keeps the assertion count but stops checking."""
+    target = repo / "tests" / "test_weak.py"
+    target.parent.mkdir(exist_ok=True)
+    target.write_text("from app import f\n\n\ndef test_a():\n    assert f() == 2\n", encoding="utf-8")
+
+    def pre(new: str) -> str:
+        payload = {"cwd": str(repo), "session_id": "t", "tool_name": "Edit", "tool_input": {
+            "file_path": str(target), "old_string": "    assert f() == 2\n", "new_string": new}}
+        result = subprocess.run([sys.executable, str(ROOT / "tools" / "slopstop" / "slop.py"), "hook", "pre"],
+                                input=json.dumps(payload), capture_output=True, text=True, check=False)
+        return result.stdout
+
+    for new in ["    assert f() is not None\n", "    assert True or f() == 2\n", "    if False:\n        assert f() == 2\n"]:
+        out = pre(new)
+        check(f"slop pre denies {new.strip()!r}", '"deny"' in out and ("removes test assertions" in out or "replaces a comparison" in out), out)
+    out = pre("    assert f() == 3\n")
+    check("slop pre allows a changed expected value", '"deny"' not in out, out)
+    target.unlink()
+
+
 def test_style() -> None:
     _, out, _ = hook("session_start.py", {}, "--print")
     check("session start carries the Style block", "least that works" in out and "full sentences for warnings" in out, out[-400:])
@@ -1237,6 +1258,7 @@ def run_tests(work: Path) -> None:
     test_shared_slop_logs(repo)
     test_merge_policy(work)
     test_style()
+    test_slop_pre_asserts(repo)
     test_scratch_repo(repo)
     test_chains(repo)
 

@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
@@ -344,7 +345,11 @@ TAUTOLOGY = re.compile(
     r"|\bexpect\(\s*(true|1)\s*\)\.(toBe\(\s*(true|1)\s*\)|toBeTruthy\(\))"
     r"|\bexpect\(\s*([\w.\"']+)\s*\)\.(toBe|toEqual|toStrictEqual)\(\s*\7\s*\)"
     r"|\bassert(True|\.ok|\.True)\(\s*(t\s*,\s*)?(true|True)\s*[,)]|\bassertFalse\(\s*(false|False)\s*[,)]"
+    r"|\bassert\s+(?:True|1|not\s+False)\s+or\b"
 )
+# `if False:` / `if 0:`: the block under it never runs, so its assertions check nothing.
+DEAD_IF = re.compile(r"^([ \t]*)if\s+(?:False|0)\s*:")
+EQ_CALL = re.compile(r"\b(?:assert_eq!|assertEqual)\(")
 ASSERT_SWALLOW = re.compile(r"\bexcept\s+\(?[^:]*\b(AssertionError|BaseException|Exception)\b|\bexcept\s*:"
                             r"|\bcatch\s*(\(\s*\w*\s*\))?\s*\{\s*\}|\bcatch_unwind\b")
 TESTDEF = re.compile(
@@ -409,13 +414,84 @@ def code_part(line: str, lang: str | None) -> str:
     return line if i < 0 else line[:i]
 
 def real_asserts(lines, lang: str | None) -> int:
-    """Assertions that can fail: comments, tautologies and the definition of a helper named like an
-    assertion (`def check(`) are not counted; its call sites are."""
+    """Assertions that can fail: comments, tautologies, assertions in a Python `if False:` block and the
+    definition of a helper named like an assertion (`def check(`) are not counted; its call sites are."""
     n = 0
+    dead = None  # indent of the `if False:` whose block the lines are in
     for line in lines:
         code = ASSERT_DEF.sub("", code_part(line, lang))
+        if dead is not None:
+            if not code.strip() or len(code) - len(code.lstrip()) > dead:
+                continue
+            dead = None
+        if lang == "python" and (m := DEAD_IF.match(code)):
+            dead = len(m.group(1))
+            continue
         n += len(ASSERT.findall(code)) - len(TAUTOLOGY.findall(code))
     return n
+
+def _first_arg(s: str) -> str:
+    """`s` up to its first top-level comma or a closing bracket it did not open."""
+    depth, quote = 0, None
+    for i, c in enumerate(s):
+        if quote:
+            quote = None if c == quote else quote
+        elif c in "\"'":
+            quote = c
+        elif c in "([{":
+            depth += 1
+        elif c in ")]}":
+            if not depth:
+                return s[:i]
+            depth -= 1
+        elif c == "," and not depth:
+            return s[:i]
+    return s
+
+def assert_subjects(lines, lang: str | None) -> tuple[Counter, Counter]:
+    """(compared, present): the `X` of each `assert X == Y`, `assert_eq!(X, Y)` and `assertEqual(X, Y)`, and
+    of each presence check `assert X`, `assert X is not None` and `assert!(X.is_some())`, spacing removed."""
+    compared, present = Counter(), Counter()
+    def norm(x: str) -> str:
+        return re.sub(r"\s+", "", x)
+    for line in lines:
+        code = code_part(line, lang)
+        for m in EQ_CALL.finditer(code):
+            compared[norm(_first_arg(code[m.end():]))] += 1
+        for m in re.finditer(r"\bassert!\(", code):
+            x = _first_arg(code[m.end():]).strip()
+            if x.endswith(".is_some()"):
+                present[norm(x[:-len(".is_some()")])] += 1
+        for m in re.finditer(r"\bassert\s+", code):
+            e = _first_arg(code[m.end():])
+            if "==" in e:
+                compared[norm(e.split("==", 1)[0])] += 1
+            else:
+                present[norm(re.sub(r"\s+is\s+not\s+None\s*$", "", e))] += 1
+    return compared, present
+
+def presence_swap(removed, added, lang: str | None) -> str | None:
+    """The `X` whose equality assertion was replaced by a mere presence check on the same `X`."""
+    rc, rp = assert_subjects(removed, lang)
+    ac, ap = assert_subjects(added, lang)
+    return next((x for x in ap if x and ap[x] > rp[x] and rc[x] > ac[x]), None)
+
+def suppression_key(line: str, allowed: tuple) -> str | None:
+    """What a suppression silences: its marker and its codes, without spacing, so a moved or re-indented
+    suppression keeps its key and one swapped for another marker or code does not."""
+    m = SUPPRESS.search(line)
+    if not m or any(a in line for a in allowed):
+        return None
+    k = line[m.start():]
+    if k.startswith(("#[", "#![", "@Suppress")) and ")" in k:
+        k = k[:k.index(")") + 1]  # attribute/annotation: what follows it is code, not codes
+    return re.sub(r"\s+", "", k)
+
+def new_suppressions(old_lines, new_lines, allowed: tuple) -> Counter:
+    """Suppressions in `new_lines` that `old_lines` did not have, by key and count."""
+    def keys(lines) -> Counter:
+        return Counter(k for k in (suppression_key(t, allowed) for t in lines) if k)
+    return keys(new_lines) - keys(old_lines)
 
 def test_names(text: str) -> list[str]:
     return [next(g for g in m.groups() if g) for m in TESTDEF.finditer(text)]
@@ -468,17 +544,16 @@ def lexical_checks(fd: FileDiff, root: Path, cfg: dict) -> list[Finding]:
     out += dependency_findings(fd, root)
 
     allowed = tuple(cfg.get("allow_suppress", ()))
-    def _sup(t: str) -> bool:
-        return bool(SUPPRESS.search(t)) and not any(a in t for a in allowed)
-    sup_added = sum(1 for t in fd.added.values() if _sup(t)) if code_file else 0
-    sup_removed = sum(1 for t in fd.removed if _sup(t)) if code_file else 0
-    if sup_added > sup_removed:
+    fresh = new_suppressions(fd.removed, fd.added.values(), allowed) if code_file else Counter()
+    if fresh:
         try:
             flines = (root / p).read_text(errors="replace").splitlines()
         except OSError:
             flines = []
         for n, t in fd.added.items():
-            if _sup(t):
+            k = suppression_key(t, allowed)
+            if k and fresh[k] > 0:
+                fresh[k] -= 1
                 sev = "block"
                 # a plain (non-doc) comment on the same line or the line above that gives a reason -> advisory
                 near = [t] + ([flines[n - 2]] if 1 < n <= len(flines) + 1 and n - 2 < len(flines) else [])
@@ -496,6 +571,10 @@ def lexical_checks(fd: FileDiff, root: Path, cfg: dict) -> list[Finding]:
             out.append(Finding("test-weakened", p, min(fd.added) if fd.added else 1,
                                f"{a_rem - a_add} assertion(s) removed from test file",
                                hint="restore assertions; change code to satisfy tests, not the reverse"))
+        elif x := presence_swap(fd.removed, fd.added.values(), lang):
+            out.append(Finding("test-weakened", p, min(fd.added) if fd.added else 1,
+                               f"comparison on `{x[:40]}` replaced by a presence check",
+                               hint="restore the comparison; change code to satisfy tests, not the reverse"))
         gone = len(test_names("\n".join(fd.removed))) - len(test_names("\n".join(fd.added.values())))
         if gone > 0 and not fd.new_file:
             out.append(Finding("test-removed", p, min(fd.added) if fd.added else 1,
@@ -1225,12 +1304,9 @@ def pre_verdict(inp: dict, root: Path, cfg: dict) -> tuple[str, str, str] | None
         return "gate-tampered", p, f"lint settings in `{name}` are a gate; only the user edits them"
     if not cfg["allow_suppressions"] and lang_of(p):
         allowed = tuple(cfg.get("allow_suppress", ()))
-        def sup(l: str) -> bool:
-            return bool(SUPPRESS.search(l)) and not any(a in l for a in allowed)
-        n_new, n_old = sum(sup(l) for l in new.splitlines()), sum(sup(l) for l in old.splitlines())
-        if n_new > n_old:
-            olds = set(old.splitlines())
-            m = next((l.strip() for l in new.splitlines() if sup(l) and l not in olds), "?")
+        fresh = new_suppressions(old.splitlines(), new.splitlines(), allowed)
+        if fresh:
+            m = next((l.strip() for l in new.splitlines() if suppression_key(l, allowed) in fresh), "?")
             return ("suppression-added", p,
                     f"adding a suppression/skip (`{m[:60]}`) needs user approval. Fix the cause, or stop and ask.")
     if is_test_path(p) and lang_of(p):
@@ -1239,6 +1315,10 @@ def pre_verdict(inp: dict, root: Path, cfg: dict) -> tuple[str, str, str] | None
             return ("test-weakened", p,
                     "this edit removes test assertions (comments and assertions that cannot fail do not count). "
                     "Change the code to satisfy the test, or ask the user.")
+        if x := presence_swap(old.splitlines(), new.splitlines(), lang):
+            return ("test-weakened", p,
+                    (f"this edit replaces a comparison on `{x[:40]}` with a check that it merely exists. "
+                     "Change the code to satisfy the test, or ask the user."))
         if len(test_names(new)) < len(test_names(old)):
             return ("test-removed", p,
                     "this edit removes or renames a test so the runner no longer sees it. "

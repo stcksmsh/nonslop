@@ -5,6 +5,20 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
 
 "Upgrade" lists what a wired project must change by hand after updating, if anything.
 
+## 0.2.18
+
+- **Fixed: swapping one suppression for another is reported.** The diff check and the edit check compared
+  only how many suppressions a file had, so removing `noqa: F401` and adding `type: ignore` elsewhere
+  passed. A suppression now counts as added unless the same marker with the same codes was removed in the
+  same change; moving or re-indenting an identical suppression is still not reported, and `allow_suppress`
+  is honoured as before.
+- **Fixed: three assertions that cannot fail no longer count as assertions in test files.**
+  `assert True or ...` (also `1 or`, `not False or`), assertions inside a Python `if False:` / `if 0:`
+  block, and an `assert X == Y` (`assert_eq!`, `assertEqual`) replaced by a presence check on the same `X`
+  (`assert X`, `assert X is not None`, `assert!(X.is_some())`) are reported as `test-weakened`.
+
+Upgrade: nothing required.
+
 ## 0.2.17
 
 - **Fixed: `cd <dir> && git ...` is judged where it runs.** A part of a command's leading `&&` chain
