@@ -1,6 +1,6 @@
 # UI dev workflow (planned, not built)
 
-Agreed 2026-12-06 between the web planner and the coordinator, from the planner's plan (at `f98f431`) and its reply to the coordinator's corrections. Owner decisions are still open (end of file). Every phase is gated on Phase 0 data and an owner decision.
+Agreed 2026-12-06 between the web planner and the coordinator, from the planner's plan (at `f98f431`) and its reply to the coordinator's corrections. Owner decisions made 2026-12-06 (end of file). Phase 0 is done (#40, eval/usage/REPORT.md "UI work (Phase 0)"); every later phase is gated on an owner decision.
 
 ## Principles
 
@@ -51,9 +51,9 @@ Agreed 2026-12-06 between the web planner and the coordinator, from the planner'
 2. aegis
 3. kabl, after its 1.0 scope settles. Phase 3 comes before Phase 4 there.
 
-## Open owner decisions
+## Owner decisions (2026-12-06)
 
-- Python vs Node Playwright for aegis.
-- CI-only baselines.
-- `[ui].paths` per project.
-- PRECEPTS.md content per project.
+- Python Playwright for aegis.
+- CI-only pixel baselines.
+- `[ui].paths`: Overgrown `app/src/main/kotlin/com/kostavukicevic/plants/ui/**`, `app/src/main/res/{values*,drawable*}/**`; aegis `apps/ui/frontend/**`; kabl `crates/ui/src/**`.
+- PRECEPTS.md per project: a builder drafts it, the owner edits and approves. Still open: the content.
