@@ -5,6 +5,20 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
 
 "Upgrade" lists what a wired project must change by hand after updating, if anything.
 
+## 0.2.19
+
+- **Fixed: the guard refuses secret reads through globs, braces and variables.** A reading program given
+  a glob or brace word that can expand to a secret file name is refused (`cat .en?`, `cat .e*`,
+  `awk 1 .en[v]`, `head .env*`, `cat {.env,a}`, `cat .env.exam*`). The pattern is matched against the
+  secret name forms, not the directory, following shell rules: `*` and `?` do not match a leading `.`.
+  A last path part made only of `*` and `?` (`cat src/*`) is the ordinary "every file" glob and passes.
+  A variable assigned earlier in the same command and then read is expanded first (`f=.env; cat $f`,
+  `cat "$f"`, `cat ${f}`, `cat < $f`); a variable set outside the command (`$HOME`) is not seen. The
+  Grep tool's `glob` and `path` are matched the same way (`glob: ".env*"`, `glob: ".e*"`). The pattern
+  or program operand of grep, rg, ag, awk, sed, jq and yq is not read as a glob, so `grep 'x.*' f`
+  passes. `[guard] secret_read = false` turns all of it off. Still not seen, by design: `find -exec cat`,
+  `grep -r KEY .`, a copy then a Read, xargs fed from a process substitution.
+
 ## 0.2.18
 
 - **Fixed: swapping one suppression for another is reported.** The diff check and the edit check compared

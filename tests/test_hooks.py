@@ -332,6 +332,28 @@ def test_guard(repo: Path) -> None:
     out = guard(repo, "Read", {"file_path": str(repo / ".env")})
     check("guard denies Read of .env", '"deny"' in out and "secret" in out, out)
     check("guard allows Read of .env.example", guard(repo, "Read", {"file_path": str(repo / ".env.example")}) == "")
+    # a glob, a brace or a variable set earlier in the command that can name a secret file reads it
+    for command in ["cat .en?", "cat .e*", "awk 1 .en[v]", "head .env*", "cat {.env,a}", "cat .env.exam*",
+                    "cat .EN?", "cat keys/*.pem", "f=.env; cat $f", "f=.env && cat \"$f\"", "f=.env; cat ${f}",
+                    "f=.e*; cat $f", "f=.env; cat < $f", "grep -e TOKEN .e*"]:
+        out = bash(command)
+        check(f"guard denies secret read `{command}`", '"deny"' in out and "holds secrets" in out, out)
+    for command in ["cat *.py", "cat src/*", "ls .e*", "cat .editorconfig", "grep -r foo --include='*.ts'",
+                    "cat .env.example", "cat .env.exampl[e]", "cat src/*.{py,ts}", "cat $f; f=.env",
+                    "f=.env; echo $f", "cat \"$HOME/.env.example\"", "grep -n 'x.*' src/a.py",
+                    "awk -F, '{print $1,$2}' src/a.py", "sed 's/a.*/b/' src/a.py"]:
+        out = bash(command)
+        check(f"guard allows `{command}`", out.strip() == "", out)
+    for pattern in [".env*", "*.pem", ".e*", "{*.py,.env}", "**/.en?"]:
+        out = guard(repo, "Grep", {"pattern": "TOKEN", "glob": pattern})
+        check(f"guard denies Grep glob `{pattern}`", '"deny"' in out and "holds secrets" in out, out)
+    out = guard(repo, "Grep", {"pattern": "TOKEN", "path": str(repo / ".e*")})
+    check("guard denies Grep path `.e*`", '"deny"' in out and "holds secrets" in out, out)
+    for pattern in ["*.kt", "**/*.{ts,tsx}", "*", ".env.example", "src/**"]:
+        out = guard(repo, "Grep", {"pattern": "TOKEN", "glob": pattern})
+        check(f"guard allows Grep glob `{pattern}`", out.strip() == "", out)
+    out = guard(repo, "Grep", {"pattern": "TOKEN"})
+    check("guard allows Grep without a glob", out.strip() == "", out)
     out = guard(repo, "Write", {"file_path": str(repo / ".claude/tmp/nonslop/slices/x.json"), "content": "{}"})
     check("guard denies Write to a slice record", '"deny"' in out, out)
     out = guard(repo, "Edit", {"file_path": 7})
@@ -345,8 +367,10 @@ def test_guard(repo: Path) -> None:
     saved = toml.read_text(encoding="utf-8")
     toml.write_text(saved + "\n[guard]\nsecret_read = false\n", encoding="utf-8")
     out = bash(interpreter_reads[0])
+    off = [bash("cat .e*"), bash("f=.env; cat $f"), guard(repo, "Grep", {"pattern": "TOKEN", "glob": ".env*"})]
     toml.write_text(saved, encoding="utf-8")
     check("guard secret_read = false also turns off the interpreter check", out.strip() == "", out)
+    check("guard secret_read = false also turns off the glob and variable checks", all(o.strip() == "" for o in off), off)
     check("guard is silent in a project without .nonslop.toml", guard(unwired, "Bash", {"command": "git push --force"}) == "")
 
 
