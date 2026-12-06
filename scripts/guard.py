@@ -575,6 +575,15 @@ def change_dir(own, place: Place) -> Place | None:
     return Place(Path(os.path.normpath(place.cwd / target)), place.switched)
 
 
+def redirected(simple) -> bool:
+    """A command that may act on another repository or config than the one where it runs: run with
+    variables set on it (`GIT_DIR=`, `env HOME=`), or a git call with global options other than `-C`
+    (`--git-dir`, `--work-tree`, `--config-env`, `-c`)."""
+    call = SH.git_call(simple)
+    own = simple.argv[1:len(simple.argv) - len(call.args) - 1] if call else []
+    return bool(simple.env) or any(a.startswith("-") and a != "-C" for a in own)
+
+
 class Guard:
     def __init__(self, hook_input: dict, config: dict, root: Path):
         self.input = hook_input
@@ -584,6 +593,7 @@ class Guard:
         # where the part of a command being judged runs (see places)
         self.cwd = self.start
         self.switched: dict[str, str] = {}
+        self.simples: list = []               # every part of the command being judged (see scratch_repo)
         # past this, refuse rather than check on: a long chain of git calls must not reach the hook's
         # 120 s timeout, where Claude Code would let the call through unchecked
         self.deadline = time.monotonic() + CHECK_BUDGET
@@ -622,24 +632,12 @@ class Guard:
     def git(self, args: list[str], directory: str | None = None) -> tuple[int, str]:
         return git_out(args, self.cwd / directory if directory else self.cwd)
 
-    def git_reason(self, call) -> str | None:
+    def git_reason(self, call, simple) -> str | None:
         sub, args = call.sub, call.args
         shorts, longs, positional = SH.options(args, slop.HOOKED.get(sub, ""), slop.COMMIT_LONG_VALUE)
         isolated = self.subagent or self.linked
-        if sub == "push":
-            if "f" in shorts or any(name.startswith("--force") for name in longs) or any(p.startswith("+") for p in positional):
-                return "force push rewrites a pushed branch. Add a new commit instead; never force-push."
-            default, reason = default_branch(self.cwd), None
-            for refspec in positional[1:]:
-                if refspec.rpartition(":")[2].removeprefix("refs/heads/") == default:
-                    reason = (f"`{refspec}` writes to the default branch `{default}`. "
-                              "Push your slice branch and open a pull request.")
-                    break
-            if (reason is None and len(positional) <= 1 and "--tags" not in longs
-                    and self.branch(call.directory) == default):
-                reason = f"you are on the default branch `{default}`; nothing is pushed to it directly. Branch first."
-            if reason and not self.scratch_repo(call, positional, longs):
-                return reason
+        if sub == "push" and (reason := self.push_reason(call, simple, shorts, longs, positional)):
+            return reason
         if sub == "add" and ("f" in shorts or "--force" in longs):
             return "`git add -f` commits files the project ignores on purpose. Add the files you changed by name."
         if sub == "commit" and "--amend" in longs and self.pushed(call.directory):
@@ -649,8 +647,11 @@ class Guard:
                 return "rebasing rewrites pushed commits. Update with `git merge origin/<default>` instead."
         if sub == "worktree" and positional[:1] == ["remove"]:
             return self.worktree_removal_reason(positional[1:])
-        if not isolated:
-            return None
+        return self.isolated_reason(sub, shorts, longs, positional) if isolated else None
+
+    @staticmethod
+    def isolated_reason(sub: str, shorts: set[str], longs: list[str], positional: list[str]) -> str | None:
+        """Why a call that discards work is refused where other agents share the stash and files."""
         if sub == "reset" and "--hard" in longs:
             return "`git reset --hard` discards work. Revert the specific change, or report BLOCKED."
         if sub == "clean" and ("f" in shorts or "--force" in longs) and "n" not in shorts:
@@ -661,7 +662,21 @@ class Guard:
             return f"`git {sub} .` discards every change in the tree. Restore the specific files by name."
         return None
 
-    def scratch_repo(self, call, positional: list[str], longs: list[str]) -> bool:
+    def push_reason(self, call, simple, shorts: set[str], longs: list[str], positional: list[str]) -> str | None:
+        if "f" in shorts or any(name.startswith("--force") for name in longs) or any(p.startswith("+") for p in positional):
+            return "force push rewrites a pushed branch. Add a new commit instead; never force-push."
+        default, reason = default_branch(self.cwd), None
+        for refspec in positional[1:]:
+            if refspec.rpartition(":")[2].removeprefix("refs/heads/") == default:
+                reason = (f"`{refspec}` writes to the default branch `{default}`. "
+                          "Push your slice branch and open a pull request.")
+                break
+        if (reason is None and len(positional) <= 1 and "--tags" not in longs
+                and self.branch(call.directory) == default):
+            reason = f"you are on the default branch `{default}`; nothing is pushed to it directly. Branch first."
+        return reason if reason and not self.scratch_repo(call, simple, positional, longs) else None
+
+    def scratch_repo(self, call, simple, positional: list[str], longs: list[str]) -> bool:
         """True when a push runs in a throwaway repo under the scratch dir (a test fixture made with
         `git init`): not the project's repository or one of its worktrees, and pushing to none of the
         project's remotes. Its default branch is nothing the push rules protect."""
@@ -669,8 +684,8 @@ class Guard:
         roots = {r for r in (self.root, self.top, self.main) if r is not None}
         if top is None or not any(inside(top.resolve(), (r / self.scratch).resolve()) for r in roots):
             return False
-        if "--repo" in longs or any(c.startswith(("remote.", "url.", "branch.")) for c in call.config):
-            return False  # a destination set on the command line: not read here
+        if "--repo" in longs or self.scratch_unsure(simple):
+            return False  # a destination or repository set by the command itself: not read here
         project, mine = main_root(self.root), main_root(top)
         if project is None or mine is None or mine.resolve() == project.resolve():
             return False  # the project itself, e.g. a `slice verify` worktree placed under scratch
@@ -686,6 +701,26 @@ class Guard:
                                and (main_root(path) or path).resolve() == project.resolve()):
                 return False
         return True
+
+    def scratch_unsure(self, simple) -> bool:
+        """Whether the command may change where a scratch push goes or which repository it pushes,
+        so the repo's config read now does not tell: options or variables on the push, a word the
+        shell expands, or another part that sets a remote or config (`git remote`, `git config`, a
+        write to a git or config file) or that the guard cannot read (any program not known to only
+        print or move)."""
+        if not any(s is simple for s in self.simples) or redirected(simple):
+            return True
+        if any(re.search(r"[$`*?\[{~]", arg) for arg in simple.argv):
+            return True
+        for other in self.simples:
+            if other is simple:
+                continue
+            call = SH.git_call(other)
+            if (call.sub in ("remote", "config") or redirected(other)) if call else other.prog not in TEXT_ONLY - {"gh"}:
+                return True
+            if any("git" in target or "config" in target for target in slop.write_targets(other, SH)):
+                return True
+        return False
 
     def switched_to(self, directory: str | None) -> str | None:
         """The branch an earlier part of this command switched the worktree of `directory` to."""
@@ -976,8 +1011,8 @@ class Guard:
             if not first or first in LEADING or SH.ASSIGN.match(first) or re.search(r"[$`]", first):
                 break
             parsed = SH.parse(" ".join(shlex.quote(t) if k == "w" else t for k, t in segment))
-            if not parsed:
-                break
+            if not parsed or parsed[0].prog != first.rsplit("/", 1)[-1] or redirected(parsed[0]):
+                break  # a wrapper (`env -C`, `sudo -D`) or a call pointed at another repository
             key = repr(parsed[0])
             out[key] = None if key in out else here
             here = self.chain_step(first, parsed[0], here)
@@ -989,8 +1024,17 @@ class Guard:
     def chain_step(self, first: str, simple, here: Place) -> Place | None:
         """Where a `&&` chain stands after `simple` ran in `here`; None when it cannot be followed."""
         if first in ("cd", "pushd"):
+            if any(a.startswith("-") for a in simple.argv[1:]):
+                return None  # `-P`, `-n`, `--`, `-`: options the walk does not follow
             moved = change_dir(simple, here)
-            return moved if moved is not None and moved.cwd.is_dir() else None
+            if moved is None or not moved.cwd.is_dir():
+                return None
+            target = simple.argv[1]
+            if os.environ.get("CDPATH") and not os.path.isabs(target) and target.split("/")[0] not in (".", ".."):
+                return None  # an inherited CDPATH may send a relative cd elsewhere
+            if os.path.realpath(here.cwd / os.path.expanduser(target)) != str(moved.cwd):
+                return None  # through a symlink: git runs in the physical directory, not this one
+            return moved
         if first in SHELL_STATE:
             return None
         call = SH.git_call(simple)
@@ -998,6 +1042,7 @@ class Guard:
 
     def judge_all(self, simples: list, places: list[Place],
                   chained: dict[str, Place | None] | None = None) -> tuple[str, str] | None:
+        self.simples = simples
         counts = Counter(repr(simple) for simple in simples)
         for simple in simples:
             key = repr(simple)
@@ -1044,7 +1089,7 @@ class Guard:
             return "slice-guard", ("`nonslop slice new`, `review` and `close` are the coordinator's. Subagents "
                                    "may run `slice verify` and `slice show`; report DONE or BLOCKED.")
         call = SH.git_call(simple)
-        if call and (reason := self.git_reason(call)):
+        if call and (reason := self.git_reason(call, simple)):
             return "destructive-git", reason
         for target in slop.write_targets(simple, SH) + target_dirs(simple):
             if reason := self.path_reason(target):

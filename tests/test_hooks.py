@@ -983,6 +983,34 @@ def test_chains(repo: Path) -> None:
             (repo, "{ time -p git push; }")]:
         out = denied(cwd, command, "a1")
         check(f"guard denies `{command}`", '"deny"' in out, out)
+    # a move the chain cannot follow, or a git call pointed at another repository, ends it (review of 0.2.17)
+    link = tree / "l"
+    link.symlink_to(repo / ".claude")
+    cdpath = os.environ.pop("CDPATH", None)
+    for cwd, command in [
+            (repo, f"cd -P {link}/.. && git push"),
+            (repo, f"cd {link} && cd -P .. && git push"),
+            (repo, f"cd {link} && git push"),
+            (repo, f"pushd -n {tree} && git push"),
+            (repo, f"cd -- {tree} && git push"),
+            (repo, f"cd {tree} && git --git-dir={repo}/.git push"),
+            (repo, f"cd {tree} && git --work-tree={repo} push"),
+            (repo, f"cd {tree} && env GIT_DIR={repo}/.git git push"),
+            (repo, f"cd {tree} && env -C {repo} git push"),
+            (repo, f"cd {tree} && /usr/bin/env git push")]:
+        out = denied(cwd, command, "a1")
+        check(f"guard denies `{command}`", '"deny"' in out, out)
+    os.environ["CDPATH"] = str(tree)
+    try:
+        out = denied(repo, "cd .claude && cd worktrees/chain && git push", "a1")
+        check("guard does not follow a relative cd under an inherited CDPATH", '"deny"' in out, out)
+        out = denied(repo, f"cd {tree} && cd ./.claude/.. && git push", "a1")
+        check("guard follows `./` under an inherited CDPATH", out.strip() == "", out)
+    finally:
+        os.environ.pop("CDPATH")
+        if cdpath is not None:
+            os.environ["CDPATH"] = cdpath
+    link.unlink()
     out = denied(repo, "cd .claude/worktrees/chain; git push", "a1")
     check("a denial a `cd` would have avoided names `git -C`",
           f"run `git -C {tree} push` as its own call" in out and out.count("\\n") == 1, out)
@@ -1146,6 +1174,22 @@ def test_scratch_repo(repo: Path) -> None:
     git(fixture, "push", "-q", "-u", "origin", "main")
 
     origin = git(repo, "remote", "get-url", "origin")
+    # anything in the command that may change the push's destination or repository voids the exemption
+    for command in [f"cd {fixture} && git remote set-url origin {origin} && git push origin main",
+                    f"git -C {fixture} config remote.origin.url {origin}; git -C {fixture} push origin main",
+                    f"GIT_DIR={repo}/.git git -C {fixture} push origin main",
+                    f"env GIT_DIR={repo}/.git git -C {fixture} push origin main",
+                    f"git -C {fixture} --git-dir={repo}/.git push origin main",
+                    f"cd {fixture} && git --git-dir={repo}/.git push origin main",
+                    f"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.url GIT_CONFIG_VALUE_0={origin} git -C {fixture} push origin main",
+                    f"git -C {fixture} --config-env=remote.origin.url=U push origin main",
+                    f"git -C {fixture} -c include.path=x push origin main",
+                    f"HOME=x git -C {fixture} push origin main",
+                    f"echo x >> {fixture}/.git/config; git -C {fixture} push origin main",
+                    f"python3 x.py; git -C {fixture} push origin main",
+                    f'git -C {fixture} push "$U" main']:
+        out = denied(repo, command)
+        check(f"guard still denies `{command}`", '"deny"' in out and "default branch" in out, out)
     verify = scratch / "verify"
     git(repo, "worktree", "add", "-q", "--detach", str(verify), "origin/main")
     git(fixture, "remote", "add", "project", origin)
