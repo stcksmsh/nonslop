@@ -25,7 +25,9 @@ exit 1
 """
 
 FAKE_CARGO = """#!/bin/sh
-echo '{"reason":"compiler-message","message":{"level":"warning","message":"fake","code":{"code":"clippy::fake"},"spans":[{"file_name":"src/filter.rs","line_start":3,"is_primary":true}]}}'
+for f in src/filter.rs src/advisory.rs; do
+  echo '{"reason":"compiler-message","message":{"level":"error","message":"fake","code":{"code":"clippy::fake"},"spans":[{"file_name":"'$f'","line_start":2,"is_primary":true}]}}'
+done
 exit 0
 """
 

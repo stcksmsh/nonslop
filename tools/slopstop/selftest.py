@@ -522,10 +522,10 @@ def main(kit: Path) -> int:
         (root / "lib" / "stats2.py").write_text("import os\n\n\n" + DUP_BASE.replace("compute_stats", "stats_v2"))
 
         # Only tools some case declares (plus jscpd, checked below) may run, so an installed
-        # pyright, clippy or vulture cannot change a verdict.
+        # pyright, clippy or vulture cannot change a verdict. The variable is inherited by the
+        # hook subprocesses below, whose Stop run uses the slow adapters too.
         declared = {x for c in CASES for t in c["tools"] for x in t.split("|")} | {"jscpd"}
-        real_have = slop.have
-        slop.have = lambda tool: tool in declared and real_have(tool)
+        os.environ["SLOP_ONLY_TOOLS"] = ",".join(sorted(declared))
 
         cfg = slop.load_config(root)
         diffs = slop.collect_diff(root, "base", "HEAD")
@@ -805,4 +805,7 @@ def main(kit: Path) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(Path(__file__).resolve().parent))
+    try:
+        sys.exit(main(Path(__file__).resolve().parent))
+    finally:
+        os.environ.pop("SLOP_ONLY_TOOLS", None)

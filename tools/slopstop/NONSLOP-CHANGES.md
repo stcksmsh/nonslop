@@ -22,10 +22,12 @@ split back out into its own repository.
 
 ## 2026-12-06: hermetic selftest
 
-`selftest.py` only: while the cases run, `slop.have` reports only the tools some case declares in
-`tools=[...]` (plus `jscpd`, which the selftest checks separately). An installed pyright, clippy or
-vulture can no longer add findings to a `deny_all` case or to the cases that import a module the temp
-repo does not have. Detection in real projects is unchanged.
+`selftest.py` sets the environment variable `SLOP_ONLY_TOOLS` to the tools some case declares in
+`tools=[...]` (plus `jscpd`, which the selftest checks separately), and `slop.have` returns False for
+any other tool while the variable is set. The hook subprocesses the selftest starts inherit it, so the
+Stop run's slow adapters are restricted too. An installed pyright, clippy or vulture can no longer add
+findings to a `deny_all` case, to the cases that import a module the temp repo does not have, or to
+the hook cases. Without the variable `have` is unchanged, so detection in real projects is the same.
 
 ## Selftest status
 
