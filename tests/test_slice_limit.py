@@ -6,6 +6,9 @@ from pathlib import Path
 
 from harness import ROOT, run
 
+sys.path.insert(0, str(ROOT / "scripts"))
+from nonslop_config import load_config, state_dir
+
 BIN = ROOT / "bin" / "nonslop"
 PY = sys.executable
 passed = failed = 0
@@ -119,6 +122,30 @@ def prose_scope(work: Path) -> None:
     check("scope prose: Gate files word refused, bare new file named",
           result.returncode != 0 and "`## Gate files` holds words that are not paths: LICENSE;" in result.stdout,
           result.stdout)
+
+    status_stale(work)
+
+
+def status_stale(work: Path) -> None:
+    """`status` lists a failing finish check only while its branch exists locally or as an origin ref."""
+    repo = make_repo(work, "stale", "")
+    for branch in ("claude/local", "local"):
+        subprocess.run(["git", "branch", branch], cwd=repo, check=True)
+    subprocess.run(["git", "update-ref", "refs/remotes/origin/claude/remote", "HEAD"], cwd=repo, check=True)
+    check("status: no done-check.json, no failing line",
+          "finish checks" not in nonslop(repo, "status", "--no-remote").stdout)
+    config, root = load_config(repo)
+    path = state_dir(config, root) / "done-check.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    failing = {"failures": ["x"]}
+    keys = ("claude/gone", "gone:offbranch", "claude/local", "claude/remote", "local:offbranch")
+    path.write_text(json.dumps({key: failing for key in keys}), encoding="utf-8")
+    line = next((x for x in nonslop(repo, "status", "--no-remote").stdout.splitlines() if "finish checks" in x), "")
+    check("status: keeps local, origin-only and :offbranch entries of live branches, drops gone ones",
+          line.endswith(": claude/local, claude/remote, local:offbranch"), line)
+    path.write_text(json.dumps({"claude/gone": failing, "gone:offbranch": failing}), encoding="utf-8")
+    check("status: only gone entries print no line", "finish checks" not in nonslop(repo, "status", "--no-remote").stdout)
+    check("status: leaves done-check.json as it was", "claude/gone" in path.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
