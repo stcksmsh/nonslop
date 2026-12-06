@@ -521,6 +521,12 @@ def main(kit: Path) -> int:
             (root / c["path"]).write_text(c["new"])
         (root / "lib" / "stats2.py").write_text("import os\n\n\n" + DUP_BASE.replace("compute_stats", "stats_v2"))
 
+        # Only tools some case declares (plus jscpd, checked below) may run, so an installed
+        # pyright, clippy or vulture cannot change a verdict.
+        declared = {x for c in CASES for t in c["tools"] for x in t.split("|")} | {"jscpd"}
+        real_have = slop.have
+        slop.have = lambda tool: tool in declared and real_have(tool)
+
         cfg = slop.load_config(root)
         diffs = slop.collect_diff(root, "base", "HEAD")
         found = slop.run_checks(root, diffs, cfg, fast=False)

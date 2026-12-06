@@ -5,6 +5,12 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
 
 "Upgrade" lists what a wired project must change by hand after updating, if anything.
 
+## 0.2.19
+
+- **Fixed: the slop selftest gives the same verdict on every machine.** Optional tools that no selftest
+  case declares (pyright, clippy, vulture, ...) are hidden from the selftest, so installing one no longer
+  makes clean-change cases fail. What the rules detect in real projects is unchanged.
+
 ## 0.2.18
 
 - **Fixed: swapping one suppression for another is reported.** The diff check and the edit check compared
