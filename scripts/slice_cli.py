@@ -356,11 +356,19 @@ def slice_lines(config: dict, root: Path, remote: bool) -> list[str]:
     return lines
 
 
+def branch_exists(branch: str, root: Path) -> bool:
+    """Whether the branch is a local branch or an origin tracking ref. Reads refs only, never the network."""
+    return any(git_out(["show-ref", "--verify", "--quiet", ref], root)[0] == 0
+               for ref in (f"refs/heads/{branch}", f"refs/remotes/origin/{branch}"))
+
+
 def cmd_status(args: list[str]) -> int:
     config, root = project()
     lines = slice_lines(config, root, remote="--no-remote" not in args)
     print("\n".join(lines) if lines else "no slices in flight")
     released = read_json(state_dir(config, root) / "done-check.json")
-    if stuck := [key for key, value in released.items() if value.get("failures")]:
+    stuck = [key for key, value in released.items()
+             if value.get("failures") and branch_exists(key.removesuffix(":offbranch"), root)]
+    if stuck:
         print(f"finish checks currently failing for: {', '.join(sorted(stuck))}")
     return 0

@@ -24,6 +24,12 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
 
 Upgrade: nothing required.
 
+## 0.2.16
+
+- **Fix: `nonslop status` no longer lists failing finish checks for branches that are gone.** An entry in
+  `done-check.json` is printed only while its branch exists locally or as `refs/remotes/origin/<branch>`
+  (`:offbranch` entries are matched on the branch part). Refs only, no network call; the file is not pruned.
+
 ## 0.2.15
 
 - **New: UI precepts and design tokens for UI slices.** `templates/PRECEPTS.md` (invariants, ranked
