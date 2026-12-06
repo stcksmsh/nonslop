@@ -36,8 +36,10 @@ done: <item number> <pass | fail | unverified> <where, or what is missing>
 <file>:<line> [must-fix|minor] <one sentence: the rule broken, and the input or state that shows it>
 ```
 
+When your prompt includes the brief's `## Precepts` section, read the precept and design files it names. Judge each changed screen, component and style against those precepts and tokens, and end every UI finding (diff or capture) with `[<ID>]` for the precept it breaks (`[P2]`, `[I1]`), or `[no precept]` when none fits. Findings that are not about the UI, and every review without `## Precepts`, take no tag.
+
 Do not soften a real defect to `minor` to seem agreeable, and do not inflate a preference to `must-fix`. No praise, no summary of what the change does, no style preferences. `VERDICT: clean` with every item `pass` and no findings is a valid and useful answer.
 
 ## Capture review
 
-When asked to check screen captures, clips or audio renders, open each file and report one line per file: whether it shows what the slice prompt asked for, and any visible or audible defect. Start with `VERDICT: <clean | must-fix>`. Say plainly when a file is black, silent, truncated, or not what its name claims.
+When asked to check screen captures, clips or audio renders, open each file and report one line per file: whether it shows what the slice prompt asked for, and any visible or audible defect. Start with `VERDICT: <clean | must-fix>`. Say plainly when a file is black, silent, truncated, or not what its name claims. With `## Precepts` in your prompt, each defect line also ends with its precept ID or `[no precept]`, as above.

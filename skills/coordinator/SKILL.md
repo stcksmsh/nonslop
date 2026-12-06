@@ -85,6 +85,9 @@ Out: <what must not be touched, and who is working there>
 ## Deliverables
 Draft PR. <captures / clips / renders, and how they should be made>
 
+## Precepts
+<UI slices only, else leave the section out: the precept IDs the slice touches, e.g. "P1, P3 (docs/PRECEPTS.md); tokens: docs/DESIGN.md">
+
 ## Done means
 1. <one observable end state, and the command or test that shows it: "X does Y; `<command>` fails when it does not">
 2. <...>
@@ -93,6 +96,8 @@ Draft PR. <captures / clips / renders, and how they should be made>
 Each "Done means" item names what can be observed and how it fails. "Works", "done" and "tests pass" are not items. `Scope In` is enforced: the builder cannot finish with changes outside it, so include the tests, and the lockfile when the slice adds a dependency.
 
 Only when the owner has approved a change to a protected gate file (`.nonslop.toml`, `.github/workflows/**`, lint configs) for this slice, add a `## Gate files` section listing exactly those paths (globs stay inside one path segment, as in Scope). `slice verify` then passes `gate-tampered` on those paths and prints `owner-approved gate change: <path>`; any other gate path still fails. The hooks still keep the builder out of gate files: you apply the approved change through the GitHub API.
+
+For a UI slice in a project that has `docs/PRECEPTS.md` and `docs/DESIGN.md`, add `## Precepts` naming the IDs the slice touches and both paths. The brief is how they reach the builder and the reviewer: never copy them into CLAUDE.md, the session rules or a skill. Give the reviewer the brief's `## Precepts` line with the pull request and with captures (Loop items 8 and 9) so its UI findings cite the ID they break.
 
 ## Taste
 

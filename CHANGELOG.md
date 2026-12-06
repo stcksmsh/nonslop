@@ -5,6 +5,22 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
 
 "Upgrade" lists what a wired project must change by hand after updating, if anything.
 
+## 0.2.15
+
+- **New: UI precepts and design tokens for UI slices.** `templates/PRECEPTS.md` (invariants, ranked
+  "X over Y" priorities with stable IDs, anti-goals, worked conflicts) and `templates/DESIGN.md` (a YAML
+  token block, component inventory, golden screens) are templates a project copies to `docs/` and fills.
+- The coordinator's builder prompt gains an optional `## Precepts` section for UI slices, naming the
+  precept IDs the slice touches and both doc paths. The docs reach a slice only through its brief, never
+  through always-loaded context.
+- The reviewer, given a brief with `## Precepts`, tags each UI finding in a diff or capture review with the
+  precept ID it breaks, or `[no precept]`. Without the section it reviews as before; the VERDICT line is
+  unchanged.
+- `/nonslop:wire` asks whether the project has a UI and, if so, copies both templates into `docs/`,
+  leaving an existing `docs/PRECEPTS.md` or `docs/DESIGN.md` untouched.
+
+Upgrade: nothing required. A wired project with a UI may copy the two templates into `docs/` and fill them.
+
 ## 0.2.14
 
 - **Fixed: finish checks reach a builder that reports through SubagentHandback.** Such a builder's report

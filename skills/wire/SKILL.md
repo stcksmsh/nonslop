@@ -44,14 +44,16 @@ The copied draft always shows `gate-tampered` on `.nonslop.toml` in the dry run;
 1. `git switch -c nonslop-wire origin/<default>`. Fixed name, not the slice prefix: Stop checks only judge `branch_prefix` branches and would flag the new protected files as `gate-tampered`.
 2. `NONSLOP init --from <repo>/.claude/tmp/wire/draft.toml`
 3. `NONSLOP doctor`. Report missing optional tools; install nothing.
-4. `git status --short`. Add by name only the changed files among `.nonslop.toml`, `.claude/settings.json`, `.gitignore`. If `.claude/settings.json` is git-ignored here, stop and ask.
-5. Write the commit message to `.claude/tmp/wire/commit.txt` and the PR body to `.claude/tmp/wire/pr.md`. Then `git commit -F <repo>/.claude/tmp/wire/commit.txt`, `git push -u origin nonslop-wire`, `gh pr create --draft --body-file <repo>/.claude/tmp/wire/pr.md`.
-6. Cleanup: `git worktree remove --force <path>` for any leftover, `git worktree prune`, then `rmdir` the empty dirs under `.claude/tmp/wire/` after removing `draft.toml` with `rm`.
+4. UI docs. Ask the owner: "Does this project have a user interface (screens, pages, windows)?" If no, copy nothing and go on. If yes, for each of `PRECEPTS.md` and `DESIGN.md`: `ls <repo>/docs/<file>`; if it exists, leave it untouched and tell the owner it already exists; otherwise `cp <plugin>/templates/<file> <repo>/docs/<file>` (create `docs/` with `mkdir` first if missing). Tell the owner to fill each copied file; a UI slice's brief then cites them under `## Precepts`.
+5. `git status --short`. Add by name only the changed files among `.nonslop.toml`, `.claude/settings.json`, `.gitignore` and the docs copied in step 4. If `.claude/settings.json` is git-ignored here, stop and ask.
+6. Write the commit message to `.claude/tmp/wire/commit.txt` and the PR body to `.claude/tmp/wire/pr.md`. Then `git commit -F <repo>/.claude/tmp/wire/commit.txt`, `git push -u origin nonslop-wire`, `gh pr create --draft --body-file <repo>/.claude/tmp/wire/pr.md`.
+7. Cleanup: `git worktree remove --force <path>` for any leftover, `git worktree prune`, then `rmdir` the empty dirs under `.claude/tmp/wire/` after removing `draft.toml` with `rm`.
 
 ## 5. Report
 
 - Commands found and where each came from
 - Dry-run noise per rule
+- UI docs copied, or found already present, or none (no UI)
 - Open questions, numbered
 - PR link
 - "Restart Claude Code in this repo after merge."
