@@ -5,6 +5,14 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
 
 "Upgrade" lists what a wired project must change by hand after updating, if anything.
 
+## 0.2.21
+
+- **Changed: the two PreToolUse gate hooks block the tool call when they time out or crash.** The slopstop
+  `slop.py hook pre` hook and `scripts/guard.py` now set `"onFailure": "block"`, so a hook that times out
+  or crashes no longer lets the tool call through. This needs Claude Code >= 2.1.295; older versions
+  ignore the setting and keep letting the call through. The hand-back, Stop and SubagentStop hooks are
+  unchanged.
+
 ## 0.2.20
 
 - **Fixed: the guard refuses secret reads through globs, braces and variables.** A reading program given

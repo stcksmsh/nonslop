@@ -1336,6 +1336,19 @@ def test_style() -> None:
     check("session start carries the Style block", "least that works" in out and "full sentences for warnings" in out, out[-400:])
 
 
+def test_on_failure_block(hooks_file: Path = ROOT / "hooks" / "hooks.json") -> None:
+    pre_tool = json.loads(hooks_file.read_text())["hooks"]["PreToolUse"]
+    hooks = [h for entry in pre_tool for h in entry["hooks"]]
+    gates = [h for h in hooks if "slop.py hook pre" in h["command"] or "scripts/guard.py" in h["command"]]
+    check("both PreToolUse gate hooks are found", len(gates) >= 2, [h["command"] for h in gates])
+    for h in gates:
+        check(f"gate hook blocks on failure: {h['command']}", h.get("onFailure") == "block", h)
+    for entry in pre_tool:
+        if "SubagentHandback" in entry.get("matcher", ""):
+            for h in entry["hooks"]:
+                check(f"hand-back hook has no onFailure: {h['command']}", "onFailure" not in h, h)
+
+
 def run_tests(work: Path) -> None:
     repo = make_repo(work)
     test_guard(repo)
@@ -1350,6 +1363,7 @@ def run_tests(work: Path) -> None:
     test_shared_slop_logs(repo)
     test_merge_policy(work)
     test_style()
+    test_on_failure_block()
     test_slop_pre_suppressions(repo)
     test_slop_pre_asserts(repo)
     test_scratch_repo(repo)
