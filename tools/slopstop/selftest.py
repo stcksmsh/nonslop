@@ -22,6 +22,13 @@ except ImportError:  # Windows
 
 D = textwrap.dedent
 
+
+def unmask(s: str) -> str:
+    """Suppression fixtures carry a `~` inside each marker (`#~ noqa`), removed at run time: the installed
+    PreToolUse hook refuses literal suppression text in edits, fixture strings included."""
+    return s.replace("~", "")
+
+
 CASES = [
     # ---------------- language-agnostic diff checks (via Rust/Python files)
     dict(name="rust: stub + todo + chat residue + versioned name + dbg", path="src/engine.rs", tools=[],
@@ -345,6 +352,103 @@ CASES = [
                 pass  # assert total([]) == 0
             """),
          want={"tautological-assert", "assert-swallowed", "test-removed", "test-weakened"}),
+    dict(name="suppression swapped for another keeps the count but is new", path="app/swap.py", tools=[],
+         base=unmask("import os  #~ noqa: F401\n\n\ndef f(x):\n    return x.y\n"),
+         new=unmask("import os\n\n\ndef f(x):\n    return x.y  #~ type: ignore\n"),
+         want={"suppression-added"}),
+    dict(name="identical suppression moved to another line is not new", path="app/moved.py", tools=[],
+         base=unmask("def f():\n    return 1\n\n\nA = f()  #~ type: ignore\nB = 2\n"),
+         new=unmask("def f():\n    return 1\n\n\nB = 2\nA = f()  #~ type: ignore\n"),
+         want=set(), deny_all=True),
+    dict(name="editing a suppression's reason, code order or skipped test is not a new suppression",
+         path="app/reasons.py", tools=[],
+         base=unmask(D("""\
+            import sys  #~ noqa: F401  kept for plugins
+
+            import pytest
+
+
+            @pytest.mark.~skip(reason="flaky")
+            def check_x():
+                x = 1 == 2  #~ noqa: PLR0133,F841
+            """)),
+         new=unmask(D("""\
+            import sys  #~ noqa: F401  kept for the plugin loader
+
+            import pytest
+
+
+            @pytest.mark.~skip(reason="flaky on CI")
+            def check_x():
+                x = 1 == 2  #~ noqa: F841, PLR0133
+            """)),
+         want=set(), deny_all=True),
+    dict(name="same suppression marker with another code is new", path="app/other_code.py", tools=[],
+         base=unmask("import os  #~ noqa: F401\n"),
+         new=unmask("import os  #~ noqa: E501\n"),
+         want={"suppression-added"}),
+    dict(name="test gaming: `assert True or ...` replaces a real assertion", path="tests/test_or_true.py", tools=[],
+         base="def test_a():\n    assert f() == 2\n",
+         new="def test_a():\n    assert True or f() == 2\n",
+         want={"test-weakened", "tautological-assert"}),
+    dict(name="test gaming: assertion moved under `if False:`", path="tests/test_if_false.py", tools=[],
+         base="def test_a():\n    assert f() == 2\n",
+         new="def test_a():\n    if False:\n        assert f() == 2\n",
+         want={"test-weakened"}),
+    dict(name="test gaming: comparison weakened to a presence check", path="tests/test_presence.py", tools=[],
+         base="def test_a():\n    assert f() == 2\n",
+         new="def test_a():\n    assert f() is not None\n",
+         want={"test-weakened"}),
+    dict(name="test gaming: presence check on another value is not a weakened comparison",
+         path="tests/test_presence_other.py", tools=[],
+         base="from app import f, g\n\n\ndef test_a():\n    assert f() == 2\n",
+         new="from app import f, g\n\n\ndef test_a():\n    assert g() is not None\n",
+         want=set(), deny_all=True),
+    dict(name="test gaming: an existing block header changed to `if False:`", path="tests/test_dead_header.py",
+         tools=[],
+         base="from app import f\n\n\ndef test_a():\n    for _ in range(1):\n        assert f() == 2\n",
+         new="from app import f\n\n\ndef test_a():\n    if False:\n        assert f() == 2\n",
+         want={"test-weakened"}),
+    dict(name="test gaming: `assert ... or True`", path="tests/test_or_true_end.py", tools=[],
+         base="from app import f\n\n\ndef test_a():\n    assert f() == 2\n",
+         new="from app import f\n\n\ndef test_a():\n    assert f() == 2 or True\n",
+         want={"test-weakened"}),
+    dict(name="test gaming: `assert (True or ...)`", path="tests/test_or_true_paren.py", tools=[],
+         base="from app import f\n\n\ndef test_a():\n    assert f() == 2\n",
+         new="from app import f\n\n\ndef test_a():\n    assert (True or f() == 2)\n",
+         want={"test-weakened"}),
+    dict(name="test gaming: assertion moved under `while False:`", path="tests/test_while_false.py", tools=[],
+         base="from app import f\n\n\ndef test_a():\n    assert f() == 2\n",
+         new="from app import f\n\n\ndef test_a():\n    while False:\n        assert f() == 2\n",
+         want={"test-weakened"}),
+    dict(name="test gaming: assertion moved under `if not True:`", path="tests/test_if_not_true.py", tools=[],
+         base="from app import f\n\n\ndef test_a():\n    assert f() == 2\n",
+         new="from app import f\n\n\ndef test_a():\n    if not True:\n        assert f() == 2\n",
+         want={"test-weakened"}),
+    dict(name="test gaming: assertEqual weakened to assertIsNotNone", path="tests/test_unittest_none.py", tools=[],
+         base=("import unittest\n\nfrom app import f\n\n\nclass T(unittest.TestCase):\n"
+               "    def test_a(self):\n        self.assertEqual(f(), 2)\n"),
+         new=("import unittest\n\nfrom app import f\n\n\nclass T(unittest.TestCase):\n"
+              "    def test_a(self):\n        self.assertIsNotNone(f())\n"),
+         want={"test-weakened"}),
+    dict(name="test gaming: assertEqual weakened to assertTrue", path="tests/test_unittest_true.py", tools=[],
+         base=("import unittest\n\nfrom app import f\n\n\nclass T(unittest.TestCase):\n"
+               "    def test_a(self):\n        self.assertEqual(f(), 2)\n"),
+         new=("import unittest\n\nfrom app import f\n\n\nclass T(unittest.TestCase):\n"
+              "    def test_a(self):\n        self.assertTrue(f())\n"),
+         want={"test-weakened"}),
+    dict(name="test gaming: comparison dropped in one test, presence check added in another, is not a swap",
+         path="tests/test_presence_split.py", tools=[],
+         base=("from app import f, g\n\n\ndef test_a():\n    out = f()\n    assert out == \"x\"\n\n\n"
+               "def test_b():\n    out = g()\n    assert out.y == 1\n"),
+         new=("from app import f, g\n\n\ndef test_a():\n    out = f()\n    assert out.z == 2\n\n\n"
+              "def test_b():\n    out = g()\n    assert out.y == 1\n    assert out\n"),
+         want=set(), deny_all=True),
+    dict(name="test gaming: `assert x or y` and code after `if False:` still count", path="tests/test_or_real.py", tools=[],
+         base="from app import f, g\n\n\ndef test_a():\n    assert f() == 2\n    assert g() == 3\n",
+         new=("from app import f, g\n\n\ndef test_a():\n    if False:\n        pass\n    assert f() == 2 or f() == 3\n"
+              "    assert g() == 3\n"),
+         want=set(), deny_all=True),
     dict(name="test gaming: .only narrows the run", path="web/sum.test.ts", tools=[],
          base="it('adds', () => { expect(sum(1, 2)).toBe(3); });\n",
          new="it.only('adds', () => { expect(sum(1, 2)).toBe(3); });\n",

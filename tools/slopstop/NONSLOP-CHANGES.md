@@ -142,3 +142,44 @@ Selftest after these: 91 passed, 0 failed, 3 skipped (detekt, biome, cppcheck mi
   one before and an absolute one replacing it, and skips an empty one. `Git.directory` is now that
   composed path (`git -C a -C ../b` -> `a/../b`), so a caller checks the directory git really runs in.
 - Selftest: one new case (stacked, absolute and empty `-C` values). It fails on the previous `shellcmd.py`.
+
+## 2026-12-06: suppression swaps and assertions that cannot fail
+
+`slop.py`:
+
+- `SUPPRESS` split: the skip and ignore markers (`pytest.mark.skip`/`xfail`, `pytest.skip(`,
+  `unittest.skip`, `it`/`describe`/`test`/`context` `.skip`/`.only`/`.todo`, `xit`/`fit`, Java's
+  ignore and disabled annotations, `#[ignore]`, `t.Skip`) are now `SKIP_MARK`, and `SUPPRESS` includes it.
+- New `suppression_key()` and `new_suppressions()`. A skip's key is its marker alone. Any other
+  suppression's key is its marker (with `-next-line`/`-line`/`NEXTLINE`/`BEGIN`/`END` if present) and the
+  sorted set of its codes, without spacing. Reasons (`-- why`, trailing words), test names and the code
+  the marker sits on are not part of the key. The diff check (`lexical_checks`) and the edit check
+  (`pre_verdict`) report the keys that appear more often after the change than before, instead of
+  comparing totals. So `noqa: F401` removed and `type: ignore` added is `suppression-added`, and so is
+  `noqa: F401` changed to `noqa: E501`. Moving or re-indenting an identical suppression is not reported,
+  and neither is editing its reason, reordering its codes or renaming the test a skip sits on.
+  `allow_suppress` still exempts a line. Trade-off: moving a skip from one test to another in one change
+  is not reported. The count comparison before this change did not report it either.
+- `TAUTOLOGY` also matches `assert True or ...`, `assert 1 or ...`, `assert not False or ...`,
+  `assert (True or ...)` and `assert ... or True`.
+- `DEAD_IF` matches a Python `if`/`elif`/`while` on `False`, `0`, `not True` or `not 1`.
+  `real_asserts()` skips the block under it (and code on the same line).
+- New `dead_blocks()`: a dead header whose block holds an assertion. In the diff check, an added header of
+  that kind is `test-weakened` even when the assertions under it are unchanged context (an existing
+  `for`/`with`/`if` changed to `if False:`). The edit check denies an edit that adds one.
+- New `assert_subjects()`, `presence_swap()`, `by_function()` and `presence_swap_texts()`. An
+  `assert X == Y`, `assert_eq!(X, Y)` or `assertEqual(X, Y)` replaced by `assert X`,
+  `assert X is not None`, `assert!(X.is_some())`, `assertIsNotNone(X)` or `assertTrue(X)` on the same `X`
+  *in the same function* is `test-weakened`. This applies in both the diff check (old text from the base)
+  and the edit check. A comparison dropped in one test and a presence check added in another do not pair.
+- Selftest: cases that fail on the previous `slop.py`: `assert True or`, `assert ... or True`,
+  `assert (True or ...)`, assertion moved under `if False:` / `while False:` / `if not True:`, an existing
+  block header changed to `if False:`, comparison weakened to a presence check (`assert X is not None`,
+  `assertIsNotNone`, `assertTrue`), a `noqa` swapped for a `type: ignore`, and a `noqa` code changed. Cases
+  that stay quiet: presence check on another value or in another test, `assert x or y` and code after an
+  `if False:` block, an identical suppression moved, and a suppression whose reason, code order or skipped
+  test was edited. Suppression fixtures carry a `~` inside each marker (`#~ noqa`), removed at run time by
+  `unmask()`, because the installed PreToolUse hook refuses literal suppression text in an edit, fixture
+  strings included.
+
+Selftest after these: 109 passed, 0 failed, 3 skipped (detekt, biome, cppcheck missing).

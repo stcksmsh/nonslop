@@ -1218,6 +1218,79 @@ def test_scratch_repo(repo: Path) -> None:
     git(repo, "worktree", "remove", str(verify))
 
 
+def test_slop_pre_suppressions(repo: Path) -> None:
+    """slopstop's PreToolUse check tracks suppressions by marker and codes, not by count."""
+    def unmask(s: str) -> str:
+        # Markers carry a `~` removed here: the installed PreToolUse hook refuses literal suppression text in edits.
+        return s.replace("~", "")
+
+    def pre(name: str, base: str, new: str) -> str:
+        target = repo / "src" / name
+        target.write_text(unmask(base), encoding="utf-8")
+        payload = {"cwd": str(repo), "session_id": "t", "tool_name": "Edit", "tool_input": {
+            "file_path": str(target), "old_string": unmask(base), "new_string": unmask(new)}}
+        result = subprocess.run([sys.executable, str(ROOT / "tools" / "slopstop" / "slop.py"), "hook", "pre"],
+                                input=json.dumps(payload), capture_output=True, text=True, check=False)
+        target.unlink()
+        return result.stdout
+
+    base = "import os  #~ noqa: F401\n\n\ndef f(x):\n    return x.y\n"
+    out = pre("swap.py", base, "import os\n\n\ndef f(x):\n    return x.y  #~ type: ignore\n")
+    check("slop pre denies a suppression swapped for another", '"deny"' in out and "adding a suppression" in out, out)
+    out = pre("swap.py", base, "import os  #~ noqa: E501\n\n\ndef f(x):\n    return x.y\n")
+    check("slop pre denies the same marker with another code", '"deny"' in out and "adding a suppression" in out, out)
+    out = pre("swap.py", base, "import os\n\n\ndef f(x):\n    return x.y  #~ noqa: F401\n")
+    check("slop pre allows an identical suppression moved to another line", '"deny"' not in out, out)
+    for name, old, new in [
+            ("skip.py", '@pytest.mark.~skip(reason="flaky")\ndef test_a():\n    pass\n',
+             '@pytest.mark.~skip(reason="flaky on CI")\ndef test_a():\n    pass\n'),
+            ("add.test.js", 'it.~skip("adds", () => {});\n', 'it.~skip("adds two", () => {});\n'),
+            ("ATest.java", "class ATest {\n    @Ig~nore void a() {}\n}\n", "class ATest {\n    @Ig~nore void b() {}\n}\n"),
+            ("reason.py", "import os  #~ noqa: E501  long url\n", "import os  #~ noqa: E501  long url, kept\n"),
+            ("next.js", "// eslint-~disable-next-line no-x -- why\nx();\n",
+             "// eslint-~disable-next-line no-x -- why not\nx();\n"),
+            ("order.py", "import os  #~ noqa: F401,E501\n", "import os  #~ noqa: E501,F401\n")]:
+        out = pre(name, old, new)
+        check(f"slop pre allows editing around an existing suppression in {name}", '"deny"' not in out, out)
+
+
+def test_slop_pre_asserts(repo: Path) -> None:
+    """slopstop's PreToolUse check denies an Edit that keeps the assertion count but stops checking."""
+    target = repo / "tests" / "test_weak.py"
+    target.parent.mkdir(exist_ok=True)
+
+    def pre(base: str, old: str, new: str) -> str:
+        target.write_text(base, encoding="utf-8")
+        payload = {"cwd": str(repo), "session_id": "t", "tool_name": "Edit", "tool_input": {
+            "file_path": str(target), "old_string": old, "new_string": new}}
+        result = subprocess.run([sys.executable, str(ROOT / "tools" / "slopstop" / "slop.py"), "hook", "pre"],
+                                input=json.dumps(payload), capture_output=True, text=True, check=False)
+        return result.stdout
+
+    weak = ("removes test assertions", "replaces a comparison", "never runs")
+    base = "from app import f\n\n\ndef test_a():\n    assert f() == 2\n"
+    for new in ["    assert f() is not None\n", "    assert True or f() == 2\n", "    if False:\n        assert f() == 2\n",
+                "    assert f() == 2 or True\n", "    assert (True or f() == 2)\n",
+                "    while False:\n        assert f() == 2\n", "    if not True:\n        assert f() == 2\n"]:
+        out = pre(base, "    assert f() == 2\n", new)
+        check(f"slop pre denies {new.strip()!r}", '"deny"' in out and any(w in out for w in weak), out)
+    out = pre(base + "    for _ in range(1):\n        assert f() == 2\n", "    for _ in range(1):\n", "    if False:\n")
+    check("slop pre denies an existing block header changed to `if False:`", '"deny"' in out and any(w in out for w in weak), out)
+    unit = ("import unittest\n\nfrom app import f\n\n\nclass T(unittest.TestCase):\n"
+            "    def test_a(self):\n        self.assertEqual(f(), 2)\n")
+    for new in ["        self.assertIsNotNone(f())\n", "        self.assertTrue(f())\n"]:
+        out = pre(unit, "        self.assertEqual(f(), 2)\n", new)
+        check(f"slop pre denies {new.strip()!r}", '"deny"' in out and "replaces a comparison" in out, out)
+    two = ("from app import f, g\n\n\ndef test_a():\n    out = f()\n    assert out == 1\n\n\n"
+           "def test_b():\n    out = g()\n    assert out.y == 1\n")
+    out = pre(two, "    assert out == 1\n\n\ndef test_b():\n    out = g()\n    assert out.y == 1\n",
+              "    assert out.z == 1\n\n\ndef test_b():\n    out = g()\n    assert out.y == 1\n    assert out\n")
+    check("slop pre allows a presence check in another test than the dropped comparison", '"deny"' not in out, out)
+    out = pre(base, "    assert f() == 2\n", "    assert f() == 3\n")
+    check("slop pre allows a changed expected value", '"deny"' not in out, out)
+    target.unlink()
+
+
 def test_style() -> None:
     _, out, _ = hook("session_start.py", {}, "--print")
     check("session start carries the Style block", "least that works" in out and "full sentences for warnings" in out, out[-400:])
@@ -1237,6 +1310,8 @@ def run_tests(work: Path) -> None:
     test_shared_slop_logs(repo)
     test_merge_policy(work)
     test_style()
+    test_slop_pre_suppressions(repo)
+    test_slop_pre_asserts(repo)
     test_scratch_repo(repo)
     test_chains(repo)
 
