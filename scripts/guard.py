@@ -940,8 +940,9 @@ class Guard:
     def places(self, simples: list) -> list[Place] | None:
         """Where a part of the command may run: the start, and each place a cd, pushd, `git switch` or
         `git checkout` in it leads to, each resolved from the one before. Whether a move ran, and
-        before which part, is not trusted, so every part is judged in every place; a target that
-        cannot be resolved adds nothing. None when the time budget ran out."""
+        before which part, is not trusted, so every part is judged in every place (except the parts of
+        a leading `&&` chain, see chained); a target that cannot be resolved adds nothing. None when
+        the time budget ran out."""
         here = Place(self.start)
         found = {here: None}
         for simple in simples:
@@ -971,8 +972,7 @@ class Guard:
                 continue
             if time.monotonic() > self.deadline:
                 return None
-            words = [t for k, t in segment if k == "w"]
-            first = words[0] if words else ""
+            first = segment[0][1] if segment and segment[0][0] == "w" else ""  # `<x cd ...` hides the program
             if not first or first in LEADING or SH.ASSIGN.match(first) or re.search(r"[$`]", first):
                 break
             parsed = SH.parse(" ".join(shlex.quote(t) if k == "w" else t for k, t in segment))
@@ -980,19 +980,21 @@ class Guard:
                 break
             key = repr(parsed[0])
             out[key] = None if key in out else here
-            if first in ("cd", "pushd"):
-                moved = change_dir(parsed[0], here)
-                if moved is None or not moved.cwd.is_dir():
-                    break
-                here = moved
-            elif first in SHELL_STATE:
-                break
-            elif (call := SH.git_call(parsed[0])) and call.sub in ("switch", "checkout"):
-                here = self.switch(call, here)
-            if text != "&&":
+            here = self.chain_step(first, parsed[0], here)
+            if here is None or text != "&&":
                 break
             segment = []
         return out
+
+    def chain_step(self, first: str, simple, here: Place) -> Place | None:
+        """Where a `&&` chain stands after `simple` ran in `here`; None when it cannot be followed."""
+        if first in ("cd", "pushd"):
+            moved = change_dir(simple, here)
+            return moved if moved is not None and moved.cwd.is_dir() else None
+        if first in SHELL_STATE:
+            return None
+        call = SH.git_call(simple)
+        return self.switch(call, here) if call and call.sub in ("switch", "checkout") else here
 
     def judge_all(self, simples: list, places: list[Place],
                   chained: dict[str, Place | None] | None = None) -> tuple[str, str] | None:

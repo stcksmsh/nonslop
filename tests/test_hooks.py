@@ -957,6 +957,9 @@ def test_chains(repo: Path) -> None:
             (repo, f"export CDPATH=/ && cd {tree} && git push"),
             (repo, f"command cd {tree} && git push"),
             (repo, f"exec cd {tree} && git push"),
+            # a redirection before the program: not followed as a move
+            (tree, f"</dev/null cd {repo} && git push"),
+            (tree, f"2>/dev/null cd {repo} && git push"),
             # the same part twice is judged in every place
             (repo, f"git push && cd {tree} && git push"),
             # start place always judged (owner, 2026-12-02)
