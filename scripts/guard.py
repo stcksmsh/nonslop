@@ -26,6 +26,7 @@ import shlex
 import subprocess
 import sys
 import time
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -56,6 +57,12 @@ BUSYBOX_SHELLS = {"sh", "ash", "hush"}  # `busybox sh ...` runs a shell
 STDIN = {"/dev/stdin", "/dev/fd/0", "-"}
 # a file name inside inline code: a quoted literal, or a word between shell separators
 CODE_NAME = re.compile(r"""'([^']+)'|"([^"]+)"|([^\s;&|<>'"`]+)""")
+# builtins that change the shell's own state (directory, variables, how `cd` resolves): a `&&` chain
+# is not followed past one
+SHELL_STATE = {"export", "declare", "typeset", "local", "readonly", "set", "shopt", "alias", "unalias", "unset",
+               "enable", "source", ".", "eval", "exec", "builtin", "command", "popd", "dirs", "hash", "trap"}
+URL_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
+SCP_URL = re.compile(r"(?:[^@/:]+@)?([^/:]+):(.*)")
 PATH_LIKE = re.compile(r"[\w./~@+-]+")
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 # a longer command is judged only where it starts: following its moves could outrun the time budget
@@ -537,6 +544,26 @@ def created_branch(args: list[str]) -> str | None:
     return None
 
 
+def remote_urls(repo: Path) -> list[str]:
+    """Every fetch and push URL of the repository's remotes."""
+    code, out = git_out(["remote", "-v"], repo)
+    return [line.split()[1] for line in out.splitlines() if len(line.split()) >= 2] if code == 0 else []
+
+
+def remote_key(url: str, base: Path) -> str:
+    """A remote URL in one spelling: `host/path` for a network URL, the resolved path for a local one."""
+    url = url.strip()
+    if url.startswith("file://"):
+        url = url.removeprefix("file://")
+    elif URL_SCHEME.match(url):
+        authority, _, path = URL_SCHEME.sub("", url, count=1).partition("/")
+        url = f"{authority.rpartition('@')[2].partition(':')[0]}/{path}"  # without user and port
+        return url.lower().rstrip("/").removesuffix(".git")
+    elif (scp := SCP_URL.fullmatch(url)) and not url.startswith((".", "/")):
+        return f"{scp[1]}/{scp[2]}".lower().rstrip("/").removesuffix(".git")
+    return str(Path(os.path.normpath(base / os.path.expanduser(url))).resolve())
+
+
 def change_dir(own, place: Place) -> Place | None:
     """Where a cd/pushd to one directory leads from `place`; None when its target cannot be told."""
     operands = [a for a in own.argv[1:] if a == "-" or not a.startswith("-")]
@@ -602,13 +629,17 @@ class Guard:
         if sub == "push":
             if "f" in shorts or any(name.startswith("--force") for name in longs) or any(p.startswith("+") for p in positional):
                 return "force push rewrites a pushed branch. Add a new commit instead; never force-push."
-            default = default_branch(self.cwd)
+            default, reason = default_branch(self.cwd), None
             for refspec in positional[1:]:
                 if refspec.rpartition(":")[2].removeprefix("refs/heads/") == default:
-                    return (f"`{refspec}` writes to the default branch `{default}`. "
-                            "Push your slice branch and open a pull request.")
-            if len(positional) <= 1 and "--tags" not in longs and self.branch(call.directory) == default:
-                return f"you are on the default branch `{default}`; nothing is pushed to it directly. Branch first."
+                    reason = (f"`{refspec}` writes to the default branch `{default}`. "
+                              "Push your slice branch and open a pull request.")
+                    break
+            if (reason is None and len(positional) <= 1 and "--tags" not in longs
+                    and self.branch(call.directory) == default):
+                reason = f"you are on the default branch `{default}`; nothing is pushed to it directly. Branch first."
+            if reason and not self.scratch_repo(call, positional, longs):
+                return reason
         if sub == "add" and ("f" in shorts or "--force" in longs):
             return "`git add -f` commits files the project ignores on purpose. Add the files you changed by name."
         if sub == "commit" and "--amend" in longs and self.pushed(call.directory):
@@ -629,6 +660,32 @@ class Guard:
         if sub in ("checkout", "restore") and any(p in (".", ":/", "*") for p in positional):
             return f"`git {sub} .` discards every change in the tree. Restore the specific files by name."
         return None
+
+    def scratch_repo(self, call, positional: list[str], longs: list[str]) -> bool:
+        """True when a push runs in a throwaway repo under the scratch dir (a test fixture made with
+        `git init`): not the project's repository or one of its worktrees, and pushing to none of the
+        project's remotes. Its default branch is nothing the push rules protect."""
+        top = worktree_root(self.cwd / call.directory if call.directory else self.cwd)
+        roots = {r for r in (self.root, self.top, self.main) if r is not None}
+        if top is None or not any(inside(top.resolve(), (r / self.scratch).resolve()) for r in roots):
+            return False
+        if "--repo" in longs or any(c.startswith(("remote.", "url.", "branch.")) for c in call.config):
+            return False  # a destination set on the command line: not read here
+        project, mine = main_root(self.root), main_root(top)
+        if project is None or mine is None or mine.resolve() == project.resolve():
+            return False  # the project itself, e.g. a `slice verify` worktree placed under scratch
+        ours = {remote_key(url, self.root) for url in remote_urls(self.root)}
+        theirs = remote_urls(top)
+        if positional:
+            code, url = git_out(["ls-remote", "--get-url", positional[0]], top)
+            theirs.append(url if code == 0 and url else positional[0])
+        for url in theirs:
+            key = remote_key(url, top)
+            path = Path(key)
+            if key in ours or (path.is_absolute() and path.exists()
+                               and (main_root(path) or path).resolve() == project.resolve()):
+                return False
+        return True
 
     def switched_to(self, directory: str | None) -> str | None:
         """The branch an earlier part of this command switched the worktree of `directory` to."""
@@ -849,9 +906,10 @@ class Guard:
         seen = {repr(simple) for simple in simples}
         simples += [simple for simple in everything if repr(simple) not in seen]
         places = self.places(simples)
-        if places is None:
+        chained = self.chained(command)
+        if places is None or chained is None:
             return self.timeout_verdict()
-        return self.judge_all(simples, places)
+        return self.judge_all(simples, places, chained)
 
     def heredoc_secret(self, docs: list[tuple[str, bool]], text_only: bool) -> tuple[str, str] | None:
         """A heredoc body that names a secret file, in a command where something may read it: an
@@ -897,13 +955,56 @@ class Guard:
             found[here] = None
         return list(found)
 
-    def judge_all(self, simples: list, places: list[Place]) -> tuple[str, str] | None:
+    def chained(self, command: str) -> dict[str, Place | None] | None:
+        """Where each part of the command's leading `&&` chain runs, by repr of its simple command
+        (None for one that is in the chain twice). `a && b` runs b only after a succeeded, so after a
+        `cd`/`pushd` to a directory that exists, or a `git switch`/`git checkout`, the parts that
+        follow run there and nowhere else. The chain ends at the first other operator (`;`, `||`, `|`,
+        `&`, a newline, a subshell), a shell word, an assignment, a builtin that changes the shell's
+        state, or a move whose target cannot be told; what comes after is judged in every place (see
+        places). None when the time budget ran out."""
+        tokens, _ = SH._lex(command)
+        here, out, segment = Place(self.start), {}, []
+        for kind, text in tokens + [("o", "")]:
+            if kind == "w" or text not in SH.SEPARATORS | {""}:
+                segment.append((kind, text))
+                continue
+            if time.monotonic() > self.deadline:
+                return None
+            words = [t for k, t in segment if k == "w"]
+            first = words[0] if words else ""
+            if not first or first in LEADING or SH.ASSIGN.match(first) or re.search(r"[$`]", first):
+                break
+            parsed = SH.parse(" ".join(shlex.quote(t) if k == "w" else t for k, t in segment))
+            if not parsed:
+                break
+            key = repr(parsed[0])
+            out[key] = None if key in out else here
+            if first in ("cd", "pushd"):
+                moved = change_dir(parsed[0], here)
+                if moved is None or not moved.cwd.is_dir():
+                    break
+                here = moved
+            elif first in SHELL_STATE:
+                break
+            elif (call := SH.git_call(parsed[0])) and call.sub in ("switch", "checkout"):
+                here = self.switch(call, here)
+            if text != "&&":
+                break
+            segment = []
+        return out
+
+    def judge_all(self, simples: list, places: list[Place],
+                  chained: dict[str, Place | None] | None = None) -> tuple[str, str] | None:
+        counts = Counter(repr(simple) for simple in simples)
         for simple in simples:
-            for place in places:
+            key = repr(simple)
+            only = (chained or {}).get(key) if counts[key] == 1 else None
+            for place in [only] if only else places:
                 if time.monotonic() > self.deadline:
                     return self.timeout_verdict()
                 if hit := self.judge_at(simple, place):
-                    return hit[0], hit[1] + (self.hint(simple, places) if place is places[0] else "")
+                    return hit[0], hit[1] + (self.hint(simple, places) if not only and place is places[0] else "")
         return None
 
     def judge_at(self, simple, place: Place) -> tuple[str, str] | None:
