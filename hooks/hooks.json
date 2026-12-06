@@ -43,7 +43,8 @@
           {
             "type": "command",
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}\"/tools/slopstop/slop.py hook pre",
-            "timeout": 60
+            "timeout": 60,
+            "onFailure": "block"
           }
         ]
       },
@@ -53,7 +54,8 @@
           {
             "type": "command",
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}\"/scripts/guard.py",
-            "timeout": 120
+            "timeout": 120,
+            "onFailure": "block"
           }
         ]
       },
