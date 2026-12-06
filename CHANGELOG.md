@@ -5,7 +5,7 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
 
 "Upgrade" lists what a wired project must change by hand after updating, if anything.
 
-## 0.2.19
+## 0.2.20
 
 - **Fixed: the guard refuses secret reads through globs, braces and variables.** A reading program given
   a glob or brace word that can expand to a secret file name is refused (`cat .en?`, `cat .e*`,
@@ -25,6 +25,12 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
   or program operand of grep, rg, ag, awk, sed, jq and yq is not read as a glob, so `grep 'x.*' f`
   passes. `[guard] secret_read = false` turns all of it off. Still not seen, by design: `find -exec cat`,
   `grep -r KEY .`, a copy then a Read, xargs fed from a process substitution.
+
+## 0.2.19
+
+- **Fixed: the slop selftest gives the same verdict on every machine.** Optional tools that no selftest
+  case declares (pyright, clippy, vulture, ...) are hidden from the selftest, so installing one no longer
+  makes clean-change cases fail. What the rules detect in real projects is unchanged.
 
 ## 0.2.18
 

@@ -755,6 +755,9 @@ def is_protected(p: str, cfg: dict) -> bool:
 # Each adapter: (root, files[rel], cfg) -> list[Finding]. Missing tool => [] (doctor reports it).
 
 def have(tool: str) -> bool:
+    only = os.environ.get("SLOP_ONLY_TOOLS")  # set by the selftest only, to keep its verdict machine-independent
+    if only is not None and tool not in only.split(","):
+        return False
     return shutil.which(tool) is not None
 
 def rel(root: Path, p: str) -> str:

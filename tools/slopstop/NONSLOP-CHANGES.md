@@ -20,6 +20,15 @@ split back out into its own repository.
 `slop init` and `slop install-global` are not used by nonslop (the plugin's `hooks/hooks.json` and
 `nonslop init` replace them) and are unchanged.
 
+## 2026-12-06: hermetic selftest
+
+`selftest.py` sets the environment variable `SLOP_ONLY_TOOLS` to the tools some case declares in
+`tools=[...]` (plus `jscpd`, which the selftest checks separately), and `slop.have` returns False for
+any other tool while the variable is set. The hook subprocesses the selftest starts inherit it, so the
+Stop run's slow adapters are restricted too. An installed pyright, clippy or vulture can no longer add
+findings to a `deny_all` case, to the cases that import a module the temp repo does not have, or to
+the hook cases. Without the variable `have` is unchanged, so detection in real projects is the same.
+
 ## Selftest status
 
 25 passed, 1 failed, 13 skipped on a machine without `ast-grep`, both before and after the change
