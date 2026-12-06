@@ -1,0 +1,32 @@
+# Idea: coordinator handover across compaction
+
+Not built. Raised by the owner on 2026-11-26 in an Overgrown coordinator session. He chose to park it here; nothing is set up in any project.
+
+## Problem
+
+A long coordinator session fills its context with builder and reviewer reports that are dead once a slice merges. Auto-compaction then runs late, and the session that resumes can be working from a stale state.
+
+## What Claude Code supports (docs checked 2026-11-26)
+
+- `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` (1-100) in settings `env` lowers the auto-compact trigger, e.g. `"45"`. It can only lower the trigger, never raise it. Related: `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, `autoCompactWindow`, `/autocompact <size>`.
+- `PreCompact` hook (matchers `manual`, `auto`):
+  - On exit 0, its stdout becomes the summary instructions, capped at 10,000 characters.
+  - On exit 2 or `"decision": "block"`, it blocks the compaction. A blocked proactive auto-compact leaves the conversation uncompacted. A blocked compaction triggered by the context limit fails the request.
+- `PostCompact` hook: side effects only.
+- `SessionStart` with matcher `compact` or `clear`: its stdout is added to the context. nonslop's hook already uses `startup|clear|compact`.
+- After a compaction, Claude Code puts back the bodies of invoked skills (5k tokens per skill, 25k in total), CLAUDE.md and auto memory, so the coordinator skill survives.
+- No hook can run `/clear` or a slash command, or start a fresh session. "Save, then clear, then start the coordinator" cannot be automated.
+
+## Proposal for nonslop
+
+1. A `PreCompact` hook (`auto|manual`). It prints summary instructions telling the summary to keep, for every in-flight slice:
+   - branch, PR, head sha, and the stage reached (built / verified / reviewed / own test run / CI);
+   - open review findings;
+   - pending owner decisions with their full question.
+
+   It could print the `nonslop status` lines for open records directly.
+2. A stale-state fix. `session_start.py` reads `[state].file` from the main checkout, which can be a stale detached HEAD. Overgrown hit this: its session began with an old STATE. Two options: read the file from `origin/<default>` (`git show origin/<default>:<path>` after a quick fetch), or warn when the local copy differs from it.
+3. An optional per-project threshold. Document `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=45` for coordinator sessions in `.claude/settings.local.json`. Decide whether nonslop recommends it.
+4. A coordinator rule: write the state file before the context gets large, so that a manual `/clear` plus `/nonslop:coordinator` loses nothing.
+
+Owner decides whether to build any of this.
