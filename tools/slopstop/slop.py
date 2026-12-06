@@ -331,13 +331,19 @@ def excluded(p: str, cfg: dict) -> bool:
 # Run on added/removed lines of any language. These are the agent-specific failure modes
 # that file linters can't see because they need the diff.
 
-SUPPRESS = re.compile(
-    r"#!?\[(allow|expect)\(|#\[ignore\]|#\s*noqa|#\s*type:\s*ignore|#\s*pyright:\s*ignore|#\s*pragma:\s*no\s*cover"
-    r"|@Suppress(Warnings)?\(|@Ignore\b|@Disabled\b|eslint-disable|biome-ignore|@ts-(ignore|nocheck|expect-error)"
-    r"|NOLINT|cppcheck-suppress|shellcheck\s+disable|selene:\s*allow|//\s*nolint|slop-ok"
-    r"|pytest\.mark\.(skip|xfail)|\bpytest\.skip\(|@unittest\.skip|#\[ignore\b"
+# Skips and ignores silence the test they sit on, so their marker alone is what they silence.
+SKIP_MARK = re.compile(
+    r"@(Ignore|Disabled)\b|pytest\.mark\.(skip|xfail)|\bpytest\.skip\(|@unittest\.skip|#\[ignore\b"
     r"|\b(it|describe|test|context)\.(skip|only|todo)\(|\b[xf](it|describe|context)\(|t\.Skip(f|Now)?\("
 )
+SUPPRESS = re.compile(
+    r"#!?\[(allow|expect)\(|#\s*noqa|#\s*type:\s*ignore|#\s*pyright:\s*ignore|#\s*pragma:\s*no\s*cover"
+    r"|@Suppress(Warnings)?\(|eslint-disable|biome-ignore|@ts-(ignore|nocheck|expect-error)"
+    r"|NOLINT|cppcheck-suppress|shellcheck\s+disable|selene:\s*allow|//\s*nolint|slop-ok|" + SKIP_MARK.pattern
+)
+# Markers whose codes follow after a space (`... no-console`, `... lint/a/b: why`, `... arrayIndexOutOfBounds`).
+SPACE_CODES = re.compile(r"eslint|biome|cppcheck")
+CODE_LIST = r"([\w./@\"'-]+(?:\s*,\s*[\w./@\"'-]+)*)"
 # An assertion that cannot fail: it keeps the count up while checking nothing.
 TAUTOLOGY = re.compile(
     r"\bassert\s+(True|1|not\s+False)\s*(,|#|$)|\bassert!\(\s*true\s*[,)]|\bassert\(\s*(true|True|1)\s*[,)]"
@@ -345,11 +351,13 @@ TAUTOLOGY = re.compile(
     r"|\bexpect\(\s*(true|1)\s*\)\.(toBe\(\s*(true|1)\s*\)|toBeTruthy\(\))"
     r"|\bexpect\(\s*([\w.\"']+)\s*\)\.(toBe|toEqual|toStrictEqual)\(\s*\7\s*\)"
     r"|\bassert(True|\.ok|\.True)\(\s*(t\s*,\s*)?(true|True)\s*[,)]|\bassertFalse\(\s*(false|False)\s*[,)]"
-    r"|\bassert\s+(?:True|1|not\s+False)\s+or\b"
+    r"|\bassert\s+\(?\s*(?:True|1|not\s+False)\s+or\b|\bassert\b[^#]*\bor\s+(?:True|not\s+False)\s*\)?\s*(?:,|#|$)"
 )
-# `if False:` / `if 0:`: the block under it never runs, so its assertions check nothing.
-DEAD_IF = re.compile(r"^([ \t]*)if\s+(?:False|0)\s*:")
+# `if False:`, `while 0:`, `if not True:`: the block under it never runs, so its assertions check nothing.
+DEAD_IF = re.compile(r"^([ \t]*)(?:el)?(?:if|while)\s+\(?\s*(?:False|0|not\s+(?:True|1))\s*\)?\s*:")
 EQ_CALL = re.compile(r"\b(?:assert_eq!|assertEqual)\(")
+PRESENT_CALL = re.compile(r"\bassert(?:IsNotNone|True)\(")
+FUNC_HEAD = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:def|fn|fun|func|function)\s+(\w+)")
 ASSERT_SWALLOW = re.compile(r"\bexcept\s+\(?[^:]*\b(AssertionError|BaseException|Exception)\b|\bexcept\s*:"
                             r"|\bcatch\s*(\(\s*\w*\s*\))?\s*\{\s*\}|\bcatch_unwind\b")
 TESTDEF = re.compile(
@@ -430,6 +438,25 @@ def real_asserts(lines, lang: str | None) -> int:
         n += len(ASSERT.findall(code)) - len(TAUTOLOGY.findall(code))
     return n
 
+def dead_blocks(lines: list[str], lang: str | None) -> list[int]:
+    """0-based indexes of the Python `if False:`-style headers whose block holds an assertion."""
+    if lang != "python":
+        return []
+    out = []
+    for i, line in enumerate(lines):
+        m = DEAD_IF.match(code_part(line, lang))
+        if not m:
+            continue
+        body = [code_part(line, lang)[m.end():]]
+        for t in lines[i + 1:]:
+            c = code_part(t, lang)
+            if c.strip() and len(c) - len(c.lstrip()) <= len(m.group(1)):
+                break
+            body.append(c)
+        if any(ASSERT.search(ASSERT_DEF.sub("", c)) for c in body):
+            out.append(i)
+    return out
+
 def _first_arg(s: str) -> str:
     """`s` up to its first top-level comma or a closing bracket it did not open."""
     depth, quote = 0, None
@@ -450,7 +477,8 @@ def _first_arg(s: str) -> str:
 
 def assert_subjects(lines, lang: str | None) -> tuple[Counter, Counter]:
     """(compared, present): the `X` of each `assert X == Y`, `assert_eq!(X, Y)` and `assertEqual(X, Y)`, and
-    of each presence check `assert X`, `assert X is not None` and `assert!(X.is_some())`, spacing removed."""
+    of each presence check `assert X`, `assert X is not None`, `assert!(X.is_some())`, `assertIsNotNone(X)` and
+    `assertTrue(X)`, spacing removed."""
     compared, present = Counter(), Counter()
     def norm(x: str) -> str:
         return re.sub(r"\s+", "", x)
@@ -458,6 +486,8 @@ def assert_subjects(lines, lang: str | None) -> tuple[Counter, Counter]:
         code = code_part(line, lang)
         for m in EQ_CALL.finditer(code):
             compared[norm(_first_arg(code[m.end():]))] += 1
+        for m in PRESENT_CALL.finditer(code):
+            present[norm(_first_arg(code[m.end():]))] += 1
         for m in re.finditer(r"\bassert!\(", code):
             x = _first_arg(code[m.end():]).strip()
             if x.endswith(".is_some()"):
@@ -476,16 +506,42 @@ def presence_swap(removed, added, lang: str | None) -> str | None:
     ac, ap = assert_subjects(added, lang)
     return next((x for x in ap if x and ap[x] > rp[x] and rc[x] > ac[x]), None)
 
+def by_function(text: str) -> dict[str, list[str]]:
+    """Lines grouped under the name of the function they follow ("" before the first one)."""
+    groups: dict[str, list[str]] = {}
+    name = ""
+    for line in text.splitlines():
+        if m := FUNC_HEAD.match(line):
+            name = m.group(1)
+        groups.setdefault(name, []).append(line)
+    return groups
+
+def presence_swap_texts(old: str, new: str, lang: str | None) -> str | None:
+    """`presence_swap` within each function, so a comparison dropped in one test and a presence check
+    added in another do not pair up."""
+    before, after = by_function(old), by_function(new)
+    return next((x for name, lines in after.items() if (x := presence_swap(before.get(name, []), lines, lang))), None)
+
 def suppression_key(line: str, allowed: tuple) -> str | None:
-    """What a suppression silences: its marker and its codes, without spacing, so a moved or re-indented
-    suppression keeps its key and one swapped for another marker or code does not."""
+    """What a suppression silences, without spacing: a skip's marker, or another marker with its sorted
+    codes. Reasons, test names and the code it sits on are not part of it, so editing them or moving the
+    line keeps the key, and a swap for another marker or code does not."""
     m = SUPPRESS.search(line)
     if not m or any(a in line for a in allowed):
         return None
-    k = line[m.start():]
-    if k.startswith(("#[", "#![", "@Suppress")) and ")" in k:
-        k = k[:k.index(")") + 1]  # attribute/annotation: what follows it is code, not codes
-    return re.sub(r"\s+", "", k)
+    mark = re.sub(r"\s+", "", m.group(0))
+    if SKIP_MARK.match(line, m.start()):
+        return mark
+    rest = line[m.end():]
+    if v := re.match(r"-next-line|-line|NEXTLINE|BEGIN|END", rest):
+        mark, rest = mark + v.group(0), rest[v.end():]
+    if mark.endswith("("):
+        c = re.match(r"([^)]*)", rest)
+    else:
+        c = (re.match(r"\s*[(\[]([^)\]]*)", rest) or re.match(r"\s*[:=]\s*" + CODE_LIST, rest)
+             or (re.match(r"\s+" + CODE_LIST, rest) if SPACE_CODES.search(mark) else None))
+    codes = sorted({x.strip().strip("\"'") for x in c.group(1).split(",")} - {""}) if c else []
+    return mark + ":" + ",".join(codes)
 
 def new_suppressions(old_lines, new_lines, allowed: tuple) -> Counter:
     """Suppressions in `new_lines` that `old_lines` did not have, by key and count."""
@@ -567,11 +623,20 @@ def lexical_checks(fd: FileDiff, root: Path, cfg: dict) -> list[Finding]:
     if test and code_file:
         a_add = real_asserts(fd.added.values(), lang)
         a_rem = real_asserts(fd.removed, lang)
+        try:
+            new_text = (root / p).read_text(errors="replace")
+        except OSError:
+            new_text = ""
+        dead = set(dead_blocks(new_text.splitlines(), lang)) & {n - 1 for n in fd.added}
         if a_rem > a_add:
             out.append(Finding("test-weakened", p, min(fd.added) if fd.added else 1,
                                f"{a_rem - a_add} assertion(s) removed from test file",
                                hint="restore assertions; change code to satisfy tests, not the reverse"))
-        elif x := presence_swap(fd.removed, fd.added.values(), lang):
+        elif dead:
+            out.append(Finding("test-weakened", p, min(dead) + 1, "assertions put under a block that never runs",
+                               hint="restore assertions; change code to satisfy tests, not the reverse"))
+        elif fd.base and not fd.new_file and (x := presence_swap_texts(
+                sh(["git", "show", f"{fd.base}:{p}"], root).stdout, new_text, lang)):
             out.append(Finding("test-weakened", p, min(fd.added) if fd.added else 1,
                                f"comparison on `{x[:40]}` replaced by a presence check",
                                hint="restore the comparison; change code to satisfy tests, not the reverse"))
@@ -1315,7 +1380,11 @@ def pre_verdict(inp: dict, root: Path, cfg: dict) -> tuple[str, str, str] | None
             return ("test-weakened", p,
                     "this edit removes test assertions (comments and assertions that cannot fail do not count). "
                     "Change the code to satisfy the test, or ask the user.")
-        if x := presence_swap(old.splitlines(), new.splitlines(), lang):
+        if len(dead_blocks(new.splitlines(), lang)) > len(dead_blocks(old.splitlines(), lang)):
+            return ("test-weakened", p,
+                    ("this edit puts test assertions under a block that never runs (`if False:`). "
+                     "Change the code to satisfy the test, or ask the user."))
+        if x := presence_swap_texts(old, new, lang):
             return ("test-weakened", p,
                     (f"this edit replaces a comparison on `{x[:40]}` with a check that it merely exists. "
                      "Change the code to satisfy the test, or ask the user."))

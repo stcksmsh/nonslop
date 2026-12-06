@@ -9,13 +9,19 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
 
 - **Fixed: swapping one suppression for another is reported.** The diff check and the edit check compared
   only how many suppressions a file had, so removing `noqa: F401` and adding `type: ignore` elsewhere
-  passed. A suppression now counts as added unless the same marker with the same codes was removed in the
-  same change; moving or re-indenting an identical suppression is still not reported, and `allow_suppress`
-  is honoured as before.
-- **Fixed: three assertions that cannot fail no longer count as assertions in test files.**
-  `assert True or ...` (also `1 or`, `not False or`), assertions inside a Python `if False:` / `if 0:`
-  block, and an `assert X == Y` (`assert_eq!`, `assertEqual`) replaced by a presence check on the same `X`
-  (`assert X`, `assert X is not None`, `assert!(X.is_some())`) are reported as `test-weakened`.
+  passed. A suppression now counts as added unless one with the same key was removed in the same change.
+  A skip's key is its marker (`pytest.mark.skip`, `it.skip`, an ignore annotation). Any other
+  suppression's key is its marker and the sorted set of its codes. Moving or re-indenting a suppression,
+  editing its reason, reordering its codes or renaming the test a skip sits on is not reported.
+  `allow_suppress` is honoured as before. Moving a skip from one test to another in one change is not
+  reported; it was not reported before either.
+- **Fixed: assertions that cannot fail no longer count as assertions in test files.** This covers
+  `assert True or ...` (also `1 or`, `not False or`, `(True or ...)`) and `assert ... or True`. It covers
+  assertions inside a Python `if False:` / `if 0:` / `if not True:` / `while False:` block, including an
+  existing block header changed to one of those over unchanged assertions. It also covers an
+  `assert X == Y` (`assert_eq!`, `assertEqual`) replaced in the same function by a presence check on the
+  same `X` (`assert X`, `assert X is not None`, `assert!(X.is_some())`, `assertIsNotNone(X)`,
+  `assertTrue(X)`). All of these are reported as `test-weakened`.
 
 Upgrade: nothing required.
 
