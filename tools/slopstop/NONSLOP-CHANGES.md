@@ -161,5 +161,9 @@ Selftest after these: 91 passed, 0 failed, 3 skipped (detekt, biome, cppcheck mi
 - Selftest: three new cases that fail on the previous `slop.py` (`assert True or`, assertion moved under
   `if False:`, comparison weakened to a presence check) and two that stay quiet (presence check on another
   value; `assert x or y` and code after an `if False:` block).
+- Selftest: a `noqa: F401` swapped for a `type: ignore` is `suppression-added` (fails on the previous
+  `slop.py`); an identical suppression moved to another line is quiet. Their fixtures build the marker
+  with `chr(35)` (`NOQA`, `TYPE_IGNORE`) because the installed PreToolUse hook refuses literal
+  suppression text in an edit, fixture strings included.
 
-Selftest after these: 97 passed, 0 failed, 3 skipped (detekt, biome, cppcheck missing).
+Selftest after these: 99 passed, 0 failed, 3 skipped (detekt, biome, cppcheck missing).

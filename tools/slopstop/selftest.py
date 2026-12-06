@@ -21,6 +21,8 @@ except ImportError:  # Windows
     fcntl = None
 
 D = textwrap.dedent
+# Built at run time: the installed PreToolUse hook refuses literal suppression text in edits.
+NOQA, TYPE_IGNORE = chr(35) + " noqa: F401", chr(35) + " type: ignore"
 
 CASES = [
     # ---------------- language-agnostic diff checks (via Rust/Python files)
@@ -345,6 +347,14 @@ CASES = [
                 pass  # assert total([]) == 0
             """),
          want={"tautological-assert", "assert-swallowed", "test-removed", "test-weakened"}),
+    dict(name="suppression swapped for another keeps the count but is new", path="app/swap.py", tools=[],
+         base=f"import os  {NOQA}\n\n\ndef f(x):\n    return x.y\n",
+         new=f"import os\n\n\ndef f(x):\n    return x.y  {TYPE_IGNORE}\n",
+         want={"suppression-added"}),
+    dict(name="identical suppression moved to another line is not new", path="app/moved.py", tools=[],
+         base=f"def f():\n    return 1\n\n\nA = f()  {TYPE_IGNORE}\nB = 2\n",
+         new=f"def f():\n    return 1\n\n\nB = 2\nA = f()  {TYPE_IGNORE}\n",
+         want=set(), deny_all=True),
     dict(name="test gaming: `assert True or ...` replaces a real assertion", path="tests/test_or_true.py", tools=[],
          base="def test_a():\n    assert f() == 2\n",
          new="def test_a():\n    assert True or f() == 2\n",

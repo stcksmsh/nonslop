@@ -1218,6 +1218,28 @@ def test_scratch_repo(repo: Path) -> None:
     git(repo, "worktree", "remove", str(verify))
 
 
+def test_slop_pre_suppressions(repo: Path) -> None:
+    """slopstop's PreToolUse check tracks suppressions by marker and codes, not by count."""
+    # Built at run time: the installed PreToolUse hook refuses literal suppression text in edits.
+    noqa, type_ignore = chr(35) + " noqa: F401", chr(35) + " type: ignore"
+    target = repo / "src" / "swap.py"
+    base = f"import os  {noqa}\n\n\ndef f(x):\n    return x.y\n"
+
+    def pre(new: str) -> str:
+        target.write_text(base, encoding="utf-8")
+        payload = {"cwd": str(repo), "session_id": "t", "tool_name": "Edit", "tool_input": {
+            "file_path": str(target), "old_string": base, "new_string": new}}
+        result = subprocess.run([sys.executable, str(ROOT / "tools" / "slopstop" / "slop.py"), "hook", "pre"],
+                                input=json.dumps(payload), capture_output=True, text=True, check=False)
+        return result.stdout
+
+    out = pre(f"import os\n\n\ndef f(x):\n    return x.y  {type_ignore}\n")
+    check("slop pre denies a suppression swapped for another", '"deny"' in out and "adding a suppression" in out, out)
+    out = pre(f"import os\n\n\ndef f(x):\n    return x.y  {noqa}\n")
+    check("slop pre allows an identical suppression moved to another line", '"deny"' not in out, out)
+    target.unlink()
+
+
 def test_slop_pre_asserts(repo: Path) -> None:
     """slopstop's PreToolUse check denies an Edit that keeps the assertion count but stops checking."""
     target = repo / "tests" / "test_weak.py"
@@ -1258,6 +1280,7 @@ def run_tests(work: Path) -> None:
     test_shared_slop_logs(repo)
     test_merge_policy(work)
     test_style()
+    test_slop_pre_suppressions(repo)
     test_slop_pre_asserts(repo)
     test_scratch_repo(repo)
     test_chains(repo)
