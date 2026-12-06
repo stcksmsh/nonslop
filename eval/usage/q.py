@@ -1,7 +1,7 @@
 """The queries behind eval/usage/REPORT.md. Read-only: reads hook logs, slice records and Claude Code
 transcripts on this machine and writes nothing.
 
-  python3 eval/usage/q.py <query> <project>        project: nonslop | aegis | kabl
+  python3 eval/usage/q.py <query> <project>        project: nonslop | aegis | kabl | overgrown
 
   stats     `nonslop stats --json`, summarised (whole history; not cut at UNTIL)
   hooks     hook calls per event, p50/p95/max ms (slopstop hit logs, nonslop logs, Stop summaries)
@@ -14,6 +14,7 @@ transcripts on this machine and writes nothing.
   tokens    tokens per role and per slice
   c2 | c8   the checks behind claims C2 and C8 (C6 is in `stops`)
   split     guard denials, done-check failure kinds and slop-stop decisions per version (merge dates)
+  ui        merged PRs touching the project's UI paths, with their slice records (cut at UI_UNTIL)
 
 Only data stamped up to UNTIL is counted, so a rerun gives the same numbers while the logs grow.
 Hook-log lines from sessions whose id is not a UUID (test runs write `t`, `probe`, `rv`) are dropped.
@@ -32,6 +33,12 @@ HOMES = (Path.home() / ".claude", Path.home() / ".claude-alt")
 RELEASES = (("2026-11-22T23:33:00+01:00", "0.1.4"), ("2026-11-23T11:53:00+01:00", "0.2.0"),
             ("2026-12-03T10:21:00+01:00", "0.2.4"), ("2026-12-03T16:09:00+01:00", "0.2.7"))
 UNTIL = datetime.fromisoformat("2026-12-05T13:30:00+01:00").timestamp()
+UI_UNTIL = datetime.fromisoformat("2026-12-06T12:00:00+01:00").timestamp()
+# Owner-approved UI paths (2026-12-06): GitHub repo and a pattern over changed file paths.
+UI = {"overgrown": ("stcksmsh/overgrown", re.compile(r"app/src/main/kotlin/com/kostavukicevic/plants/ui/|"
+                                                     r"app/src/main/res/(values|drawable)[^/]*/")),
+      "aegis": ("stcksmsh/aegis", re.compile(r"apps/ui/frontend/")),
+      "kabl": ("stcksmsh/kabl", re.compile(r"crates/ui/src/"))}
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 TOKENS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
@@ -101,7 +108,7 @@ def redact(text: str) -> str:
 
 
 def root(project: str) -> Path:
-    return GITHUB / project
+    return GITHUB / ("Overgrown" if project == "overgrown" else project)
 
 
 def hit_logs(project: str) -> list[tuple[str, Path]]:
@@ -638,10 +645,66 @@ def q_split(project: str) -> None:
     print("slop-stop decisions (era, decision):", dict(sorted(stop.items())))
 
 
+def gh(*args: str) -> str:
+    result = subprocess.run(["gh", *args], capture_output=True, text=True, check=False)
+    if result.returncode:
+        sys.exit(f"gh {' '.join(args)}: {result.stderr.strip()}")
+    return result.stdout
+
+
+def q_ui(project: str) -> None:
+    """Merged PRs touching the owner-approved UI paths, joined with slice records by branch."""
+    if project not in UI:
+        sys.exit(f"no UI paths for {project}: {', '.join(UI)}")
+    repo, pattern = UI[project]
+    listed = json.loads(gh("pr", "list", "-R", repo, "--state", "merged", "--limit", "1000",
+                           "--json", "number,headRefName,mergedAt,files"))
+    prs = sorted((p for p in listed if epoch(p["mergedAt"]) <= UI_UNTIL), key=lambda p: (p["mergedAt"], p["number"]))
+    records = defaultdict(list)
+    for record in slice_records(project):
+        if epoch(record.get("created")) <= UI_UNTIL:
+            records[record["branch"]].append(record)
+    # The range starts at the first slice record; a project without records starts at its first claude/ PR.
+    start = min((epoch(r["created"]) for group in records.values() for r in group),
+                default=min((epoch(p["mergedAt"]) for p in prs if p["headRefName"].startswith("claude/")),
+                            default=UI_UNTIL))
+    prs = [p for p in prs if epoch(p["mergedAt"]) >= start]
+    refetched = []
+    for pr in prs:
+        paths = [f["path"] for f in pr["files"]]
+        # `gh pr list` stops at 100 files per PR; the files endpoint pages through all of them.
+        if len(paths) >= 100:
+            paths = gh("api", "--paginate", "--jq", ".[].filename",
+                       f"repos/{repo}/pulls/{pr['number']}/files?per_page=100").split()
+            refetched.append(pr["number"])
+        pr["ui"] = any(pattern.match(path) for path in paths)
+    ui = [p for p in prs if p["ui"]]
+    print(f"range {day(start)} .. {day(UI_UNTIL)}  merged PRs {len(prs)}  "
+          f"file lists re-read past 100 files {refetched or 'none'}")
+    print(f"UI PRs {len(ui)}  with slice record {sum(p['headRefName'] in records for p in ui)}  "
+          f"no record {sum(p['headRefName'] not in records for p in ui)}")
+    # A branch can hold several records (a re-created slice) and several PRs; reviews are summed over its records.
+    print(f"branches with more than one record {sum(len(records[p['headRefName']]) > 1 for p in ui)}  "
+          f"UI PRs sharing a branch {len(ui) - len({p['headRefName'] for p in ui})}")
+    rounds = must_fix = 0
+    for pr in ui:
+        group = records.get(pr["headRefName"], [])
+        reviews = [v for r in group for v in r.get("reviews") or [] if epoch(v.get("ts")) <= UI_UNTIL]
+        fixes = sum(v.get("verdict") == "must-fix" for v in reviews)
+        rounds += len(reviews)
+        must_fix += fixes
+        note = f"reviews {len(reviews)} must-fix {fixes}" if group else "no record"
+        print(f"  #{pr['number']:<4} {pr['mergedAt'][:10]}  {pr['headRefName']:<40} {note}")
+    print(f"review rounds {rounds}  must-fix verdicts {must_fix}  "
+          "(records do not tell capture reviews from code reviews)")
+    print("PRs:", " ".join(str(p["number"]) for p in ui))
+
+
 QUERIES = {"stats": q_stats, "hooks": q_hooks, "stopwall": q_stopwall, "rules": q_rules, "stops": q_stops,
-           "denials": q_denials, "slices": q_slices, "tokens": q_tokens, "c2": q_c2, "c8": q_c8, "split": q_split}
+           "denials": q_denials, "slices": q_slices, "tokens": q_tokens, "c2": q_c2, "c8": q_c8, "split": q_split,
+           "ui": q_ui}
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3 or sys.argv[1] not in QUERIES or sys.argv[2] not in ("nonslop", "aegis", "kabl"):
+    if len(sys.argv) != 3 or sys.argv[1] not in QUERIES or sys.argv[2] not in ("nonslop", "aegis", "kabl", "overgrown"):
         sys.exit(__doc__)
     QUERIES[sys.argv[1]](sys.argv[2])

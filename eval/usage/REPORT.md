@@ -459,3 +459,49 @@ Combining projects: gate-tampered is TP 11 of 23 (0.48) and destructive-git is T
   - Releases leave no record: 0 `released.json` files on disk and 0 slice records with `slop_released`. The 46 kabl done-check releases survive only in done-check.jsonl and in transcripts.
   - This biases the surviving-hit counts in section 3, the hit-based stop counts in section 5 and the Stop hit timings in section 2.
   - Query: `python3 eval/usage/q.py c8 kabl`, `python3 eval/usage/q.py c8 nonslop`.
+
+## UI work (Phase 0)
+
+How UI work has gone in Overgrown, aegis and kabl, to decide whether pixel baselines (Phase 4 of the UI workflow plan) are worth building or whether tree dumps and lint carry the load.
+
+**Method.**
+- `python3 eval/usage/q.py ui <project>` (project: `overgrown | aegis | kabl`) lists merged PRs whose changed files match the owner-approved UI paths (2026-12-06), joined with slice records by branch. Paths: Overgrown `app/src/main/kotlin/com/kostavukicevic/plants/ui/**`, `app/src/main/res/values*/**`, `app/src/main/res/drawable*/**`; aegis `apps/ui/frontend/**`; kabl `crates/ui/src/**`. A PR touching UI and non-UI paths counts.
+- It counts only PRs merged, records created and reviews stamped up to `UI_UNTIL = 2026-12-06T12:00+01:00`, so a rerun prints the same output. The range starts at the project's first slice record; aegis has no slice records, so its range starts at its first merged `claude/` PR (#1, the nonslop wiring).
+- `gh pr list` returns at most 100 files per PR. The query re-reads those PRs through the files endpoint: Overgrown #68 was the only one in range. kabl has 20 such PRs, all before its range.
+- Review rounds and must-fix verdicts come from the records' `reviews`. The records do not tell capture reviews from code reviews, so these are all review rounds.
+- Bounce-backs were read by hand. The sample is every UI PR if a project has 20 or fewer, otherwise the 20 most recent by merge time. For each sampled PR I read the owner's messages in the main-session transcripts between the slice record's creation and the merge (no record: the 24 h before the merge, clipped to the range start), with the coordinator's text around them where needed.
+  - **bounce:** the owner asks for a visual change after captures were sent and before the merge.
+  - **redo:** a sampled PR whose brief gives the look of earlier merged work as its reason. The quote is the owner line that started it.
+  - **unclear:** the owner asks for a change that is not clearly visual, or a look fix the coordinator raised and the owner only picked as an option (kabl #309 and #330), which is not an owner request for a visual change.
+- One row per case in `eval/usage/ui-bounce.csv`. Every PR in it is in its project's `q.py ui` list.
+- Limit: this reads owner messages, not diffs. A visual regression nobody reported, which is what a pixel baseline exists to catch, cannot show up in this count.
+- The query also prints how many UI branches hold more than one slice record and how many UI PRs share a branch; reviews are summed over all records of a branch. Both are 0 in all three projects.
+
+| | Overgrown | aegis | kabl |
+|---|---|---|---|
+| range | 2026-11-23 18:07 .. 12-06 12:00 | 2026-11-21 21:01 .. 12-06 12:00 | 2026-11-23 19:06 .. 12-06 12:00 |
+| merged PRs in range | 135 | 5 | 127 |
+| UI PRs | 53 | 1 (#2) | 63 |
+| with slice record / no record | 53 / 0 | 0 / 1 | 63 / 0 |
+| review rounds / must-fix verdicts | 90 / 24 | none recorded | 113 / 14 |
+| bounce-back sample | 20 most recent (#85 .. #136) | all 1 | 20 most recent (#306 .. #334) |
+| bounce / redo / unclear | 2 / 0 / 1 | 0 / 0 / 0 | 0 / 2 / 2 |
+
+Query for the first five rows: `python3 eval/usage/q.py ui overgrown`, `python3 eval/usage/q.py ui aegis`, `python3 eval/usage/q.py ui kabl`. The last row is `eval/usage/ui-bounce.csv`.
+
+**Overgrown.** 2 bounces in 20 sampled UI PRs, 1 unclear.
+- #125 (plant picture): the coordinator sent two shapes. The owner picked one and widened it: "Let's do circle, perhaps a bigger oval or smth? Not just that place, everywhere instead of glyphs".
+- #130 (Before you go): after the 1.0x and 2.0x font-scale captures, "all 1.0x looks good, what is 2.0x? Theyre bad". The builder reworked the 2.0x layout.
+- Unclear: #133 (pot height fit) came from a form-behaviour nitpick during #130.
+
+Reading: pixel baselines are not supported by this sample. Both bounces came from captures that were sent, and the owner judged them. One was a taste choice and one a large-font layout that a capture already showed. Neither was an unintended change to an existing screen, and that is the only thing a pixel baseline catches. A layout check at the largest font size (wrapping, buttons alone on a line) would have raised #130 before the owner saw it. That is tree-dump or lint territory.
+
+**aegis.** 1 UI PR in range, #2, with no slice record. It got no visual change request from the owner. aegis has had no UI work under nonslop since the wiring, so this is no evidence either way.
+
+**kabl.** 0 owner bounces in 20 sampled UI PRs, 2 redos and 2 unclear, all about the look:
+- Unclear, #309: track faint and range ends missing on face sliders, seen in the #294 captures. The coordinator raised it and the owner chose to fix it ("1 a").
+- Redo, #324: cables drawn over titles and labels, clipped card titles, a selector drawn past its face. The capture sweep of the migrated patches (#304) found these, not the owner. The brief cites his "MAXIMUM LEGIBILITY" rule.
+- Redo, #327: label dimming after #324, "The current opacity drop is a bit too much maybe?". Captures of three strengths were made and the owner picked one.
+- Unclear, #330: rack selectors a minimum size when zoomed out, after #324. The coordinator raised it and the owner chose it ("1. b / 2. b").
+
+Reading: pixel baselines are not supported by this sample either. #324's defects were overlaps and clipping on screens that had never been captured, so no baseline existed to diff against. An overlap and clipping check over a UI tree dump would have caught them. #309 is a contrast problem, which a contrast lint would catch. #327 and #330 were taste and size calls that only captures shown to the owner settle.
