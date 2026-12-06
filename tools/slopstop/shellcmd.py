@@ -9,6 +9,7 @@ the Stop-time diff check is the authority for those.
 """
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
 
@@ -288,8 +289,9 @@ def git_call(cmd: Simple) -> Git | None:
         if arg in GIT_GLOBAL_VALUE and i + 1 < len(argv):
             if arg == "-c":
                 config.append(argv[i + 1])
-            elif arg == "-C":
-                directory = argv[i + 1]
+            elif arg == "-C" and argv[i + 1]:
+                # git changes into each -C in turn: a relative one is taken from the one before
+                directory = os.path.join(directory, argv[i + 1]) if directory else argv[i + 1]
             i += 2
         elif arg.startswith("-c") and "=" in arg and not arg.startswith("--"):
             config.append(arg[2:])

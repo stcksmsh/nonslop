@@ -927,20 +927,41 @@ def test_chains(repo: Path) -> None:
             (repo, "git status"),
             (repo, "git -C .claude/worktrees/chain push"),
             (tree, "git push"),
-            (repo, "git push origin --delete claude/design-spec")]:
+            (repo, "git push origin --delete claude/design-spec"),
+            # `&&` runs the part after a move only where the move led (0.2.17)
+            (repo, "cd .claude/worktrees/chain && git push"),
+            (repo, f"cd {tree} && git push"),
+            (repo, f"cd {repo / '.claude'} && cd worktrees/chain && git push"),
+            (repo, "git switch -q claude/chain-b && git push"),
+            (repo, "git checkout -b claude/new && git push"),
+            (repo, "pushd .claude/worktrees/chain && git push"),
+            (repo, f"cd {tree} && git push | cat")]:
         out = denied(cwd, command, "a1")
         check(f"guard allows `{command}`", out.strip() == "", out)
     for cwd, command in [
             # start place always judged (owner, 2026-12-02)
-            (repo, "cd .claude/worktrees/chain && git push"),
-            # start place always judged (owner, 2026-12-02)
             (repo, f"cd {tree} ; git push"),
-            # start place always judged (owner, 2026-12-02)
-            (repo, "git switch -q claude/chain-b && git push"),
-            # start place always judged (owner, 2026-12-02)
-            (repo, "git checkout -b claude/new && git push"),
-            # start place always judged (owner, 2026-12-02)
-            (repo, "pushd .claude/worktrees/chain && git push"),
+            (repo, f"cd {tree} || git push"),
+            (repo, f"cd {tree} && true; git push"),
+            (repo, f"cd {tree} && true\ngit push"),
+            # each `&&` step must have succeeded: the last move decides
+            (repo, f"cd {tree} && cd {repo} && git push"),
+            # an explicit default-branch refspec is refused wherever it runs
+            (repo, f"cd {tree} && git push origin main"),
+            (repo, f"cd {tree} && git push origin HEAD:refs/heads/main"),
+            # a part before the move runs in the start place
+            (repo, f"git push && cd {tree}"),
+            # a move after an assignment or a shell-state builtin is not followed
+            (repo, f"CDPATH=/ cd {tree} && git push"),
+            (repo, f"X=1 && cd {tree} && git push"),
+            (repo, f"export CDPATH=/ && cd {tree} && git push"),
+            (repo, f"command cd {tree} && git push"),
+            (repo, f"exec cd {tree} && git push"),
+            # a redirection before the program: not followed as a move
+            (tree, f"</dev/null cd {repo} && git push"),
+            (tree, f"2>/dev/null cd {repo} && git push"),
+            # the same part twice is judged in every place
+            (repo, f"git push && cd {tree} && git push"),
             # start place always judged (owner, 2026-12-02)
             (repo, "builtin cd .claude/worktrees/chain && git push"),
             # start place always judged (owner, 2026-12-02)
@@ -962,7 +983,40 @@ def test_chains(repo: Path) -> None:
             (repo, "{ time -p git push; }")]:
         out = denied(cwd, command, "a1")
         check(f"guard denies `{command}`", '"deny"' in out, out)
-    out = denied(repo, "cd .claude/worktrees/chain && git push", "a1")
+    # a move the chain cannot follow, or a git call pointed at another repository, ends it (review of 0.2.17)
+    link = tree / "l"
+    link.symlink_to(repo / ".claude")
+    (tree / "z").mkdir()
+    (repo / ".claude" / "tmp" / "z").mkdir(parents=True)
+    cdpath = os.environ.pop("CDPATH", None)
+    for cwd, command in [
+            # git applies each -C from the one before
+            (repo, f"cd {tree} && git -C ../../../.claude/tmp -C z push"),
+            (repo, f"cd -P {link}/.. && git push"),
+            (repo, f"cd {link} && cd -P .. && git push"),
+            (repo, f"cd {link} && git push"),
+            (repo, f"pushd -n {tree} && git push"),
+            (repo, f"cd -- {tree} && git push"),
+            (repo, f"cd {tree} && git --git-dir={repo}/.git push"),
+            (repo, f"cd {tree} && git --work-tree={repo} push"),
+            (repo, f"cd {tree} && env GIT_DIR={repo}/.git git push"),
+            (repo, f"cd {tree} && env -C {repo} git push"),
+            (repo, f"cd {tree} && /usr/bin/env git push")]:
+        out = denied(cwd, command, "a1")
+        check(f"guard denies `{command}`", '"deny"' in out, out)
+    os.environ["CDPATH"] = str(tree)
+    try:
+        out = denied(repo, "cd .claude && cd worktrees/chain && git push", "a1")
+        check("guard does not follow a relative cd under an inherited CDPATH", '"deny"' in out, out)
+        out = denied(repo, f"cd {tree} && cd ./.claude/.. && git push", "a1")
+        check("guard follows `./` under an inherited CDPATH", out.strip() == "", out)
+    finally:
+        os.environ.pop("CDPATH")
+        if cdpath is not None:
+            os.environ["CDPATH"] = cdpath
+    link.unlink()
+    (tree / "z").rmdir()
+    out = denied(repo, "cd .claude/worktrees/chain; git push", "a1")
     check("a denial a `cd` would have avoided names `git -C`",
           f"run `git -C {tree} push` as its own call" in out and out.count("\\n") == 1, out)
     began = time.monotonic()
@@ -1097,6 +1151,73 @@ def test_chains(repo: Path) -> None:
     check("guard reads only main's first-parent line for a squash-merged tree", '"deny"' in out and "no remote" in out, out)
 
 
+def test_scratch_repo(repo: Path) -> None:
+    """A test fixture made with `git init` under the scratch dir is not the project: its default branch
+    is not protected. A project worktree there, or a push to the project's remote, still is."""
+    def denied(cwd: Path, command: str) -> str:
+        return guard(cwd, "Bash", {"command": command}, "a1")
+
+    scratch = repo / ".claude" / "tmp" / "fixture"
+    scratch.mkdir(parents=True)
+    fixture, bare = scratch / "repo", scratch / "bare.git"
+    for cwd, args in [(scratch, ["init", "-q", "-b", "main", str(fixture)]),
+                      (scratch, ["init", "-q", "--bare", "-b", "main", str(bare)]),
+                      (fixture, ["-c", "user.email=t@example.invalid", "-c", "user.name=t",
+                                 "commit", "-q", "--allow-empty", "-m", "fixture"]),
+                      (fixture, ["remote", "add", "origin", str(bare)])]:
+        command = shlex.join(["git", *args])
+        out = denied(cwd, command)
+        check(f"guard allows `{command}` in a scratch repo", out.strip() == "", out)
+        git(cwd, *args)
+    # a session started inside the fixture is not wired at all: these start in the project
+    for cwd, command in [(repo, f"git -C {fixture} push"),
+                         (repo, f"git -C {fixture} push {bare} main"),
+                         (repo, f"git -C {fixture} push origin main"),
+                         (repo, f"cd {fixture} && git push -u origin main")]:
+        out = denied(cwd, command)
+        check(f"guard allows `{command}` to a scratch repo's default branch", out.strip() == "", out)
+    git(fixture, "push", "-q", "-u", "origin", "main")
+
+    origin = git(repo, "remote", "get-url", "origin")
+    # anything in the command that may change the push's destination or repository voids the exemption
+    (repo / ".claude" / "tmp" / "q" / fixture.relative_to(repo)).mkdir(parents=True)
+    (fixture / "a" / "b").mkdir(parents=True)
+    for command in [f"git -C .claude/tmp/q -C {fixture.relative_to(repo)} push origin main",
+                    f"cd {fixture}/a/b && git -C ../.. -C ../.. push origin main",f"cd {fixture} && git remote set-url origin {origin} && git push origin main",
+                    f"git -C {fixture} config remote.origin.url {origin}; git -C {fixture} push origin main",
+                    f"GIT_DIR={repo}/.git git -C {fixture} push origin main",
+                    f"env GIT_DIR={repo}/.git git -C {fixture} push origin main",
+                    f"git -C {fixture} --git-dir={repo}/.git push origin main",
+                    f"cd {fixture} && git --git-dir={repo}/.git push origin main",
+                    f"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.url GIT_CONFIG_VALUE_0={origin} git -C {fixture} push origin main",
+                    f"git -C {fixture} --config-env=remote.origin.url=U push origin main",
+                    f"git -C {fixture} -c include.path=x push origin main",
+                    f"HOME=x git -C {fixture} push origin main",
+                    f"echo x >> {fixture}/.git/config; git -C {fixture} push origin main",
+                    f"python3 x.py; git -C {fixture} push origin main",
+                    f'git -C {fixture} push "$U" main']:
+        out = denied(repo, command)
+        check(f"guard still denies `{command}`", '"deny"' in out and "default branch" in out, out)
+    verify = scratch / "verify"
+    git(repo, "worktree", "add", "-q", "--detach", str(verify), "origin/main")
+    git(fixture, "remote", "add", "project", origin)
+    for cwd, command in [(verify, "git push origin main"),
+                         (verify, "git push origin HEAD:main"),
+                         (repo, f"cd {verify} && git push origin HEAD:main"),
+                         (repo, f"git -C {fixture} push project main"),
+                         (repo, f"git -C {fixture} push {origin} main"),
+                         (repo, f"git -C {fixture} push {repo} main"),
+                         (repo, f"cd {fixture} && git push {repo} main"),
+                         (repo, f"git -C {fixture} -c remote.origin.url={origin} push origin main")]:
+        out = denied(cwd, command)
+        check(f"guard still denies `{command}`", '"deny"' in out and "default branch" in out, out)
+    git(fixture, "remote", "remove", "project")
+    git(fixture, "remote", "set-url", "--push", "origin", origin)
+    out = denied(repo, f"git -C {fixture} push origin main")
+    check("guard still denies a scratch repo's push whose push URL is the project's", '"deny"' in out, out)
+    git(repo, "worktree", "remove", str(verify))
+
+
 def test_style() -> None:
     _, out, _ = hook("session_start.py", {}, "--print")
     check("session start carries the Style block", "least that works" in out and "full sentences for warnings" in out, out[-400:])
@@ -1116,6 +1237,7 @@ def run_tests(work: Path) -> None:
     test_shared_slop_logs(repo)
     test_merge_policy(work)
     test_style()
+    test_scratch_repo(repo)
     test_chains(repo)
 
 

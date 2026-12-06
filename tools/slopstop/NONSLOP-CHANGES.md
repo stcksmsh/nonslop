@@ -135,3 +135,10 @@ Selftest case: "stop lets advisory-only findings through silently and logs them 
   the previous `slop.py`.
 
 Selftest after these: 91 passed, 0 failed, 3 skipped (detekt, biome, cppcheck missing).
+
+## 2026-12-06: git -C values compose
+
+- `git_call` composed only the last `-C`; git changes into each in turn, a relative one taken from the
+  one before and an absolute one replacing it, and skips an empty one. `Git.directory` is now that
+  composed path (`git -C a -C ../b` -> `a/../b`), so a caller checks the directory git really runs in.
+- Selftest: one new case (stacked, absolute and empty `-C` values). It fails on the previous `shellcmd.py`.

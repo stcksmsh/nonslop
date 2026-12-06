@@ -5,6 +5,25 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
 
 "Upgrade" lists what a wired project must change by hand after updating, if anything.
 
+## 0.2.17
+
+- **Fixed: `cd <dir> && git ...` is judged where it runs.** A part of a command's leading `&&` chain
+  runs only after every move before it succeeded, so the guard judges it only in the place that `cd`,
+  `pushd`, `git switch` or `git checkout` leads to, not also in the start directory. `cd <worktree> &&
+  git push` from a main checkout on the default branch is no longer refused. `;`, `||`, `|`, a newline
+  (also the one after a heredoc), subshells, shell words, assignments, builtins that change the shell's
+  state and moves whose target does not exist yet still end the chain: what follows is judged in every
+  place, as before. An explicit default-branch refspec is refused wherever it runs. The chain also ends at
+  a `cd`/`pushd` with an option, through a symlink or under an inherited `CDPATH`, and at a wrapped or
+  redirected git call (`env`, `GIT_*=`, `--git-dir`, `--work-tree`, `-c`). Stacked `git -C` values are
+  composed the way git applies them.
+- **Fixed: pushes inside a scratch test repository.** A repository under the scratch dir that is not the
+  project (a fixture made with `git init`) may push to its own default branch. A project worktree placed
+  under the scratch dir, and a push whose destination is one of the project's remotes or the project
+  itself, are still refused.
+
+Upgrade: nothing required.
+
 ## 0.2.16
 
 - **Fix: `nonslop status` no longer lists failing finish checks for branches that are gone.** An entry in
