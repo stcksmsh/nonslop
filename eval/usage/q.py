@@ -660,9 +660,12 @@ def q_ui(project: str) -> None:
     listed = json.loads(gh("pr", "list", "-R", repo, "--state", "merged", "--limit", "1000",
                            "--json", "number,headRefName,mergedAt,files"))
     prs = sorted((p for p in listed if epoch(p["mergedAt"]) <= UI_UNTIL), key=lambda p: (p["mergedAt"], p["number"]))
-    records = {r["branch"]: r for r in slice_records(project) if epoch(r.get("created")) <= UI_UNTIL}
+    records = defaultdict(list)
+    for record in slice_records(project):
+        if epoch(record.get("created")) <= UI_UNTIL:
+            records[record["branch"]].append(record)
     # The range starts at the first slice record; a project without records starts at its first claude/ PR.
-    start = min((epoch(r["created"]) for r in records.values()),
+    start = min((epoch(r["created"]) for group in records.values() for r in group),
                 default=min((epoch(p["mergedAt"]) for p in prs if p["headRefName"].startswith("claude/")),
                             default=UI_UNTIL))
     prs = [p for p in prs if epoch(p["mergedAt"]) >= start]
@@ -680,14 +683,17 @@ def q_ui(project: str) -> None:
           f"file lists re-read past 100 files {refetched or 'none'}")
     print(f"UI PRs {len(ui)}  with slice record {sum(p['headRefName'] in records for p in ui)}  "
           f"no record {sum(p['headRefName'] not in records for p in ui)}")
+    # A branch can hold several records (a re-created slice) and several PRs; reviews are summed over its records.
+    print(f"branches with more than one record {sum(len(records[p['headRefName']]) > 1 for p in ui)}  "
+          f"UI PRs sharing a branch {len(ui) - len({p['headRefName'] for p in ui})}")
     rounds = must_fix = 0
     for pr in ui:
-        record = records.get(pr["headRefName"])
-        reviews = [v for v in (record or {}).get("reviews") or [] if epoch(v.get("ts")) <= UI_UNTIL]
+        group = records.get(pr["headRefName"], [])
+        reviews = [v for r in group for v in r.get("reviews") or [] if epoch(v.get("ts")) <= UI_UNTIL]
         fixes = sum(v.get("verdict") == "must-fix" for v in reviews)
         rounds += len(reviews)
         must_fix += fixes
-        note = f"reviews {len(reviews)} must-fix {fixes}" if record else "no record"
+        note = f"reviews {len(reviews)} must-fix {fixes}" if group else "no record"
         print(f"  #{pr['number']:<4} {pr['mergedAt'][:10]}  {pr['headRefName']:<40} {note}")
     print(f"review rounds {rounds}  must-fix verdicts {must_fix}  "
           "(records do not tell capture reviews from code reviews)")
