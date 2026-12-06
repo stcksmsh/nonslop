@@ -18,6 +18,7 @@ that could not look must not answer "allowed") unless SLOP_FAIL_OPEN=1; either w
 """
 
 import fnmatch
+import functools
 import importlib
 import itertools
 import json
@@ -55,6 +56,9 @@ SECRET_EXEMPT = re.compile("(" + "|".join(re.escape(e) for e in SECRET_EXEMPT_EN
 GLOB_CHARS = re.compile(r"[*?\[{]")
 VARIABLE = re.compile(r"\$(?:\{(\w+)\}|(\w+))")
 MAX_BRACES = 256
+KEYWORDS = {"do", "then", "else", "elif", "if", "while", "until", "!", "{", "time"}
+DECLARE = {"export", "declare", "typeset", "local", "readonly"}
+MAX_GLOB = 64  # longer globs are not walked (glob_secret)
 # programs whose first operand is a pattern or a program, not a file, unless one is given by option
 PATTERN_FIRST = {"grep", "egrep", "fgrep", "rg", "ag", "awk", "sed", "jq", "yq"}
 PATTERN_OPTION = re.compile(r"-[ef]|--(regexp|file|expression|from-file)(=.*)?")
@@ -240,7 +244,7 @@ def brace_group(word: str) -> tuple[int, int, list[str]] | None:
     return None
 
 
-def glob_tokens(pattern: str) -> list:
+def glob_tokens(pattern: str) -> tuple:
     """A glob as tokens: None for `*`, else (negated, ranges) for the one character it takes."""
     tokens, i = [], 0
     while i < len(pattern):
@@ -248,14 +252,14 @@ def glob_tokens(pattern: str) -> list:
         if char == "*":
             tokens.append(None)
         elif char == "?":
-            tokens.append((True, []))
+            tokens.append((True, ()))
         elif char == "[" and (bracket := glob_class(pattern, i)):
             negated, ranges, i = bracket
-            tokens.append((negated, ranges))
+            tokens.append((negated, tuple(ranges)))
         else:
-            tokens.append((False, [(char, char)]))
+            tokens.append((False, ((char, char),)))
         i += 1
-    return tokens
+    return tuple(tokens)
 
 
 def glob_class(pattern: str, start: int) -> tuple[bool, list[tuple[str, str]], int] | None:
@@ -284,11 +288,16 @@ def glob_secret(pattern: str) -> bool:
     """Whether some secret name that is not exempt matches the glob `pattern`, decided against the
     secret name forms, not the directory. Walks the glob, one secret form and the exempt endings
     together over the characters any of them names plus one stand-in (None) for every other. As in
-    the shell, a leading `.` is only matched by a `.` written in the glob."""
+    the shell, a leading `.` is only matched by a `.` written in the glob. For the extension forms
+    (`?*.pem`) the extension must be spelled by the glob, not taken by a `*`: `*.pe?` is a key,
+    `README*` is not. A glob too long to walk in time counts as a hit."""
+    if len(pattern) > MAX_GLOB:
+        return True
     tokens = glob_tokens(pattern)
     known = {c for g in SECRET_GLOBS + SECRET_EXEMPT_ENDS for c in g + g.upper()}
     known |= {c for token in tokens if token for pair in token[1] for c in pair}
     symbols = [*sorted(known), None]
+    dot = (False, ((".", "."),))
 
     def takes(token, symbol) -> bool:
         negated, ranges = token
@@ -296,53 +305,59 @@ def glob_secret(pattern: str) -> bool:
             return negated or any(ord(hi) - ord(lo) + 1 > sum(lo <= c <= hi for c in known) for lo, hi in ranges)
         return any(lo <= symbol <= hi for lo, hi in ranges) != negated
 
-    def step(glob: list, states: frozenset, symbol, case=lambda s: s, leading: bool = False) -> frozenset:
-        if leading and symbol == ".":
-            return closure(glob, {i + 1 for i in states if i < len(glob) and glob[i] == (False, [(".", ".")])})
-        moved = {i if glob[i] is None else i + 1 for i in states
-                 if i < len(glob) and (glob[i] is None or takes(glob[i], case(symbol)))}
-        return closure(glob, moved)
-
-    def lower(symbol):
-        return symbol.lower() if symbol else None
+    @functools.cache
+    def moves(glob: tuple, i: int, symbol) -> list[tuple[int, int, bool]]:
+        """(token index, next position, whether a `*` took it) for each way `symbol` is taken."""
+        return [(k, k, True) if glob[k] is None else (k, k + 1, False) for k in skips(glob, i)
+                if k < len(glob) and (glob[k] is None or takes(glob[k], symbol))]
 
     for secret in SECRET_GLOBS:
-        form = glob_tokens(secret)
-        start = (closure(tokens, {0}), closure(form, {0}), "")
-        seen, todo = {start}, [start]
+        form, extension = glob_tokens(secret), secret.startswith("?*")
+        todo = [(0, 0, "", True)]
+        seen = set(todo)
         while todo:
-            mine, theirs, tail = todo.pop()
-            if len(tokens) in mine and len(form) in theirs and not tail.endswith(SECRET_EXEMPT_ENDS):
+            i, j, tail, first = todo.pop()
+            if len(tokens) in skips(tokens, i) and len(form) in skips(form, j) and not tail.endswith(SECRET_EXEMPT_ENDS):
                 return True
             for symbol in symbols:
-                state = (step(tokens, mine, symbol, leading=(mine, theirs, tail) == start),
-                         step(form, theirs, symbol, lower),
-                         exempt_tail(tail + (lower(symbol) or "\0")))
-                if state[0] and state[1] and state not in seen:
-                    seen.add(state)
-                    todo.append(state)
+                lower = symbol.lower() if symbol else None
+                after = exempt_tail(tail + (lower or "\0"))
+                for k, i2, starred in moves(tokens, i, symbol):
+                    if first and symbol == "." and not (k == 0 and tokens[0] == dot):
+                        continue
+                    for spot, j2, _ in moves(form, j, lower):
+                        if starred and extension and spot >= 2:
+                            continue
+                        state = (i2, j2, after, False)
+                        if state not in seen:
+                            seen.add(state)
+                            todo.append(state)
     return False
 
 
-def closure(glob: list, states) -> frozenset:
-    """`states` plus every position a run of `*` can be skipped to."""
-    out = set()
-    for i in states:
-        while i < len(glob) and glob[i] is None:
-            out.add(i)
-            i += 1
-        out.add(i)
-    return frozenset(out)
+def skips(glob: tuple, i: int) -> list[int]:
+    """`i` and every position a run of `*` from it can be skipped to."""
+    out = [i]
+    while i < len(glob) and glob[i] is None:
+        i += 1
+        out.append(i)
+    return out
 
 
+@functools.cache
 def exempt_tail(text: str) -> str:
     """The longest ending of `text` that can still grow into an exempt ending."""
     return next(text[k:] for k in range(len(text) + 1) if any(e.startswith(text[k:]) for e in SECRET_EXEMPT_ENDS))
 
 
-def reader_secret(simple) -> str | None:
+def reader_secret(simple, literal: frozenset = frozenset()) -> str | None:
     """A secret file a reading program is given, or one a redirection with no program reads
-    (`$(< .env)`). A pattern or program operand is only checked as written, not as a glob."""
+    (`$(< .env)`). A pattern or program operand, and a word in `literal` (its glob characters were
+    quoted), is only checked as written, not as a glob."""
+    argv = list(simple.argv)
+    while argv and argv[0] in KEYWORDS:  # `do cat .env`, `then cat .env`
+        argv.pop(0)
+    simple = SH.Simple(argv, reads=simple.reads)
     if simple.prog not in READERS and simple.argv:
         return None
     operands = [a for a in simple.argv[1:] if not a.startswith("-")]
@@ -350,19 +365,23 @@ def reader_secret(simple) -> str | None:
         if is_secret(operands[0]):
             return operands[0]
         operands = operands[1:]
-    return next((a for a in operands + simple.reads if names_secret(a)), None)
+    return next((a for a in operands + simple.reads if (is_secret if a in literal else names_secret)(a)), None)
 
 
 def assigned_secret(texts: list[str]) -> str | None:
-    """A secret file read through a variable assigned earlier in the same command (`f=.env; cat $f`).
-    Only plain assignments before the use count; a variable set elsewhere cannot be seen."""
+    """A secret file read through a variable assigned earlier in the same command (`f=.env; cat $f`,
+    `export f=.env`, `g=$f`). Only assignments before the use count; a variable set elsewhere cannot
+    be seen. An expanded word is judged as a glob, quoted or not."""
     for text in texts:
         values: dict[str, str] = {}
         for simple in SH.parse(text):
-            if not simple.argv and not simple.reads:
-                values.update(simple.env)
-                continue
             argv, reads = [expanded(a, values) for a in simple.argv], [expanded(r, values) for r in simple.reads]
+            if not argv and not reads:
+                values.update({key: expanded(value, values) for key, value in simple.env.items()})
+                continue
+            if simple.prog in DECLARE:
+                values.update(a.split("=", 1) for a in argv[1:] if SH.ASSIGN.match(a))
+                continue
             if (argv, reads) != (simple.argv, simple.reads) and (hit := reader_secret(SH.Simple(argv, reads=reads))):
                 return hit
     return None
@@ -370,6 +389,40 @@ def assigned_secret(texts: list[str]) -> str | None:
 
 def expanded(word: str, values: dict[str, str]) -> str:
     return VARIABLE.sub(lambda m: values.get(m[1] or m[2], m[0]), word)
+
+
+def quoted_globs(texts: list[str]) -> frozenset:
+    """Words whose glob characters are all inside quotes, so the shell takes them as written
+    (`cat ".e*"`). A word also written unquoted somewhere is not one; text that will not split
+    gives none."""
+    quoted, bare = set(), set()
+    for text in texts:
+        lexer = shlex.shlex(text, posix=False, punctuation_chars=True)
+        lexer.whitespace_split = True
+        try:
+            tokens = list(lexer)
+        except ValueError:
+            return frozenset()
+        for token in tokens:
+            if GLOB_CHARS.search(token):
+                (bare if unquoted_glob(token) else quoted).add(dequoted(token))
+    return frozenset(quoted - bare)
+
+
+def unquoted_glob(token: str) -> bool:
+    quote, i = "", 0
+    while i < len(token):
+        char = token[i]
+        if quote:
+            quote = "" if char == quote else quote
+        elif char in "'\"":
+            quote = char
+        elif char == "\\":
+            i += 1
+        elif GLOB_CHARS.match(char):
+            return True
+        i += 1
+    return False
 
 
 def interpreter_secret(args: list[str]) -> str | None:
@@ -791,6 +844,7 @@ class Guard:
         # past this, refuse rather than check on: a long chain of git calls must not reach the hook's
         # 120 s timeout, where Claude Code would let the call through unchecked
         self.deadline = time.monotonic() + CHECK_BUDGET
+        self.literal: frozenset = frozenset()  # quoted glob words in a Bash command (quoted_globs)
         self.subagent = bool(hook_input.get("agent_id"))
         self.merges: dict[tuple[str, str], dict] = {}  # merges let through, for the merge log
         self.top = worktree_root(self.cwd) or root
@@ -1116,6 +1170,7 @@ class Guard:
             return self.timeout_verdict()
         if hit := self.heredoc_secret(docs, text_only) or (not text_only and self.heredoc_write(docs)):
             return hit
+        self.literal = quoted_globs([command, *scripts])
         if self.config.get("guard", {}).get("secret_read", True) and (hit := assigned_secret([command, *scripts])):
             return "secret-read", self.secret_message(hit)
         if self.subagent and hidden_nonslop(command, bodies):
@@ -1292,7 +1347,7 @@ class Guard:
         for target in slop.write_targets(simple, SH) + target_dirs(simple):
             if reason := self.path_reason(target):
                 return "path-guard", reason
-        if secrets and (hit := reader_secret(simple)):
+        if secrets and (hit := reader_secret(simple, self.literal)):
             return "secret-read", self.secret_message(hit)
         if (secrets and (INTERPRETER.fullmatch(simple.prog) or shell_argv(simple))
                 and (hit := interpreter_secret(simple.argv[1:]))):

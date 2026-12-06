@@ -335,15 +335,31 @@ def test_guard(repo: Path) -> None:
     # a glob, a brace or a variable set earlier in the command that can name a secret file reads it
     for command in ["cat .en?", "cat .e*", "awk 1 .en[v]", "head .env*", "cat {.env,a}", "cat .env.exam*",
                     "cat .EN?", "cat keys/*.pem", "f=.env; cat $f", "f=.env && cat \"$f\"", "f=.env; cat ${f}",
-                    "f=.e*; cat $f", "f=.env; cat < $f", "grep -e TOKEN .e*"]:
+                    "f=.e*; cat $f", "f=.env; cat < $f", "grep -e TOKEN .e*",
+                    "export f=.env; cat $f", "declare f=.env; cat $f", "declare -x f=.env; cat $f",
+                    "typeset f=.env; cat $f", "local f=.env; cat $f", "readonly f=.env; cat $f",
+                    "f=.env; g=$f; cat $g", "f=.env; for x in 1; do cat $f; done", "cat *.pe?", "cat *.{pem,x}",
+                    "cat x.ke[y]", "cat *.pem*", "cat .secr*", "cat id_*", "cat .netr?", "cat \".e*\" .e*",
+                    "cat " + "?" * 300 + "x"]:
         out = bash(command)
         check(f"guard denies secret read `{command}`", '"deny"' in out and "holds secrets" in out, out)
     for command in ["cat *.py", "cat src/*", "ls .e*", "cat .editorconfig", "grep -r foo --include='*.ts'",
                     "cat .env.example", "cat .env.exampl[e]", "cat src/*.{py,ts}", "cat $f; f=.env",
                     "f=.env; echo $f", "cat \"$HOME/.env.example\"", "grep -n 'x.*' src/a.py",
-                    "awk -F, '{print $1,$2}' src/a.py", "sed 's/a.*/b/' src/a.py"]:
+                    "awk -F, '{print $1,$2}' src/a.py", "sed 's/a.*/b/' src/a.py",
+                    "cat README*", "cat foo*", "cat Makefile*", "cat test_*", "cat build.*", "cat .git*",
+                    "diff a/*.* b/*.*", "tee log*", "cat *.*", "cat \".e*\"", "cat '.en?'"]:
         out = bash(command)
         check(f"guard allows `{command}`", out.strip() == "", out)
+    # a glob too long to walk counts as a hit at once; the longest one walked stays well inside the hook's time
+    started = time.monotonic()
+    long_hit = guard_module.glob_secret("?" * 300 + "x")
+    check("guard takes a 301-character glob as a hit in under 0.5 s", long_hit and time.monotonic() - started < 0.5,
+          time.monotonic() - started)
+    started = time.monotonic()
+    walked = guard_module.glob_secret("?" * 63 + "x")
+    check("guard walks a 64-character glob in under 2 s", not walked and time.monotonic() - started < 2,
+          time.monotonic() - started)
     for pattern in [".env*", "*.pem", ".e*", "{*.py,.env}", "**/.en?"]:
         out = guard(repo, "Grep", {"pattern": "TOKEN", "glob": pattern})
         check(f"guard denies Grep glob `{pattern}`", '"deny"' in out and "holds secrets" in out, out)
