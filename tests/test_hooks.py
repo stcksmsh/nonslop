@@ -588,7 +588,12 @@ def test_merge_other_repo(repo: Path, work: Path) -> None:
             out = merge(allow, deny, command)
             check(f"`{command}` is judged by other/repo", out.strip() == "", out)
         for command in ["gh pr merge -R x/y https://github.com/other/repo/pull/5", "gh pr merge 5 -R other",
-                        "gh pr merge -R", "gh api -X PUT repos/other/pulls/5/merge"]:
+                        "gh pr merge -R", "gh api -X PUT repos/other/pulls/5/merge",
+                        "gh pr merge 5 -dRother/repo", "gh pr merge 5 -sR other/repo", "gh pr merge 5 -dbfoo",
+                        "gh pr merge 5 -R other/repo -R x/y", "gh pr merge -- 5",
+                        "gh api -X PUT repos/{owner}/other/pulls/5/merge",
+                        "GH_REPO=other/repo gh pr merge 5", "env GH_REPO=other/repo gh pr merge 5",
+                        "GH_HOST=example.com gh pr merge 5", "gh -R other/repo pr merge 5"]:
             out = merge(allow, deny, command)
             check(f"`{command}` is refused as not told", '"deny"' in out and "could not tell" in out, out)
         out = merge(allow, deny, "gh api -X PUT repos/{owner}/{repo}/pulls/5/merge")

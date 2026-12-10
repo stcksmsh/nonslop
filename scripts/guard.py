@@ -1058,7 +1058,7 @@ class Guard:
     @classmethod
     def merge_args(cls, argv) -> tuple[list[str], str | None]:
         """(positional arguments, the -R/--repo value) of a `gh pr merge`; the value is None when absent."""
-        positional, repo, i = [], None, 3
+        positional, repo, i = [], None, 3 if argv[1:3] == ["pr", "merge"] else argv.index("merge", 2) + 1
         while i < len(argv):
             arg = argv[i]
             long = arg.split("=", 1)[0] if arg.startswith("--") else ""
@@ -1069,20 +1069,31 @@ class Guard:
             elif arg[:2] in cls.MERGE_VALUED_SHORT and not arg.startswith("--"):
                 value = arg[2:] if len(arg) > 2 else (argv[i + 1] if i + 1 < len(argv) else "")
                 i += 1 if len(arg) > 2 else 2
+            elif arg == "--" or (len(arg) > 2 and arg[0] == "-" and arg[1] != "-"
+                                 and any(c in arg[1:] for c in "RbFtA")):
+                # a bundled short-flag cluster or `--` that may carry a value: not emulated, so the repo is unknown
+                repo = "?"
+                i += 1
+                continue
             else:
                 if not arg.startswith("-"):
                     positional.append(arg)
                 i += 1
                 continue
             if long == "--repo" or arg[:2] == "-R" and not arg.startswith("--"):
-                repo = value
+                repo = value if repo is None else "?"  # a repeated -R is not guessed at
         return positional, repo
+
+    @staticmethod
+    def flagged_merge(argv) -> bool:
+        """`gh -R x/y pr merge`: gh flags before the subcommand."""
+        return len(argv) > 1 and argv[1].startswith("-") and "pr" in argv[2:] and argv[argv.index("pr", 2) + 1:][:1] == ["merge"]
 
     @classmethod
     def merged_pr(cls, command) -> str | None:
         """The pull request a `gh pr merge` or merge API call merges ("" for the current branch's)."""
         argv = command.argv
-        if command.prog == "gh" and argv[1:3] == ["pr", "merge"]:
+        if command.prog == "gh" and (argv[1:3] == ["pr", "merge"] or cls.flagged_merge(argv)):
             return next(iter(cls.merge_args(argv)[0]), "")
         if command.prog == "gh" and argv[1:2] == ["api"]:
             hit = next((MERGE_API.search(a) for a in argv[2:] if MERGE_API.search(a)), None)
@@ -1094,14 +1105,22 @@ class Guard:
         """The OWNER/REPO gh will merge in: "" for the session's own, None when it cannot be told (refused).
         A pull request URL wins over -R in gh; the two naming different repositories is not guessed at."""
         argv = command.argv
+        # GH_REPO and GH_HOST redirect gh; they may sit in the environment, in assignments, or after `env`
+        if (any(k in os.environ or k in command.env for k in ("GH_REPO", "GH_HOST"))
+                or any(re.match(r"GH_(REPO|HOST)=", a) for a in argv)):
+            return None
         if argv[1:2] == ["api"]:
             for a in argv[2:]:
                 if MERGE_API.search(a):
                     hit = re.search(r"(?:^|/)repos/([^/]+)/([^/]+)/pulls/\d+/merge\b", a)
                     if not hit:
                         return None
-                    return "" if "{" in hit[1] + hit[2] else f"{hit[1]}/{hit[2]}"
+                    if (hit[1], hit[2]) == ("{owner}", "{repo}"):
+                        return ""
+                    return None if re.search(r"[{}$`]", hit[1] + hit[2]) else f"{hit[1]}/{hit[2]}"
             return ""
+        if cls.flagged_merge(argv):
+            return None
         positional, flag = cls.merge_args(argv)
         if flag is not None and not re.fullmatch(r"[^/\s]+/[^/\s]+", flag):
             return None
