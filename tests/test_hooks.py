@@ -537,6 +537,59 @@ def test_merge_log(repo: Path, work: Path) -> None:
     check("the merge log still records the refusal", last.get("decision") == "deny" and last.get("rule") == "merge-guard", last)
 
 
+FAKE_GH_OTHER = """\
+import base64, json, os, sys
+args = sys.argv[1:]
+if "-R" in args and args[args.index("-R") + 1] != "other/repo":
+    sys.exit(1)
+if args[:1] == ["api"]:
+    if "OTHER_TOML" not in os.environ:
+        sys.exit(1)
+    print(json.dumps({"content": base64.b64encode(os.environ["OTHER_TOML"].encode()).decode()}))
+elif args[:2] == ["pr", "view"]:
+    print(json.dumps({"number": 5, "headRefName": "claude/x", "headRefOid": "abc", "state": "OPEN", "isDraft": False}))
+elif args[:2] == ["pr", "checks"]:
+    print("no checks reported on the 'claude/x' branch")
+    sys.exit(1)
+"""
+
+
+def test_merge_other_repo(repo: Path, work: Path) -> None:
+    """A merge in another repository is judged by that repository's [merge], not the session's."""
+    bin_dir = work / "fake-bin-other"
+    bin_dir.mkdir()
+    (bin_dir / "gh").write_text(f"#!{sys.executable}\n" + FAKE_GH_OTHER, encoding="utf-8")
+    (bin_dir / "gh").chmod(0o755)
+    toml = repo / ".nonslop.toml"
+    saved = toml.read_text(encoding="utf-8")
+    pr_ci = "no CI checks ran"
+
+    def merge(other: str | None, session: str, command: str = "gh pr merge 5 -R other/repo --squash") -> str:
+        toml.write_text(saved + session, encoding="utf-8")
+        env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+        env.pop("OTHER_TOML", None)
+        if other is not None:
+            env["OTHER_TOML"] = other
+        payload = {"cwd": str(repo), "session_id": "o", "tool_name": "Bash", "tool_input": {"command": command}}
+        return subprocess.run([sys.executable, str(ROOT / "scripts" / "guard.py")], input=json.dumps(payload),
+                              capture_output=True, text=True, check=False, env=env).stdout
+
+    try:
+        allow = '[merge]\nrequire = ["ci"]\nallow_no_ci = true\n'
+        deny = '\n[merge]\nrequire = ["ci"]\nallow_no_ci = false\n'
+        out = merge(allow, deny)
+        check("another repo's allow_no_ci is honoured over the session's", pr_ci not in out and out.strip() == "", out)
+        out = merge(allow, deny, "gh pr merge https://github.com/other/repo/pull/5 --squash")
+        check("a pull request URL of another repo is judged the same", pr_ci not in out and out.strip() == "", out)
+        out = merge('[merge]\nrequire = ["ci"]\n', '\n[merge]\nrequire = ["ci"]\nallow_no_ci = true\n')
+        check("the session's allow_no_ci does not rescue another repo", '"deny"' in out and pr_ci in out, out)
+        out = merge(None, '\n[merge]\nrequire = ["ci"]\nallow_no_ci = true\n')
+        check("another repo's unreadable config is refused and named",
+              '"deny"' in out and "could not read other/repo's .nonslop.toml" in out and pr_ci in out, out)
+    finally:
+        toml.write_text(saved, encoding="utf-8")
+
+
 FAKE_GH_PR = """\
 import os, sys
 if sys.argv[1:3] == ["pr", "view"]:
@@ -1355,6 +1408,7 @@ def run_tests(work: Path) -> None:
     tree = test_worktree(repo)
     test_slices(repo, tree)
     test_merge_log(repo, work)
+    test_merge_other_repo(repo, work)
     test_done_check_mapping(work)
     test_handback(work)
     test_gate_files(repo)

@@ -17,6 +17,7 @@ Every denial names what it matched and what to do instead. An internal error den
 that could not look must not answer "allowed") unless SLOP_FAIL_OPEN=1; either way it is logged.
 """
 
+import base64
 import fnmatch
 import functools
 import importlib
@@ -28,6 +29,7 @@ import shlex
 import subprocess
 import sys
 import time
+import tomllib
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -1060,21 +1062,61 @@ class Guard:
             return hit[1] if hit else None
         return None
 
+    @staticmethod
+    def merged_repo(command) -> str | None:
+        """The OWNER/REPO a merge names with -R/--repo, a pull request URL or an API path; None for the current one."""
+        argv = command.argv
+        for i, arg in enumerate(argv):
+            if arg in ("-R", "--repo") and i + 1 < len(argv):
+                return argv[i + 1]
+            if arg.startswith("--repo="):
+                return arg[len("--repo="):]
+        hit = next((m for a in argv[2:] if (m := re.search(r"(?:github\.com/|^repos/)([^/\s]+/[^/\s]+)/pulls?/\d+", a))), None)
+        return hit[1] if hit else None
+
+    def session_repo(self) -> str:
+        code, url = git_out(["remote", "get-url", "origin"], self.cwd)
+        hit = re.search(r"[:/]([^/:]+/[^/]+?)(?:\.git)?/?$", url) if code == 0 else None
+        return hit[1].lower() if hit else ""
+
+    def other_merge_config(self, repo: str) -> tuple[dict, dict, str]:
+        """(merge table, done table, note) from the other repository's .nonslop.toml on its default branch.
+        Unreadable means the strictest defaults, and the note says which file."""
+        code, out = self.run(["gh", "api", f"repos/{repo}/contents/.nonslop.toml"])
+        try:
+            if code != 0:
+                raise ValueError("not found")
+            config = tomllib.loads(base64.b64decode(json.loads(out)["content"]).decode("utf-8"))
+        except (ValueError, KeyError, TypeError):
+            return {}, {}, (f"could not read {repo}'s .nonslop.toml, so its [merge] settings are unknown and the strictest "
+                            "defaults apply (allow_no_ci false, guard on)")
+        return config.get("merge", {}), config.get("done", {}), ""
+
     def merge_reason(self, command) -> str | None:
         pr = self.merged_pr(command)
         if pr is None:
             return None
         if self.subagent:
             return "subagents never merge. Report DONE; the owner or the coordinator merges."
+        repo = self.merged_repo(command)
+        if repo and repo.lower() != self.session_repo():
+            merge, done, note = self.other_merge_config(repo)
+            if (url := re.search(r"/pull/(\d+)", pr)):
+                pr = url[1]
+            return self.unready_reason(pr, merge, repo, done, note)
         merge = self.config.get("merge", {})
         if merge.get("guard", True) is False:
             self.merges[(pr, "")] = {"pr": pr, "head": "", "passed": [], "note": "[merge] guard = false"}
             return None
         return self.unready_reason(pr, merge)
 
-    def unready_reason(self, pr: str, merge: dict) -> str | None:
+    def unready_reason(self, pr: str, merge: dict, repo: str = "", done: dict | None = None, note: str = "") -> str | None:
+        if repo and merge.get("guard", True) is False:
+            self.merges[(pr, "")] = {"pr": pr, "head": "", "passed": [], "note": f"[merge] guard = false in {repo}"}
+            return None
+        at = ["-R", repo] if repo else []
         fields = "number,headRefName,headRefOid,state,isDraft"
-        code, out = self.run(["gh", "pr", "view", *([pr] if pr else []), "--json", fields])
+        code, out = self.run(["gh", "pr", "view", *([pr] if pr else []), *at, "--json", fields])
         try:
             info = json.loads(out) if code == 0 else None
         except json.JSONDecodeError:
@@ -1083,7 +1125,7 @@ class Guard:
             return ("could not look this pull request up with `gh pr view`, so its readiness is unknown. "
                     "Check `gh auth status`; if the owner said to merge anyway, they merge it.")
         branch, head = info["headRefName"], info["headRefOid"]
-        prefix = self.config.get("done", {}).get("branch_prefix", "claude/")
+        prefix = (self.config.get("done", {}) if done is None else done).get("branch_prefix", "claude/")
         allowed = {"pr": str(info["number"]), "branch": branch, "head": head}
         if not branch.startswith(prefix):
             self.merges[(allowed["pr"], head)] = {**allowed, "passed": [], "note": "not a slice branch"}
@@ -1091,8 +1133,12 @@ class Guard:
         if info.get("state") != "OPEN":
             return f"pull request #{info['number']} is {info.get('state')}, not open."
         need = merge.get("require", ["verify", "review", "ci"])
-        problems = slices.merge_blockers(slices.load(self.config, self.cwd, branch) or {"branch": branch}, head, need)
-        if "ci" in need and (problem := self.ci_problem(str(info["number"]), merge)):
+        record = None if repo else slices.load(self.config, self.cwd, branch)
+        problems = slices.merge_blockers(record or {"branch": branch}, head, need)
+        if repo and (note or problems):
+            problems.insert(0, note or f"{repo} is another repository: its slice records were looked for there, not loaded here "
+                                       f"(judged by {repo}'s .nonslop.toml)")
+        if "ci" in need and (problem := self.ci_problem(str(info["number"]), merge, at)):
             problems.append(problem)
         if not problems:
             self.merges[(allowed["pr"], head)] = {**allowed, "passed": list(need)}
@@ -1101,10 +1147,11 @@ class Guard:
                 + "\n- ".join(problems)
                 + "\nFix these and merge then. If the owner wants it merged as it is, the owner merges it.")
 
-    def ci_problem(self, number: str, merge: dict) -> str | None:
-        code, out = self.run(["gh", "pr", "checks", number, "--required"], combine=True)
+    def ci_problem(self, number: str, merge: dict, at: list[str] | None = None) -> str | None:
+        at = at or []
+        code, out = self.run(["gh", "pr", "checks", number, *at, "--required"], combine=True)
         if code != 0 and "no required checks" in out.lower():
-            code, out = self.run(["gh", "pr", "checks", number], combine=True)
+            code, out = self.run(["gh", "pr", "checks", number, *at], combine=True)
         if code == 0:
             return None
         if code == 8:
