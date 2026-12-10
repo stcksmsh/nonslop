@@ -8,14 +8,20 @@
   nonslop slice review <branch> <clean|minor|must-fix> [--sha <sha>]
                                            record a reviewer verdict against the head it judged
   nonslop slice close <branch> <merged|closed>
+                                           also removes the branch's worktree and local branch
+                                           when nothing in it is unsaved
   nonslop slice show <branch>
   nonslop status [--no-remote]             every slice branch and worktree: PR, head, record,
                                            what is stale, what holds unsaved work
+  nonslop clean [--apply]                  list (remove, with --apply) the worktrees of merged or
+                                           closed pull requests that hold no unsaved work
 
 No model is involved in any of these.
 """
 
 import json
+import os
+import re
 import subprocess
 import sys
 import time
@@ -236,10 +242,22 @@ def cmd_close(args: list[str]) -> int:
     if len(args) != 2 or args[1] not in ("merged", "closed"):
         sys.exit("usage: nonslop slice close <branch> <merged|closed>")
     config, root = project()
-    if not slices.load(config, root, args[0]):
-        sys.exit(f"nonslop: no slice record for `{args[0]}`")
-    slices.touch(config, root, args[0], status=args[1])
-    print(f"ok  {args[0]}: {args[1]}")
+    branch = args[0]
+    if not slices.load(config, root, branch):
+        sys.exit(f"nonslop: no slice record for `{branch}`")
+    slices.touch(config, root, branch, status=args[1])
+    print(f"ok  {branch}: {args[1]}")
+    main = main_root(root) or root
+    entry = next((e for e in worktree_entries(main)[1:] if e["branch"] == branch), None)
+    if entry is None:
+        return 0
+    pr = (pull_requests(main, limit=CLEAN_PR_LIMIT) or {}).get(branch)
+    reason = keep_reason(entry, pr) if managed(main, entry, prefix_of(config)) else NOT_MANAGED
+    removed, note = (False, reason) if reason else remove_worktree(main, entry, pr)
+    if removed:
+        print(f"removed worktree {entry['path']}" + (f"; {note}" if note else f" and local branch {branch}"))
+    else:
+        print(f"kept worktree {entry['path']}: {note}")
     return 0
 
 
@@ -264,23 +282,29 @@ def cmd_slice(args: list[str]) -> int:
 
 # ---------------------------------------------------------------- status
 
-def worktrees(root: Path) -> dict[str, Path]:
-    """branch -> worktree path, for every worktree that is on a branch."""
-    out: dict[str, Path] = {}
-    path = None
-    path: Path | None = None
+def worktree_entries(root: Path) -> list[dict]:
+    """Every worktree, the main checkout first: path, branch (None when detached), lock reason (None
+    when not locked)."""
+    out: list[dict] = []
     for line in git_out(["worktree", "list", "--porcelain"], root)[1].splitlines():
         if line.startswith("worktree "):
-            path = Path(line[9:])
-        elif line.startswith("branch refs/heads/") and path is not None:
-            out[line[18:]] = path
+            out.append({"path": Path(line[9:]), "branch": None, "locked": None})
+        elif out and line.startswith("branch refs/heads/"):
+            out[-1]["branch"] = line[18:]
+        elif out and (line == "locked" or line.startswith("locked ")):
+            out[-1]["locked"] = line[7:]
     return out
 
 
-def pull_requests(root: Path) -> dict[str, dict] | None:
+def worktrees(root: Path) -> dict[str, Path]:
+    """branch -> worktree path, for every worktree that is on a branch."""
+    return {entry["branch"]: entry["path"] for entry in worktree_entries(root) if entry["branch"]}
+
+
+def pull_requests(root: Path, limit: int = 100) -> dict[str, dict] | None:
     fields = "number,headRefName,headRefOid,state,isDraft,mergeable,statusCheckRollup"
     try:
-        result = subprocess.run(["gh", "pr", "list", "--state", "all", "--limit", "100", "--json", fields],
+        result = subprocess.run(["gh", "pr", "list", "--state", "all", "--limit", str(limit), "--json", fields],
                                 cwd=root, capture_output=True, text=True, timeout=40, check=False)
         rows = json.loads(result.stdout) if result.returncode == 0 else None
     except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError):
@@ -333,7 +357,7 @@ def slice_lines(config: dict, root: Path, remote: bool) -> list[str]:
             else:
                 parts.append(f"PR #{pr['number']} {pr['state'].lower()}{' draft' if pr.get('isDraft') else ''} {ci_word(pr)}")
                 if pr["state"] == "MERGED" and record.get("status") != "merged":
-                    actions.append(f"merged: `nonslop slice close {branch} merged`, then remove its worktree if clean")
+                    actions.append(f"merged: `nonslop slice close {branch} merged` (removes its worktree when nothing in it is unsaved)")
                 if pr["state"] == "OPEN" and pr.get("mergeable") == "CONFLICTING":
                     actions.append("conflicts with the default branch: have the builder merge it in")
         if head and git_out(["merge-base", "--is-ancestor", f"origin/{default}", head], main)[0] != 0:
@@ -353,10 +377,9 @@ def slice_lines(config: dict, root: Path, remote: bool) -> list[str]:
             if slices.must_fix_rounds(record) >= slices.REVIEW_CAP:
                 actions.append(f"{slices.must_fix_rounds(record)} must-fix rounds: escalate to the owner")
         if tree := trees.get(branch):
-            dirty = bool(git_out(["status", "--porcelain"], tree)[1])
-            unpushed = bool(git_out(["log", "--oneline", "HEAD", "--not", "--remotes", "-n", "1"], tree)[1])
-            parts.append(f"worktree {tree}" + (" DIRTY" if dirty else "") + (" UNPUSHED" if unpushed else ""))
-            if dirty or unpushed:
+            unsaved = slices.unsaved(tree, (prs or {}).get(branch))
+            parts.append(f"worktree {tree}" + "".join(f" {word}" for word in unsaved))
+            if unsaved:
                 actions.append("worktree holds work that is nowhere else: do not remove it; resume or commit and push it")
         lines.append("- " + " | ".join(parts))
         lines.extend(f"    -> {action}" for action in actions)
@@ -378,4 +401,158 @@ def cmd_status(args: list[str]) -> int:
              if value.get("failures") and branch_exists(key.removesuffix(":offbranch"), root)]
     if stuck:
         print(f"finish checks currently failing for: {', '.join(sorted(stuck))}")
+    return 0
+
+
+# ---------------------------------------------------------------- clean
+
+CLEAN_PR_LIMIT = 1000
+NOT_MANAGED = "not a slice branch's worktree under .claude/worktrees/"
+UNSAVED_WHY = {"DIRTY": "uncommitted changes", "UNREADABLE": "git could not read it",
+               "UNPUSHED": "commits on no remote and in no merged or closed pull request"}
+
+
+def pid_running(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def managed(main: Path, entry: dict, prefix: str) -> bool:
+    """Only a slice branch's worktree under `.claude/worktrees/`, where agents get theirs, is ever
+    removed: other worktrees are the owner's."""
+    return bool(entry["branch"]) and entry["branch"].startswith(prefix) and \
+        (main / ".claude" / "worktrees").resolve() in entry["path"].resolve().parents
+
+
+def keep_reason(entry: dict, pr: dict | None) -> str:
+    """Why this worktree must stay, or "" when removing it loses nothing. A lock whose reason names
+    a pid that has exited (an agent that died) does not keep it. A directory already deleted keeps
+    nothing; whether its branch may go is decided at removal."""
+    path, locked = entry["path"], entry["locked"]
+    if locked is not None:
+        pid = re.search(r"\bpid (\d+)", locked)
+        if pid is None:
+            return f"locked: {locked or 'no reason given'}"
+        if pid_running(int(pid[1])):
+            return f"locked by running pid {pid[1]}"
+    if not path.exists():
+        return ""
+    here = Path.cwd().resolve()
+    if here == path.resolve() or path.resolve() in here.parents:
+        return "it is the current directory"
+    if pr is not None and pr["state"] in ("MERGED", "CLOSED") and not slices.pr_holds(path, "HEAD", pr):
+        return "no PR for current commits"
+    if unsaved := slices.unsaved(path, pr):
+        return "unsaved work: " + "; ".join(UNSAVED_WHY[word] for word in unsaved)
+    return ""
+
+
+def remove_worktree(main: Path, entry: dict, pr: dict | None) -> tuple[bool, str]:
+    """Unlock, `git worktree remove` without --force (or prune a directory deleted by hand), then
+    delete the local branch unless it holds commits that are nowhere else. Returns (worktree removed,
+    note). Call only after `keep_reason` returned ""."""
+    path, branch = entry["path"], entry["branch"]
+    if entry["locked"] is not None:
+        git_out(["worktree", "unlock", str(path)], main)
+    if path.exists():
+        result = subprocess.run(["git", "worktree", "remove", str(path)], cwd=main, capture_output=True, text=True,
+                                timeout=120, check=False)
+        if result.returncode != 0:
+            return False, "git refused to remove it: " + (result.stderr.strip() or "no message")
+    else:
+        git_out(["worktree", "prune"], main)
+    if not branch:
+        return True, ""
+    if why := slices.unpushed(main, branch, pr):
+        return True, f"kept local branch {branch}: {UNSAVED_WHY[why]}"
+    git_out(["branch", "-D", branch], main)
+    return True, ""
+
+
+def disk_size(path: Path, deadline: float | None = None) -> int | None:
+    """Bytes on disk under `path`, as du counts them; None when time.monotonic() passes `deadline` first."""
+    total, stack = 0, [path]
+    while stack:
+        if deadline is not None and time.monotonic() > deadline:
+            return None
+        try:
+            with os.scandir(stack.pop()) as entries:
+                for item in entries:
+                    try:
+                        total += item.stat(follow_symlinks=False).st_blocks * 512
+                        if item.is_dir(follow_symlinks=False):
+                            stack.append(Path(item.path))
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return total
+
+
+def human(size: int) -> str:
+    for unit, scale in (("G", 1 << 30), ("M", 1 << 20), ("K", 1 << 10)):
+        if size >= scale:
+            return f"{size / scale:.1f}{unit}"
+    return f"{size}B"
+
+
+def clean_reason(entry: dict, pr: dict | None) -> str:
+    """Why `clean` keeps this worktree: only a merged or closed pull request's worktree can go."""
+    if pr is None:
+        return "no pull request"
+    if pr["state"] not in ("MERGED", "CLOSED"):
+        return f"PR #{pr['number']} {pr['state'].lower()}"
+    return keep_reason(entry, pr)
+
+
+def cmd_clean(args: list[str]) -> int:
+    if any(arg != "--apply" for arg in args):
+        sys.exit("usage: nonslop clean [--apply]")
+    apply = bool(args)
+    config, root = project()
+    main = main_root(root) or root
+    prs = pull_requests(main, limit=CLEAN_PR_LIMIT)
+    if prs is None:
+        print("nonslop: `gh pr list` failed or gh is not installed, so no pull request is known to be merged "
+              "or closed: nothing removed")
+        return 1
+    removable = []
+    for entry in worktree_entries(main)[1:]:  # the first is the main checkout
+        path, branch = entry["path"], entry["branch"]
+        pr = prs.get(branch) if branch else None
+        reason = clean_reason(entry, pr) if managed(main, entry, prefix_of(config)) else NOT_MANAGED
+        if reason:
+            print(f"keep    {path} ({branch or 'detached'}): {reason}")
+        else:
+            removable.append((entry, pr))
+    if not removable:
+        print("nothing to remove")
+        return 0
+    freed = count = 0
+    for entry, pr in removable:
+        size = disk_size(entry["path"]) or 0
+        what = f"{entry['path']} ({entry['branch']}, PR #{pr['number']} {pr['state'].lower()}, {human(size)})"
+        if not apply:
+            print(f"remove  {what}")
+            freed += size
+            continue
+        # Checked again right before removing: an agent may have started in it since the listing.
+        removed, note = (False, why) if (why := clean_reason(entry, pr)) else remove_worktree(main, entry, pr)
+        if not removed:
+            print(f"keep    {what}: {note}")
+            continue
+        print(f"removed {what}" + (f"; {note}" if note else ""))
+        freed, count = freed + size, count + 1
+        record = slices.load(config, main, entry["branch"])
+        if record.get("status") in slices.OPEN:
+            slices.touch(config, main, entry["branch"], status="merged" if pr["state"] == "MERGED" else "closed")
+    if apply:
+        print(f"removed {count} worktree(s), freed {human(freed)}")
+    else:
+        print(f"{len(removable)} worktree(s), {human(freed)}, can go: `nonslop clean --apply`")
     return 0

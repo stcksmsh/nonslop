@@ -75,10 +75,25 @@ nonslop slop selftest    # slopstop's own test on seeded slop
 nonslop slice new <brief.md>                  # lint a builder prompt, refuse overlapping scope, write the slice record
 nonslop slice verify <branch>                 # check the pushed head in a fresh worktree: slop, gates, scope, default merged in
 nonslop slice review <branch> <verdict> --sha <sha>   # record a reviewer verdict against the commit it judged
-nonslop slice close <branch> <merged|closed>
+nonslop slice close <branch> <merged|closed>  # also removes its worktree and local branch when nothing in it is unsaved
 nonslop status           # every slice branch and worktree: PR, CI, record, stale or unsaved work, what to do
+nonslop clean [--apply]  # list (remove, with --apply) slice worktrees of merged or closed PRs that hold no unsaved work
 nonslop stats            # gate hits per rule, hook time, tokens per branch, review rounds (--json, --since <days>)
 ```
+
+### Heavy jobs on one machine
+
+```sh
+nonslop gate [--wait] [--interval 60] [--path DIR]   # memory >= 8 GB, 1-min load < 16, AC or battery >= 40%, disk >= 10 GB;
+                                                     # exit 0 pass, 1 fail, 2 park (battery < 20% off AC)
+nonslop dispatch next <queue.toml> --owner ID --pid PID     # gate, then claim the first free job; one heavy job at a time
+nonslop dispatch done <queue.toml> <n>                      # mark job n done, release its claim and the heavy lock
+nonslop dispatch show <queue.toml>                          # jobs with owner, lock, done
+nonslop dispatch label <repo-dir> <pr> needs-device|cloud-ok   # set one label on the PR, remove the other
+```
+
+The queue is `[[job]]` tables (`repo`, `branch`, `pr`, `heavy`, `note`) in priority order; the state is `<queue>.state.json` beside it.
+A claim lives while its `--pid` runs: from Claude Code's Bash tool pass `--pid $PPID` (the tool's shell's parent is the long-lived claude process). A reused pid can keep a dead claim alive; `done` does not check who holds the job; a USB power supply that is online counts as AC.
 
 ## A slice, start to merge
 
@@ -94,7 +109,7 @@ If a builder cannot clear its finish checks it is let go after `[done].stop_retr
 
 | Hook | Runs | Effect |
 |---|---|---|
-| `SessionStart` (startup, clear, compact) | `scripts/session_start.py` | Rules, project commands and the state file go into the new context, with a warning when the local state file differs from the remote default branch. After a compaction: the snapshot `PreCompact` wrote, and for a coordinator session a line telling it to resume |
+| `SessionStart` (startup, clear, compact) | `scripts/session_start.py` | Rules, project commands and the state file go into the new context, with a warning when the local state file differs from the remote default branch, and on startup and clear a "Disk:" line when finished slices still have worktrees. After a compaction: the snapshot `PreCompact` wrote, and for a coordinator session a line telling it to resume |
 | `PreCompact` (auto, manual) | `scripts/pre_compact.py` | Writes `<scratch>/nonslop/compact-<session>.md` (local status lines, open slice records with PR, head, verify, review) and tells the summary to drop only what that and the state file restore, keeping owner instructions, unacted review findings and builder reports, what is being waited on and the step in progress. Never blocks |
 | `SubagentStart` (builder, reviewer) | `scripts/session_start.py --subagent` | The same rules go into the subagent's context |
 | `PreToolUse` (edits, Bash) | `slop.py hook pre` | **Denies** the call when it edits a gate or the gates' state, adds a suppression, removes or disables a test or assertion, or bypasses git hooks |
