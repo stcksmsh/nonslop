@@ -16,6 +16,11 @@
                           unsaved work, and their local branches
   nonslop stats           gate hits, hook cost, tokens per branch, review rounds (--json, --since <days>)
   nonslop slop <args>     run the vendored slopstop directly (selftest, doctor, check, ...)
+  nonslop gate [--wait] [--interval S] [--path DIR]
+                          can this machine take a heavy job: memory, load, power, disk; exit 0 pass,
+                          1 fail, 2 park (on battery below 20%); --wait rechecks until it passes
+  nonslop dispatch <cmd>  job queue, one heavy job at a time: next <queue.toml> --owner ID [--pid PID],
+                          done <queue.toml> <n>, show <queue.toml>, label <repo-dir> <pr> needs-device|cloud-ok
 
 Works from any shell. Inside Claude Code it is on PATH while the plugin is enabled.
 """
@@ -33,6 +38,8 @@ TEMPLATES = PLUGIN_ROOT / "templates"
 SLOP = PLUGIN_ROOT / "tools" / "slopstop" / "slop.py"
 sys.path.insert(0, str(PLUGIN_ROOT / "scripts"))
 
+from dispatch import cmd_dispatch  # noqa: E402
+from gate import cmd_gate  # noqa: E402
 from gates import run_gates  # noqa: E402
 from nonslop_config import scratch_dir  # noqa: E402
 from slice_cli import cmd_clean, cmd_slice, cmd_status  # noqa: E402
@@ -212,7 +219,7 @@ def cmd_slop(args: list[str]) -> int:
 def main() -> int:
     commands = {"init": cmd_init, "doctor": cmd_doctor, "check": cmd_check, "gates": cmd_gates, "rules": cmd_rules, "slop": cmd_slop,
                 "slice": cmd_slice, "status": cmd_status, "stats": cmd_stats,
-                "clean": cmd_clean}
+                "clean": cmd_clean, "gate": cmd_gate, "dispatch": cmd_dispatch}
     if len(sys.argv) < 2 or sys.argv[1] not in commands:
         print(__doc__.strip())
         return 2

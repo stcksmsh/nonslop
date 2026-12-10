@@ -5,6 +5,23 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
 
 "Upgrade" lists what a wired project must change by hand after updating, if anything.
 
+## 0.2.27
+
+- **New: `nonslop gate [--wait] [--interval S] [--path DIR]`.** Says whether the machine can take a heavy
+  job: MemAvailable >= 8 GB, 1-minute load < 16, on AC (a Mains or USB supply online, or no battery) or
+  battery >= 40%, and >= 10 GB free on `--path`, one line each with value and threshold. Exit 0 when all
+  pass, 1 when one fails, 2 with a `PARK` line on battery below 20%. `--wait` rechecks every interval
+  (default 60 s) until all pass and stops at once on a park. A missing `/proc` or sysfs entry fails its
+  check. Linux only.
+- **New: `nonslop dispatch next|done|show|label`.** A queue file of `[[job]]` tables (`repo`, `branch`,
+  `pr`, `heavy`, `note`) in priority order. `next --owner ID [--pid PID]` runs the gate, then claims the
+  first job that is not done or claimed, not heavy while another heavy job holds the lock, and whose repo
+  and branch no other live owner holds. A claim records owner id, pid (default: the caller's parent) and
+  time, and lapses when that pid exits. `done <n>` marks a job done and releases it. `show` lists jobs
+  with owner, lock and done. State goes to `<queue>.state.json` beside the queue, written under a lock on
+  the queue file. `label <repo-dir> <pr> needs-device|cloud-ok` sets that label through `gh api`
+  (creating it if missing) and removes the other one.
+
 ## 0.2.26
 
 - **Fixed: a squash-merged slice's worktree is no longer flagged `UNPUSHED`.** Commits on no remote
