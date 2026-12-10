@@ -14,6 +14,7 @@ CASES = [
     ("rules/core.md", "read the tail or the failing part"),
     ("skills/coordinator/SKILL.md", "spawn a fresh builder with the findings and the branch name instead of resuming it"),
     ("skills/coordinator/SKILL.md", "Edit it with Edit, not by rewriting it through a script"),
+    ("skills/coordinator/SKILL.md", "send the findings to the same builder, unless its context is long"),
 ]
 failed = 0
 for path, text in CASES:
