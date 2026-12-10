@@ -161,6 +161,19 @@ def overlapping(record: dict, others: list[dict], tracked: list[str]) -> dict[st
     return out
 
 
+MAX_SCOPE_FILES = 12
+
+
+def scope_size(globs: list[str], tracked: list[str]) -> int:
+    """Distinct files `Scope In` covers: tracked files each entry matches, once however many entries match
+    them; a plain path that does not exist yet counts as one; a glob matching nothing counts none."""
+    files: set[str] = set()
+    for glob in globs:
+        matched = [path for path in tracked if in_scope(path, [glob])]
+        files.update(matched or ([] if any(ch in glob for ch in "*?[") else [glob.rstrip("/")]))
+    return len(files)
+
+
 def last_review(record: dict) -> dict:
     reviews = record.get("reviews") or []
     return reviews[-1] if reviews else {}

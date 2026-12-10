@@ -17,6 +17,18 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
   push of every round. Minors the coordinator wants fixed go with the must-fix findings, not in a
   separate round. A follow-up review covers the diff since the last reviewed sha, and the whole pull
   request only when that diff goes beyond the earlier findings' files or a merge resolved conflicts.
+- **Changed: builders and reviewers keep their own compaction window.** The reviewer's frontmatter now
+  sets `autoCompactWindow: 200000`, as the builder's already did, so `/autocompact 250k` in the main
+  session leaves them at 200k. The coordinator skill's `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` tip is replaced
+  by that `/autocompact 250k` command; the variable also applied to subagents.
+
+## 0.2.24
+
+- **Changed: `slice new` refuses a brief whose `Scope In` covers more than 12 files.** Merged
+  slices over 8 files cost about three times the tokens and drew about three times the must-fix findings.
+  Globs count the tracked files they match, a path that does not exist yet counts as one, duplicates
+  count once. The refusal says to split into slices of about 8 files; `--force` passes it and still
+  prints the size note.
 
 ## 0.2.23
 

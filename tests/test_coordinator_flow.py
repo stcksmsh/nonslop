@@ -21,11 +21,15 @@ PRESENT = [
     ("agents/builder.md", "name a merge that resolved conflicts under `decisions:`"),
     ("agents/reviewer.md", "review `git diff <last reviewed sha>..<head>` with the sha your prompt gives, plus the earlier findings"),
     ("agents/reviewer.md", "review the whole pull request only when your prompt asks for a full review"),
+    ("agents/builder.md", "\nautoCompactWindow: 200000\n---\n"),
+    ("agents/reviewer.md", "\nautoCompactWindow: 200000\n---\n"),
+    (SKILL, "the owner runs `/autocompact 250k` once"),
 ]
 ABSENT = [
     (SKILL, 'whenever "In flight" or "Waiting on owner" changes'),
     (SKILL, "run these Start steps again"),
     (SKILL, "Update the state file after every finished slice"),
+    (SKILL, "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"),
 ]
 failed = 0
 for path, text, want in [(*case, True) for case in PRESENT] + [(*case, False) for case in ABSENT]:

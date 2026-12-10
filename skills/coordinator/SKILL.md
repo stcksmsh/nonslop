@@ -122,7 +122,7 @@ Edit it locally as things change and commit it once per session, through one sta
 
 Write each owner decision to Decisions in the same turn it is made; an auto-compaction gives no chance to catch up.
 
-Optional: to compact earlier in coordinator sessions, the owner can set `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` (for example `"40"`) under `env` in `.claude/settings.local.json`. It can only lower the trigger, never raise it.
+Optional: to compact earlier in coordinator sessions, the owner runs `/autocompact 250k` once. It sets the main session's window only; builders and reviewers keep theirs through `autoCompactWindow` in their frontmatter.
 
 ## Ready to merge
 
