@@ -13,6 +13,21 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
   coordinator edits the state file with Edit and starts a fresh builder or reviewer instead of resuming
   one with a long context.
 
+## 0.2.22
+
+- **Fixed: the coordinator's compaction handover reaches its context.** SessionStart printed the full
+  rules, the whole state file and a snapshot after every compaction, 10.7 to 19.3 KB; Claude Code keeps
+  hook output over its inline cap in a file and shows only a 2 KB preview, so the coordinator got the
+  resume line and the start of the rules. After a coordinator's compaction it now prints, in at most
+  8000 bytes: the resume line, the open slices built at that moment (open slice records, and slice
+  worktrees with unsaved work but no record), the state file's "In flight", "Next" and "Waiting on
+  owner" sections (cut to fit, with a line naming the file), and a pointer to `nonslop rules`.
+  Startup, `/clear`, subagent and non-coordinator output is unchanged.
+- **Changed: PreCompact writes no snapshot.** It only prints the summary instructions. The snapshot it
+  wrote could be hours old by the time a precomputed compaction landed, and builders wrote it too,
+  since their hooks carry the parent's session id. Old `compact-*.md` files under the scratch directory
+  are no longer read and can be deleted.
+
 ## 0.2.21
 
 - **Changed: the two PreToolUse gate hooks block the tool call when they time out or crash.** The slopstop
