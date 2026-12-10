@@ -5,6 +5,27 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
 
 "Upgrade" lists what a wired project must change by hand after updating, if anything.
 
+## 0.2.29
+
+- **New: `[profile.<side>]` in `.nonslop.toml`.** Tables under `[profile.cloud]` or `[profile.laptop]` are laid
+  over the rest of the file key by key, for the side the process runs on: `NONSLOP_SIDE` (`laptop` or
+  `cloud`) when set, else `cloud` when `CLAUDE_CODE_REMOTE=true`, else `laptop`. `[profile.cloud.commands]
+  test = "..."` replaces only `[commands].test` in a cloud session; a list such as `[rules].notes` is
+  replaced whole. Hooks and the CLI read the same merged config; `nonslop doctor` prints the side and
+  whether a profile applied. A merge guard reading another repository's file does not apply profiles.
+- **New: `tools/cloud/setup.sh [--dry-run] [DIR]`.** One idempotent script for a Claude Code cloud session
+  (or a claude.ai/code environment setup script, pasted unchanged): puts the nonslop CLI on PATH, installs
+  the plugin at user scope, installs the apt packages and Rust toolchains (with targets) that kabl's and
+  aegis's CI files name, writes a machine-local `.cargo/config.toml` (target dir under the repo's scratch,
+  shared by its worktrees, kept out of `git status` through `.git/info/exclude`), runs aegis's restic
+  fetch scripts, and tries Overgrown's `overgrown-data` submodule. Versions are read, never written in
+  the script. Every optional step that fails prints `setup: skipped <what>: <why>` and the script exits
+  0. `tools/cloud/README.md` holds the results of a real kabl run in a cloud session and what still
+  blocks aegis and Overgrown there.
+
+Upgrade: nothing required. To give kabl its cloud commands, add a `[profile.cloud.commands]` table to
+its `.nonslop.toml` (example in `tools/cloud/README.md`).
+
 ## 0.2.28
 
 - **Changed: the merge guard judges another repository's pull request by that repository's config.** A

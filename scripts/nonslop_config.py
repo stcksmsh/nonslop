@@ -54,7 +54,38 @@ def load_config(start: Path) -> tuple[dict, Path] | None:
     if path is None:
         return None
     with path.open("rb") as handle:
-        return tomllib.load(handle), path.parent
+        return apply_profile(tomllib.load(handle)), path.parent
+
+
+SIDES = ("laptop", "cloud")
+
+
+def side() -> str:
+    """Which swarm this process runs in: `NONSLOP_SIDE` when set to a side, else `cloud` in a Claude Code
+    cloud session (`CLAUDE_CODE_REMOTE=true`), else `laptop`."""
+    chosen = os.environ.get("NONSLOP_SIDE", "")
+    if chosen in SIDES:
+        return chosen
+    return "cloud" if os.environ.get("CLAUDE_CODE_REMOTE") == "true" else "laptop"
+
+
+def apply_profile(config: dict) -> dict:
+    """Lay `[profile.<side>]` over the rest of the config, key by key inside each table.
+
+    `[profile.cloud.commands] test = "..."` replaces only `[commands].test` in a cloud session; every other
+    key keeps the file's value. A profile value that is not a table replaces the top-level key whole.
+    """
+    profiles = config.get("profile")
+    overlay = profiles.get(side()) if isinstance(profiles, dict) else None
+    if not isinstance(overlay, dict):
+        return config
+    for name, value in overlay.items():
+        base = config.get(name)
+        if isinstance(value, dict) and isinstance(base, dict):
+            config[name] = {**base, **value}
+        else:
+            config[name] = value
+    return config
 
 
 def scratch_dir(config: dict, root: Path) -> Path:
