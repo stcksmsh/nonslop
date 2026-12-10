@@ -5,6 +5,14 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
 
 "Upgrade" lists what a wired project must change by hand after updating, if anything.
 
+## 0.2.24
+
+- **Changed: `slice new` refuses a brief whose `Scope In` covers more than 12 files.** Merged
+  slices over 8 files cost about three times the tokens and drew about three times the must-fix findings.
+  Globs count the tracked files they match, a path that does not exist yet counts as one, duplicates
+  count once. The refusal says to split into slices of about 8 files; `--force` passes it and still
+  prints the size note.
+
 ## 0.2.23
 
 - **Changed: instructions keep agent context small.** Builder reports are at most 40 lines with

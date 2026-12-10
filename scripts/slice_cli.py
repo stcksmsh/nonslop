@@ -104,6 +104,13 @@ def cmd_new(args: list[str]) -> int:
             print(f"  - {branch}: {', '.join(shared[:6])}" + (f" (+{len(shared) - 6} more)" if len(shared) > 6 else ""))
         print("Narrow the scope, wait for that slice to merge, or pass --force if the overlap is intended.")
         return 1
+    size = slices.scope_size(fields["scope_in"], tracked)
+    if size > slices.MAX_SCOPE_FILES:
+        print(f"{'note' if force else 'nonslop'}: Scope In covers {size} files, the limit is {slices.MAX_SCOPE_FILES}. "
+              "Slices over 8 files cost about three times the tokens and draw about three times the must-fix findings.")
+        if not force:
+            print("Split it into vertical slices of about 8 files each, or pass --force if one behaviour truly needs this many.")
+            return 1
     record = {**fields, "status": "open", "brief": str(Path(paths[0]).resolve()), "created": int(time.time()),
               "reviews": [], "dispatches": existing.get("dispatches", 0) + 1 if existing else 1}
     slices.save(config, root, record)
