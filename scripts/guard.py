@@ -848,7 +848,7 @@ class Guard:
         self.deadline = time.monotonic() + CHECK_BUDGET
         self.literal: frozenset = frozenset()  # quoted glob words in a Bash command (quoted_globs)
         self.subagent = bool(hook_input.get("agent_id"))
-        self.merges: dict[tuple[str, str], dict] = {}  # merges let through, for the merge log
+        self.merges: dict[tuple[str, str], dict] = {}  # merges let through, for the merge log; repo "" is the session's
         self.top = worktree_root(self.cwd) or root
         self.main = main_root(self.cwd)
         self.linked = self.main is not None and self.top.resolve() != self.main.resolve()
@@ -1134,8 +1134,8 @@ class Guard:
         hit = re.search(r"[:/]([^/:]+/[^/]+?)(?:\.git)?/?$", url) if code == 0 else None
         return hit[1].lower() if hit else ""
 
-    def other_merge_config(self, repo: str) -> tuple[dict, dict, str]:
-        """(merge table, done table, note) from the other repository's .nonslop.toml on its default branch.
+    def other_merge_config(self, repo: str) -> tuple[dict, str]:
+        """(config, note) from the other repository's .nonslop.toml on its default branch.
         Unreadable means the strictest defaults, and the note says which file."""
         code, out = self.run(["gh", "api", f"repos/{repo}/contents/.nonslop.toml"])
         try:
@@ -1143,9 +1143,9 @@ class Guard:
                 raise ValueError("not found")
             config = tomllib.loads(base64.b64decode(json.loads(out)["content"]).decode("utf-8"))
         except (ValueError, KeyError, TypeError):
-            return {}, {}, (f"could not read {repo}'s .nonslop.toml, so its [merge] settings are unknown and the strictest "
+            return {}, (f"could not read {repo}'s .nonslop.toml, so its [merge] settings are unknown and the strictest "
                             "defaults apply (allow_no_ci false, guard on)")
-        return config.get("merge", {}), config.get("done", {}), ""
+        return config, ""
 
     def merge_reason(self, command) -> str | None:
         pr = self.merged_pr(command)
@@ -1159,19 +1159,23 @@ class Guard:
                     "OWNER/REPO, or a pull request URL that disagrees with -R), so its readiness is unknown. "
                     "Name the repository one way; if the owner said to merge anyway, they merge it.")
         if repo and repo.lower() != self.session_repo():
-            merge, done, note = self.other_merge_config(repo)
+            config, note = self.other_merge_config(repo)
+            if (bad := next((key for key in ("merge", "done") if not isinstance(config.get(key, {}), dict)), None)):
+                return (f"{repo}'s .nonslop.toml sets `{bad}` to something other than a [{bad}] table, so its merge "
+                        f"settings cannot be read. Fix that file in {repo}; if the owner said to merge anyway, they merge it.")
+            merge, done = config.get("merge", {}), config.get("done", {})
             if (url := re.search(r"/pull/(\d+)", pr)):
                 pr = url[1]
             return self.unready_reason(pr, merge, repo, done, note)
         merge = self.config.get("merge", {})
         if merge.get("guard", True) is False:
-            self.merges[(pr, "")] = {"pr": pr, "head": "", "passed": [], "note": "[merge] guard = false"}
+            self.merges[(pr, "")] = {"repo": "", "pr": pr, "head": "", "passed": [], "note": "[merge] guard = false"}
             return None
         return self.unready_reason(pr, merge)
 
     def unready_reason(self, pr: str, merge: dict, repo: str = "", done: dict | None = None, note: str = "") -> str | None:
         if repo and merge.get("guard", True) is False:
-            self.merges[(pr, "")] = {"pr": pr, "head": "", "passed": [], "note": f"[merge] guard = false in {repo}"}
+            self.merges[(pr, "")] = {"repo": repo, "pr": pr, "head": "", "passed": [], "note": f"[merge] guard = false in {repo}"}
             return None
         at = ["-R", repo] if repo else []
         fields = "number,headRefName,headRefOid,state,isDraft"
@@ -1185,7 +1189,7 @@ class Guard:
                     "Check `gh auth status`; if the owner said to merge anyway, they merge it.")
         branch, head = info["headRefName"], info["headRefOid"]
         prefix = (self.config.get("done", {}) if done is None else done).get("branch_prefix", "claude/")
-        allowed = {"pr": str(info["number"]), "branch": branch, "head": head}
+        allowed = {"repo": repo, "pr": str(info["number"]), "branch": branch, "head": head}
         if not branch.startswith(prefix):
             self.merges[(allowed["pr"], head)] = {**allowed, "passed": [], "note": "not a slice branch"}
             return None  # not a slice: the owner's own pull request

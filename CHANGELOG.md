@@ -5,6 +5,25 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
 
 "Upgrade" lists what a wired project must change by hand after updating, if anything.
 
+## 0.2.28
+
+- **Changed: the merge guard judges another repository's pull request by that repository's config.** A
+  `gh pr merge` with `-R`/`--repo OWNER/REPO` or a pull request URL, or a merge API call on
+  `repos/OWNER/REPO/...`, naming a repository other than the session's (its `origin`) reads that
+  repository's `.nonslop.toml` from its default branch and applies its `[merge]` (`guard`, `require`,
+  `allow_no_ci`) and `[done] branch_prefix`, not the session's. A file that cannot be read means the
+  strictest defaults, and the denial names it; a `merge` or `done` key that is not a table is refused by
+  name. Other-repository merges load no slice records, so one passes only if that repository's
+  `[merge] require` leaves out `verify` and `review` (or its guard is off or the branch is not a slice).
+- **Changed: a merge whose repository cannot be told is refused.** That covers an ambient or inline
+  `GH_REPO` or `GH_HOST`, which now refuses every merge, those in the session's own repository included;
+  a `-R` value that is not `OWNER/REPO`, repeated, or disagreeing with a pull request URL; bundled short
+  flags that may carry `-R`; gh flags before `pr merge`; and an API path whose owner or repo is not literal.
+- **Changed: the merge log records the repository** of each merge it lets through (`repo`, empty for the
+  session's own), so another repository's #5 is no longer mistaken for the session's.
+
+Upgrade: unset `GH_REPO` and `GH_HOST` in sessions that merge.
+
 ## 0.2.27
 
 - **New: `nonslop gate [--wait] [--interval S] [--path DIR]`.** Says whether the machine can take a heavy
