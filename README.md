@@ -81,6 +81,20 @@ nonslop clean [--apply]  # list (remove, with --apply) slice worktrees of merged
 nonslop stats            # gate hits per rule, hook time, tokens per branch, review rounds (--json, --since <days>)
 ```
 
+### Heavy jobs on one machine
+
+```sh
+nonslop gate [--wait] [--interval 60] [--path DIR]   # memory >= 8 GB, 1-min load < 16, AC or battery >= 40%, disk >= 10 GB;
+                                                     # exit 0 pass, 1 fail, 2 park (battery < 20% off AC)
+nonslop dispatch next <queue.toml> --owner ID --pid PID     # gate, then claim the first free job; one heavy job at a time
+nonslop dispatch done <queue.toml> <n>                      # mark job n done, release its claim and the heavy lock
+nonslop dispatch show <queue.toml>                          # jobs with owner, lock, done
+nonslop dispatch label <repo-dir> <pr> needs-device|cloud-ok   # set one label on the PR, remove the other
+```
+
+The queue is `[[job]]` tables (`repo`, `branch`, `pr`, `heavy`, `note`) in priority order; the state is `<queue>.state.json` beside it.
+A claim lives while its `--pid` runs: from Claude Code's Bash tool pass `--pid $PPID` (the tool's shell's parent is the long-lived claude process). A reused pid can keep a dead claim alive; `done` does not check who holds the job; a USB power supply that is online counts as AC.
+
 ## A slice, start to merge
 
 1. The coordinator writes the builder prompt to a file and runs `nonslop slice new`. A brief without numbered, checkable "Done means" items or `Scope In` paths is refused, and so is a scope that overlaps a slice in flight, or a new slice when `[slice] max_in_flight` (default 2) slices are already open; `--force` does not pass that limit.
