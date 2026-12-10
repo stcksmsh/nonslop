@@ -5,6 +5,9 @@ Builds a throwaway repository with a bare `origin`, wires it, and feeds each hoo
 Code would send. No model, no network. Run: python3 tests/test_compaction.py
 """
 import json
+import os
+import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -107,6 +110,10 @@ def make_repo(work: Path) -> tuple[Path, Path]:
     git(repo, "push", "-q", "origin", "claude/clean")
     git(repo, "worktree", "add", "-q", "-b", "claude/dirty", str(work / "wt-dirty"), "main")
     (work / "wt-dirty" / "unsaved.py").write_text("U = 1\n", encoding="utf-8")
+    # Worktrees never shown in the handover: a merged slice's, and one off the slice prefix.
+    git(repo, "worktree", "add", "-q", "-b", "claude/old", str(work / "wt-old"), "main")
+    git(repo, "worktree", "add", "-q", "-b", "feature/x", str(work / "wt-feature"), "main")
+    (work / "wt-feature" / "unsaved.py").write_text("U = 1\n", encoding="utf-8")
     records = repo / ".claude" / "tmp" / "nonslop" / "slices"
     records.mkdir(parents=True)
     record = {"branch": "claude/widget", "status": "open", "scope_in": ["widget.py"], "done": [],
@@ -225,6 +232,58 @@ def test_compact_robust(work: Path, repo: Path) -> None:
           and "AttributeError" in log.read_text(encoding="utf-8"), log.read_text(encoding="utf-8") if log.is_file() else "")
 
 
+def fake_git(work: Path) -> dict[str, str]:
+    """Environment whose `git` logs each call (directory and arguments) and sleeps when asked."""
+    bin_dir = work / "fake-bin"
+    bin_dir.mkdir(exist_ok=True)
+    script = bin_dir / "git"
+    script.write_text('#!/bin/sh\n[ -n "$FAKE_GIT_LOG" ] && echo "$(pwd -P) $*" >> "$FAKE_GIT_LOG"\n'
+                      '[ -n "$FAKE_GIT_SLEEP" ] && sleep "$FAKE_GIT_SLEEP"\n'
+                      f'exec {shutil.which("git")} "$@"\n', encoding="utf-8")
+    script.chmod(0o755)
+    return {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+
+
+def test_compact_git_cost(work: Path, repo: Path) -> None:
+    payload = json.dumps({"cwd": str(repo), "session_id": "s1", "source": "compact",
+                          "transcript_path": coordinator_transcripts(work)["typed"]})
+    env = fake_git(work)
+    log = work / "git-calls.log"
+    subprocess.run([sys.executable, str(ROOT / "scripts" / "session_start.py")], input=payload, text=True,
+                   capture_output=True, check=False, env={**env, "FAKE_GIT_LOG": str(log)})
+    calls = log.read_text(encoding="utf-8").splitlines() if log.is_file() else []
+    skipped = [str(path.resolve()) for path in (repo, work / "wt-old", work / "wt-feature")]
+    wasted = [call for call in calls if call.split(" ", 1)[0] in skipped and " status " in f"{call} "]
+    check("coordinator compact: no unsaved-work git calls in worktrees that are not shown",
+          bool(calls) and not wasted, wasted or calls)
+    # Every git call hangs: the hook is killed at a short timeout, as Claude Code kills it at ten seconds.
+    out_path = work / "killed.out"
+    with out_path.open("w", encoding="utf-8") as out:
+        proc = subprocess.Popen([sys.executable, str(ROOT / "scripts" / "session_start.py")], stdin=subprocess.PIPE,
+                                stdout=out, stderr=subprocess.DEVNULL, text=True, start_new_session=True,
+                                env={**env, "FAKE_GIT_SLEEP": "30"})
+        proc.stdin.write(payload)
+        proc.stdin.close()
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+    text = out_path.read_text(encoding="utf-8")
+    check("coordinator compact killed while git runs: the resume line reached stdout", text.startswith(RESUME), text)
+
+
+def test_state_subheadings(work: Path, repo: Path) -> None:
+    state = repo / "docs" / "STATE.md"
+    state.write_text("# State\n## In flight\n- first item\n### Sub detail\n#52 merged, worktree left.\n"
+                     "- item after both\n## Decisions\nAn old decision.\n", encoding="utf-8")
+    out = start(repo, coordinator_transcripts(work)["typed"])
+    state.write_text(STATE, encoding="utf-8")
+    check("compact: a ### subheading and a '#52' line stay inside the section",
+          all(line in out for line in ("### Sub detail", "#52 merged, worktree left.", "- item after both"))
+          and "An old decision." not in out, out)
+
+
 def test_other_starts_unchanged(repo: Path) -> None:
     head = git(repo, "rev-parse", "origin/claude/widget")[:9]
     expected = "# nonslop\n" + CORE + "\n" + MAIN_TAIL.format(head=head)
@@ -280,6 +339,8 @@ def run_tests(work: Path) -> None:
     test_session_start_compact(work, repo)
     test_compact_budget(work, repo)
     test_compact_robust(work, repo)
+    test_compact_git_cost(work, repo)
+    test_state_subheadings(work, repo)
     test_freshness(work, origin, repo)
     test_not_wired(work)
 

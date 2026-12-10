@@ -45,6 +45,7 @@ RESUME_LINE = ("You are the coordinator. Continue where you were: run the coordi
 COORDINATOR_INVOKED = re.compile(r"<command-name>/?nonslop:coordinator</command-name>")
 # Below Claude Code's inline cap for hook output (unknown, under 10.7 KB); above it only a preview lands.
 COMPACT_MAX_BYTES = 8000
+GIT_TIMEOUT_S = 2
 HANDOVER_SECTIONS = ("in flight", "next", "waiting on owner")
 
 
@@ -183,8 +184,8 @@ def render_slices(config: dict, root: Path) -> str:
 
 
 def unsaved_work(tree: Path) -> str:
-    dirty = bool(git_out(["status", "--porcelain"], tree)[1])
-    unpushed = bool(git_out(["log", "--oneline", "HEAD", "--not", "--remotes", "-n", "1"], tree)[1])
+    dirty = bool(git_out(["status", "--porcelain"], tree, timeout=GIT_TIMEOUT_S)[1])
+    unpushed = bool(git_out(["log", "--oneline", "HEAD", "--not", "--remotes", "-n", "1"], tree, timeout=GIT_TIMEOUT_S)[1])
     return (" DIRTY" if dirty else "") + (" UNPUSHED" if unpushed else "")
 
 
@@ -195,19 +196,22 @@ def render_open_slices(config: dict, root: Path) -> str:
     main = main_root(root)
     if main is None:
         return section(title, f"Could not read git in {root}. Run `nonslop status`.")
-    trees = worktrees(main)
+    trees = {branch: tree for branch, tree in worktrees(main).items() if tree != main}
     try:
         records = {record["branch"]: record for record in slices.all_records(config, main)}
         lines = []
         for branch in sorted(set(records) | set(trees)):
             record, tree = records.get(branch), trees.get(branch)
+            # Skip what will not be shown before its git calls: the hook has ten seconds in all.
+            if record is None and not branch.startswith(prefix_of(config)):
+                continue
+            if record is not None and record.get("status") not in slices.OPEN:
+                continue
             unsaved = unsaved_work(tree) if tree else ""
             where = f"; worktree {tree}{unsaved}" if tree else ""
             if record is None:
-                if branch.startswith(prefix_of(config)) and unsaved:
+                if unsaved:
                     lines.append(f"- {branch}: no slice record{where}")
-                continue
-            if record.get("status") not in slices.OPEN:
                 continue
             verify, review = record.get("verify") or {}, slices.last_review(record)
             verify_text = f"{'none' if not verify else 'ok' if verify.get('ok') else 'FAILED'} {str(verify.get('sha', ''))[:9]}"
@@ -233,8 +237,9 @@ def handover_state(config: dict, root: Path, budget: int) -> str:
         return ""
     keep, parts = False, []
     for line in state.splitlines():
-        if line.startswith("#"):
-            keep = line.startswith("## ") and line[3:].strip().lower().startswith(HANDOVER_SECTIONS)
+        # Only a `#` or `##` heading ends a section; `###` subheadings and lines like "#52 merged" are body.
+        if heading := re.match(r"(#{1,2}) (.*)", line):
+            keep = heading[1] == "##" and heading[2].strip().lower().startswith(HANDOVER_SECTIONS)
         if keep:
             parts.append(line)
     if not parts:
@@ -247,24 +252,33 @@ def handover_state(config: dict, root: Path, budget: int) -> str:
     return text
 
 
-def render_compact(config: dict, root: Path) -> str:
+def print_compact(config: dict, root: Path) -> None:
+    """Prints part by part: if the hook is killed at its timeout while git runs, the resume line,
+    flushed before any git call, has still reached the context."""
+    print(RESUME_LINE, flush=True)
     relative = config.get("state", {}).get("file")
     pointer = ("Full rules, project commands and project rules: run `nonslop rules`."
                + (f" State file: {relative}." if relative else ""))
-    head = "\n".join([RESUME_LINE, render_open_slices(config, root)])
-    budget = COMPACT_MAX_BYTES - len(head.encode()) - len(pointer.encode()) - 3
-    return "\n".join(part for part in (head, handover_state(config, root, budget), pointer) if part)
+    open_slices = render_open_slices(config, root)
+    print(open_slices, flush=True)
+    # Each print adds a newline.
+    budget = COMPACT_MAX_BYTES - len(RESUME_LINE.encode()) - len(open_slices.encode()) - len(pointer.encode()) - 4
+    if state := handover_state(config, root, budget):
+        print(state)
+    print(pointer)
+
+
+def coordinator_compacted(hook_input: dict) -> bool:
+    # A subagent's own compaction may carry its parent's session id and transcript; it is not the
+    # coordinator. `agent_id` marks hooks fired inside a subagent.
+    return (hook_input.get("source") == "compact" and not hook_input.get("agent_id")
+            and ran_coordinator(hook_input.get("transcript_path", "")))
 
 
 def render(config: dict, root: Path, with_state: bool, hook_input: dict | None = None) -> str:
     """`hook_input` is the SessionStart payload; without one (subagent, `nonslop rules`) nothing is
-    fetched and no compaction handover is printed."""
+    fetched."""
     hook_input = hook_input or {}
-    # A subagent's own compaction may carry its parent's session id and transcript; it is not the
-    # coordinator. `agent_id` marks hooks fired inside a subagent.
-    compacted = hook_input.get("source") == "compact" and not hook_input.get("agent_id")
-    if compacted and ran_coordinator(hook_input.get("transcript_path", "")):
-        return render_compact(config, root)
     parts = [
         "# nonslop",
         (PLUGIN_ROOT / "rules" / "core.md").read_text(encoding="utf-8"),
@@ -286,6 +300,9 @@ def main() -> int:
     if mode == "--subagent":
         text = render(config, root, with_state=False)
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "SubagentStart", "additionalContext": text}}))
+    elif mode != "--print" and coordinator_compacted(hook_input):
+        print_compact(config, root)
+        record_session_start(config, root, start_dir(hook_input), hook_input.get("session_id", ""))
     else:
         if mode != "--print":
             record_session_start(config, root, start_dir(hook_input), hook_input.get("session_id", ""))
