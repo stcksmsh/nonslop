@@ -24,7 +24,8 @@ scratch = ".claude/tmp"
 STATE = ("# State 2026-12-02\n## Goal\nShip the widget.\n## In flight (2026-12-02)\n- claude/widget built.\n"
          "## Next\n1. Review the widget.\n## Waiting on owner\nNothing.\n## Decisions\nAn old decision.\n")
 RESUME = "You are the coordinator. Continue where you were"
-WARNING = "WARNING: this docs/STATE.md differs from origin/main"
+WARNING = ("WARNING: this docs/STATE.md has uncommitted or unmerged edits; trust it over "
+           "origin/main:docs/STATE.md unless the checkout is stale")
 POINTER = "Full rules, project commands and project rules: run `nonslop rules`. State file: docs/STATE.md."
 CORE = (ROOT / "rules" / "core.md").read_text(encoding="utf-8")
 # What main (56ea414) printed for this fixture after the rules, on startup and /clear: the compaction
@@ -305,7 +306,7 @@ def test_freshness(work: Path, origin: Path, repo: Path) -> None:
     state.write_text(STATE + "## Decisions\nLocal, not merged.\n", encoding="utf-8")
     out = start_up()
     check("local edit: warning, not behind, local file still printed",
-          f"{WARNING}:docs/STATE.md; the main checkout's HEAD is not behind origin/main" in out
+          f"{WARNING}: the main checkout's HEAD is not behind origin/main." in out
           and "Local, not merged." in out, out[-600:])
     state.write_text(STATE, encoding="utf-8")
     other = clone(work, origin, "other")
@@ -314,7 +315,7 @@ def test_freshness(work: Path, origin: Path, repo: Path) -> None:
     git(other, "push", "-q", "origin", "main")
     out = start_up()
     check("stale checkout: warning with commits behind",
-          f"{WARNING}:docs/STATE.md; the main checkout's HEAD is 1 commit(s) behind origin/main." in out
+          f"{WARNING}: the main checkout's HEAD is 1 commit(s) behind origin/main, so it is stale." in out
           and "Newer." not in out, out[-600:])
     git(repo, "remote", "set-url", "origin", str(work / "gone.git"))
     git(repo, "update-ref", "refs/remotes/origin/main", git(repo, "rev-parse", "HEAD"))

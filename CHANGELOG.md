@@ -5,6 +5,19 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
 
 "Upgrade" lists what a wired project must change by hand after updating, if anything.
 
+## 0.2.25
+
+- **Changed: the coordinator commits the state file once per session.** It edits the file locally and
+  commits it through one state PR before the owner clears its context or ends the session, no longer
+  whenever "In flight" changes; decisions are still written in the same turn. The SessionStart WARNING
+  now says the local file has uncommitted or unmerged edits and to trust it over origin unless the
+  checkout is stale. After a compaction the coordinator runs only `nonslop status`.
+- **Changed: slices are pipelined and fixed in one round.** While one slice waits on review or CI, the
+  coordinator dispatches the next ready one. Builders merge `origin/<default>` right before the final
+  push of every round. Minors the coordinator wants fixed go with the must-fix findings, not in a
+  separate round. A follow-up review covers the diff since the last reviewed sha, and the whole pull
+  request only when that diff goes beyond the earlier findings' files or a merge resolved conflicts.
+
 ## 0.2.23
 
 - **Changed: instructions keep agent context small.** Builder reports are at most 40 lines with

@@ -106,12 +106,13 @@ def state_freshness(root: Path, relative: str, text: str) -> str:
     main = main_root(root) or root
     code, behind = git_out(["rev-list", "--count", f"HEAD..origin/{default}"], main)
     if code != 0:
-        where = "it is unknown whether the main checkout is behind"
+        where = f"it is unknown whether the main checkout is behind origin/{default}"
     elif behind == "0":
-        where = f"the main checkout's HEAD is not behind origin/{default}, so these are local edits not yet merged"
+        where = f"the main checkout's HEAD is not behind origin/{default}"
     else:
-        where = f"the main checkout's HEAD is {behind} commit(s) behind origin/{default}"
-    return f"WARNING: this {relative} differs from origin/{default}:{relative}; {where}."
+        where = f"the main checkout's HEAD is {behind} commit(s) behind origin/{default}, so it is stale"
+    return (f"WARNING: this {relative} has uncommitted or unmerged edits; trust it over "
+            f"origin/{default}:{relative} unless the checkout is stale: {where}.")
 
 
 def render_state(config: dict, root: Path, check_fresh: bool = False) -> str:
