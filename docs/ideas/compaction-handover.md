@@ -30,3 +30,14 @@ A long coordinator session fills its context with builder and reviewer reports t
 4. A coordinator rule: write the state file before the context gets large, so that a manual `/clear` plus `/nonslop:coordinator` loses nothing.
 
 Owner decides whether to build any of this.
+
+## Audit 2026-12-10 and 0.2.22
+
+Items 1 and 2 were built (PreCompact instructions plus a snapshot file; the state freshness warning). An audit of 4 sessions found the handover never reached the coordinator:
+
+- Every SessionStart output was 10.7 to 19.3 KB. Above the inline cap for hook output (exact value unknown, below 10.7 KB) Claude Code saves the output to a file and injects only a 2 KB preview: the resume line and the start of rules/core.md. The state file and the snapshot were cut off.
+- PreCompact wrote the snapshot from builders too: subagent hooks carry the parent's session id.
+- A precomputed compaction can land hours after PreCompact ran, so the snapshot was stale.
+- 20 of 23 snapshot lines were old branches with no slice record.
+
+0.2.22: after a coordinator's compaction SessionStart prints only the resume line, the open slices built at that moment (open records, and slice worktrees with unsaved work but no record), the state file's "In flight", "Next" and "Waiting on owner" sections, and a pointer to `nonslop rules`, in at most 8000 bytes. PreCompact only prints the summary instructions and writes no file. Startup, `/clear` and subagent output are unchanged; they still exceed the cap, which is a separate question.
