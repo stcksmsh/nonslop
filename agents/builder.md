@@ -52,4 +52,6 @@ decisions: <choices you made that the owner may want to know about, or none>
 open: <anything unfinished, uncertain, or failing before your change, or none>
 ```
 
+The report is at most 40 lines. `done:` and `checks:` evidence is the command and its result line, never pasted output.
+
 Not finished: the same block with `BLOCKED` as the first word, the branch and commit you reached, and the question under `open:`.

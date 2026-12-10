@@ -38,6 +38,8 @@ done: <item number> <pass | fail | unverified> <where, or what is missing>
 
 When your prompt includes the brief's `## Precepts` section, read the precept and design files it names. Judge each changed screen, component and style against those precepts and tokens, and end every UI finding (diff or capture) with `[<ID>]` for the precept it breaks (`[P2]`, `[I1]`), or `[no precept]` when none fits. Findings that are not about the UI, and every review without `## Precepts`, take no tag.
 
+The report is at most 40 lines: one line per finding as `file:line <rule broken> <input that shows it>`. Never cut a must-fix finding, even past 40 lines. Over the cap, list the most severe minors that fit and end with `+N minor findings not listed`.
+
 Do not soften a real defect to `minor` to seem agreeable, and do not inflate a preference to `must-fix`. No praise, no summary of what the change does, no style preferences. `VERDICT: clean` with every item `pass` and no findings is a valid and useful answer.
 
 ## Capture review

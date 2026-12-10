@@ -5,6 +5,14 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
 
 "Upgrade" lists what a wired project must change by hand after updating, if anything.
 
+## 0.2.23
+
+- **Changed: instructions keep agent context small.** Builder reports are at most 40 lines with
+  command-and-result evidence; reviewer reports are at most 40 lines, one line per finding, must-fix
+  never cut. Every agent reads files over ~300 lines in parts and sends bulky output to a file. The
+  coordinator edits the state file with Edit and starts a fresh builder or reviewer instead of resuming
+  one with a long context.
+
 ## 0.2.21
 
 - **Changed: the two PreToolUse gate hooks block the tool call when they time out or crash.** The slopstop
