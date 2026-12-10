@@ -21,6 +21,7 @@ NONSLOP below is the `nonslop` command. It is on PATH while the plugin is enable
    - record `released`: the builder was let go with its finish checks failing. That slice is not done, whatever its report said.
    - record `blocked`: answer the builder, or ask the owner.
    - pull request merged: `NONSLOP slice close <branch> merged`.
+   - a "Disk:" line in your context at start: run `NONSLOP clean --apply`.
 4. Check for running subagents and unread notifications. Tell the owner the state in a few lines and what you need from him.
 
 ## Loop
@@ -130,4 +131,4 @@ Offer a pull request for merge only when `NONSLOP slice verify` passed and the r
 
 ## Cleaning up
 
-Remove a slice's worktree only after its pull request is merged or closed, and only when it has no uncommitted changes and no unpushed commits (`NONSLOP status` shows both). `gh pr merge --delete-branch` fails while a worktree holds the branch: delete the remote branch, then `git worktree remove <path>` without `--force`. If it refuses, something in it is unsaved: look before you do anything else.
+Do not remove worktrees by hand. `NONSLOP slice close <branch> merged|closed` removes that slice's worktree and local branch when nothing in it is unsaved, and says why when it keeps one. `NONSLOP clean` lists every worktree whose pull request is merged or closed and that holds no unsaved work, with its size; `NONSLOP clean --apply` removes them. Commits that are on no remote but in the merged or closed pull request's head are saved: a squash merge that deleted the remote branch does not make them `UNPUSHED`. What either command keeps (uncommitted changes, commits after the pull request's head, a lock held by a running agent) is unsaved or in use: look before you do anything else. `gh pr merge --delete-branch` fails while a worktree holds the branch: delete the remote branch, then `NONSLOP slice close`.

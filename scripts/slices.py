@@ -12,7 +12,7 @@ import re
 import time
 from pathlib import Path
 
-from nonslop_config import read_json, state_dir, write_json
+from nonslop_config import git_out, read_json, state_dir, write_json
 
 REQUIRED_SECTIONS = ("task", "branch", "scope", "done means")
 OPEN = ("open", "blocked", "released")
@@ -204,3 +204,26 @@ def merge_blockers(record: dict, head: str, need: list[str]) -> list[str]:
         elif review.get("verdict") == "must-fix":
             problems.append("the last review verdict is must-fix")
     return problems
+
+
+def unsaved(tree: Path, pr: dict | None = None, timeout: int = 20) -> list[str]:
+    """What a worktree holds that is nowhere else: `DIRTY` (uncommitted changes), `UNPUSHED` (commits
+    on no remote), `UNREADABLE` (git could not say). Commits on no remote are saved when `pr` is the
+    branch's merged or closed pull request and HEAD is its head commit or an ancestor of it: a squash
+    merge deletes the remote branch, but the pull request still holds those commits."""
+    code, changes = git_out(["status", "--porcelain"], tree, timeout)
+    if code != 0:
+        return ["UNREADABLE"]
+    out = ["DIRTY"] if changes else []
+    if git_out(["log", "--oneline", "HEAD", "--not", "--remotes", "-n", "1"], tree, timeout)[1] \
+            and not pr_holds_head(tree, pr, timeout):
+        out.append("UNPUSHED")
+    return out
+
+
+def pr_holds_head(tree: Path, pr: dict | None, timeout: int = 20) -> bool:
+    if not pr or pr.get("state") not in ("MERGED", "CLOSED") or not pr.get("headRefOid"):
+        return False
+    head = git_out(["rev-parse", "HEAD"], tree, timeout)[1]
+    return head == pr["headRefOid"] or \
+        git_out(["merge-base", "--is-ancestor", "HEAD", pr["headRefOid"]], tree, timeout)[0] == 0

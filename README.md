@@ -75,8 +75,9 @@ nonslop slop selftest    # slopstop's own test on seeded slop
 nonslop slice new <brief.md>                  # lint a builder prompt, refuse overlapping scope, write the slice record
 nonslop slice verify <branch>                 # check the pushed head in a fresh worktree: slop, gates, scope, default merged in
 nonslop slice review <branch> <verdict> --sha <sha>   # record a reviewer verdict against the commit it judged
-nonslop slice close <branch> <merged|closed>
+nonslop slice close <branch> <merged|closed>  # also removes its worktree and local branch when nothing in it is unsaved
 nonslop status           # every slice branch and worktree: PR, CI, record, stale or unsaved work, what to do
+nonslop clean [--apply]  # list (remove, with --apply) worktrees of merged or closed PRs that hold no unsaved work
 nonslop stats            # gate hits per rule, hook time, tokens per branch, review rounds (--json, --since <days>)
 ```
 
@@ -94,7 +95,7 @@ If a builder cannot clear its finish checks it is let go after `[done].stop_retr
 
 | Hook | Runs | Effect |
 |---|---|---|
-| `SessionStart` (startup, clear, compact) | `scripts/session_start.py` | Rules, project commands and the state file go into the new context, with a warning when the local state file differs from the remote default branch. After a compaction: the snapshot `PreCompact` wrote, and for a coordinator session a line telling it to resume |
+| `SessionStart` (startup, clear, compact) | `scripts/session_start.py` | Rules, project commands and the state file go into the new context, with a warning when the local state file differs from the remote default branch, and on startup and clear a "Disk:" line when finished slices still have worktrees. After a compaction: the snapshot `PreCompact` wrote, and for a coordinator session a line telling it to resume |
 | `PreCompact` (auto, manual) | `scripts/pre_compact.py` | Writes `<scratch>/nonslop/compact-<session>.md` (local status lines, open slice records with PR, head, verify, review) and tells the summary to drop only what that and the state file restore, keeping owner instructions, unacted review findings and builder reports, what is being waited on and the step in progress. Never blocks |
 | `SubagentStart` (builder, reviewer) | `scripts/session_start.py --subagent` | The same rules go into the subagent's context |
 | `PreToolUse` (edits, Bash) | `slop.py hook pre` | **Denies** the call when it edits a gate or the gates' state, adds a suppression, removes or disables a test or assertion, or bypasses git hooks |

@@ -20,6 +20,7 @@ Silent in projects without .nonslop.toml.
 import json
 import re
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -34,7 +35,7 @@ from nonslop_config import (  # noqa: E402
     record_session_start,
     start_dir,
 )
-from slice_cli import prefix_of, remote_head, worktrees  # noqa: E402
+from slice_cli import disk_size, human, prefix_of, remote_head, worktrees  # noqa: E402
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 STATE_MAX_LINES = 80
@@ -46,6 +47,7 @@ COORDINATOR_INVOKED = re.compile(r"<command-name>/?nonslop:coordinator</command-
 # Below Claude Code's inline cap for hook output (unknown, under 10.7 KB); above it only a preview lands.
 COMPACT_MAX_BYTES = 8000
 GIT_TIMEOUT_S = 2
+DISK_SIZE_S = 1
 HANDOVER_SECTIONS = ("in flight", "next", "waiting on owner")
 
 
@@ -181,10 +183,14 @@ def render_slices(config: dict, root: Path) -> str:
         status = record.get("status")
         if status not in slices.OPEN:
             continue
-        verify, review = record.get("verify") or {}, slices.last_review(record)
-        line = (f"- {record['branch']}: {status}; verify "
-                f"{'none' if not verify else 'ok' if verify.get('ok') else 'FAILED'} "
-                f"{str(verify.get('sha', ''))[:9]}; review {review.get('verdict', 'none')} {str(review.get('sha', ''))[:9]}")
+        try:
+            verify, review = record.get("verify") or {}, slices.last_review(record)
+            line = (f"- {record['branch']}: {status}; verify "
+                    f"{'none' if not verify else 'ok' if verify.get('ok') else 'FAILED'} "
+                    f"{str(verify.get('sha', ''))[:9]}; review {review.get('verdict', 'none')} {str(review.get('sha', ''))[:9]}")
+        except (AttributeError, KeyError, TypeError, IndexError):
+            lines.append(f"- skipped a malformed slice record: {slices.record_path(config, root, str(record['branch']))}")
+            continue
         if status == "released":
             line += "  <- let go with finish checks failing; not done"
         lines.append(line)
@@ -195,9 +201,24 @@ def render_slices(config: dict, root: Path) -> str:
 
 
 def unsaved_work(tree: Path) -> str:
-    dirty = bool(git_out(["status", "--porcelain"], tree, timeout=GIT_TIMEOUT_S)[1])
-    unpushed = bool(git_out(["log", "--oneline", "HEAD", "--not", "--remotes", "-n", "1"], tree, timeout=GIT_TIMEOUT_S)[1])
-    return (" DIRTY" if dirty else "") + (" UNPUSHED" if unpushed else "")
+    return "".join(f" {word}" for word in slices.unsaved(tree, timeout=GIT_TIMEOUT_S))
+
+
+def render_disk(config: dict, root: Path) -> str:
+    """One line when slice records marked merged or closed still have worktrees. Local files only and
+    sized for at most a second (else counted only): this hook has ten seconds."""
+    main = main_root(root)
+    if main is None:
+        return ""
+    finished = {record["branch"] for record in slices.all_records(config, main)
+                if record.get("status") in ("merged", "closed") and isinstance(record["branch"], str)}
+    trees = [tree for branch, tree in worktrees(main).items() if branch in finished and tree != main]
+    if not trees:
+        return ""
+    deadline = time.monotonic() + DISK_SIZE_S
+    sizes = [disk_size(tree, deadline) for tree in trees]
+    size = "" if None in sizes else f" ({human(sum(sizes))})"
+    return f"Disk: {len(trees)} finished worktree(s){size} can go: `nonslop clean --apply`\n"
 
 
 def render_open_slices(config: dict, root: Path) -> str:
@@ -297,6 +318,7 @@ def render(config: dict, root: Path, with_state: bool, hook_input: dict | None =
         render_project_rules(config),
         render_state(config, root, check_fresh=bool(hook_input)) if with_state else "",
         render_slices(config, root) if with_state else "",
+        render_disk(config, root) if hook_input.get("source") in ("startup", "clear") else "",
     ]
     return "\n".join(part for part in parts if part)
 

@@ -1,0 +1,257 @@
+"""Disk hygiene: the unsaved-work check that knows a squash-merged pull request holds a branch's
+commits, `nonslop clean`, `slice close` removing a clean worktree, the SessionStart "Disk:" line, and
+a malformed slice record at startup. `gh` is a stub reading a JSON file. Run: python3 tests/test_clean.py
+"""
+import importlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from harness import ROOT, run
+
+BIN = ROOT / "bin" / "nonslop"
+sys.path.insert(0, str(ROOT / "scripts"))
+slices = importlib.import_module("slices")
+nonslop_config = importlib.import_module("nonslop_config")
+
+CONFIG = """\
+[done]
+branch_prefix = "claude/"
+
+[slice]
+max_in_flight = 20
+
+[env]
+scratch = ".claude/tmp"
+"""
+FAKE_GH = """\
+import os, sys
+if os.environ.get("FAKE_GH_FAIL"):
+    sys.exit(1)
+if sys.argv[1:3] == ["pr", "list"]:
+    print(open(os.environ["FAKE_PRS"], encoding="utf-8").read())
+else:
+    sys.exit(1)
+"""
+passed = failed = 0
+
+
+def check(name: str, condition: bool, detail: object = "") -> None:
+    global passed, failed
+    if condition:
+        passed += 1
+        print(f"ok   {name}")
+    else:
+        failed += 1
+        print(f"FAIL {name} {str(detail)[:600]}")
+
+
+def git(cwd: Path, *args: str) -> str:
+    result = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=False)
+    assert result.returncode == 0, f"git {' '.join(args)}: {result.stderr}"
+    return result.stdout.strip()
+
+
+class Fixture:
+    def __init__(self, work: Path) -> None:
+        self.work = work
+        work.mkdir()
+        origin, self.repo = work / "origin.git", work / "repo"
+        git(work, "init", "-q", "--bare", "-b", "main", str(origin))
+        git(work, "clone", "-q", str(origin), str(self.repo))
+        git(self.repo, "config", "user.email", "t@example.invalid")
+        git(self.repo, "config", "user.name", "t")
+        (self.repo / ".nonslop.toml").write_text(CONFIG, encoding="utf-8")
+        (self.repo / ".gitignore").write_text(".claude/tmp/\n", encoding="utf-8")
+        git(self.repo, "add", ".nonslop.toml", ".gitignore")
+        git(self.repo, "commit", "-qm", "base")
+        git(self.repo, "push", "-q", "-u", "origin", "main")
+        git(self.repo, "remote", "set-head", "origin", "main")
+        self.config = nonslop_config.load_config(self.repo)[0]
+        self.prs: list[dict] = []
+        bin_dir = work / "fake-bin"
+        bin_dir.mkdir()
+        (bin_dir / "gh").write_text(f"#!{sys.executable}\n" + FAKE_GH, encoding="utf-8")
+        (bin_dir / "gh").chmod(0o755)
+        self.env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+                    "FAKE_PRS": str(work / "prs.json")}
+
+    def tree(self, name: str, state: str | None = "MERGED", push: bool = True, delete_remote: bool = True) -> Path:
+        """A worktree on claude/<name> with one commit; its PR (newest first) at that commit in `state`.
+        A merged PR is squash-merged: the remote branch is deleted, so the commit is on no remote."""
+        path, branch = self.work / f"wt-{name}", f"claude/{name}"
+        git(self.repo, "worktree", "add", "-q", "-b", branch, str(path), "origin/main")
+        (path / f"{name}.txt").write_text(f"{name}\n", encoding="utf-8")
+        git(path, "add", f"{name}.txt")
+        git(path, "commit", "-qm", name)
+        if push:
+            git(path, "push", "-q", "origin", branch)
+            if delete_remote:
+                git(path, "push", "-q", "origin", "--delete", branch)
+        if state:
+            self.prs.insert(0, {"number": len(self.prs) + 1, "headRefName": branch, "headRefOid": git(path, "rev-parse", "HEAD"),
+                                "state": state, "isDraft": False, "mergeable": "UNKNOWN", "statusCheckRollup": []})
+        (self.work / "prs.json").write_text(json.dumps(self.prs), encoding="utf-8")
+        return path
+
+    def record(self, name: str, status: str = "open", **fields: object) -> None:
+        slices.save(self.config, self.repo, {"branch": f"claude/{name}", "status": status, "scope_in": [], "done": [],
+                                             "reviews": [], **fields})
+
+    def nonslop(self, *args: str, **env: str) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, str(BIN), *args], cwd=self.repo, capture_output=True, text=True,
+                              check=False, env={**self.env, **env})
+
+    def start(self, source: str) -> subprocess.CompletedProcess:
+        payload = {"cwd": str(self.repo), "session_id": "s", "source": source}
+        return subprocess.run([sys.executable, str(ROOT / "scripts" / "session_start.py")], input=json.dumps(payload),
+                              capture_output=True, text=True, check=False)
+
+    def branches(self) -> list[str]:
+        return git(self.repo, "for-each-ref", "--format=%(refname:short)", "refs/heads").splitlines()
+
+
+def line_for(out: str, branch: str) -> str:
+    return next((line for line in out.splitlines() if line.startswith(f"- {branch} ")), "")
+
+
+def test_status(fx: Fixture) -> None:
+    fx.tree("squashed")
+    ahead = fx.tree("ahead")
+    (ahead / "later.txt").write_text("after the merge\n", encoding="utf-8")
+    git(ahead, "add", "later.txt")
+    git(ahead, "commit", "-qm", "after the merge")
+    fx.tree("closedpr", state="CLOSED")
+    out = fx.nonslop("status").stdout
+    squashed = line_for(out, "claude/squashed")
+    check("status: squash-merged worktree, remote branch deleted, HEAD at the PR head: not UNPUSHED",
+          "worktree" in squashed and "UNPUSHED" not in squashed, out)
+    check("status: worktree with a commit after the merged PR head: UNPUSHED", "UNPUSHED" in line_for(out, "claude/ahead"), out)
+    check("status: closed PR whose head is HEAD: not UNPUSHED", "UNPUSHED" not in line_for(out, "claude/closedpr")
+          and line_for(out, "claude/closedpr"), out)
+    out = fx.nonslop("status", "--no-remote").stdout
+    check("status --no-remote: no PR known, the unpushed commit is flagged", "UNPUSHED" in line_for(out, "claude/squashed"), out)
+
+
+def test_clean(fx: Fixture) -> None:
+    merged = fx.tree("merged")
+    fx.record("merged")
+    # An older PR for the same branch, open: the newest (merged) one counts.
+    fx.prs.append({**fx.prs[0], "number": 99, "state": "OPEN"})
+    (fx.work / "prs.json").write_text(json.dumps(fx.prs), encoding="utf-8")
+    dirty = fx.tree("dirty")
+    (dirty / "unsaved.txt").write_text("x\n", encoding="utf-8")
+    fx.tree("open", state="OPEN", delete_remote=False)
+    fx.tree("nopr", state=None)
+    live = fx.tree("live")
+    git(fx.repo, "worktree", "lock", "--reason", f"claude agent agent-live (pid {os.getpid()})", str(live))
+    dead = fx.tree("dead")
+    gone_pid = subprocess.Popen(["true"])
+    gone_pid.wait()
+    git(fx.repo, "worktree", "lock", "--reason", f"claude agent agent-dead (pid {gone_pid.pid})", str(dead))
+    gone = fx.tree("gone")
+    shutil.rmtree(gone)
+    ignored = fx.tree("ignored")
+    (ignored / ".gitignore").write_text("target/\n", encoding="utf-8")
+    git(ignored, "add", ".gitignore")
+    git(ignored, "commit", "-qm", "ignore target")
+    fx.prs[0]["headRefOid"] = git(ignored, "rev-parse", "HEAD")
+    (fx.work / "prs.json").write_text(json.dumps(fx.prs), encoding="utf-8")
+    (ignored / "target").mkdir()
+    (ignored / "target" / "build.bin").write_bytes(b"0" * 20000)
+
+    out = fx.nonslop("clean")
+    text = out.stdout
+    check("clean: dry run exits 0", out.returncode == 0, out.stderr)
+    check("clean: dry run removes nothing", all(path.exists() for path in (merged, dirty, dead, ignored)), text)
+    removable = ["merged", "squashed", "closedpr", "dead", "gone", "ignored"]
+    check("clean: dry run lists the merged/closed clean worktrees",
+          all(f"remove  {fx.work / f'wt-{name}'} (claude/{name}," in text for name in removable), text)
+    check("clean: dry run prints the total", f"{len(removable)} worktree(s), " in text and "can go" in text, text)
+    for name, why in [("dirty", "unsaved work: uncommitted changes"), ("open", "open"), ("nopr", "no pull request"),
+                      ("live", f"locked by running pid {os.getpid()}"),
+                      ("ahead", "commits on no remote and in no merged or closed pull request")]:
+        check(f"clean: keeps {name} with its reason", f"keep    {fx.work / f'wt-{name}'} (claude/{name}): " in text
+              and why in next((line for line in text.splitlines() if f"wt-{name} " in line), ""), text)
+    check("clean: never lists the main checkout", f"{fx.repo} " not in text, text)
+
+    out = fx.nonslop("clean", "--apply")
+    text = out.stdout
+    check("clean --apply: removes the merged/closed clean worktrees",
+          not any((fx.work / f"wt-{name}").exists() for name in removable), text)
+    check("clean --apply: keeps dirty, open-PR, no-PR, live-locked and ahead worktrees",
+          all((fx.work / f"wt-{name}").exists() for name in ("dirty", "open", "nopr", "live", "ahead")), text)
+    branches = fx.branches()
+    check("clean --apply: deletes the removed worktrees' local branches",
+          not any(f"claude/{name}" in branches for name in removable) and "claude/dirty" in branches, branches)
+    check("clean --apply: the pruned directory is gone from git's list", "wt-gone" not in git(fx.repo, "worktree", "list"), text)
+    check("clean --apply: prints the freed total", f"removed {len(removable)} worktree(s), freed " in text, text)
+    check("clean --apply: closes the removed slice's open record",
+          slices.load(fx.config, fx.repo, "claude/merged").get("status") == "merged", text)
+    again = fx.nonslop("clean", "--apply").stdout
+    check("clean --apply twice: the second run removes nothing and says so",
+          "nothing to remove" in again and "removed " not in again, again)
+    out = fx.nonslop("clean", "--apply", FAKE_GH_FAIL="1")
+    check("clean without gh: removes nothing and says why", out.returncode == 1 and "nothing removed" in out.stdout
+          and (fx.work / "wt-dirty").exists(), out.stdout)
+    git(fx.repo, "worktree", "unlock", str(live))
+
+
+def test_close(fx: Fixture) -> None:
+    done = fx.tree("closeme")
+    fx.record("closeme")
+    out = fx.nonslop("slice", "close", "claude/closeme", "merged").stdout
+    check("slice close merged: removes the clean worktree and its local branch",
+          not done.exists() and "claude/closeme" not in fx.branches() and "removed worktree" in out, out)
+    dirty = fx.tree("closedirty")
+    (dirty / "wip.txt").write_text("x\n", encoding="utf-8")
+    fx.record("closedirty")
+    out = fx.nonslop("slice", "close", "claude/closedirty", "merged").stdout
+    check("slice close merged: keeps a dirty worktree and says why",
+          dirty.exists() and f"kept worktree {dirty}: unsaved work: uncommitted changes" in out, out)
+    check("slice close: the record is closed either way",
+          slices.load(fx.config, fx.repo, "claude/closedirty").get("status") == "merged", out)
+
+
+def test_session_start(work: Path) -> None:
+    fx = Fixture(work / "start")
+    fx.tree("running", state=None)
+    fx.record("running")
+    for source in ("startup", "clear"):
+        out = fx.start(source)
+        check(f"{source}: no Disk line without a finished record holding a worktree",
+              out.returncode == 0 and "Disk:" not in out.stdout, out.stdout[-400:])
+    fx.tree("finished")
+    fx.record("finished", status="merged")
+    for source in ("startup", "clear"):
+        out = fx.start(source)
+        check(f"{source}: Disk line for a merged record that still has a worktree",
+              "Disk: 1 finished worktree(s) (" in out.stdout and "`nonslop clean --apply`" in out.stdout, out.stdout[-400:])
+    out = fx.start("compact")
+    check("compact: no Disk line", "Disk:" not in out.stdout, out.stdout[-400:])
+    fx.record("bad", verify="x")
+    out = fx.start("startup")
+    path = slices.record_path(fx.config, fx.repo, "claude/bad")
+    check("startup with a record whose verify is a string: exits 0", out.returncode == 0, out.stderr[-400:])
+    check("startup with a malformed record: one line naming the file, other records still shown",
+          f"skipped a malformed slice record: {path}" in out.stdout and "- claude/running: open" in out.stdout,
+          out.stdout[-600:])
+
+
+def body(work: Path) -> None:
+    fx = Fixture(work / "main")
+    test_status(fx)
+    test_clean(fx)
+    test_close(fx)
+    test_session_start(work)
+
+
+def main() -> int:
+    return run("clean-", body, lambda: (passed, failed))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
