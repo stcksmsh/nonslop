@@ -5,6 +5,28 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
 
 "Upgrade" lists what a wired project must change by hand after updating, if anything.
 
+## 0.2.25
+
+- **Changed: the coordinator commits the state file once per session.** It edits the file locally and
+  commits it through one state PR before the owner clears its context or ends the session, no longer
+  whenever "In flight" changes; decisions are still written in the same turn. The SessionStart WARNING
+  no longer reads as a prompt to commit: it says the local file has uncommitted or unmerged edits to
+  trust over origin, and when the main checkout is behind it names the update that keeps them: `git merge
+  origin/<default>` for commits not on origin, `git checkout --merge --detach origin/<default>` for
+  uncommitted edits, `git checkout --detach origin/<default>` when there are none; never origin's copy
+  over local edits. After a compaction
+  the coordinator runs `nonslop status` and reads the state file's Decisions.
+- **Changed: slices are pipelined and fixed in one round.** While one slice waits on review or CI, the
+  coordinator dispatches the next ready one. Builders merge `origin/<default>` right before the final
+  push of every round. Minors the coordinator wants fixed go with the must-fix findings, not in a
+  separate round. A follow-up review covers only the slice's own changes since the last reviewed sha,
+  not code merged in from the default branch, and the whole pull request only when those changes go
+  beyond the earlier findings' files or a merge resolved conflicts.
+- **Changed: builders and reviewers keep their own compaction window.** The reviewer's frontmatter now
+  sets `autoCompactWindow: 200000`, as the builder's already did, so `/autocompact 250k` in the main
+  session leaves them at 200k. The coordinator skill's `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` tip is replaced
+  by that `/autocompact 250k` command; the variable also applied to subagents.
+
 ## 0.2.24
 
 - **Changed: `slice new` refuses a brief whose `Scope In` covers more than 12 files.** Merged

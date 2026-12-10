@@ -94,8 +94,10 @@ def render_project_rules(config: dict) -> str:
 def state_freshness(root: Path, relative: str, text: str) -> str:
     """One warning line when the local state file is not what the remote default branch has.
 
-    The local file is still the one printed: a coordinator's edits stay local until merged. But a
-    stale main checkout prints an old state, so say so. Offline or slow: say nothing.
+    The local file is still the one printed: a coordinator's edits stay local until one state PR per
+    session, so they may be the only copy of the last session's state. A main checkout that is behind
+    (nothing pulls it) is told to update keeping those edits, never to prefer origin's copy.
+    Offline or slow: say nothing.
     """
     default = default_branch(root)
     if git_out(["fetch", "--quiet", "origin", default], root, timeout=FETCH_TIMEOUT_S)[0] != 0:
@@ -106,12 +108,21 @@ def state_freshness(root: Path, relative: str, text: str) -> str:
     main = main_root(root) or root
     code, behind = git_out(["rev-list", "--count", f"HEAD..origin/{default}"], main)
     if code != 0:
-        where = "it is unknown whether the main checkout is behind"
-    elif behind == "0":
-        where = f"the main checkout's HEAD is not behind origin/{default}, so these are local edits not yet merged"
-    else:
-        where = f"the main checkout's HEAD is {behind} commit(s) behind origin/{default}"
-    return f"WARNING: this {relative} differs from origin/{default}:{relative}; {where}."
+        return (f"WARNING: this {relative} differs from origin/{default}:{relative} and it is unknown whether "
+                f"the main checkout is behind; keep any local edits, they may be the only copy.")
+    if behind == "0":
+        return (f"WARNING: this {relative} has uncommitted or unmerged edits; trust it over "
+                f"origin/{default}:{relative}.")
+    lag = f"the main checkout's HEAD is {behind} commit(s) behind origin/{default}"
+    if git_out(["rev-list", "--count", f"origin/{default}..HEAD", "--", relative], root)[1] not in ("", "0"):
+        return (f"WARNING: this {relative} has commits not on origin/{default} and {lag}: run "
+                f"`git -C {main} merge origin/{default}` (keeps the commits; on a {relative} conflict keep both "
+                f"sides' content), then trust the local file.")
+    if git_out(["diff", "--quiet", "HEAD", "--", relative], root)[0] != 0:
+        return (f"WARNING: this {relative} has uncommitted edits and {lag}: run "
+                f"`git -C {main} checkout --merge --detach origin/{default}` (merges the edits in; on a conflict "
+                f"resolve the markers keeping both sides), then trust the local file.")
+    return f"WARNING: {lag}: run `git -C {main} checkout --detach origin/{default}`, then read {relative} again."
 
 
 def render_state(config: dict, root: Path, check_fresh: bool = False) -> str:

@@ -24,7 +24,7 @@ scratch = ".claude/tmp"
 STATE = ("# State 2026-12-02\n## Goal\nShip the widget.\n## In flight (2026-12-02)\n- claude/widget built.\n"
          "## Next\n1. Review the widget.\n## Waiting on owner\nNothing.\n## Decisions\nAn old decision.\n")
 RESUME = "You are the coordinator. Continue where you were"
-WARNING = "WARNING: this docs/STATE.md differs from origin/main"
+WARNING = "WARNING: "
 POINTER = "Full rules, project commands and project rules: run `nonslop rules`. State file: docs/STATE.md."
 CORE = (ROOT / "rules" / "core.md").read_text(encoding="utf-8")
 # What main (56ea414) printed for this fixture after the rules, on startup and /clear: the compaction
@@ -305,17 +305,32 @@ def test_freshness(work: Path, origin: Path, repo: Path) -> None:
     state.write_text(STATE + "## Decisions\nLocal, not merged.\n", encoding="utf-8")
     out = start_up()
     check("local edit: warning, not behind, local file still printed",
-          f"{WARNING}:docs/STATE.md; the main checkout's HEAD is not behind origin/main" in out
+          "WARNING: this docs/STATE.md has uncommitted or unmerged edits; trust it over origin/main:docs/STATE.md."
+          in out
           and "Local, not merged." in out, out[-600:])
     state.write_text(STATE, encoding="utf-8")
     other = clone(work, origin, "other")
     (other / "docs" / "STATE.md").write_text(STATE + "## Next\nNewer.\n", encoding="utf-8")
     git(other, "commit", "-qam", "newer state")
     git(other, "push", "-q", "origin", "main")
+    lag = "the main checkout's HEAD is 1 commit(s) behind origin/main"
     out = start_up()
-    check("stale checkout: warning with commits behind",
-          f"{WARNING}:docs/STATE.md; the main checkout's HEAD is 1 commit(s) behind origin/main." in out
-          and "Newer." not in out, out[-600:])
+    check("behind, no local edits: detach to origin",
+          f"WARNING: {lag}: run `git -C {repo} checkout --detach origin/main`, then read docs/STATE.md again." in out
+          and "Newer." not in out and "trust it over" not in out, out[-600:])
+    state.write_text(STATE + "## Decisions\nOnly copy.\n", encoding="utf-8")
+    out = start_up()
+    check("behind with uncommitted edits: checkout --merge keeps them",
+          f"WARNING: this docs/STATE.md has uncommitted edits and {lag}: run "
+          f"`git -C {repo} checkout --merge --detach origin/main` (merges the edits in; on a conflict resolve the "
+          "markers keeping both sides), then trust the local file." in out and "Only copy." in out, out[-600:])
+    git(repo, "commit", "-qam", "local state")
+    out = start_up()
+    check("behind with commits not on origin: merge keeps them, no detach",
+          f"WARNING: this docs/STATE.md has commits not on origin/main and {lag}: run "
+          f"`git -C {repo} merge origin/main` (keeps the commits; on a docs/STATE.md conflict keep both sides' "
+          "content), then trust the local file." in out and "--detach" not in out and "Only copy." in out,
+          out[-600:])
     git(repo, "remote", "set-url", "origin", str(work / "gone.git"))
     git(repo, "update-ref", "refs/remotes/origin/main", git(repo, "rev-parse", "HEAD"))
     state.write_text(STATE + "edited offline\n", encoding="utf-8")
