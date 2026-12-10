@@ -17,6 +17,7 @@ Every denial names what it matched and what to do instead. An internal error den
 that could not look must not answer "allowed") unless SLOP_FAIL_OPEN=1; either way it is logged.
 """
 
+import base64
 import fnmatch
 import functools
 import importlib
@@ -28,6 +29,7 @@ import shlex
 import subprocess
 import sys
 import time
+import tomllib
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -846,7 +848,7 @@ class Guard:
         self.deadline = time.monotonic() + CHECK_BUDGET
         self.literal: frozenset = frozenset()  # quoted glob words in a Bash command (quoted_globs)
         self.subagent = bool(hook_input.get("agent_id"))
-        self.merges: dict[tuple[str, str], dict] = {}  # merges let through, for the merge log
+        self.merges: dict[tuple[str, str], dict] = {}  # merges let through, for the merge log; repo "" is the session's
         self.top = worktree_root(self.cwd) or root
         self.main = main_root(self.cwd)
         self.linked = self.main is not None and self.top.resolve() != self.main.resolve()
@@ -1049,16 +1051,101 @@ class Guard:
 
     # ------------------------------------------------------------ merge
 
+    # gh pr merge flags that take a value, long and short; the value is not the pull request
+    MERGE_VALUED = ("--repo", "--body", "--body-file", "--subject", "--author-email", "--match-head-commit")
+    MERGE_VALUED_SHORT = ("-R", "-b", "-F", "-t", "-A")
+
+    @classmethod
+    def merge_args(cls, argv) -> tuple[list[str], str | None]:
+        """(positional arguments, the -R/--repo value) of a `gh pr merge`; the value is None when absent."""
+        positional, repo, i = [], None, 3 if argv[1:3] == ["pr", "merge"] else argv.index("merge", 2) + 1
+        while i < len(argv):
+            arg = argv[i]
+            long = arg.split("=", 1)[0] if arg.startswith("--") else ""
+            value = None
+            if long in cls.MERGE_VALUED:
+                value = arg.split("=", 1)[1] if "=" in arg else (argv[i + 1] if i + 1 < len(argv) else "")
+                i += 1 if "=" in arg else 2
+            elif arg[:2] in cls.MERGE_VALUED_SHORT and not arg.startswith("--"):
+                value = arg[2:] if len(arg) > 2 else (argv[i + 1] if i + 1 < len(argv) else "")
+                i += 1 if len(arg) > 2 else 2
+            elif arg == "--" or (len(arg) > 2 and arg[0] == "-" and arg[1] != "-"
+                                 and any(c in arg[1:] for c in "RbFtA")):
+                # a bundled short-flag cluster or `--` that may carry a value: not emulated, so the repo is unknown
+                repo = "?"
+                i += 1
+                continue
+            else:
+                if not arg.startswith("-"):
+                    positional.append(arg)
+                i += 1
+                continue
+            if long == "--repo" or arg[:2] == "-R" and not arg.startswith("--"):
+                repo = value if repo is None else "?"  # a repeated -R is not guessed at
+        return positional, repo
+
     @staticmethod
-    def merged_pr(command) -> str | None:
+    def flagged_merge(argv) -> bool:
+        """`gh -R x/y pr merge`: gh flags before the subcommand."""
+        return len(argv) > 1 and argv[1].startswith("-") and "pr" in argv[2:] and argv[argv.index("pr", 2) + 1:][:1] == ["merge"]
+
+    @classmethod
+    def merged_pr(cls, command) -> str | None:
         """The pull request a `gh pr merge` or merge API call merges ("" for the current branch's)."""
         argv = command.argv
-        if command.prog == "gh" and argv[1:3] == ["pr", "merge"]:
-            return next((a for a in argv[3:] if not a.startswith("-")), "")
+        if command.prog == "gh" and (argv[1:3] == ["pr", "merge"] or cls.flagged_merge(argv)):
+            return next(iter(cls.merge_args(argv)[0]), "")
         if command.prog == "gh" and argv[1:2] == ["api"]:
             hit = next((MERGE_API.search(a) for a in argv[2:] if MERGE_API.search(a)), None)
             return hit[1] if hit else None
         return None
+
+    @classmethod
+    def merged_repo(cls, command) -> str | None:
+        """The OWNER/REPO gh will merge in: "" for the session's own, None when it cannot be told (refused).
+        A pull request URL wins over -R in gh; the two naming different repositories is not guessed at."""
+        argv = command.argv
+        # GH_REPO and GH_HOST redirect gh; they may sit in the environment, in assignments, or after `env`
+        if (any(k in os.environ or k in command.env for k in ("GH_REPO", "GH_HOST"))
+                or any(re.match(r"GH_(REPO|HOST)=", a) for a in argv)):
+            return None
+        if argv[1:2] == ["api"]:
+            for a in argv[2:]:
+                if MERGE_API.search(a):
+                    hit = re.search(r"(?:^|/)repos/([^/]+)/([^/]+)/pulls/\d+/merge\b", a)
+                    if not hit:
+                        return None
+                    if (hit[1], hit[2]) == ("{owner}", "{repo}"):
+                        return ""
+                    return None if re.search(r"[{}$`]", hit[1] + hit[2]) else f"{hit[1]}/{hit[2]}"
+            return ""
+        if cls.flagged_merge(argv):
+            return None
+        positional, flag = cls.merge_args(argv)
+        if flag is not None and not re.fullmatch(r"[^/\s]+/[^/\s]+", flag):
+            return None
+        url = next((re.search(r"^https?://[^/]+/([^/]+/[^/]+)/pull/\d+", p) for p in positional[:1]), None)
+        if url and flag is not None and url[1].lower() != flag.lower():
+            return None
+        return url[1] if url else (flag or "")
+
+    def session_repo(self) -> str:
+        code, url = git_out(["remote", "get-url", "origin"], self.cwd)
+        hit = re.search(r"[:/]([^/:]+/[^/]+?)(?:\.git)?/?$", url) if code == 0 else None
+        return hit[1].lower() if hit else ""
+
+    def other_merge_config(self, repo: str) -> tuple[dict, str]:
+        """(config, note) from the other repository's .nonslop.toml on its default branch.
+        Unreadable means the strictest defaults, and the note says which file."""
+        code, out = self.run(["gh", "api", f"repos/{repo}/contents/.nonslop.toml"])
+        try:
+            if code != 0:
+                raise ValueError("not found")
+            config = tomllib.loads(base64.b64decode(json.loads(out)["content"]).decode("utf-8"))
+        except (ValueError, KeyError, TypeError):
+            return {}, (f"could not read {repo}'s .nonslop.toml, so its [merge] settings are unknown and the strictest "
+                            "defaults apply (allow_no_ci false, guard on)")
+        return config, ""
 
     def merge_reason(self, command) -> str | None:
         pr = self.merged_pr(command)
@@ -1066,15 +1153,33 @@ class Guard:
             return None
         if self.subagent:
             return "subagents never merge. Report DONE; the owner or the coordinator merges."
+        repo = self.merged_repo(command)
+        if repo is None:
+            return ("could not tell which repository this merge acts on (a -R/--repo value or an API path that is not "
+                    "OWNER/REPO, or a pull request URL that disagrees with -R), so its readiness is unknown. "
+                    "Name the repository one way; if the owner said to merge anyway, they merge it.")
+        if repo and repo.lower() != self.session_repo():
+            config, note = self.other_merge_config(repo)
+            if (bad := next((key for key in ("merge", "done") if not isinstance(config.get(key, {}), dict)), None)):
+                return (f"{repo}'s .nonslop.toml sets `{bad}` to something other than a [{bad}] table, so its merge "
+                        f"settings cannot be read. Fix that file in {repo}; if the owner said to merge anyway, they merge it.")
+            merge, done = config.get("merge", {}), config.get("done", {})
+            if (url := re.search(r"/pull/(\d+)", pr)):
+                pr = url[1]
+            return self.unready_reason(pr, merge, repo, done, note)
         merge = self.config.get("merge", {})
         if merge.get("guard", True) is False:
-            self.merges[(pr, "")] = {"pr": pr, "head": "", "passed": [], "note": "[merge] guard = false"}
+            self.merges[(pr, "")] = {"repo": "", "pr": pr, "head": "", "passed": [], "note": "[merge] guard = false"}
             return None
         return self.unready_reason(pr, merge)
 
-    def unready_reason(self, pr: str, merge: dict) -> str | None:
+    def unready_reason(self, pr: str, merge: dict, repo: str = "", done: dict | None = None, note: str = "") -> str | None:
+        if repo and merge.get("guard", True) is False:
+            self.merges[(pr, "")] = {"repo": repo, "pr": pr, "head": "", "passed": [], "note": f"[merge] guard = false in {repo}"}
+            return None
+        at = ["-R", repo] if repo else []
         fields = "number,headRefName,headRefOid,state,isDraft"
-        code, out = self.run(["gh", "pr", "view", *([pr] if pr else []), "--json", fields])
+        code, out = self.run(["gh", "pr", "view", *([pr] if pr else []), *at, "--json", fields])
         try:
             info = json.loads(out) if code == 0 else None
         except json.JSONDecodeError:
@@ -1083,16 +1188,20 @@ class Guard:
             return ("could not look this pull request up with `gh pr view`, so its readiness is unknown. "
                     "Check `gh auth status`; if the owner said to merge anyway, they merge it.")
         branch, head = info["headRefName"], info["headRefOid"]
-        prefix = self.config.get("done", {}).get("branch_prefix", "claude/")
-        allowed = {"pr": str(info["number"]), "branch": branch, "head": head}
+        prefix = (self.config.get("done", {}) if done is None else done).get("branch_prefix", "claude/")
+        allowed = {"repo": repo, "pr": str(info["number"]), "branch": branch, "head": head}
         if not branch.startswith(prefix):
             self.merges[(allowed["pr"], head)] = {**allowed, "passed": [], "note": "not a slice branch"}
             return None  # not a slice: the owner's own pull request
         if info.get("state") != "OPEN":
             return f"pull request #{info['number']} is {info.get('state')}, not open."
         need = merge.get("require", ["verify", "review", "ci"])
-        problems = slices.merge_blockers(slices.load(self.config, self.cwd, branch) or {"branch": branch}, head, need)
-        if "ci" in need and (problem := self.ci_problem(str(info["number"]), merge)):
+        record = None if repo else slices.load(self.config, self.cwd, branch)
+        problems = slices.merge_blockers(record or {"branch": branch}, head, need)
+        if repo and (note or problems):
+            problems.insert(0, note or f"{repo} is another repository: its slice records were looked for there, not loaded here "
+                                       f"(judged by {repo}'s .nonslop.toml)")
+        if "ci" in need and (problem := self.ci_problem(str(info["number"]), merge, at)):
             problems.append(problem)
         if not problems:
             self.merges[(allowed["pr"], head)] = {**allowed, "passed": list(need)}
@@ -1101,10 +1210,11 @@ class Guard:
                 + "\n- ".join(problems)
                 + "\nFix these and merge then. If the owner wants it merged as it is, the owner merges it.")
 
-    def ci_problem(self, number: str, merge: dict) -> str | None:
-        code, out = self.run(["gh", "pr", "checks", number, "--required"], combine=True)
+    def ci_problem(self, number: str, merge: dict, at: list[str] | None = None) -> str | None:
+        at = at or []
+        code, out = self.run(["gh", "pr", "checks", number, *at, "--required"], combine=True)
         if code != 0 and "no required checks" in out.lower():
-            code, out = self.run(["gh", "pr", "checks", number], combine=True)
+            code, out = self.run(["gh", "pr", "checks", number, *at], combine=True)
         if code == 0:
             return None
         if code == 8:

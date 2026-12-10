@@ -532,9 +532,98 @@ def test_merge_log(repo: Path, work: Path) -> None:
     check("the merge log records the allowed merge with its PR, head and checks",
           last.get("decision") == "allow" and last.get("pr") == "7" and last.get("head") == head
           and last.get("passed") == ["verify", "review", "ci"], last)
+    check("the merge log marks a merge in the session's repo with an empty repo", last.get("repo") == "", last)
     out, last = merge("8")
     check("guard refuses a merge not proven ready", '"deny"' in out, out)
     check("the merge log still records the refusal", last.get("decision") == "deny" and last.get("rule") == "merge-guard", last)
+
+
+FAKE_GH_OTHER = """\
+import base64, json, os, sys
+args = sys.argv[1:]
+if "-R" in args and args[args.index("-R") + 1] != "other/repo":
+    sys.exit(1)
+if args[:1] == ["api"]:
+    if "OTHER_TOML" not in os.environ:
+        sys.exit(1)
+    print(json.dumps({"content": base64.b64encode(os.environ["OTHER_TOML"].encode()).decode()}))
+elif args[:2] == ["pr", "view"]:
+    print(json.dumps({"number": 5, "headRefName": "claude/x", "headRefOid": "abc", "state": "OPEN", "isDraft": False}))
+elif args[:2] == ["pr", "checks"]:
+    print("no checks reported on the 'claude/x' branch")
+    sys.exit(1)
+"""
+
+
+def test_merge_other_repo(repo: Path, work: Path) -> None:
+    """A merge in another repository is judged by that repository's [merge], not the session's."""
+    bin_dir = work / "fake-bin-other"
+    bin_dir.mkdir()
+    (bin_dir / "gh").write_text(f"#!{sys.executable}\n" + FAKE_GH_OTHER, encoding="utf-8")
+    (bin_dir / "gh").chmod(0o755)
+    toml = repo / ".nonslop.toml"
+    saved = toml.read_text(encoding="utf-8")
+    pr_ci = "no CI checks ran"
+    log = repo / ".claude" / "tmp" / "nonslop" / "merge-guard.jsonl"
+
+    def last_log() -> dict:
+        return json.loads(log.read_text(encoding="utf-8").splitlines()[-1])
+
+    def merge(other: str | None, session: str, command: str = "gh pr merge 5 -R other/repo --squash") -> str:
+        toml.write_text(saved + session, encoding="utf-8")
+        env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+        env.pop("OTHER_TOML", None)
+        if other is not None:
+            env["OTHER_TOML"] = other
+        payload = {"cwd": str(repo), "session_id": "o", "tool_name": "Bash", "tool_input": {"command": command}}
+        return subprocess.run([sys.executable, str(ROOT / "scripts" / "guard.py")], input=json.dumps(payload),
+                              capture_output=True, text=True, check=False, env=env).stdout
+
+    try:
+        allow = '[merge]\nrequire = ["ci"]\nallow_no_ci = true\n'
+        deny = '\n[merge]\nrequire = ["ci"]\nallow_no_ci = false\n'
+        out = merge(allow, deny)
+        check("another repo's allow_no_ci is honoured over the session's", pr_ci not in out and out.strip() == "", out)
+        check("the merge log records another repo's merge with that repo", last_log().get("repo") == "other/repo"
+              and last_log().get("pr") == "5", last_log())
+        out = merge('[merge]\nguard = false\n', deny)
+        check("another repo's guard = false lets its merge through", out.strip() == "", out)
+        check("the merge log names the repo whose guard is off", last_log().get("repo") == "other/repo"
+              and last_log().get("note") == "[merge] guard = false in other/repo", last_log())
+        out = merge('[merge]\nrequire = ["ci"]\n[done]\nbranch_prefix = "feat/"\n', deny)
+        check("another repo's [done] branch_prefix decides what is a slice branch",
+              out.strip() == "" and last_log().get("note") == "not a slice branch", out or last_log())
+        for bad, other in [("merge", 'merge = 1\n'), ("done", 'done = "x"\n[merge]\nguard = false\n')]:
+            out = merge(other, deny)
+            check(f"a non-table `{bad}` in another repo's config is refused by name",
+                  '"deny"' in out and f"other/repo's .nonslop.toml sets `{bad}`" in out and "internal error" not in out, out)
+        out = merge(allow, deny, "gh pr merge https://github.com/other/repo/pull/5 --squash")
+        check("a pull request URL of another repo is judged the same", pr_ci not in out and out.strip() == "", out)
+        for command in ["gh pr merge 5 -Rother/repo", "gh pr merge --repo=other/repo 5", "gh pr merge -R other/repo 5",
+                        "gh pr merge -R other/repo --subject x 5", "gh pr merge https://github.com/other/repo/pull/5 -R other/repo",
+                        "gh api -X PUT /repos/other/repo/pulls/5/merge",
+                        "gh api -X PUT https://api.github.com/repos/other/repo/pulls/5/merge"]:
+            out = merge(allow, deny, command)
+            check(f"`{command}` is judged by other/repo", out.strip() == "", out)
+        for command in ["gh pr merge -R x/y https://github.com/other/repo/pull/5", "gh pr merge 5 -R other",
+                        "gh pr merge -R", "gh api -X PUT repos/other/pulls/5/merge",
+                        "gh pr merge 5 -dRother/repo", "gh pr merge 5 -sR other/repo", "gh pr merge 5 -dbfoo",
+                        "gh pr merge 5 -R other/repo -R x/y", "gh pr merge -- 5",
+                        "gh api -X PUT repos/{owner}/other/pulls/5/merge",
+                        "GH_REPO=other/repo gh pr merge 5", "env GH_REPO=other/repo gh pr merge 5",
+                        "GH_HOST=example.com gh pr merge 5", "gh -R other/repo pr merge 5"]:
+            out = merge(allow, deny, command)
+            check(f"`{command}` is refused as not told", '"deny"' in out and "could not tell" in out, out)
+        out = merge(allow, deny, "gh api -X PUT repos/{owner}/{repo}/pulls/5/merge")
+        check("a {owner}/{repo} API path is the session's repo", '"deny"' in out and "another repository" not in out
+              and "could not tell" not in out, out)
+        out = merge('[merge]\nrequire = ["ci"]\n', '\n[merge]\nrequire = ["ci"]\nallow_no_ci = true\n')
+        check("the session's allow_no_ci does not rescue another repo", '"deny"' in out and pr_ci in out, out)
+        out = merge(None, '\n[merge]\nrequire = ["ci"]\nallow_no_ci = true\n')
+        check("another repo's unreadable config is refused and named",
+              '"deny"' in out and "could not read other/repo's .nonslop.toml" in out and pr_ci in out, out)
+    finally:
+        toml.write_text(saved, encoding="utf-8")
 
 
 FAKE_GH_PR = """\
@@ -1355,6 +1444,7 @@ def run_tests(work: Path) -> None:
     tree = test_worktree(repo)
     test_slices(repo, tree)
     test_merge_log(repo, work)
+    test_merge_other_repo(repo, work)
     test_done_check_mapping(work)
     test_handback(work)
     test_gate_files(repo)
