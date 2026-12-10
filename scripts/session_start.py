@@ -35,7 +35,7 @@ from nonslop_config import (  # noqa: E402
     record_session_start,
     start_dir,
 )
-from slice_cli import disk_size, human, prefix_of, remote_head, worktrees  # noqa: E402
+from slice_cli import disk_size, human, managed, prefix_of, remote_head, worktree_entries, worktrees  # noqa: E402
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 STATE_MAX_LINES = 80
@@ -179,7 +179,7 @@ def coordinator_entry(line: str) -> bool:
 def render_slices(config: dict, root: Path) -> str:
     """What the slice records say is open. Local files only: this hook has ten seconds."""
     lines = []
-    for record in slices.all_records(config, root):
+    for path, record in slices.record_files(config, root):
         status = record.get("status")
         if status not in slices.OPEN:
             continue
@@ -189,7 +189,7 @@ def render_slices(config: dict, root: Path) -> str:
                     f"{'none' if not verify else 'ok' if verify.get('ok') else 'FAILED'} "
                     f"{str(verify.get('sha', ''))[:9]}; review {review.get('verdict', 'none')} {str(review.get('sha', ''))[:9]}")
         except (AttributeError, KeyError, TypeError, IndexError):
-            lines.append(f"- skipped a malformed slice record: {slices.record_path(config, root, str(record['branch']))}")
+            lines.append(f"- skipped a malformed slice record: {path}")
             continue
         if status == "released":
             line += "  <- let go with finish checks failing; not done"
@@ -212,7 +212,9 @@ def render_disk(config: dict, root: Path) -> str:
         return ""
     finished = {record["branch"] for record in slices.all_records(config, main)
                 if record.get("status") in ("merged", "closed") and isinstance(record["branch"], str)}
-    trees = [tree for branch, tree in worktrees(main).items() if branch in finished and tree != main]
+    prefix = prefix_of(config)
+    trees = [entry["path"] for entry in worktree_entries(main)[1:]
+             if entry["branch"] in finished and managed(main, entry, prefix)]
     if not trees:
         return ""
     deadline = time.monotonic() + DISK_SIZE_S

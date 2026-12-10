@@ -2,7 +2,9 @@
 commits, `nonslop clean`, `slice close` removing a clean worktree, the SessionStart "Disk:" line, and
 a malformed slice record at startup. `gh` is a stub reading a JSON file. Run: python3 tests/test_clean.py
 """
+import contextlib
 import importlib
+import io
 import json
 import os
 import shutil
@@ -65,11 +67,12 @@ class Fixture:
         git(self.repo, "config", "user.email", "t@example.invalid")
         git(self.repo, "config", "user.name", "t")
         (self.repo / ".nonslop.toml").write_text(CONFIG, encoding="utf-8")
-        (self.repo / ".gitignore").write_text(".claude/tmp/\n", encoding="utf-8")
+        (self.repo / ".gitignore").write_text(".claude/tmp/\n.claude/worktrees/\n", encoding="utf-8")
         git(self.repo, "add", ".nonslop.toml", ".gitignore")
         git(self.repo, "commit", "-qm", "base")
         git(self.repo, "push", "-q", "-u", "origin", "main")
         git(self.repo, "remote", "set-head", "origin", "main")
+        self.trees = self.repo / ".claude" / "worktrees"
         self.config = nonslop_config.load_config(self.repo)[0]
         self.prs: list[dict] = []
         bin_dir = work / "fake-bin"
@@ -79,10 +82,11 @@ class Fixture:
         self.env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
                     "FAKE_PRS": str(work / "prs.json")}
 
-    def tree(self, name: str, state: str | None = "MERGED", push: bool = True, delete_remote: bool = True) -> Path:
+    def tree(self, name: str, state: str | None = "MERGED", push: bool = True, delete_remote: bool = True,
+             path: Path | None = None, branch: str | None = None) -> Path:
         """A worktree on claude/<name> with one commit; its PR (newest first) at that commit in `state`.
         A merged PR is squash-merged: the remote branch is deleted, so the commit is on no remote."""
-        path, branch = self.work / f"wt-{name}", f"claude/{name}"
+        path, branch = path or self.trees / f"wt-{name}", branch or f"claude/{name}"
         git(self.repo, "worktree", "add", "-q", "-b", branch, str(path), "origin/main")
         (path / f"{name}.txt").write_text(f"{name}\n", encoding="utf-8")
         git(path, "add", f"{name}.txt")
@@ -162,31 +166,48 @@ def test_clean(fx: Fixture) -> None:
     (fx.work / "prs.json").write_text(json.dumps(fx.prs), encoding="utf-8")
     (ignored / "target").mkdir()
     (ignored / "target" / "build.bin").write_bytes(b"0" * 20000)
+    # Rule 1: merged PR at A, then commit B on the branch, then the directory deleted by hand.
+    orphan = fx.tree("orphan")
+    git(orphan, "commit", "-q", "--allow-empty", "-m", "B, after the merge")
+    shutil.rmtree(orphan)
+    # A reused branch name: the old PR merged at A, new commits pushed after it and no PR for them yet.
+    reused = fx.tree("reused", delete_remote=False)
+    git(reused, "commit", "-q", "--allow-empty", "-m", "new work on a reused name")
+    git(reused, "push", "-q", "origin", "claude/reused")
+    # The owner's own worktree outside .claude/worktrees/, on a non-slice branch, with a merged PR.
+    hotfix = fx.tree("hotfix", path=fx.work / "hotfix", branch="hotfix")
 
     out = fx.nonslop("clean")
     text = out.stdout
     check("clean: dry run exits 0", out.returncode == 0, out.stderr)
     check("clean: dry run removes nothing", all(path.exists() for path in (merged, dirty, dead, ignored)), text)
-    removable = ["merged", "squashed", "closedpr", "dead", "gone", "ignored"]
+    removable = ["merged", "squashed", "closedpr", "dead", "gone", "ignored", "orphan"]
     check("clean: dry run lists the merged/closed clean worktrees",
-          all(f"remove  {fx.work / f'wt-{name}'} (claude/{name}," in text for name in removable), text)
+          all(f"remove  {fx.trees / f'wt-{name}'} (claude/{name}," in text for name in removable), text)
     check("clean: dry run prints the total", f"{len(removable)} worktree(s), " in text and "can go" in text, text)
     for name, why in [("dirty", "unsaved work: uncommitted changes"), ("open", "open"), ("nopr", "no pull request"),
                       ("live", f"locked by running pid {os.getpid()}"),
-                      ("ahead", "commits on no remote and in no merged or closed pull request")]:
-        check(f"clean: keeps {name} with its reason", f"keep    {fx.work / f'wt-{name}'} (claude/{name}): " in text
+                      ("ahead", "no PR for current commits"), ("reused", "no PR for current commits")]:
+        check(f"clean: keeps {name} with its reason", f"keep    {fx.trees / f'wt-{name}'} (claude/{name}): " in text
               and why in next((line for line in text.splitlines() if f"wt-{name} " in line), ""), text)
     check("clean: never lists the main checkout", f"{fx.repo} " not in text, text)
+    check("clean: keeps the owner's worktree outside .claude/worktrees/",
+          f"keep    {hotfix} (hotfix): not a slice branch's worktree under .claude/worktrees/" in text, text)
 
     out = fx.nonslop("clean", "--apply")
     text = out.stdout
     check("clean --apply: removes the merged/closed clean worktrees",
-          not any((fx.work / f"wt-{name}").exists() for name in removable), text)
+          not any((fx.trees / f"wt-{name}").exists() for name in removable), text)
     check("clean --apply: keeps dirty, open-PR, no-PR, live-locked and ahead worktrees",
-          all((fx.work / f"wt-{name}").exists() for name in ("dirty", "open", "nopr", "live", "ahead")), text)
+          all((fx.trees / f"wt-{name}").exists() for name in ("dirty", "open", "nopr", "live", "ahead", "reused")), text)
+    check("clean --apply: never touches the owner's worktree", hotfix.exists() and "hotfix" in fx.branches(), text)
     branches = fx.branches()
     check("clean --apply: deletes the removed worktrees' local branches",
-          not any(f"claude/{name}" in branches for name in removable) and "claude/dirty" in branches, branches)
+          not any(f"claude/{name}" in branches for name in removable if name != "orphan")
+          and "claude/dirty" in branches, branches)
+    check("clean --apply: a deleted directory whose branch has a commit after the PR head: worktree pruned, branch kept",
+          "claude/orphan" in branches and "wt-orphan" not in git(fx.repo, "worktree", "list")
+          and "kept local branch claude/orphan: commits on no remote" in text, text)
     check("clean --apply: the pruned directory is gone from git's list", "wt-gone" not in git(fx.repo, "worktree", "list"), text)
     check("clean --apply: prints the freed total", f"removed {len(removable)} worktree(s), freed " in text, text)
     check("clean --apply: closes the removed slice's open record",
@@ -196,8 +217,54 @@ def test_clean(fx: Fixture) -> None:
           "nothing to remove" in again and "removed " not in again, again)
     out = fx.nonslop("clean", "--apply", FAKE_GH_FAIL="1")
     check("clean without gh: removes nothing and says why", out.returncode == 1 and "nothing removed" in out.stdout
-          and (fx.work / "wt-dirty").exists(), out.stdout)
+          and (fx.trees / "wt-dirty").exists(), out.stdout)
     git(fx.repo, "worktree", "unlock", str(live))
+    test_recheck(fx)
+
+
+def test_recheck(fx: Fixture) -> None:
+    """--apply checks a worktree again right before removing it: here it gets uncommitted work while
+    being sized, after the listing pass found it clean."""
+    race = fx.tree("race")
+    slice_cli = importlib.import_module("slice_cli")
+    sizer, cwd, path = slice_cli.disk_size, Path.cwd(), os.environ["PATH"]
+
+    def dirty_while_sizing(tree: Path, _deadline: float | None = None) -> int:
+        (tree / "late.txt").write_text("x\n", encoding="utf-8")
+        return 0
+
+    out = io.StringIO()
+    try:
+        slice_cli.disk_size, os.environ["PATH"], os.environ["FAKE_PRS"] = dirty_while_sizing, fx.env["PATH"], fx.env["FAKE_PRS"]
+        os.chdir(fx.repo)
+        with contextlib.redirect_stdout(out):
+            slice_cli.cmd_clean(["--apply"])
+    finally:
+        slice_cli.disk_size, os.environ["PATH"] = sizer, path
+        os.environ.pop("FAKE_PRS")
+        os.chdir(cwd)
+    line = next((line for line in out.getvalue().splitlines() if f"{race} (claude/race," in line), "")
+    check("clean --apply: a worktree dirtied after the listing is kept, by the re-check", race.exists()
+          and line.startswith("keep    ") and line.endswith("unsaved work: uncommitted changes"), out.getvalue())
+
+
+def test_unreadable(fx: Fixture) -> None:
+    """A failing `git log` is not "nothing unpushed"."""
+    tree = fx.tree("logfails", state=None, push=False)
+    fake = fx.work / "fake-git"
+    fake.mkdir()
+    real = shutil.which("git")
+    (fake / "git").write_text(f"#!{sys.executable}\nimport os, sys\n"
+                              f"sys.exit(128) if sys.argv[1:2] == ['log'] else os.execv({real!r}, [{real!r}, *sys.argv[1:]])\n",
+                              encoding="utf-8")
+    (fake / "git").chmod(0o755)
+    path = os.environ["PATH"]
+    try:
+        os.environ["PATH"] = f"{fake}{os.pathsep}{path}"
+        result = slices.unsaved(tree)
+    finally:
+        os.environ["PATH"] = path
+    check("unsaved: git log failing reads as UNREADABLE, not saved", "UNREADABLE" in result, result)
 
 
 def test_close(fx: Fixture) -> None:
@@ -239,6 +306,11 @@ def test_session_start(work: Path) -> None:
     check("startup with a malformed record: one line naming the file, other records still shown",
           f"skipped a malformed slice record: {path}" in out.stdout and "- claude/running: open" in out.stdout,
           out.stdout[-600:])
+    nameless = path.with_name("nameless.json")
+    nameless.write_text(json.dumps({"status": "open", "verify": "x"}), encoding="utf-8")
+    out = fx.start("startup")
+    check("startup with an open record that has no branch: exits 0 and names the file",
+          out.returncode == 0 and f"skipped a malformed slice record: {nameless}" in out.stdout, out.stderr[-400:])
 
 
 def body(work: Path) -> None:
@@ -246,6 +318,7 @@ def body(work: Path) -> None:
     test_status(fx)
     test_clean(fx)
     test_close(fx)
+    test_unreadable(fx)
     test_session_start(work)
 
 

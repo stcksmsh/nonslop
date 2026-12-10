@@ -6,7 +6,6 @@ Code would send. No model, no network. Run: python3 tests/test_compaction.py
 """
 import json
 import os
-import re
 import shutil
 import signal
 import subprocess
@@ -288,13 +287,9 @@ def test_state_subheadings(work: Path, repo: Path) -> None:
 def test_other_starts_unchanged(repo: Path) -> None:
     head = git(repo, "rev-parse", "origin/claude/widget")[:9]
     expected = "# nonslop\n" + CORE + "\n" + MAIN_TAIL.format(head=head)
-    # The fixture's merged record claude/old still has its worktree, so startup and clear add the
-    # Disk line; its size depends on the filesystem.
-    disk = r"Disk: 1 finished worktree\(s\) \([0-9.]+[BKMG]\) can go: `nonslop clean --apply`\n\n"
     for source in ("startup", "clear"):
         out = hook("session_start.py", {"cwd": str(repo), "session_id": "u", "source": source})[1]
-        check(f"{source}: main's render byte-identical, plus the Disk line",
-              re.fullmatch(re.escape(expected) + disk, out) is not None, out[len(CORE):])
+        check(f"{source}: byte-identical to main's render", out == expected, out[len(CORE):])
     code, out = hook("session_start.py", {"cwd": str(repo), "session_id": "u"}, "--subagent")
     context = json.loads(out)["hookSpecificOutput"]["additionalContext"] if code == 0 and out else ""
     check("--subagent: byte-identical to main's render", context == expected.split("\n## Current state")[0], context[-400:])

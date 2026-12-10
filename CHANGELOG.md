@@ -11,11 +11,13 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
   count as saved when the worktree's HEAD is the head commit of the branch's merged or closed pull
   request, or an ancestor of it. A commit made after that head is still `UNPUSHED`; uncommitted changes
   are always `DIRTY`. `nonslop status`, the compaction handover and the new commands share one check.
-- **New: `nonslop clean [--apply]`.** Lists the worktrees whose pull request (from `gh`) is merged or
-  closed and that hold no unsaved work, with sizes and a total; `--apply` removes them with `git worktree
-  remove` (never `--force`), deletes their local branches and closes their open slice records. A lock
+- **New: `nonslop clean [--apply]`.** Lists the slice-branch worktrees under `.claude/worktrees/` whose
+  pull request (from `gh`) is merged or closed and that hold no unsaved work, with sizes and a total;
+  `--apply` checks each again, removes it with `git worktree remove` (never `--force`), deletes its local
+  branch unless the branch holds commits that are nowhere else, and closes its open slice record. A lock
   held by a pid that has exited is lifted first; a running pid's lock keeps the worktree. Open-PR,
-  no-PR, dirty and ahead-of-PR worktrees are kept with the reason. Without `gh` it removes nothing.
+  no-PR, dirty and ahead-of-PR worktrees are kept with the reason, and any other worktree is never
+  touched. A failing `git log` counts as unsaved. Without `gh` it removes nothing.
 - **Changed: `nonslop slice close <branch> merged|closed` removes the slice's worktree and local
   branch** when nothing in it is unsaved, and says why when it keeps it.
 - **New: SessionStart (startup, clear) prints a "Disk:" line** when slice records marked merged or

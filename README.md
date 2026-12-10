@@ -77,7 +77,7 @@ nonslop slice verify <branch>                 # check the pushed head in a fresh
 nonslop slice review <branch> <verdict> --sha <sha>   # record a reviewer verdict against the commit it judged
 nonslop slice close <branch> <merged|closed>  # also removes its worktree and local branch when nothing in it is unsaved
 nonslop status           # every slice branch and worktree: PR, CI, record, stale or unsaved work, what to do
-nonslop clean [--apply]  # list (remove, with --apply) worktrees of merged or closed PRs that hold no unsaved work
+nonslop clean [--apply]  # list (remove, with --apply) slice worktrees of merged or closed PRs that hold no unsaved work
 nonslop stats            # gate hits per rule, hook time, tokens per branch, review rounds (--json, --since <days>)
 ```
 

@@ -41,10 +41,14 @@ def touch(config: dict, cwd: Path, branch: str, **fields: object) -> dict:
     return record
 
 
-def all_records(config: dict, cwd: Path) -> list[dict]:
+def record_files(config: dict, cwd: Path) -> list[tuple[Path, dict]]:
+    """Every record file with what it holds, malformed ones included."""
     directory = state_dir(config, cwd) / "slices"
-    records = [read_json(path) for path in sorted(directory.glob("*.json"))] if directory.is_dir() else []
-    return [record for record in records if record.get("branch")]
+    return [(path, read_json(path)) for path in sorted(directory.glob("*.json"))] if directory.is_dir() else []
+
+
+def all_records(config: dict, cwd: Path) -> list[dict]:
+    return [record for _, record in record_files(config, cwd) if record.get("branch")]
 
 
 def sections(text: str) -> dict[str, str]:
@@ -215,15 +219,24 @@ def unsaved(tree: Path, pr: dict | None = None, timeout: int = 20) -> list[str]:
     if code != 0:
         return ["UNREADABLE"]
     out = ["DIRTY"] if changes else []
-    if git_out(["log", "--oneline", "HEAD", "--not", "--remotes", "-n", "1"], tree, timeout)[1] \
-            and not pr_holds_head(tree, pr, timeout):
-        out.append("UNPUSHED")
+    if pushed := unpushed(tree, "HEAD", pr, timeout):
+        out.append(pushed)
     return out
 
 
-def pr_holds_head(tree: Path, pr: dict | None, timeout: int = 20) -> bool:
+def unpushed(cwd: Path, rev: str, pr: dict | None = None, timeout: int = 20) -> str:
+    """`UNPUSHED` when `rev` has commits on no remote that `pr` does not hold, `UNREADABLE` when git
+    could not say, "" when every commit is saved."""
+    code, commits = git_out(["log", "--oneline", rev, "--not", "--remotes", "-n", "1"], cwd, timeout)
+    if code != 0:
+        return "UNREADABLE"
+    return "UNPUSHED" if commits and not pr_holds(cwd, rev, pr, timeout) else ""
+
+
+def pr_holds(cwd: Path, rev: str, pr: dict | None, timeout: int = 20) -> bool:
+    """Whether `rev` is the head commit of a merged or closed `pr`, or an ancestor of it."""
     if not pr or pr.get("state") not in ("MERGED", "CLOSED") or not pr.get("headRefOid"):
         return False
-    head = git_out(["rev-parse", "HEAD"], tree, timeout)[1]
-    return head == pr["headRefOid"] or \
-        git_out(["merge-base", "--is-ancestor", "HEAD", pr["headRefOid"]], tree, timeout)[0] == 0
+    head = git_out(["rev-parse", "--verify", "-q", f"{rev}^{{commit}}"], cwd, timeout)[1]
+    return bool(head) and (head == pr["headRefOid"] or
+                           git_out(["merge-base", "--is-ancestor", head, pr["headRefOid"]], cwd, timeout)[0] == 0)
