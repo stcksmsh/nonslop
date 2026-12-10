@@ -19,7 +19,7 @@
   nonslop gate [--wait] [--interval S] [--path DIR]
                           can this machine take a heavy job: memory, load, power, disk; exit 0 pass,
                           1 fail, 2 park (on battery below 20%); --wait rechecks until it passes
-  nonslop dispatch <cmd>  job queue, one heavy job at a time: next <queue.toml> --owner ID [--pid PID],
+  nonslop dispatch <cmd>  job queue, one heavy job at a time: next <queue.toml> --owner ID --pid PID,
                           done <queue.toml> <n>, show <queue.toml>, label <repo-dir> <pr> needs-device|cloud-ok
 
 Works from any shell. Inside Claude Code it is on PATH while the plugin is enabled.

@@ -14,10 +14,10 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
   (default 60 s) until all pass and stops at once on a park. A missing `/proc` or sysfs entry fails its
   check. Linux only.
 - **New: `nonslop dispatch next|done|show|label`.** A queue file of `[[job]]` tables (`repo`, `branch`,
-  `pr`, `heavy`, `note`) in priority order. `next --owner ID [--pid PID]` runs the gate, then claims the
+  `pr`, `heavy`, `note`) in priority order. `next --owner ID --pid PID` runs the gate, then claims the
   first job that is not done or claimed, not heavy while another heavy job holds the lock, and whose repo
-  and branch no other live owner holds. A claim records owner id, pid (default: the caller's parent) and
-  time, and lapses when that pid exits. `done <n>` marks a job done and releases it. `show` lists jobs
+  and branch no other live owner holds. A claim records owner id, pid and time, and lapses when that pid
+  exits; from Claude Code's Bash tool pass `--pid $PPID`, the long-lived claude process. `done <n>` marks a job done and releases it. `show` lists jobs
   with owner, lock and done. State goes to `<queue>.state.json` beside the queue, written under a lock on
   the queue file. `label <repo-dir> <pr> needs-device|cloud-ok` sets that label through `gh api`
   (creating it if missing) and removes the other one.

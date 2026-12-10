@@ -102,6 +102,10 @@ def cases(work: Path) -> None:
     state_file = work / "queue.state.json"
     live, other_live = str(os.getpid()), str(os.getppid())
 
+    code, out = call("next", str(queue), "--owner", "w1")
+    check("next without --pid is refused and claims nothing", isinstance(code, str) and "--pid PID" in code
+          and out == "" and not state_file.exists(), (code, out))
+
     code, out = call("next", str(queue), "--owner", "w1", "--pid", live)
     check("next claims the first job in file order", code == 0 and out.startswith(f"job 1: {work / 'kabl'} claude/a heavy"), out)
     state = json.loads(state_file.read_text(encoding="utf-8"))

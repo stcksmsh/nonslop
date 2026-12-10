@@ -1,6 +1,6 @@
 """`nonslop dispatch`: hand out queued jobs one at a time, at most one heavy job on the machine.
 
-  nonslop dispatch next <queue.toml> --owner ID [--pid PID]
+  nonslop dispatch next <queue.toml> --owner ID --pid PID
   nonslop dispatch done <queue.toml> <n>
   nonslop dispatch show <queue.toml>
   nonslop dispatch label <repo-dir> <pr> needs-device|cloud-ok
@@ -9,10 +9,12 @@ The queue is `[[job]]` tables with `repo` (path, relative to the queue file), `b
 (optional), `heavy` (default false) and `note`; file order is priority and jobs are numbered from 1.
 `next` runs the gate (park: exit 2; a failing check: exit 1), then claims the first job that is not
 done, not claimed by a live owner, not heavy while the heavy lock is held, and whose repo and branch
-no other live owner holds. A claim records the owner id, a pid and the time; it is live while that
-pid runs (default: the caller's parent, the shell or script that will run the job). Claims, done
-marks and the heavy lock live in `<queue>.state.json` beside the queue, so they can be committed
-with it. Exit 1 when nothing can be claimed now.
+no other live owner holds. A claim records the owner id, the --pid and the time; it is live while
+that pid runs, so give a process that outlives the job: a runner script's own pid, or from Claude
+Code's Bash tool `--pid $PPID` (the tool's shell's parent is the long-lived claude process). A
+reused pid can keep a dead claim alive. `done` does not check who holds the job. Claims, done marks
+and the heavy lock live in `<queue>.state.json` beside the queue, so they can be committed with it.
+Exit 1 when nothing can be claimed now or on a usage error (2 is kept for park).
 """
 
 import fcntl
@@ -230,11 +232,10 @@ def cmd_dispatch(args: list[str]) -> int:
         queue, options = Path(rest[0]), rest[1:]
         if len(options) % 2 or any(key not in ("--owner", "--pid") for key in options[::2]):
             sys.exit(USAGE)
-        values = dict(zip(options[::2], options[1::2]))
-        if not values.get("--owner"):
+        values = dict(zip(options[::2], options[1::2], strict=True))
+        if not values.get("--owner") or "--pid" not in values:
             sys.exit(USAGE)
-        pid = positive_int(values["--pid"]) if "--pid" in values else os.getppid()
-        return cmd_next(queue, values["--owner"], pid)
+        return cmd_next(queue, values["--owner"], positive_int(values["--pid"]))
     if command == "done" and len(rest) == 2:
         return cmd_done(Path(rest[0]), positive_int(rest[1]))
     if command == "show" and len(rest) == 1:
