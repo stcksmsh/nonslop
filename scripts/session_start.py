@@ -94,8 +94,10 @@ def render_project_rules(config: dict) -> str:
 def state_freshness(root: Path, relative: str, text: str) -> str:
     """One warning line when the local state file is not what the remote default branch has.
 
-    The local file is still the one printed: a coordinator's edits stay local until merged. But a
-    stale main checkout prints an old state, so say so. Offline or slow: say nothing.
+    The local file is still the one printed: a coordinator's edits stay local until one state PR per
+    session, so they may be the only copy of the last session's state. A main checkout that is behind
+    (nothing pulls it) is told to update keeping those edits, never to prefer origin's copy.
+    Offline or slow: say nothing.
     """
     default = default_branch(root)
     if git_out(["fetch", "--quiet", "origin", default], root, timeout=FETCH_TIMEOUT_S)[0] != 0:
@@ -106,13 +108,18 @@ def state_freshness(root: Path, relative: str, text: str) -> str:
     main = main_root(root) or root
     code, behind = git_out(["rev-list", "--count", f"HEAD..origin/{default}"], main)
     if code != 0:
-        where = f"it is unknown whether the main checkout is behind origin/{default}"
-    elif behind == "0":
-        where = f"the main checkout's HEAD is not behind origin/{default}"
-    else:
-        where = f"the main checkout's HEAD is {behind} commit(s) behind origin/{default}, so it is stale"
-    return (f"WARNING: this {relative} has uncommitted or unmerged edits; trust it over "
-            f"origin/{default}:{relative} unless the checkout is stale: {where}.")
+        return (f"WARNING: this {relative} differs from origin/{default}:{relative} and it is unknown whether "
+                f"the main checkout is behind; keep any local edits, they may be the only copy.")
+    if behind == "0":
+        return (f"WARNING: this {relative} has uncommitted or unmerged edits; trust it over "
+                f"origin/{default}:{relative}.")
+    update = (f"update it keeping local edits (`git -C {main} checkout --detach origin/{default}`; if git refuses "
+              f"because {relative} changed on both sides, merge both versions by hand), then trust the local file")
+    if (git_out(["diff", "--quiet", "HEAD", "--", relative], root)[0] != 0
+            or git_out(["rev-list", "--count", f"origin/{default}..HEAD", "--", relative], root)[1] not in ("", "0")):
+        return (f"WARNING: this {relative} has uncommitted or unmerged edits and the main checkout's HEAD is "
+                f"{behind} commit(s) behind origin/{default}: {update}.")
+    return f"WARNING: the main checkout's HEAD is {behind} commit(s) behind origin/{default}: {update}."
 
 
 def render_state(config: dict, root: Path, check_fresh: bool = False) -> str:
