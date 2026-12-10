@@ -34,9 +34,9 @@ NONSLOP below is the `nonslop` command. It is on PATH while the plugin is enable
    - `BLOCKED`: answer from the rules or the state file if you can, otherwise ask the owner. Send the answer to the same builder so it keeps its context. If that builder is gone, a fresh one gets the same brief plus the branch name: it continues from the pushed commits.
    - Ended with no report, or an error: reconcile first as under Start. Finished work must not be redone on top of itself.
    - A slice may be dispatched again once. If the second builder also fails, stop and give the owner `ACTION: decide`.
-7. **Verify.** `NONSLOP slice verify <branch>`. It checks the pushed head in a fresh worktree: slop checks, the project's gates, scope, and that the default branch is merged in. The builder's `checks:` lines are not evidence; this is. On failure, send the printed failures to the same builder.
+7. **Verify.** `NONSLOP slice verify <branch>`. It checks the pushed head in a fresh worktree: slop checks, the project's gates, scope, and that the default branch is merged in. The builder's `checks:` lines are not evidence; this is. On failure, send the printed failures to the same builder, unless its context is long (after a compaction or many rounds, your judgement): then spawn a fresh builder with the findings and the branch name instead of resuming it. Same for a reviewer.
 8. **Review.** Spawn `nonslop:reviewer` with the pull request number, the brief's numbered "Done means" items and `Scope In` copied in, and the verify result. Then record what it returned: `NONSLOP slice review <branch> <clean|minor|must-fix> --sha <the sha in its VERDICT line>`. A verdict for a commit that is no longer the head is refused as stale: review the new head.
-   - `must-fix`: send the findings to the same builder, then verify and review the new head.
+   - `must-fix`: send the findings to the same builder, unless its context is long (as in step 7): then spawn a fresh builder with the findings and the branch name. Then verify and review the new head.
    - `ESCALATE` printed (three must-fix rounds), or a round that fixes nothing: stop sending it back. `ACTION: decide` with the open findings.
    - `unverified` items: the code is there but nothing proves it works. Have the builder add the test, or put it to the owner as `ACTION: check <what to try>`.
 9. **Captures.** Every capture or clip is checked before the owner sees it: by a `nonslop:reviewer`, or by you for a handful. Send the owner the key ones as files, captioned by PR, never as paths.
@@ -105,7 +105,7 @@ Do not argue taste in text. Have the builder put variants behind a switch and pr
 
 ## State file
 
-The project's `[state].file` is the only handover. At most 60 lines. Overwrite it; history is in git. A new coordinator reads only this, then runs `NONSLOP status`.
+The project's `[state].file` is the only handover. At most 60 lines. Edit it with Edit, not by rewriting it through a script; history is in git. A new coordinator reads only this, then runs `NONSLOP status`.
 
 ```
 # State <date>

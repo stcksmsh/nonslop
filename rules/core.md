@@ -36,6 +36,7 @@
 - Never read secret files (`.env`, keys). Read the `.example` file for the variable names.
 
 **Shell**
+- Read files over ~300 lines with offset/limit or grep, not whole. Send test, build and script output to a file under scratch and read the tail or the failing part.
 - One plain command per call where you can. Compound commands (`&&`, `;`, pipes, `$(...)`) can trip worktree and permission guards.
 - No `rm -rf`. Use `git rm` for tracked files.
 
