@@ -13,8 +13,10 @@ PRESENT = [
     (SKILL, "run `NONSLOP status` and read the state file's Decisions section (it is not re-injected)"),
     (SKILL, "A WARNING about the state file is not a prompt to commit it."),
     (SKILL, "never prefer origin's copy over them"),
-    (SKILL, "If the main checkout is behind, update it keeping the edits (`git -C <root> checkout --detach origin/<default>`"),
-    (SKILL, "merge both versions by hand), then trust the local file"),
+    (SKILL, "commits not on origin, `git -C <root> merge origin/<default>` (on a state file conflict keep both sides' content)"),
+    (SKILL, "uncommitted edits only, `git -C <root> checkout --merge --detach origin/<default>`"),
+    (SKILL, "no edits, `git -C <root> checkout --detach origin/<default>`"),
+    (SKILL, "Never `git checkout origin/<default> -- <state file>`"),
     (SKILL, "While a slice waits on review or CI, dispatch the next ready slice instead of waiting"),
     (SKILL, "if `slice new` refuses it as overlapping or past `max_in_flight`, wait; do not raise the limit"),
     (SKILL, "Send every open minor you want fixed with the must-fix findings in the same round"),
@@ -36,6 +38,7 @@ ABSENT = [
     (SKILL, "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"),
     (SKILL, "unless the WARNING says the main checkout is behind"),
     ("agents/reviewer.md", "git diff <last reviewed sha>..<head>"),
+    (SKILL, "merge both versions by hand"),
 ]
 FRONTMATTER = ["agents/builder.md", "agents/reviewer.md"]
 failed = 0

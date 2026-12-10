@@ -313,17 +313,24 @@ def test_freshness(work: Path, origin: Path, repo: Path) -> None:
     (other / "docs" / "STATE.md").write_text(STATE + "## Next\nNewer.\n", encoding="utf-8")
     git(other, "commit", "-qam", "newer state")
     git(other, "push", "-q", "origin", "main")
-    update = (f"update it keeping local edits (`git -C {repo} checkout --detach origin/main`; if git refuses "
-              "because docs/STATE.md changed on both sides, merge both versions by hand), then trust the local file.")
+    lag = "the main checkout's HEAD is 1 commit(s) behind origin/main"
     out = start_up()
-    check("behind, no local edits: update the checkout",
-          f"WARNING: the main checkout's HEAD is 1 commit(s) behind origin/main: {update}" in out
+    check("behind, no local edits: detach to origin",
+          f"WARNING: {lag}: run `git -C {repo} checkout --detach origin/main`, then read docs/STATE.md again." in out
           and "Newer." not in out and "trust it over" not in out, out[-600:])
     state.write_text(STATE + "## Decisions\nOnly copy.\n", encoding="utf-8")
     out = start_up()
-    check("behind with local edits: both said, local edits kept",
-          "WARNING: this docs/STATE.md has uncommitted or unmerged edits and the main checkout's HEAD is "
-          f"1 commit(s) behind origin/main: {update}" in out and "Only copy." in out, out[-600:])
+    check("behind with uncommitted edits: checkout --merge keeps them",
+          f"WARNING: this docs/STATE.md has uncommitted edits and {lag}: run "
+          f"`git -C {repo} checkout --merge --detach origin/main` (merges the edits in; on a conflict resolve the "
+          "markers keeping both sides), then trust the local file." in out and "Only copy." in out, out[-600:])
+    git(repo, "commit", "-qam", "local state")
+    out = start_up()
+    check("behind with commits not on origin: merge keeps them, no detach",
+          f"WARNING: this docs/STATE.md has commits not on origin/main and {lag}: run "
+          f"`git -C {repo} merge origin/main` (keeps the commits; on a docs/STATE.md conflict keep both sides' "
+          "content), then trust the local file." in out and "--detach" not in out and "Only copy." in out,
+          out[-600:])
     git(repo, "remote", "set-url", "origin", str(work / "gone.git"))
     git(repo, "update-ref", "refs/remotes/origin/main", git(repo, "rev-parse", "HEAD"))
     state.write_text(STATE + "edited offline\n", encoding="utf-8")

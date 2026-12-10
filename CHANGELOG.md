@@ -11,8 +11,10 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
   commits it through one state PR before the owner clears its context or ends the session, no longer
   whenever "In flight" changes; decisions are still written in the same turn. The SessionStart WARNING
   no longer reads as a prompt to commit: it says the local file has uncommitted or unmerged edits to
-  trust over origin, and when the main checkout is behind it says to update the checkout keeping those
-  edits (`git checkout --detach origin/<default>`), never to prefer origin's copy. After a compaction
+  trust over origin, and when the main checkout is behind it names the update that keeps them: `git merge
+  origin/<default>` for commits not on origin, `git checkout --merge --detach origin/<default>` for
+  uncommitted edits, `git checkout --detach origin/<default>` when there are none; never origin's copy
+  over local edits. After a compaction
   the coordinator runs `nonslop status` and reads the state file's Decisions.
 - **Changed: slices are pipelined and fixed in one round.** While one slice waits on review or CI, the
   coordinator dispatches the next ready one. Builders merge `origin/<default>` right before the final
