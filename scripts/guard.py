@@ -1051,28 +1051,64 @@ class Guard:
 
     # ------------------------------------------------------------ merge
 
-    @staticmethod
-    def merged_pr(command) -> str | None:
+    # gh pr merge flags that take a value, long and short; the value is not the pull request
+    MERGE_VALUED = ("--repo", "--body", "--body-file", "--subject", "--author-email", "--match-head-commit")
+    MERGE_VALUED_SHORT = ("-R", "-b", "-F", "-t", "-A")
+
+    @classmethod
+    def merge_args(cls, argv) -> tuple[list[str], str | None]:
+        """(positional arguments, the -R/--repo value) of a `gh pr merge`; the value is None when absent."""
+        positional, repo, i = [], None, 3
+        while i < len(argv):
+            arg = argv[i]
+            long = arg.split("=", 1)[0] if arg.startswith("--") else ""
+            value = None
+            if long in cls.MERGE_VALUED:
+                value = arg.split("=", 1)[1] if "=" in arg else (argv[i + 1] if i + 1 < len(argv) else "")
+                i += 1 if "=" in arg else 2
+            elif arg[:2] in cls.MERGE_VALUED_SHORT and not arg.startswith("--"):
+                value = arg[2:] if len(arg) > 2 else (argv[i + 1] if i + 1 < len(argv) else "")
+                i += 1 if len(arg) > 2 else 2
+            else:
+                if not arg.startswith("-"):
+                    positional.append(arg)
+                i += 1
+                continue
+            if long == "--repo" or arg[:2] == "-R" and not arg.startswith("--"):
+                repo = value
+        return positional, repo
+
+    @classmethod
+    def merged_pr(cls, command) -> str | None:
         """The pull request a `gh pr merge` or merge API call merges ("" for the current branch's)."""
         argv = command.argv
         if command.prog == "gh" and argv[1:3] == ["pr", "merge"]:
-            return next((a for a in argv[3:] if not a.startswith("-")), "")
+            return next(iter(cls.merge_args(argv)[0]), "")
         if command.prog == "gh" and argv[1:2] == ["api"]:
             hit = next((MERGE_API.search(a) for a in argv[2:] if MERGE_API.search(a)), None)
             return hit[1] if hit else None
         return None
 
-    @staticmethod
-    def merged_repo(command) -> str | None:
-        """The OWNER/REPO a merge names with -R/--repo, a pull request URL or an API path; None for the current one."""
+    @classmethod
+    def merged_repo(cls, command) -> str | None:
+        """The OWNER/REPO gh will merge in: "" for the session's own, None when it cannot be told (refused).
+        A pull request URL wins over -R in gh; the two naming different repositories is not guessed at."""
         argv = command.argv
-        for i, arg in enumerate(argv):
-            if arg in ("-R", "--repo") and i + 1 < len(argv):
-                return argv[i + 1]
-            if arg.startswith("--repo="):
-                return arg[len("--repo="):]
-        hit = next((m for a in argv[2:] if (m := re.search(r"(?:github\.com/|^repos/)([^/\s]+/[^/\s]+)/pulls?/\d+", a))), None)
-        return hit[1] if hit else None
+        if argv[1:2] == ["api"]:
+            for a in argv[2:]:
+                if MERGE_API.search(a):
+                    hit = re.search(r"(?:^|/)repos/([^/]+)/([^/]+)/pulls/\d+/merge\b", a)
+                    if not hit:
+                        return None
+                    return "" if "{" in hit[1] + hit[2] else f"{hit[1]}/{hit[2]}"
+            return ""
+        positional, flag = cls.merge_args(argv)
+        if flag is not None and not re.fullmatch(r"[^/\s]+/[^/\s]+", flag):
+            return None
+        url = next((re.search(r"^https?://[^/]+/([^/]+/[^/]+)/pull/\d+", p) for p in positional[:1]), None)
+        if url and flag is not None and url[1].lower() != flag.lower():
+            return None
+        return url[1] if url else (flag or "")
 
     def session_repo(self) -> str:
         code, url = git_out(["remote", "get-url", "origin"], self.cwd)
@@ -1099,6 +1135,10 @@ class Guard:
         if self.subagent:
             return "subagents never merge. Report DONE; the owner or the coordinator merges."
         repo = self.merged_repo(command)
+        if repo is None:
+            return ("could not tell which repository this merge acts on (a -R/--repo value or an API path that is not "
+                    "OWNER/REPO, or a pull request URL that disagrees with -R), so its readiness is unknown. "
+                    "Name the repository one way; if the owner said to merge anyway, they merge it.")
         if repo and repo.lower() != self.session_repo():
             merge, done, note = self.other_merge_config(repo)
             if (url := re.search(r"/pull/(\d+)", pr)):

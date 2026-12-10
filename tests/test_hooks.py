@@ -581,6 +581,19 @@ def test_merge_other_repo(repo: Path, work: Path) -> None:
         check("another repo's allow_no_ci is honoured over the session's", pr_ci not in out and out.strip() == "", out)
         out = merge(allow, deny, "gh pr merge https://github.com/other/repo/pull/5 --squash")
         check("a pull request URL of another repo is judged the same", pr_ci not in out and out.strip() == "", out)
+        for command in ["gh pr merge 5 -Rother/repo", "gh pr merge --repo=other/repo 5", "gh pr merge -R other/repo 5",
+                        "gh pr merge -R other/repo --subject x 5", "gh pr merge https://github.com/other/repo/pull/5 -R other/repo",
+                        "gh api -X PUT /repos/other/repo/pulls/5/merge",
+                        "gh api -X PUT https://api.github.com/repos/other/repo/pulls/5/merge"]:
+            out = merge(allow, deny, command)
+            check(f"`{command}` is judged by other/repo", out.strip() == "", out)
+        for command in ["gh pr merge -R x/y https://github.com/other/repo/pull/5", "gh pr merge 5 -R other",
+                        "gh pr merge -R", "gh api -X PUT repos/other/pulls/5/merge"]:
+            out = merge(allow, deny, command)
+            check(f"`{command}` is refused as not told", '"deny"' in out and "could not tell" in out, out)
+        out = merge(allow, deny, "gh api -X PUT repos/{owner}/{repo}/pulls/5/merge")
+        check("a {owner}/{repo} API path is the session's repo", '"deny"' in out and "another repository" not in out
+              and "could not tell" not in out, out)
         out = merge('[merge]\nrequire = ["ci"]\n', '\n[merge]\nrequire = ["ci"]\nallow_no_ci = true\n')
         check("the session's allow_no_ci does not rescue another repo", '"deny"' in out and pr_ci in out, out)
         out = merge(None, '\n[merge]\nrequire = ["ci"]\nallow_no_ci = true\n')
