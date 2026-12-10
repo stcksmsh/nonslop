@@ -16,7 +16,7 @@ PRESENT = [
     (SKILL, "Send every open minor you want fixed with the must-fix findings in the same round"),
     (SKILL, "never send minors as a separate round after a clean or minor verdict"),
     (SKILL, "On a later round also give it the last reviewed sha: it reviews the diff since that sha"),
-    (SKILL, "a full review only when that diff touches files outside the earlier findings or the builder's merge of the default branch resolved conflicts"),
+    (SKILL, "ask for a full review only when that diff touches files outside the earlier findings or the builder's merge of the default branch resolved conflicts"),
     ("agents/builder.md", "Right before the final push of every round, `git fetch origin` and `git merge origin/<default>`"),
     ("agents/builder.md", "name a merge that resolved conflicts under `decisions:`"),
     ("agents/reviewer.md", "review `git diff <last reviewed sha>..<head>` with the sha your prompt gives, plus the earlier findings"),
