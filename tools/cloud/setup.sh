@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# nonslop cloud setup: makes kabl, aegis and overgrown buildable in a Claude Code cloud session.
+# nonslop cloud setup: the author's script that makes their own repos (kabl, aegis, overgrown) buildable in a Claude Code cloud session.
+# An example of what a cloud setup needs, not a general installer. To adapt it, change the repo names in the PRESENT loop and the per-repo `case` at the end.
 # Usage: setup.sh [--dry-run] [DIR]. DIR holds the checkouts (default: here; run inside one repo, its parent).
 # Idempotent. An optional step that fails prints "setup: skipped <what>: <why>" and the script goes on;
 # only the nonslop CLI step exits non-zero. No secrets, no host allow-listing, nothing outside the container.

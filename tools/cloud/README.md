@@ -1,8 +1,12 @@
 # Cloud sessions: setup and what was measured
 
-`setup.sh` makes kabl, aegis and Overgrown buildable in a Claude Code cloud session (a Claude Duet thread,
-or a claude.ai/code environment) and puts nonslop in place. Cloud sessions implement and review; the laptop
-builds, runs and tests what needs the machine.
+`setup.sh` is the author's script for their own repositories: it makes kabl, aegis and Overgrown buildable in a
+Claude Code cloud session (a Claude Duet thread, or a claude.ai/code environment) and puts nonslop in place. It
+is kept as an example of what a cloud setup needs, not as a general installer. To adapt it, change the repository
+names in its `PRESENT` loop and the per-repo `case` at its end (which repos are Rust repos, Overgrown's submodule
+and Android SDK steps). Toolchains come from each repo's `rust-toolchain(.toml)` file, else its CI file; apt
+packages from its CI file; scratch and `fetch_*` commands from its `.nonslop.toml`; none from the script.
+Cloud sessions implement and review; the laptop builds, runs and tests what needs the machine.
 
 ```sh
 bash nonslop/tools/cloud/setup.sh --dry-run ~/w    # print the plan for the checkouts in ~/w
