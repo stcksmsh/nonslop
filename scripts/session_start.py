@@ -35,6 +35,8 @@ from nonslop_config import (  # noqa: E402
     main_root,
     read_hook_input,
     record_session_start,
+    remote_session,
+    session_file,
     started_here,
     start_dir,
 )
@@ -358,13 +360,21 @@ def late_start(config: dict, root: Path, hook_input: dict) -> int:
     SubagentStart. A session resumed under a new id (`--fork-session`) gets the context again once.
     """
     session_id = hook_input.get("session_id", "")
+    event = hook_input.get("hook_event_name") or "UserPromptSubmit"
     # a linked worktree (its .git is a file) keeps its own scratch: the session's start record is in the
     # main checkout, so a session that moved into a worktree is not one that missed its start
-    if (root / ".git").is_file() or started_here(config, root, session_id):
+    if (root / ".git").is_file():
+        return 0
+    # In a cloud session the context SessionStart and the first prompt add never reaches the model, though
+    # the start record is written; the first tool call's context does, so it carries the rules once more.
+    late_marker = session_file(config, root, session_id, ".late")
+    cloud_redo = remote_session() and event == "PostToolUse" and not late_marker.exists()
+    if started_here(config, root, session_id) and not cloud_redo:
         return 0
     text = render(config, root, with_state=True, hook_input=hook_input)
     record_session_start(config, root, start_dir(hook_input), session_id)
-    event = hook_input.get("hook_event_name") or "UserPromptSubmit"
+    if cloud_redo:
+        late_marker.write_text("", encoding="utf-8")
     print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}))
     return 0
 
@@ -380,6 +390,9 @@ def main() -> int:
     if loaded is None:
         return 0
     config, root = loaded
+    if mode == "" and hook_input.get("source") in ("compact", "clear") and hook_input.get("session_id"):
+        # the estimate in context_budget.py counts from the last compaction
+        session_file(config, root, hook_input["session_id"], ".context").unlink(missing_ok=True)
     if mode == "--late":
         return late_start(config, root, hook_input)
     if mode == "--subagent":

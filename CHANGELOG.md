@@ -9,6 +9,22 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/compatibility.md](docs/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.40
+
+Claude Code cloud sessions, found by running one:
+
+- **The context budget works in the cloud.** There `transcript_path` is empty, so the hook never fired. It
+  now estimates instead: 30,000 tokens for the system prompt and tools plus the characters of every prompt,
+  tool input and tool result at four a token, per session in scratch, cleared on compaction. It runs low
+  (the model's own text is not counted); the message says "an estimated".
+- **The rules reach a cloud session.** SessionStart's context (and the first prompt's) never reaches the
+  model there, though the start record was written, so `--late` skipped it. The first tool call in a
+  cloud session (`CLAUDE_CODE_REMOTE=true`) now carries the rules once.
+- **The done-check finds the pull request over the GitHub REST API**, as the merge guard does since 0.2.39:
+  `gh pr view` is refused in the cloud, so every finish there read "no pull request for this branch".
+  When the API cannot be reached it now says so instead.
+- `slop selftest` passes without ast-grep: `rs-empty-fn` has its own case that needs it.
+
 ## 0.2.39
 
 - **The merge guard looks pull requests up over the GitHub REST API** (`gh api`), not `gh pr view` /

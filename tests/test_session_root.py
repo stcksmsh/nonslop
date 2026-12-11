@@ -28,9 +28,12 @@ def repo(path: Path, wired: bool) -> Path:
     return path
 
 
-def run_late(payload: dict) -> str:
+def run_late(payload: dict, remote: bool = False) -> str:
+    env = {key: value for key, value in os.environ.items() if key != "CLAUDE_CODE_REMOTE"}
+    if remote:
+        env["CLAUDE_CODE_REMOTE"] = "true"
     result = subprocess.run([sys.executable, str(ROOT / "scripts" / "session_start.py"), "--late"],
-                            input=json.dumps(payload), capture_output=True, text=True, check=False)
+                            input=json.dumps(payload), capture_output=True, text=True, check=False, env=env)
     assert result.returncode == 0, result.stderr
     return result.stdout.strip()
 
@@ -81,6 +84,11 @@ def main() -> None:
         subprocess.run([sys.executable, str(ROOT / "scripts" / "session_start.py")], input=json.dumps(start),
                        capture_output=True, text=True, check=True)
         assert run_late({**late, "cwd": str(kabl), "session_id": "s-normal"}) == "", "SessionStart already ran"
+        # a cloud session drops SessionStart's context: its first tool call carries the rules once more
+        cloud = {**late, "cwd": str(kabl), "session_id": "s-normal"}
+        assert run_late({**cloud, "hook_event_name": "UserPromptSubmit"}, remote=True) == "", "only a tool call redoes it"
+        assert "# nonslop" in run_late(cloud, remote=True), "the first cloud tool call carries the rules"
+        assert run_late(cloud, remote=True) == "", "once"
 
         # a session that moved into a linked worktree has its start record in the main checkout
         subprocess.run(["git", "-C", str(kabl), "add", ".nonslop.toml"], check=True)

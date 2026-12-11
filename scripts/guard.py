@@ -33,7 +33,6 @@ import tomllib
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import quote
 
 HERE = Path(__file__).resolve().parent
 PLUGIN_ROOT = HERE.parent
@@ -42,8 +41,8 @@ sys.path.insert(0, str(PLUGIN_ROOT / "tools" / "slopstop"))
 
 import slices  # noqa: E402
 from log_event import append  # noqa: E402
-from nonslop_config import (default_branch, git_out, load_config, main_root, read_hook_input,  # noqa: E402
-                            start_dir, worktree_root)
+from nonslop_config import (branch_pulls_path, default_branch, git_out, load_config, main_root,  # noqa: E402
+                            pull_from_rest, read_hook_input, start_dir, worktree_root)
 
 # slopstop lives outside this directory and stays self-contained; load its two modules by name.
 SH = importlib.import_module("shellcmd")
@@ -1221,23 +1220,10 @@ class Guard:
         if (url := re.match(r"https?://[^/]+/[^/]+/[^/]+/pull/(\d+)(?:[/?#]|$)", pr)):
             pr = url[1]
         if re.fullmatch(r"#?\d+", pr):
-            found = self.api(f"{base}/pulls/{pr.lstrip('#')}")
-        else:
-            branch = pr or self.merge_branch()
-            owner = repo.split("/")[0] if repo else "{owner}"
-            listed = self.api(f"{base}/pulls?head={owner}:{quote(branch, safe='/')}&state=all&per_page=100") if branch else None
-            pulls = [p for p in listed if isinstance(p, dict)] if isinstance(listed, list) else []
-            found = next((p for p in pulls if p.get("state") == "open"), pulls[0] if pulls else None)
-        if not isinstance(found, dict):
-            return None
-        try:
-            head, number = found["head"], int(found["number"])
-            info = {"number": number, "headRefName": head["ref"], "headRefOid": head["sha"],
-                    "state": "MERGED" if found.get("merged_at") else str(found["state"]).upper()}
-        except (KeyError, TypeError, ValueError):
-            return None
-        ok = isinstance(info["headRefName"], str) and isinstance(info["headRefOid"], str)
-        return info if ok and re.fullmatch(r"[0-9a-f]{40}", info["headRefOid"]) else None
+            return pull_from_rest(self.api(f"{base}/pulls/{pr.lstrip('#')}"))
+        branch = pr or self.merge_branch()
+        owner = repo.split("/")[0] if repo else "{owner}"
+        return pull_from_rest(self.api(branch_pulls_path(base, owner, branch))) if branch else None
 
     def merge_branch(self) -> str:
         """The head branch whose pull request a bare `gh pr merge` merges, in gh's order: the branch `@{push}`
