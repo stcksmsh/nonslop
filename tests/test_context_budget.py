@@ -70,6 +70,13 @@ def main() -> None:
         config.write_text("[commands]\n", encoding="utf-8")
 
         assert hook(repo, work / "missing.jsonl") == "", "a missing transcript fails open"
+        write_transcript(transcript, assistant(300_000), {"type": "system", "subtype": "compact_boundary"})
+        assert hook(repo, transcript, event="UserPromptSubmit") == "", "usage from before a compaction is not counted"
+        synthetic = {"type": "assistant", "message": {"model": "<synthetic>", "usage": {"input_tokens": 0}}}
+        write_transcript(transcript, assistant(300_000), synthetic)
+        assert json.loads(hook(repo, transcript))["decision"] == "block", "a synthetic placeholder hides nothing"
+        bad = subprocess.run([sys.executable, str(HOOK)], input="[1, 2]", capture_output=True, text=True, check=False)
+        assert bad.returncode == 0 and bad.stdout == "" and bad.stderr == "", "input that is not an object fails open"
         write_transcript(transcript, {"type": "assistant", "message": {"content": []}})
         assert hook(repo, transcript) == "", "a transcript without usage fails open"
 

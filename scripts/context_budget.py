@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from nonslop_config import ConfigError, find_config, parse_config, read_hook_input, start_dir  # noqa: E402
+from nonslop_config import find_config, parse_config, read_hook_input, start_dir  # noqa: E402
 
 DEFAULT_BUDGET = 200_000
 TAIL_BYTES = 4 * 1024 * 1024
@@ -56,7 +56,7 @@ def budget(start: Path) -> int:
         return 0
     try:
         value = parse_config(path).get("context", {}).get("budget_tokens", DEFAULT_BUDGET)
-    except (OSError, ConfigError, AttributeError):
+    except (OSError, ValueError, AttributeError):  # ConfigError and UnicodeDecodeError are ValueErrors
         return 0
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
 
@@ -72,24 +72,37 @@ def context_tokens(transcript: str) -> int | None:
     except (OSError, TypeError, ValueError):
         return None
     for raw in reversed(lines):
-        if b'"usage"' not in raw:
+        if b'"usage"' not in raw and b"compact_boundary" not in raw:
             continue
         try:
             entry = json.loads(raw)
         except (json.JSONDecodeError, UnicodeDecodeError):
             continue
-        if not isinstance(entry, dict) or entry.get("type") != "assistant" or entry.get("isSidechain"):
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("type") == "system" and entry.get("subtype") == "compact_boundary":
+            return None  # the usage before a compaction is not the context now
+        if entry.get("type") != "assistant" or entry.get("isSidechain"):
             continue
         message = entry.get("message")
-        usage = message.get("usage") if isinstance(message, dict) else None
+        if not isinstance(message, dict) or message.get("model") == "<synthetic>":
+            continue  # placeholders for API errors and interrupts carry zero usage
+        usage = message.get("usage")
         if isinstance(usage, dict):
             return sum(value for field in USAGE_FIELDS if isinstance(value := usage.get(field), int))
     return None
 
 
 def main() -> int:
+    try:
+        return check()
+    except (OSError, ValueError, TypeError, AttributeError):  # a budget check never blocks work by crashing
+        return 0
+
+
+def check() -> int:
     hook_input = read_hook_input()
-    if hook_input.get("agent_id"):
+    if not isinstance(hook_input, dict) or hook_input.get("agent_id"):
         return 0
     limit = budget(start_dir(hook_input))
     if not limit:
