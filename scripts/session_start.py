@@ -20,6 +20,7 @@ Silent in projects without .nonslop.toml.
 import json
 import os
 import re
+import shlex
 import sys
 import time
 from pathlib import Path
@@ -332,11 +333,12 @@ CLI_DIR = Path(__file__).resolve().parent.parent / "cli"
 def put_cli_on_path() -> None:
     """Put `nonslop` on the Bash tool's PATH for this session. Claude Code runs the export lines that
     SessionStart hooks append to $CLAUDE_ENV_FILE before each Bash command. The CLI is not in the plugin's
-    bin/ folder, because claude.ai refuses an account plugin with files there."""
+    bin/ folder, because claude.ai refuses an account plugin with files there. Written in unwired projects
+    too, as bin/ was, so `nonslop init` can run before a project is wired."""
     env_file = os.environ.get("CLAUDE_ENV_FILE")
     if not env_file:
         return
-    line = f'export PATH="{CLI_DIR}:$PATH"\n'
+    line = f'export PATH={shlex.quote(str(CLI_DIR))}:"$PATH"\n'
     try:
         with open(env_file, "a+", encoding="utf-8") as handle:
             handle.seek(0)

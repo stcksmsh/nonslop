@@ -838,7 +838,8 @@ class Guard:
         self.input = hook_input
         self.config = config
         self.root = root                       # where .nonslop.toml is: this worktree's root
-        self.start = start_dir(hook_input)
+        # where the shell really runs: the session's cwd, even when the config came from a repository below it
+        self.start = Path(hook_input.get("cwd") or os.getcwd())
         # where the part of a command being judged runs (see places)
         self.cwd = self.start
         self.switched: dict[str, str] = {}
