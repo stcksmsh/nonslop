@@ -9,6 +9,15 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/compatibility.md](docs/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.39
+
+- **The merge guard looks pull requests up over the GitHub REST API** (`gh api`), not `gh pr view` /
+  `gh pr checks`, which use GraphQL and are refused in Claude Code cloud sessions: every merge there was
+  refused as "readiness unknown". Same checks; it still refuses when the API cannot be reached.
+- `ci` now means every check run and commit status on the head passed (skipped and neutral count as
+  passed). REST shows no required-checks filter without admin rights, so a failing optional check now
+  blocks the merge too.
+
 ## 0.2.38
 
 - **Start context for a session that started before its repository.** A cloud session can start while its

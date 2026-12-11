@@ -526,14 +526,37 @@ def test_slices(repo: Path, tree: Path) -> None:
 
 
 FAKE_GH = """\
-import json, sys
+import json, os, re, sys
 args = sys.argv[1:]
-if args[:2] == ["pr", "view"]:
-    number = args[2]
-    branch = {"7": "claude/ready", "8": "claude/unready"}[number]
-    print(json.dumps({"number": int(number), "headRefName": branch, "headRefOid": "%s", "state": "OPEN", "isDraft": False}))
-elif args[:2] == ["pr", "checks"]:
-    print("ci\\tpass")
+if args[:1] != ["api"] or len(args) != 2:
+    sys.exit(4)  # `gh pr ...` uses GraphQL, refused in cloud sessions: only REST GETs are answered
+path, head, ci = args[1], "%s", os.environ.get("FAKE_CI", "pass")
+base = "repos/{owner}/{repo}/"
+pulls = {"7": "claude/ready", "8": "claude/unready", "9": "claude/ready"}
+def pull(number):
+    merged = "2026-12-11T00:00:00Z" if number == "9" else None
+    return {"number": int(number), "head": {"ref": pulls[number], "sha": head}, "state": "closed" if merged else "open",
+            "merged_at": merged}
+if (hit := re.fullmatch(re.escape(base) + r"pulls/(\\d+)", path)) and hit[1] in pulls:
+    print(json.dumps(pull(hit[1])))
+elif path == base + "pulls?head={owner}:claude/ready&state=all&per_page=100":
+    print(json.dumps([pull("9"), pull("7")]))
+elif path.startswith(base + "commits/" + head + "/check-runs?") and ci != "unreadable":
+    runs = {"pass": [{"name": "ci", "status": "completed", "conclusion": "success"},
+                     {"name": "lint", "status": "completed", "conclusion": "skipped"}],
+            "fail": [{"name": "ci", "status": "completed", "conclusion": "failure"},
+                     {"name": "docs", "status": "in_progress", "conclusion": None}],
+            "pending": [{"name": "ci", "status": "queued", "conclusion": None}],
+            "many": [{"name": f"ok{i}", "status": "completed", "conclusion": "success"} for i in range(100)]}.get(ci, [])
+    if ci == "many" and path.endswith("&page=2"):
+        runs = [{"name": "late", "status": "completed", "conclusion": "failure"}]
+    print(json.dumps({"total_count": len(runs), "check_runs": runs}))
+elif path.startswith(base + "commits/" + head + "/status?"):
+    statuses = [{"context": "legacy", "state": "error"}] if ci == "status-fail" else []
+    if ci == "many-status":
+        statuses = ([{"context": f"s{i}", "state": "success"} for i in range(100)] if path.endswith("&page=1")
+                    else [{"context": "late-status", "state": "failure"}])
+    print(json.dumps({"state": "pending" if not statuses else "failure", "statuses": statuses}))
 else:
     sys.exit(1)
 """
@@ -565,21 +588,57 @@ def test_merge_log(repo: Path, work: Path) -> None:
     out, last = merge("8")
     check("guard refuses a merge not proven ready", '"deny"' in out, out)
     check("the merge log still records the refusal", last.get("decision") == "deny" and last.get("rule") == "merge-guard", last)
+    out, last = merge("claude/ready")
+    check("a branch named in the merge is found over REST, its open pull request first",
+          out.strip() == "" and last.get("pr") == "7", (out, last))
+    out, last = merge("'#7'")
+    check("`#7` names pull request 7, as gh reads it", out.strip() == "" and last.get("pr") == "7", (out, last))
+    was = git(repo, "branch", "--show-current")
+    git(repo, "checkout", "-q", "-b", "claude/ready", "--track", "origin/main")
+    try:
+        out, last = merge("")
+        check("a bare merge on a branch that tracks main is judged by the branch's own name, as gh reads it",
+              out.strip() == "" and last.get("pr") == "7", (out, last))
+    finally:
+        git(repo, "checkout", "-q", was)
+        git(repo, "branch", "-q", "-D", "claude/ready")
+    out, _ = merge("claude/x/pull/7")
+    check("a branch name holding /pull/7 is looked up as a branch, not as pull request 7",
+          '"deny"' in out and "could not look this pull request up" in out, out)
+    out, _ = merge("9")
+    check("a merged pull request is refused as MERGED", '"deny"' in out and "is MERGED, not open" in out, out)
+    out, _ = merge("12")
+    check("a pull request the REST API does not answer fails closed",
+          '"deny"' in out and "could not look this pull request up over the GitHub REST API" in out, out)
+    for ci, word in [("fail", "CI is failing: ci\\n"), ("pending", "CI is still running"),
+                     ("status-fail", "CI is failing: legacy"), ("none", "no CI checks ran"),
+                     ("unreadable", "could not read this head's CI"), ("many", "CI is failing: late"),
+                     ("many-status", "CI is failing: late-status")]:
+        os.environ["FAKE_CI"] = ci
+        try:
+            out, _ = merge("7")
+        finally:
+            del os.environ["FAKE_CI"]
+        check(f"CI `{ci}` over REST refuses the merge", '"deny"' in out and word in out, out)
 
 
 FAKE_GH_OTHER = """\
 import base64, json, os, sys
 args = sys.argv[1:]
-if "-R" in args and args[args.index("-R") + 1] != "other/repo":
+if args[:1] != ["api"] or len(args) != 2 or not args[1].startswith("repos/other/repo/"):
     sys.exit(1)
-if args[:1] == ["api"]:
+path, head = args[1][len("repos/other/repo/"):], "a" * 40
+if path == "contents/.nonslop.toml":
     if "OTHER_TOML" not in os.environ:
         sys.exit(1)
     print(json.dumps({"content": base64.b64encode(os.environ["OTHER_TOML"].encode()).decode()}))
-elif args[:2] == ["pr", "view"]:
-    print(json.dumps({"number": 5, "headRefName": "claude/x", "headRefOid": "abc", "state": "OPEN", "isDraft": False}))
-elif args[:2] == ["pr", "checks"]:
-    print("no checks reported on the 'claude/x' branch")
+elif path == "pulls/5":
+    print(json.dumps({"number": 5, "head": {"ref": "claude/x", "sha": head}, "state": "open", "merged_at": None}))
+elif path.startswith("commits/" + head + "/check-runs?"):
+    print(json.dumps({"total_count": 0, "check_runs": []}))
+elif path.startswith("commits/" + head + "/status?"):
+    print(json.dumps({"state": "pending", "statuses": []}))
+else:
     sys.exit(1)
 """
 

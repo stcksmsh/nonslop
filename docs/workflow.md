@@ -120,7 +120,7 @@ Anything else counts as `"ask"`, with a warning at session start. This is an ins
 
 - `verify`: the last `slice verify` passed at that sha;
 - `review`: the last recorded review is at that sha and is not `must-fix`;
-- `ci`: `gh pr checks` passes. Running checks are refused; a pull request with no checks at all is refused unless `[merge] allow_no_ci = true`.
+- `ci`: every check run and commit status on the head passed (read with `gh api`, which works in cloud sessions; skipped and neutral count as passed). Running checks are refused; a pull request with no checks at all is refused unless `[merge] allow_no_ci = true`.
 
 If any fails, the merge is denied with the list of reasons. `[merge] guard = false` turns the check off. A pull request whose branch is not a slice branch is not checked. A merge in another repository takes its `[merge]` and `[done]` settings from that repository's own `.nonslop.toml`; its slice records are not loaded, so with the default `require` a slice-branch merge there is refused for missing verify and review.
 

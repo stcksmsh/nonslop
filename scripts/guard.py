@@ -33,6 +33,7 @@ import tomllib
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import quote
 
 HERE = Path(__file__).resolve().parent
 PLUGIN_ROOT = HERE.parent
@@ -1165,8 +1166,6 @@ class Guard:
                 return (f"{repo}'s .nonslop.toml sets `{bad}` to something other than a [{bad}] table, so its merge "
                         f"settings cannot be read. Fix that file in {repo}; if the owner said to merge anyway, they merge it.")
             merge, done = config.get("merge", {}), config.get("done", {})
-            if (url := re.search(r"/pull/(\d+)", pr)):
-                pr = url[1]
             return self.unready_reason(pr, merge, repo, done, note)
         merge = self.config.get("merge", {})
         if merge.get("guard", True) is False:
@@ -1178,16 +1177,11 @@ class Guard:
         if repo and merge.get("guard", True) is False:
             self.merges[(pr, "")] = {"repo": repo, "pr": pr, "head": "", "passed": [], "note": f"[merge] guard = false in {repo}"}
             return None
-        at = ["-R", repo] if repo else []
-        fields = "number,headRefName,headRefOid,state,isDraft"
-        code, out = self.run(["gh", "pr", "view", *([pr] if pr else []), *at, "--json", fields])
-        try:
-            info = json.loads(out) if code == 0 else None
-        except json.JSONDecodeError:
-            info = None
+        base = f"repos/{repo}" if repo else "repos/{owner}/{repo}"
+        info = self.pull_request(pr, repo, base)
         if not info:
-            return ("could not look this pull request up with `gh pr view`, so its readiness is unknown. "
-                    "Check `gh auth status`; if the owner said to merge anyway, they merge it.")
+            return ("could not look this pull request up over the GitHub REST API (`gh api`), so its readiness is "
+                    "unknown. Check `gh auth status`; if the owner said to merge anyway, they merge it.")
         branch, head = info["headRefName"], info["headRefOid"]
         prefix = (self.config.get("done", {}) if done is None else done).get("branch_prefix", "claude/")
         allowed = {"repo": repo, "pr": str(info["number"]), "branch": branch, "head": head}
@@ -1202,7 +1196,7 @@ class Guard:
         if repo and (note or problems):
             problems.insert(0, note or f"{repo} is another repository: its slice records were looked for there, not loaded here "
                                        f"(judged by {repo}'s .nonslop.toml)")
-        if "ci" in need and (problem := self.ci_problem(str(info["number"]), merge, at)):
+        if "ci" in need and (problem := self.ci_problem(head, merge, base)):
             problems.append(problem)
         if not problems:
             self.merges[(allowed["pr"], head)] = {**allowed, "passed": list(need)}
@@ -1211,27 +1205,96 @@ class Guard:
                 + "\n- ".join(problems)
                 + "\nFix these and merge then. If the owner wants it merged as it is, the owner merges it.")
 
-    def ci_problem(self, number: str, merge: dict, at: list[str] | None = None) -> str | None:
-        at = at or []
-        code, out = self.run(["gh", "pr", "checks", number, *at, "--required"], combine=True)
-        if code != 0 and "no required checks" in out.lower():
-            code, out = self.run(["gh", "pr", "checks", number, *at], combine=True)
-        if code == 0:
+    def api(self, path: str) -> dict | list | None:
+        """A GET over the GitHub REST API (`gh api`): GraphQL, which `gh pr` uses, is refused in cloud sessions."""
+        code, out = self.run(["gh", "api", path])
+        try:
+            data = json.loads(out) if code == 0 else None
+        except json.JSONDecodeError:
             return None
-        if code == 8:
-            return "CI is still running: wait for every check"
-        if "no checks reported" in out.lower():
+        return data if isinstance(data, (dict, list)) else None
+
+    def pull_request(self, pr: str, repo: str, base: str) -> dict | None:
+        """number, headRefName, headRefOid and state (OPEN, CLOSED or MERGED) of the pull request a merge names:
+        a number, a URL, a branch, or "" for the current branch's. None when it cannot be looked up."""
+        # as gh reads its argument: an http(s) pull request URL, a number (`#7` too), else a branch name
+        if (url := re.match(r"https?://[^/]+/[^/]+/[^/]+/pull/(\d+)(?:[/?#]|$)", pr)):
+            pr = url[1]
+        if re.fullmatch(r"#?\d+", pr):
+            found = self.api(f"{base}/pulls/{pr.lstrip('#')}")
+        else:
+            branch = pr or self.merge_branch()
+            owner = repo.split("/")[0] if repo else "{owner}"
+            listed = self.api(f"{base}/pulls?head={owner}:{quote(branch, safe='/')}&state=all&per_page=100") if branch else None
+            pulls = [p for p in listed if isinstance(p, dict)] if isinstance(listed, list) else []
+            found = next((p for p in pulls if p.get("state") == "open"), pulls[0] if pulls else None)
+        if not isinstance(found, dict):
+            return None
+        try:
+            head, number = found["head"], int(found["number"])
+            info = {"number": number, "headRefName": head["ref"], "headRefOid": head["sha"],
+                    "state": "MERGED" if found.get("merged_at") else str(found["state"]).upper()}
+        except (KeyError, TypeError, ValueError):
+            return None
+        ok = isinstance(info["headRefName"], str) and isinstance(info["headRefOid"], str)
+        return info if ok and re.fullmatch(r"[0-9a-f]{40}", info["headRefOid"]) else None
+
+    def merge_branch(self) -> str:
+        """The head branch whose pull request a bare `gh pr merge` merges, in gh's order: the branch `@{push}`
+        names, else the merge target when push.default is upstream or tracking, else the branch's own name."""
+        branch = git_out(["branch", "--show-current"], self.cwd)[1].strip()
+        if not branch:
+            return ""
+        code, push = git_out(["rev-parse", "--symbolic-full-name", "@{push}"], self.cwd)
+        if code == 0 and (hit := re.fullmatch(r"refs/remotes/[^/]+/(.+)", push.strip())):
+            return hit[1]
+        mode = git_out(["config", "push.default"], self.cwd)[1].strip()
+        target = git_out(["config", f"branch.{branch}.merge"], self.cwd)[1].strip()
+        if mode in ("upstream", "tracking") and target.startswith("refs/heads/"):
+            return target.removeprefix("refs/heads/")
+        return branch
+
+    def pages(self, path: str, key: str) -> list | None:
+        """Every item under `key` of a paged REST answer; None when a page cannot be read or there are
+        more than 1000 (not all seen, so not proven)."""
+        items: list = []
+        for page in range(1, 11):
+            data = self.api(f"{path}?per_page=100&page={page}")
+            if not isinstance(data, dict) or not isinstance(data.get(key), list):
+                return None
+            items += data[key]
+            if len(data[key]) < 100:
+                return items
+        return None
+
+    def ci_problem(self, head: str, merge: dict, base: str) -> str | None:
+        """Every check run and commit status on the head: all must have passed (no `--required` filter over REST)."""
+        unreadable = "could not read this head's CI over the GitHub REST API, so CI is not proven passing"
+        runs = self.pages(f"{base}/commits/{head}/check-runs", "check_runs")
+        statuses = self.pages(f"{base}/commits/{head}/status", "statuses")
+        if runs is None or statuses is None:
+            return unreadable
+        checks = [(r.get("name"), "pending" if r.get("status") != "completed" else
+                   "pass" if r.get("conclusion") in ("success", "neutral", "skipped") else "fail")
+                  for r in runs if isinstance(r, dict)]
+        checks += [(s.get("context"), {"success": "pass", "pending": "pending"}.get(str(s.get("state")), "fail"))
+                   for s in statuses if isinstance(s, dict)]
+        if not checks:
             if merge.get("allow_no_ci", False):
                 return None
             return "no CI checks ran on this head; absent CI is not passing CI (owner: set [merge].allow_no_ci to accept)"
-        return "CI is failing: " + " | ".join(line.split("\t")[0] for line in out.splitlines() if "\tfail" in line)[:200]
+        if failed := [str(name) for name, state in checks if state == "fail"]:
+            return "CI is failing: " + " | ".join(failed)[:200]
+        if any(state == "pending" for _, state in checks):
+            return "CI is still running: wait for every check"
+        return None
 
-    def run(self, args: list[str], combine: bool = False) -> tuple[int, str]:
+    def run(self, args: list[str]) -> tuple[int, str]:
         try:
             result = subprocess.run(args, cwd=self.cwd, capture_output=True, text=True, timeout=40, check=False)
         except (OSError, subprocess.TimeoutExpired) as error:
             return 1, str(error)
-        return result.returncode, result.stdout + (result.stderr if combine else "")
+        return result.returncode, result.stdout
 
     # ------------------------------------------------------------ dispatch
 
