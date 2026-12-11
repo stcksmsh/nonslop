@@ -437,6 +437,15 @@ def test_slices(repo: Path, tree: Path) -> None:
     (tree / "src" / "a.py").write_text("A = 2\n", encoding="utf-8")
     git(tree, "add", "src/widget.py", "src/a.py")
     git(tree, "commit", "-qm", "widget")
+    local_head = git(tree, "rev-parse", "HEAD")
+    result = nonslop(repo, "slice", "verify", "claude/widget")
+    check("verify refuses a branch that is not on origin yet, and records nothing",
+          result.returncode == 1 and "push" in result.stderr and "verify" not in slices.load({}, repo, "claude/widget"),
+          result.stdout + result.stderr)
+    result = nonslop(repo, "slice", "review", "claude/widget", "clean", "--sha", "0000000")
+    check("review still finds a local-only branch", f"now at {local_head[:9]}" in result.stdout, result.stdout + result.stderr)
+    result = nonslop(repo, "status", "--no-remote")
+    check("status still finds a local-only branch", f"claude/widget @{local_head[:9]}" in result.stdout, result.stdout)
     git(tree, "push", "-q", "-u", "origin", "claude/widget")
     payload = {"cwd": str(tree), "session_id": "s", "agent_id": "a1", "last_assistant_message": "DONE 1 abc"}
     code, _, err = hook("done_check.py", payload)

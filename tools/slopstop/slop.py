@@ -1560,7 +1560,7 @@ def cmd_doctor(args: list[str]) -> int:
         if not ok:
             missing.append(t)
     if missing:
-        print("\nmissing tools are skipped silently; see README 'Install' for one-liners.")
+        print("\nmissing tools are skipped silently; install one-liners are in tools/slopstop/README.md.")
     return 0
 
 CLAUDE_MD = """
