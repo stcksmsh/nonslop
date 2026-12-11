@@ -3,16 +3,18 @@
   nonslop gate [--wait] [--interval SECONDS] [--path DIR]
 
 Checks free memory, load, power and free disk, one line each. Exit 0 when all pass, 1 when one
-fails, 2 to park: on battery below PARK_BATTERY_PCT, where no job should start or keep running.
+fails, 2 to park: on battery below PARK_BATTERY_PCT, where no job should start or keep running;
+64 on a usage error.
 --wait rechecks every --interval seconds (default 60) until all pass; a park ends it at once.
 Linux only: a missing /proc or sysfs entry fails its check instead of passing it.
 """
 
 import os
 import shutil
-import sys
 import time
 from pathlib import Path
+
+from nonslop_config import usage_error
 
 GB = 1024 ** 3
 MIN_MEM_GB = 8
@@ -125,7 +127,7 @@ def cmd_gate(args: list[str]) -> int:
             else:
                 raise ValueError
     except (IndexError, ValueError):
-        sys.exit(USAGE)
+        usage_error(USAGE, 64)  # 2 already means park
     while True:
         code = evaluate(path)
         if code != 1 or not wait:

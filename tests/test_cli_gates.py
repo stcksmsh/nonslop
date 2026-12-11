@@ -1,4 +1,5 @@
-"""Checks `nonslop gates` and tests/run_all.py. Run: python3 tests/test_cli_gates.py [path/to/bin/nonslop]"""
+"""Checks `nonslop gates`, the CLI's usage and config errors, and tests/run_all.py. Run: python3 tests/test_cli_gates.py [path/to/bin/nonslop]"""
+import json
 import shutil
 import subprocess
 import sys
@@ -26,6 +27,54 @@ def gates(repo: Path) -> subprocess.CompletedProcess:
 
 def run(args: list[str]) -> subprocess.CompletedProcess:
     return subprocess.run(args, capture_output=True, text=True, check=False)
+
+
+def nonslop(repo: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run([PY, str(BIN), *args], cwd=repo, capture_output=True, text=True, check=False)
+
+
+def cli_contract(work: Path, ok: str) -> None:
+    # A mistyped call exits 2 (gate: 64, as 2 means park) with its usage on stderr, and runs nothing.
+    marker = work / "gate-ran"
+    script = work / "touch.py"
+    script.write_text(f"open({str(marker)!r}, 'w').close()\n", encoding="utf-8")
+    repo = make_repo(work, "usage", f"[commands]\ntouch = '{PY} {script}'\n[done]\nrun = ['touch']\n")
+    (repo / "brief.md").write_text("# x\n", encoding="utf-8")
+    calls = (["init", "--bogus"], ["doctor", "--bogus"], ["check", "--bogus"], ["check", "stray"],
+             ["check", "--base"], ["gates", "--bogus"], ["rules", "--bogus"], ["slice", "new", "brief.md", "--bogus"],
+             ["slice", "verify", "a", "b"], ["slice", "review", "x", "clean", "--sha"],
+             ["slice", "review", "x", "clean", "--bogus"], ["slice", "close", "x", "bogus"], ["slice", "show", "a", "b"],
+             ["status", "--bogus"], ["clean", "--bogus"], ["stats", "--jsn"], ["stats", "--since", "x"],
+             ["dispatch", "bogus", "x"], ["gate", "--bogus"])
+    for args in calls:
+        result = nonslop(repo, *args)
+        expected = 64 if args[0] == "gate" else 2
+        assert result.returncode == expected and f"nonslop {args[0]}" in result.stderr and result.stdout == "", \
+            (args, result.returncode, result.stdout, result.stderr)
+    assert not marker.exists(), "a usage error must not run the gates"
+
+    result = nonslop(repo, "status", "--no-remote")
+    assert result.returncode == 0 and "Traceback" not in result.stderr, result.stdout + result.stderr
+    assert "status [--no-remote]" in nonslop(repo, "--help").stdout
+
+    # check --json with a gate: stdout is one JSON document, the gate lines go to stderr.
+    result = nonslop(repo, "check", "--json")
+    json.loads(result.stdout)
+    assert marker.exists() and "nonslop: gates passed" in result.stderr, result.stdout + result.stderr
+    repo = make_repo(work, "nogates", f"[commands]\n{ok}")
+    result = nonslop(repo, "check", "--json")
+    assert isinstance(json.loads(result.stdout), list), result.stdout + result.stderr
+
+    # An invalid .nonslop.toml: one line and exit 1, no traceback; the SessionStart hook does not block.
+    repo = make_repo(work, "badtoml", "[done\nrun = 1\n")
+    for args in (["doctor"], ["status"], ["gates"], ["check"], ["rules"], ["stats"], ["slice", "show", "x"]):
+        result = nonslop(repo, *args)
+        assert result.returncode == 1 and result.stderr.startswith("nonslop: .nonslop.toml: ") \
+            and "Traceback" not in result.stderr, (args, result.returncode, result.stderr)
+    hook_input = json.dumps({"session_id": "s", "cwd": str(repo), "hook_event_name": "SessionStart", "source": "startup"})
+    result = subprocess.run([PY, str(ROOT / "scripts" / "session_start.py")], input=hook_input, cwd=repo,
+                            capture_output=True, text=True, check=False)
+    assert result.returncode != 2 and "Traceback" not in result.stderr, (result.returncode, result.stderr)
 
 
 def main() -> None:
@@ -89,6 +138,8 @@ def main() -> None:
         for wrong in ([], ["bogus"]):
             result = run([PY, str(BIN), *wrong])
             assert result.returncode == 2 and "nonslop init" in result.stdout, (wrong, result.returncode, result.stdout)
+
+        cli_contract(work, ok)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 

@@ -23,7 +23,7 @@ from datetime import datetime
 from pathlib import Path
 
 import slices
-from nonslop_config import git_out, load_config, main_root, state_dir
+from nonslop_config import git_out, load_config, main_root, state_dir, usage_error
 
 TOKEN_FIELDS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
 
@@ -190,15 +190,21 @@ def render(data: dict) -> str:
 
 
 def cmd_stats(args: list[str]) -> int:
+    as_json, since, rest = False, 0.0, list(args)
+    while rest:
+        arg = rest.pop(0)
+        if arg == "--json":
+            as_json = True
+        elif arg == "--since" and rest:
+            try:
+                since = time.time() - float(rest.pop(0)) * 86400
+            except ValueError:
+                usage_error("usage: nonslop stats [--json] [--since <days>]")
+        else:
+            usage_error("usage: nonslop stats [--json] [--since <days>]")
     loaded = load_config(Path.cwd())
     if loaded is None:
         sys.exit("nonslop: no .nonslop.toml here (run `nonslop init`)")
-    since = 0.0
-    if "--since" in args:
-        try:
-            since = time.time() - float(args[args.index("--since") + 1]) * 86400
-        except (IndexError, ValueError):
-            sys.exit("usage: nonslop stats [--json] [--since <days>]")
     data = collect(*loaded, since)
-    print(json.dumps(data, indent=2) if "--json" in args else render(data))
+    print(json.dumps(data, indent=2) if as_json else render(data))
     return 0
