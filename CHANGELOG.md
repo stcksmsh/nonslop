@@ -5,6 +5,19 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
 
 "Upgrade" lists what a wired project must change by hand after updating, if anything.
 
+## 0.2.30
+
+- **Fixed: `nonslop slice verify` checks only the pushed head.** A branch that exists only locally used to
+  verify `ok` at its local commit; verify now exits 1 with "`<branch>` is not on origin: push it, then
+  verify" and records no verify. A branch on origin is still judged at origin's head when the local copy
+  is ahead. `slice review`, `status` and the session-start summary still find local-only branches.
+- **Fixed: `nonslop doctor` points at `tools/slopstop/README.md`** for the tool install one-liners instead of
+  a "README 'Install'" section that nonslop's own README does not have.
+- **Changed: the `.nonslop.toml` template's `[verify]` comment** says to list `[commands]` keys there (e.g.
+  `run = ["test"]`) or in `[done].run`; a command filled in only under `[commands]` never runs as a gate.
+
+Upgrade: nothing required.
+
 ## 0.2.29
 
 - **New: `[profile.<side>]` in `.nonslop.toml`.** Tables under `[profile.cloud]` or `[profile.laptop]` are laid

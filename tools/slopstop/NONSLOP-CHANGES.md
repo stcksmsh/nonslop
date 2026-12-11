@@ -192,3 +192,9 @@ Selftest after these: 91 passed, 0 failed, 3 skipped (detekt, biome, cppcheck mi
   strings included.
 
 Selftest after these: 109 passed, 0 failed, 3 skipped (detekt, biome, cppcheck missing).
+
+## 2026-12-11: doctor names the file with the install one-liners
+
+`slop.py` only: `slop doctor` ended with "see README 'Install' for one-liners", which inside nonslop
+reads as nonslop's README, which has no such section. It now names `tools/slopstop/README.md`, whose
+"Install" section has them. No rule changed.

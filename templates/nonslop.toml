@@ -46,6 +46,8 @@ stop_retries = 2
 
 [verify]
 # Gates `nonslop slice verify` runs on a slice's pushed head in a fresh worktree. Empty: [done].run.
+# List the [commands] keys to run here (e.g. run = ["test"]) or in [done].run: a command that is
+# only filled in under [commands] never runs as a gate.
 run = []
 
 [merge]

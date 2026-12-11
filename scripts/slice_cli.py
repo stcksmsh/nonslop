@@ -46,11 +46,11 @@ def prefix_of(config: dict) -> str:
     return config.get("done", {}).get("branch_prefix", "claude/")
 
 
-def remote_head(root: Path, branch: str, fetch: bool = True) -> str | None:
+def remote_head(root: Path, branch: str, fetch: bool = True, local: bool = True) -> str | None:
     if fetch:  # separately: a branch missing on origin must not stop the default branch from updating
         git_out(["fetch", "--quiet", "origin", default_branch(root)], root, timeout=120)
         git_out(["fetch", "--quiet", "origin", branch], root, timeout=120)
-    for ref in (f"origin/{branch}", branch):
+    for ref in (f"origin/{branch}", branch) if local else (f"origin/{branch}",):
         code, sha = git_out(["rev-parse", "--verify", "-q", f"{ref}^{{commit}}"], root)
         if code == 0:
             return sha
@@ -155,8 +155,10 @@ def cmd_verify(args: list[str]) -> int:
     branch = args[0]
     main = main_root(root) or root
     default = default_branch(main)
-    head = remote_head(main, branch)
+    head = remote_head(main, branch, local=False)
     if head is None:
+        if remote_head(main, branch, fetch=False):
+            sys.exit(f"nonslop: `{branch}` is not on origin: push it, then verify (verify checks the pushed head)")
         sys.exit(f"nonslop: no branch `{branch}` on origin or locally")
     failures: list[str] = []
     notes: list[str] = []
