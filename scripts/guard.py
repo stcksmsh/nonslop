@@ -1240,14 +1240,19 @@ class Guard:
         return info if ok and re.fullmatch(r"[0-9a-f]{40}", info["headRefOid"]) else None
 
     def merge_branch(self) -> str:
-        """The branch whose pull request a bare `gh pr merge` merges: the current branch's push target
-        (branch.<name>.merge), else its own name."""
+        """The head branch whose pull request a bare `gh pr merge` merges, in gh's order: the branch `@{push}`
+        names, else the merge target when push.default is upstream or tracking, else the branch's own name."""
         branch = git_out(["branch", "--show-current"], self.cwd)[1].strip()
         if not branch:
             return ""
-        code, target = git_out(["config", f"branch.{branch}.merge"], self.cwd)
-        target = target.strip() if code == 0 else ""
-        return target.removeprefix("refs/heads/") if target.startswith("refs/heads/") else branch
+        code, push = git_out(["rev-parse", "--symbolic-full-name", "@{push}"], self.cwd)
+        if code == 0 and (hit := re.fullmatch(r"refs/remotes/[^/]+/(.+)", push.strip())):
+            return hit[1]
+        mode = git_out(["config", "push.default"], self.cwd)[1].strip()
+        target = git_out(["config", f"branch.{branch}.merge"], self.cwd)[1].strip()
+        if mode in ("upstream", "tracking") and target.startswith("refs/heads/"):
+            return target.removeprefix("refs/heads/")
+        return branch
 
     def pages(self, path: str, key: str) -> list | None:
         """Every item under `key` of a paged REST answer; None when a page cannot be read or there are

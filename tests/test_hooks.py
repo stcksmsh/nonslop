@@ -553,6 +553,9 @@ elif path.startswith(base + "commits/" + head + "/check-runs?") and ci != "unrea
     print(json.dumps({"total_count": len(runs), "check_runs": runs}))
 elif path.startswith(base + "commits/" + head + "/status?"):
     statuses = [{"context": "legacy", "state": "error"}] if ci == "status-fail" else []
+    if ci == "many-status":
+        statuses = ([{"context": f"s{i}", "state": "success"} for i in range(100)] if path.endswith("&page=1")
+                    else [{"context": "late-status", "state": "failure"}])
     print(json.dumps({"state": "pending" if not statuses else "failure", "statuses": statuses}))
 else:
     sys.exit(1)
@@ -590,6 +593,15 @@ def test_merge_log(repo: Path, work: Path) -> None:
           out.strip() == "" and last.get("pr") == "7", (out, last))
     out, last = merge("'#7'")
     check("`#7` names pull request 7, as gh reads it", out.strip() == "" and last.get("pr") == "7", (out, last))
+    was = git(repo, "branch", "--show-current")
+    git(repo, "checkout", "-q", "-b", "claude/ready", "--track", "origin/main")
+    try:
+        out, last = merge("")
+        check("a bare merge on a branch that tracks main is judged by the branch's own name, as gh reads it",
+              out.strip() == "" and last.get("pr") == "7", (out, last))
+    finally:
+        git(repo, "checkout", "-q", was)
+        git(repo, "branch", "-q", "-D", "claude/ready")
     out, _ = merge("claude/x/pull/7")
     check("a branch name holding /pull/7 is looked up as a branch, not as pull request 7",
           '"deny"' in out and "could not look this pull request up" in out, out)
@@ -600,7 +612,8 @@ def test_merge_log(repo: Path, work: Path) -> None:
           '"deny"' in out and "could not look this pull request up over the GitHub REST API" in out, out)
     for ci, word in [("fail", "CI is failing: ci\\n"), ("pending", "CI is still running"),
                      ("status-fail", "CI is failing: legacy"), ("none", "no CI checks ran"),
-                     ("unreadable", "could not read this head's CI"), ("many", "CI is failing: late")]:
+                     ("unreadable", "could not read this head's CI"), ("many", "CI is failing: late"),
+                     ("many-status", "CI is failing: late-status")]:
         os.environ["FAKE_CI"] = ci
         try:
             out, _ = merge("7")
