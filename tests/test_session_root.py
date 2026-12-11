@@ -76,6 +76,20 @@ def main() -> None:
         assert run_late({**late, "session_id": "s-sub", "agent_id": "a1"}) == "", "subagents get SubagentStart"
         assert run_late({**late, "session_id": ""}) == "", "no session id, no late start"
 
+        # a normal start: SessionStart wrote the record, so --late adds nothing
+        start = {"hook_event_name": "SessionStart", "source": "startup", "cwd": str(kabl), "session_id": "s-normal"}
+        subprocess.run([sys.executable, str(ROOT / "scripts" / "session_start.py")], input=json.dumps(start),
+                       capture_output=True, text=True, check=True)
+        assert run_late({**late, "cwd": str(kabl), "session_id": "s-normal"}) == "", "SessionStart already ran"
+
+        # a session that moved into a linked worktree has its start record in the main checkout
+        subprocess.run(["git", "-C", str(kabl), "add", ".nonslop.toml"], check=True)
+        subprocess.run(["git", "-C", str(kabl), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "wire"],
+                       check=True)
+        tree = work / "tree"
+        subprocess.run(["git", "-C", str(kabl), "worktree", "add", "-q", str(tree)], check=True)
+        assert run_late({**late, "cwd": str(tree), "session_id": "s-normal"}) == "", "a worktree is not a missed start"
+
         repo(home / "aegis", wired=True)
         assert start_dir({"cwd": str(home)}) == home, "two wired repositories: none is picked"
         assert hook_root({"cwd": str(home)}) == home, "slopstop: none is picked either"

@@ -355,14 +355,16 @@ def late_start(config: dict, root: Path, hook_input: dict) -> int:
     A cloud session can start before its repository has finished cloning, so SessionStart finds nothing
     wired and adds no rules. The first prompt or tool call after the repository appears adds the same
     context; the session's start record, written then, keeps it to once. Subagents get theirs at
-    SubagentStart.
+    SubagentStart. A session resumed under a new id (`--fork-session`) gets the context again once.
     """
     session_id = hook_input.get("session_id", "")
-    if not session_id or hook_input.get("agent_id") or started_here(config, root, session_id):
+    # a linked worktree (its .git is a file) keeps its own scratch: the session's start record is in the
+    # main checkout, so a session that moved into a worktree is not one that missed its start
+    if (root / ".git").is_file() or started_here(config, root, session_id):
         return 0
+    text = render(config, root, with_state=True, hook_input=hook_input)
     record_session_start(config, root, start_dir(hook_input), session_id)
     event = hook_input.get("hook_event_name") or "UserPromptSubmit"
-    text = render(config, root, with_state=True, hook_input=hook_input)
     print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}))
     return 0
 
@@ -370,6 +372,8 @@ def late_start(config: dict, root: Path, hook_input: dict) -> int:
 def main() -> int:
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
     hook_input = {} if mode == "--print" else read_hook_input()
+    if mode == "--late" and (not hook_input.get("session_id") or hook_input.get("agent_id")):
+        return 0  # before any config read: this runs on every tool call
     if mode not in ("--print", "--subagent", "--late"):
         put_cli_on_path()
     loaded = load_config(start_dir(hook_input))
