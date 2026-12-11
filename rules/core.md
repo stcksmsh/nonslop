@@ -2,7 +2,7 @@
 
 **Roles**
 - The coordinator plans, slices, dispatches subagents, checks their reports and captures, and watches CI. It does no implementation itself unless the change is truly minimal and quick: at most three small edits in one file.
-- A builder implements exactly one slice on one branch in its own worktree, opens a draft pull request, reports, and stops.
+- A builder implements exactly one slice on one branch in its own worktree, opens a pull request, reports, and stops.
 - A reviewer reads one diff with fresh context and reports findings. It never edits.
 
 **Git**

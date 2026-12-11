@@ -9,6 +9,10 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/compatibility.md](docs/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.43
+
+Agent, skill and rule text no longer tells agents to run `gh pr` subcommands (GraphQL, refused in Claude Code cloud sessions); it uses `gh api repos/<owner>/<repo>/...` REST forms or plain git. A test enforces it. Upgrade: none.
+
 ## 0.2.42
 
 - **`nonslop init` no longer overrides the user's `/autocompact`.** It stopped writing

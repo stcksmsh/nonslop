@@ -1,6 +1,6 @@
 ---
 name: wire
-description: Wire the current repository to nonslop - draft .nonslop.toml from the project's real commands, dry-run the slop checks on recent merged PRs, run init, and open a draft PR with the wiring. Use when the owner says /nonslop:wire, "wire this repo to nonslop", "set up nonslop", or "install nonslop here".
+description: Wire the current repository to nonslop - draft .nonslop.toml from the project's real commands, dry-run the slop checks on recent merged PRs, run init, and open a PR with the wiring. Use when the owner says /nonslop:wire, "wire this repo to nonslop", "set up nonslop", or "install nonslop here".
 ---
 
 # Wire
@@ -17,7 +17,7 @@ NONSLOP: this skill's base directory (given when it loaded) is `<plugin>/skills/
 - `git symbolic-ref refs/remotes/origin/HEAD` gives the default branch. `git fetch origin`.
 - If `.nonslop.toml` exists, stop and offer `NONSLOP doctor`.
 - Find the real commands (test, lint, build, clean) in `.github/workflows/*`, manifests (pyproject, Cargo.toml, package.json, go.mod, Makefile, justfile), CLAUDE.md, AGENTS.md, CONTRIBUTING. Prefer what CI runs. Note where each came from.
-- `gh pr list --state merged --limit 10` shows the branch naming of agent PRs, for `[done].branch_prefix` (default `claude/`).
+- `gh api 'repos/<owner>/<repo>/pulls?state=closed&per_page=100' -q '[.[]|select(.merged_at)][:10][]|.head.ref'` shows the branch naming of agent PRs, for `[done].branch_prefix` (default `claude/`).
 
 ## 2. Draft
 
@@ -30,7 +30,7 @@ Write `<repo>/.claude/tmp/wire/draft.toml` (not named `.nonslop.toml`) from `tem
 
 ## 3. Dry run (before init)
 
-`gh pr list --state merged --limit 5 --json number,mergeCommit`. For each PR, `<oid>` is `.mergeCommit.oid`; skip a null one. Base is `<oid>^1` (wrong for rebase-merged PRs: accept and note it). Per PR, separate commands:
+`gh api 'repos/<owner>/<repo>/pulls?state=closed&per_page=100' -q '[.[]|select(.merged_at)][:5][]|[.number,.merge_commit_sha]|@tsv'`. For each PR, `<oid>` is the merge commit sha; skip a null one. The list is newest-created first and mixes closed unmerged PRs, so take the first merged ones; if none are merged, skip the dry run and say so. Base is `<oid>^1` (wrong for rebase-merged PRs: accept and note it). Per PR, separate commands:
 
 1. `git worktree add --detach <repo>/.claude/tmp/wire/<pr> <oid>`
 2. `cp <repo>/.claude/tmp/wire/draft.toml <repo>/.claude/tmp/wire/<pr>/.nonslop.toml` (allowed: the repo is not opted in yet)
@@ -46,7 +46,7 @@ The copied draft always shows `gate-tampered` on `.nonslop.toml` in the dry run;
 3. `NONSLOP doctor`. Report missing optional tools; install nothing.
 4. UI docs. Ask the owner: "Does this project have a user interface (screens, pages, windows)?" If no, copy nothing and go on. If yes, for each of `PRECEPTS.md` and `DESIGN.md`: `ls <repo>/docs/<file>`; if it exists, leave it untouched and tell the owner it already exists; otherwise `cp <plugin>/templates/<file> <repo>/docs/<file>` (create `docs/` with `mkdir` first if missing). Tell the owner to fill each copied file; a UI slice's brief then cites them under `## Precepts`.
 5. `git status --short`. Add by name only the changed files among `.nonslop.toml`, `.claude/settings.json`, `.gitignore` and the docs copied in step 4. If `.claude/settings.json` is git-ignored here, stop and ask.
-6. Write the commit message to `.claude/tmp/wire/commit.txt` and the PR body to `.claude/tmp/wire/pr.md`. Then `git commit -F <repo>/.claude/tmp/wire/commit.txt`, `git push -u origin nonslop-wire`, `gh pr create --draft --body-file <repo>/.claude/tmp/wire/pr.md`.
+6. Write the commit message to `.claude/tmp/wire/commit.txt` and the PR body to `.claude/tmp/wire/pr.md`. Then `git commit -F <repo>/.claude/tmp/wire/commit.txt`, `git push -u origin nonslop-wire`, `gh api repos/<owner>/<repo>/pulls -f title=<title> -f head=nonslop-wire -f base=<default> -F body=@<repo>/.claude/tmp/wire/pr.md`.
 7. Cleanup: `git worktree remove --force <path>` for any leftover, `git worktree prune`, then `rmdir` the empty dirs under `.claude/tmp/wire/` after removing `draft.toml` with `rm`.
 
 ## 5. Report
