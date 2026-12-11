@@ -21,27 +21,32 @@ How the pieces fit: [docs/workflow.md](docs/workflow.md). A full example on a to
 
 ## Install
 
-Once per user. The plugin then acts in every project that has a `.nonslop.toml` and stays silent everywhere else, apart from the `.slop.toml` and `SLOP_ALL=1` exception above.
+Two steps: the first once per user, the second once per project.
 
-```sh
-claude plugin install nonslop --marketplace stcksmsh/nonslop --scope user
-```
+1. In your shell:
 
-On a Claude Code without `--marketplace`, in two steps:
+   ```sh
+   claude plugin install nonslop --marketplace stcksmsh/nonslop --scope user
+   ```
 
-```sh
-claude plugin marketplace add stcksmsh/nonslop
-claude plugin install nonslop@nonslop --scope user
-```
+   Then start Claude Code, or run `/reload-plugins` in a session that is already open.
 
-Or inside Claude Code:
+2. In Claude Code, inside the project's git repository:
 
-```
-/plugin marketplace add stcksmsh/nonslop
-/plugin install nonslop@nonslop
-```
+   ```
+   /nonslop:wire
+   ```
 
-Restart Claude Code afterwards. To work on nonslop itself without installing it, load it from a checkout: `claude --plugin-dir /path/to/nonslop`.
+   Claude drafts `.nonslop.toml` from the project's real commands and opens a pull request with the wiring ([Wire a project with Claude](#wire-a-project-with-claude) has the details). Merge it, then restart Claude Code in that repository.
+
+The plugin then acts in every project that has a `.nonslop.toml` and stays silent everywhere else, apart from the `.slop.toml` and `SLOP_ALL=1` exception above. [tests/install/clean_install.sh](tests/install/clean_install.sh) runs step 1 and the model-free part of step 2 in a fresh container.
+
+Other ways to do step 1:
+
+- Claude Code before 2.1.292 has no `--marketplace`: `claude plugin marketplace add stcksmsh/nonslop`, then `claude plugin install nonslop@nonslop --scope user`.
+- Inside a session: `/plugin marketplace add stcksmsh/nonslop`, then `/plugin install nonslop@nonslop`.
+- Your claude.ai account: on [claude.ai/customize/plugins](https://claude.ai/customize/plugins) choose **Add > Add marketplace**, enter `stcksmsh/nonslop`, then add nonslop from the list. Claude Code signed in to that account syncs it as `nonslop@synced` when it starts, and cloud sessions get it too ([Plugins](https://claude.com/docs/plugins/overview#find-and-add-a-plugin), [synced plugins](https://code.claude.com/docs/en/plugins/loading#plugins-synced-from-claude-ai)). Not tested end to end yet.
+- Working on nonslop itself: load a checkout for one session with `claude --plugin-dir /path/to/nonslop`.
 
 ## Running the CLI outside Claude Code
 

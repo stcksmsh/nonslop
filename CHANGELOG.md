@@ -9,6 +9,10 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/compatibility.md](docs/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.47
+
+The README's Install is now two numbered steps: `claude plugin install nonslop --marketplace stcksmsh/nonslop --scope user`, then `/nonslop:wire` in the project. The older two-command install, the in-session `/plugin` commands, the claude.ai account path and `--plugin-dir` are listed below them as alternatives; docs/quickstart.md section 1 follows the same two steps. Instead of a plain "restart", step 1 now says to start Claude Code or run `/reload-plugins` in an open session. New `tests/install/clean_install.sh` runs step 1 and the model-free part of step 2 (`init --from`, `doctor`, push, `gates`) in a fresh container with no host config; it needs docker and network and is not part of `tests/run_all.py` or CI. Upgrade: none.
+
 ## 0.2.46
 
 The builder and reviewer agents set `maxTurns` in their frontmatter (builder 200, reviewer 100), supported for plugin agents since Claude Code 2.1.78. The limits are well above the longest correct runs seen (about 55 tool calls for a builder, 26 for a reviewer), so they only end a runaway agent; one that hits the limit hands back its output marked partial and can be resumed. `effort` stays unset on purpose: in frontmatter it would override the owner's `/effort`, and the coordinator can set effort per spawn. Builder step 9 now says not to start monitors, watches or background commands after the report: each expiry woke the builder and it handed the same report back again. The rules still reach subagents through the `SubagentStart` hook, not a preloaded skill, because they include project text from `.nonslop.toml` and apply only in wired projects. Upgrade: none.
