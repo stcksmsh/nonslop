@@ -10,6 +10,7 @@ import sys
 import tomllib
 import uuid
 from pathlib import Path
+from urllib.parse import quote
 from typing import NoReturn
 
 CONFIG_NAME = ".nonslop.toml"
@@ -157,8 +158,19 @@ def tree_state(cwd: Path) -> str:
     return digest.hexdigest()
 
 
+def session_file(config: dict, root: Path, session_id: str, suffix: str) -> Path:
+    """A per-session file in scratch: `.txt` the start record, `.late` the cloud rules marker,
+    `.context` the context estimate (see context_budget.py)."""
+    return scratch_dir(config, root) / "sessions" / f"{re.sub(r'[^A-Za-z0-9_-]', '_', session_id)}{suffix}"
+
+
 def _start_file(config: dict, root: Path, session_id: str) -> Path:
-    return scratch_dir(config, root) / "sessions" / f"{re.sub(r'[^A-Za-z0-9_-]', '_', session_id)}.txt"
+    return session_file(config, root, session_id, ".txt")
+
+
+def remote_session() -> bool:
+    """A Claude Code cloud session: no transcript on disk, and SessionStart context never reaches the model."""
+    return os.environ.get("CLAUDE_CODE_REMOTE") == "true"
 
 
 def record_session_start(config: dict, root: Path, cwd: Path, session_id: str) -> None:
@@ -342,3 +354,26 @@ def handback_checked(config: dict, cwd: Path, hook: str, agent: str, tool_use: s
     state = read_json(path)
     path.unlink(missing_ok=True)
     return bool(tool_use) and state.get("checked") == tool_use
+
+
+def branch_pulls_path(base: str, owner: str, branch: str) -> str:
+    """REST path listing a branch's pull requests, open or not. `gh pr` uses GraphQL, which cloud sessions refuse."""
+    return f"{base}/pulls?head={owner}:{quote(branch, safe='/')}&state=all&per_page=100"
+
+
+def pull_from_rest(found: object) -> dict | None:
+    """number, headRefName, headRefOid and state (OPEN, CLOSED or MERGED) of a REST pull request, or a REST
+    list of a branch's pull requests (its open one first, else the newest). None when the shape is off."""
+    if isinstance(found, list):
+        pulls = [p for p in found if isinstance(p, dict)]
+        found = next((p for p in pulls if p.get("state") == "open"), pulls[0] if pulls else None)
+    if not isinstance(found, dict):
+        return None
+    try:
+        head, number = found["head"], int(found["number"])
+        info = {"number": number, "headRefName": head["ref"], "headRefOid": head["sha"],
+                "state": "MERGED" if found.get("merged_at") else str(found["state"]).upper()}
+    except (KeyError, TypeError, ValueError):
+        return None
+    ok = isinstance(info["headRefName"], str) and isinstance(info["headRefOid"], str)
+    return info if ok and re.fullmatch(r"[0-9a-f]{40}", info["headRefOid"]) else None

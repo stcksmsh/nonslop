@@ -48,9 +48,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import slices  # noqa: E402
 from gates import run_gates  # noqa: E402
 from log_event import append  # noqa: E402
-from nonslop_config import (BUILDER, HANDBACK_DENIALS, default_branch, git_out, handback_checked,  # noqa: E402
-                            handback_denials, handback_report, last_handback, load_config, note_handback,
-                            read_hook_input, scratch_dir, start_dir, state_dir, unchanged_since_start, write_json)
+from nonslop_config import (BUILDER, HANDBACK_DENIALS, branch_pulls_path, default_branch, git_out,  # noqa: E402
+                            handback_checked, handback_denials, handback_report, last_handback, load_config,
+                            note_handback, pull_from_rest, read_hook_input, scratch_dir, start_dir, state_dir, unchanged_since_start, write_json)
 
 DEFAULT_REQUIRE = ["clean_tree", "pushed", "pr"]
 
@@ -84,14 +84,17 @@ def check_pr(cwd: Path, branch: str) -> tuple[str | None, bool]:
     """(problem, merged): `merged` when the PR is merged and HEAD holds nothing it did not carry."""
     if shutil.which("gh") is None:
         return "gh not installed, cannot verify the pull request", False
-    # Named by branch so a worktree on another local branch still finds the slice's PR.
-    code, out = run(["gh", "pr", "view", branch, "--json", "number,state,headRefOid"], cwd)
-    if code != 0:
-        return "no pull request for this branch: open a draft PR", False
+    # Named by branch so a worktree on another local branch still finds the slice's PR. Over REST, as the
+    # merge guard does: cloud sessions refuse the GraphQL that `gh pr view` uses.
+    code, out = run(["gh", "api", branch_pulls_path("repos/{owner}/{repo}", "{owner}", branch)], cwd)
     try:
-        pr = json.loads(out)
+        listed = json.loads(out) if code == 0 else None
     except json.JSONDecodeError:
         return None, False
+    pr = pull_from_rest(listed)
+    if pr is None:
+        return ("no pull request for this branch: open a draft PR" if code == 0 and listed == []
+                else "could not look the pull request up over the GitHub REST API (`gh api`)"), False
     state = pr.get("state")
     if state == "MERGED" and merged_already(cwd, pr.get("headRefOid") or ""):
         return None, True

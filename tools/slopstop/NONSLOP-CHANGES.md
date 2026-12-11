@@ -35,6 +35,9 @@ the hook cases. Without the variable `have` is unchanged, so detection in real p
 above. The failure is `rust: semantic slop`, which expects the ast-grep rule `rs-empty-fn` and is not
 skipped when ast-grep is missing.
 
+2026-12-11: `rs-empty-fn` moved to its own case that needs ast-grep, so the selftest passes on a
+machine without it (cloud sessions) and still checks the rule where ast-grep is installed.
+
 2026-11-21, with ast-grep 0.51.3, ruff 0.17.6 and shellcheck 0.11.0 installed: 36 passed, 0 failed,
 3 skipped (detekt, biome, cppcheck missing).
 
