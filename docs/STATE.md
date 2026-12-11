@@ -15,7 +15,7 @@ One updateable Claude Code plugin that keeps agent-written code clean in all of 
 - 2026-12-10..11 (other sessions, not logged here at the time): #56 0.2.26 disk hygiene, #55 merge guard per-PR repo config, #58 0.2.27 resource gate + one-heavy-job dispatcher, #59 0.2.29 cloud setup + [profile.<side>], #60-#61 0.2.30-31 CLI fixes, #62 docs front door, #63-#64, #65 docs/compatibility.md (1.x surface), #66 CLI contract, #67 0.2.35 init enables plugin, #68 0.2.36 context budget hook 200k, #69 0.2.37 cli/ for claude.ai account plugins, #70 0.2.38, #71 0.2.39 merge guard over REST, #73 0.2.40 cloud sessions, #72 cloud coordinator brief. main 5b833e6.
 
 ## In flight (2026-12-11)
-- Open PR #13 static-corpus (draft, unreviewed, behind main). PR #57 (state park 0.2.26) superseded by this file: close.
+- Open PR #13 static-corpus (draft, unreviewed, behind main).
 - Rerun the efficiency audit ~2026-12-24 (tokens/merged slice, must-fix/slice, merged/day).
 
 ## Next
@@ -32,7 +32,6 @@ nonslop 1.0 (docs/handover-1.0.md): Phase 1 items 1-8 in order, one slice each, 
 
 ## Waiting on owner
 - D7 wording. Coordinator draft: "When the owner is on Remote Control, send results inline or as files, never as local paths."
-- (none new) /reload-plugins works over Remote Control (2026-12-10: loaded 0.2.23).
 - `.claude/tmp/rv48` (reviewer probe scratch) needs `rm -r` at the keyboard.
 - kabl API PR dropped 2026-12-05: superseded by owner in kabl session (multiple builds OK, check ram/cpu; target dir already shared via untracked .cargo/config.toml; kabl merge = "auto"). kabl CLAUDE.md fixed 2026-12-05 (Workflow section: coordinator only). Caveman note still at kabl .nonslop.toml line 35 (hook blocks agents): owner deletes at the keyboard.
 - kabl: Rust 1.100.0 (CI pins it; local lint uses +1.99.0): owner OK in kabl session, install between slices, then owner edits kabl .nonslop.toml lint toolchain. Allow rule + kabl_agents sink already fine (checked 2026-12-05).
@@ -58,6 +57,7 @@ nonslop 1.0 (docs/handover-1.0.md): Phase 1 items 1-8 in order, one slice each, 
 - Owner 2026-12-05: "merge all PRs" = merge every PR that passes verify+review+CI (not unreviewed ones like #13). Owner decisions: status says "N decisions pending"; full form when asked or blocking. Owner on RC: everything inline or sent as a file.
 
 ## Hard-won facts
+- /reload-plugins works over Remote Control (2026-12-10: loaded 0.2.23).
 - Probes 2026-12-05 (0.2.7): C1 guard allows `cat .en?`, `cat .e*`, `awk 1 .en[v]`, `f=.env; cat $f`, find -exec cat, `grep -r KEY .`, cp + Read, xargs from <(); Grep without glob is safe (respects .gitignore). C2 timeout/crash lets PreToolUse through; never happened (pre max 216 ms). C5 docs warn only for additionalContext phrased as orders (slop.py:1263). C8 released survives only as `slop_released` in the slice record when Stop ran at the matching sha (0 found).
 - Usage (#30): kabl 80/230 Stop exit-2 advisory-only, ~348k output tok after, 28 led to an edit; kabl Stop p95 149 s, max 504 s; gate-tampered kabl 0.83, suppression-added kabl 0.50; 113/117 kabl slice branches lost hits.jsonl.
 - Reviewer (checked vs hooks reference): asyncRewake runs hook in background, wakes on exit 2; onFailure/timeout not applied to async hooks; PostToolBatch exists; onFailure no effect on Stop/SubagentStop. asyncRewake on Stop/SubagentStop unconfirmed.
