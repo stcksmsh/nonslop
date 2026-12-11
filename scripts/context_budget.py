@@ -101,7 +101,7 @@ def estimated_tokens(hook_input: dict, start: Path) -> int | None:
     if hook_input.get("hook_event_name") == "UserPromptSubmit":
         added = len(str(hook_input.get("prompt", "")))
     else:
-        added = len(json.dumps(hook_input.get("tool_input", ""))) + len(json.dumps(hook_input.get("tool_response", "")))
+        added = sum(len(json.dumps(hook_input.get(key, ""), ensure_ascii=False)) for key in ("tool_input", "tool_response"))
     path = session_file(*loaded, session_id, ".context")
     try:
         chars = int(path.read_text(encoding="utf-8"))

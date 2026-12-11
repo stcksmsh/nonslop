@@ -86,18 +86,19 @@ def main() -> None:
         assert hook(repo, transcript) == "", "a transcript without usage fails open"
 
         # A cloud session sends an empty transcript_path: the hook estimates from what passes through it.
-        cloud = {"session_id": "cloud-1", "transcript_path": ""}
-        assert hook(repo, transcript, tool_input={"command": "ls"}, tool_response="x" * 100, **cloud) == "", \
+        assert hook(repo, transcript, tool_input={"command": "ls"}, tool_response="x" * 100, session_id="cloud-1",
+                    transcript_path="") == "", \
             "a small cloud session stays under the budget"
         big = "y" * (4 * 180_000)
-        out = json.loads(hook(repo, transcript, tool_input={}, tool_response=big, **cloud))
+        out = json.loads(hook(repo, transcript, tool_input={}, tool_response=big, session_id="cloud-1", transcript_path=""))
         assert out["decision"] == "block" and "an estimated" in out["reason"], "the estimate adds up across calls"
         assert hook(repo, transcript, tool_response="z" * 4000, session_id="cloud-2", transcript_path="") == "", \
             "the estimate is per session"
         estimate = repo / ".claude" / "tmp" / "nonslop" / "sessions" / "cloud-1.context"
         assert estimate.is_file(), "the estimate is kept in scratch"
         estimate.unlink()
-        assert hook(repo, transcript, prompt="hi", event="UserPromptSubmit", **cloud) == "", \
+        assert hook(repo, transcript, prompt="hi", event="UserPromptSubmit", session_id="cloud-1",
+                    transcript_path="") == "", \
             "a cleared estimate (compaction) starts over"
         assert hook(repo, transcript, tool_response=big, transcript_path="") == "", "no session id fails open"
 

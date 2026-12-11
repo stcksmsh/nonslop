@@ -391,8 +391,10 @@ def main() -> int:
         return 0
     config, root = loaded
     if mode == "" and hook_input.get("source") in ("compact", "clear") and hook_input.get("session_id"):
-        # the estimate in context_budget.py counts from the last compaction
-        session_file(config, root, hook_input["session_id"], ".context").unlink(missing_ok=True)
+        # the estimate in context_budget.py counts from the last compaction, and a cloud session's first
+        # tool call after it carries the rules again (see late_start)
+        for suffix in (".context", ".late"):
+            session_file(config, root, hook_input["session_id"], suffix).unlink(missing_ok=True)
     if mode == "--late":
         return late_start(config, root, hook_input)
     if mode == "--subagent":
