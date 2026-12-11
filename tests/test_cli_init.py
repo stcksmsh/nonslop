@@ -42,7 +42,8 @@ def main() -> None:
         assert settings["enabledPlugins"] == {"nonslop@nonslop": True}, settings
         assert settings["extraKnownMarketplaces"]["nonslop"]["source"] == \
             {"source": "github", "repo": "stcksmsh/nonslop"}, settings
-        assert settings["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] == "200000", settings
+        assert "CLAUDE_CODE_AUTO_COMPACT_WINDOW" not in settings["env"], settings
+        assert "autoCompactWindow" not in settings, "a project window would override the user's /autocompact"
 
         wired = work / "wired"
         subprocess.run(["git", "init", "-q", str(wired)], check=True)
@@ -51,9 +52,28 @@ def main() -> None:
             "env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "300000"},
             "enabledPlugins": {"nonslop@nonslop": False, "other@x": True},
         }), encoding="utf-8")
-        assert init(wired, first).returncode == 0
+        result = init(wired, first)
+        assert result.returncode == 0
         merged = json.loads((wired / ".claude" / "settings.json").read_text(encoding="utf-8"))
-        assert merged["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] == "300000", "an existing value must be kept"
+        assert merged["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] == "300000", "a person's value must be kept"
+        assert "overrides the user's /autocompact" in result.stdout, result.stdout
+        assert "autoCompactWindow" not in merged, merged
+
+        legacy = work / "legacy"
+        subprocess.run(["git", "init", "-q", str(legacy)], check=True)
+        (legacy / ".claude").mkdir()
+        (legacy / ".claude" / "settings.json").write_text(json.dumps({
+            "env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200000", "KEEP": "1"},
+            "autoCompactWindow": 150000,
+        }), encoding="utf-8")
+        result = init(legacy, first)
+        assert result.returncode == 0 and "overrides" not in result.stdout, result.stdout
+        after = (legacy / ".claude" / "settings.json").read_text(encoding="utf-8")
+        cleaned = json.loads(after)
+        assert "CLAUDE_CODE_AUTO_COMPACT_WINDOW" not in cleaned["env"] and cleaned["env"]["KEEP"] == "1", cleaned
+        assert cleaned["autoCompactWindow"] == 150000, "a person's autoCompactWindow must be kept"
+        init(legacy, first)
+        assert (legacy / ".claude" / "settings.json").read_text(encoding="utf-8") == after, "init must be idempotent"
         assert merged["enabledPlugins"] == {"nonslop@nonslop": False, "other@x": True}, merged
         assert merged["extraKnownMarketplaces"]["nonslop"]["source"] == \
             {"source": "github", "repo": "stcksmsh/nonslop"}, merged
