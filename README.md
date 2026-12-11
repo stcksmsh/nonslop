@@ -1,14 +1,14 @@
 # nonslop
 
-A Claude Code plugin that keeps agent-written code from shipping slop. Agents write most of the code; nonslop is the part around them that checks the result without spending tokens on it. Static checks run on every edit and look only at the lines the agent added: new lint suppressions, skipped or weakened tests, stubs, silent fallbacks, narrating comments, renamed copies, edits to lint, test or CI configuration. A coordinator splits your goal into small slices, a builder subagent implements each one in its own worktree, and before anything is offered for merge the pushed commit is checked again in a fresh worktree and read by a reviewer that did not write it. You decide and merge.
+A Claude Code plugin that keeps agent-written code from shipping slop. Agents write most of the code; nonslop is the part around them that checks the result. Static checks, which spend no tokens, run on every edit and look only at the lines the agent added: new lint suppressions, skipped or weakened tests, stubs, silent fallbacks, narrating comments, renamed copies, edits to lint, test or CI configuration. A coordinator splits your goal into small slices, a builder subagent implements each one in its own worktree, and before anything is offered for merge the pushed commit is checked again in a fresh worktree and read by a reviewer that did not write it. You decide and merge.
 
 It is for people who already let Claude Code agents write most of their code and want the same checks and the same way of working in every project, without reading every diff for the usual agent mistakes.
 
 ## What it does
 
-1. **Static gates, no model.** `tools/slopstop` checks the diff on every edit and when an agent tries to finish. A guard denies what the rules forbid outright: force pushes, pushes to the default branch, rewriting pushed commits, a subagent merging, edits outside the agent's worktree, reading secret files. Each project adds its own lint and test commands as gates.
-2. **Workflow.** A coordinator plans and dispatches. Each slice has a written brief with numbered, checkable "Done means" items and a scope. A builder implements it and opens a draft pull request, `nonslop slice verify` re-checks the pushed commit on its own, a reviewer judges the diff, and a hook refuses the coordinator's merge until all of that holds at the pull request's current head.
-3. **Wiring.** One tracked file per project, `.nonslop.toml`, names its commands, which gates run, rule tuning and merge policy. A project without the file is untouched, so the plugin can be enabled for your whole user.
+1. **Static gates, no model.** `tools/slopstop` checks the diff on every edit and when an agent tries to finish. A guard denies what the rules forbid outright: force pushes, pushes to the default branch, rewriting pushed commits, a subagent merging, an edit from a worktree into the main checkout, edits to nonslop's own state or to the installed plugin, reading secret files. Each project adds its own lint and test commands as gates.
+2. **Workflow.** A coordinator plans and dispatches. Each slice has a written brief with a list of checkable "Done means" items and a scope. A builder implements it and opens a draft pull request, `nonslop slice verify` re-checks the pushed commit on its own, a reviewer judges the diff, and a hook refuses the coordinator's merge until all of that holds at the pull request's current head.
+3. **Wiring.** One tracked file per project, `.nonslop.toml`, names its commands, which gates run, rule tuning and merge policy. A project without the file is untouched, so the plugin can be enabled for your whole user. The one exception is slopstop's edit hooks, which also act in a project that has a standalone `.slop.toml`, or anywhere when `SLOP_ALL=1` is set.
 
 How the pieces fit: [docs/workflow.md](docs/workflow.md). A full example on a toy project, with real output: [docs/quickstart.md](docs/quickstart.md).
 
@@ -21,7 +21,7 @@ How the pieces fit: [docs/workflow.md](docs/workflow.md). A full example on a to
 
 ## Install
 
-Once per user. The plugin then acts in every project that has a `.nonslop.toml` and stays silent everywhere else.
+Once per user. The plugin then acts in every project that has a `.nonslop.toml` and stays silent everywhere else, apart from the `.slop.toml` and `SLOP_ALL=1` exception above.
 
 ```sh
 claude plugin install nonslop --marketplace stcksmsh/nonslop --scope user
@@ -126,7 +126,12 @@ Restart Claude Code afterwards. Updates reach every wired project at once. Chang
 
 Early. Every hook is tested with the payloads Claude Code sends, and the slice commands are tested end to end against a throwaway repository with a local `origin` (`tests/`, the slopstop selftest). What has not been checked in a live session is listed under [Not verified yet](docs/workflow.md#not-verified-yet).
 
-The static checks are heuristics. Blocking rules are kept to high-precision ones and the rest are advisory, but they will miss some slop and sometimes flag good code; tune them per project in `[slop]`. `eval/` holds how they were measured: hand-written slop seeds wired into a real Rust project for recall, and every finding over nine real agent-written pull requests triaged for precision. On the held-out seed set, measured when the kit was adopted, the table in `eval/slopstop/REPORT-IMPROVED.md` reads `| B (36, held-out, first measure) own | 14 (39%) | **28 (78%)** | 6 (17%) |` (original slopstop, improved slopstop, aislop). The rules have changed since; rerun both measurements before trusting a rule change.
+The static checks are heuristics. The aim is to block only on high-precision rules and keep the rest advisory, but they miss some slop and flag code that is fine, as the numbers below show; tune them per project in `[slop]`. `eval/` holds how they were measured when the kit was adopted: hand-written slop seeds wired into a real Rust project for recall, and every finding over nine real agent-written pull requests triaged for precision.
+
+- Recall, held-out seed set: the table in `eval/slopstop/REPORT-IMPROVED.md` reads `| B (36, held-out, first measure) own | 14 (39%) | **28 (78%)** | 6 (17%) |` (original slopstop, improved slopstop, aislop).
+- Precision, nine pull requests, new lines only: `eval/slopstop/REPORT.md` reads `Only **35 findings**, so all were triaged: **1 TP, 3 FP, 31 MEH.**` and `By severity, the 22 *blocking* findings were 1 TP, 2 FP, 19 MEH.` For the improved kit, `eval/slopstop/REPORT-IMPROVED.md` reads `35 findings -> **34**` and ``Triage of the rest is unchanged from `triage-diffmode.csv` (1 TP before, 2 now).`` MEH is a correct match that was not worth acting on, such as a house-style suppression or a pre-existing large file; the report counts it against precision.
+
+So on that project the checks found most seeded slop, but few of their findings on real pull requests were worth a fix. The rules have changed since; rerun both measurements before trusting a rule change.
 
 `tools/cloud/setup.sh` is the author's setup script for their own projects in Claude Code cloud sessions, kept as an example.
 

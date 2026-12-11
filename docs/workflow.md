@@ -9,11 +9,11 @@ How the parts of nonslop fit together: who does what, how one slice goes from a 
 - **Builder**: a subagent, `nonslop:builder` ([agents/builder.md](../agents/builder.md)). It implements exactly one slice on its own branch in its own worktree, opens a draft pull request, reports `DONE` or `BLOCKED`, and stops. It cannot ask you anything directly; a `BLOCKED` report with one answerable question is how it asks.
 - **Reviewer**: a read-only subagent, `nonslop:reviewer` ([agents/reviewer.md](../agents/reviewer.md)). It reads one diff with fresh context, judges it against the brief's numbered items, and returns a verdict. It never edits, and it does not run the tests: the coordinator's verify result is its evidence.
 
-Every agent in a wired project receives the same rules ([rules/core.md](../rules/core.md)) plus the project's commands and `[rules].notes`, injected by the `SessionStart` and `SubagentStart` hooks. `nonslop rules` prints exactly what they receive.
+Every agent in a wired project receives the same rules ([rules/core.md](../rules/core.md)) plus the project's commands and `[rules].notes`, injected by the `SessionStart` and `SubagentStart` hooks ([scripts/session_start.py](../scripts/session_start.py)). A main session also gets the state file and the open slice records, plus a warning when the state file differs from the remote default branch's copy and, on startup and clear, a "Disk:" line; a subagent gets neither the state file nor the slice records. `nonslop rules` prints the main session's version without the freshness warning and the "Disk:" line.
 
 ## A slice, start to merge
 
-1. **Brief.** The coordinator writes the builder prompt to a file under the scratch directory and runs `nonslop slice new <brief.md>`. It refuses a brief without the required sections, without numbered checkable "Done means" items or without `Scope In` paths; a branch that does not start with `[done].branch_prefix`; a scope that overlaps another open slice (`--force` passes an intended overlap); a scope over 12 files (`--force` passes it with a note; the coordinator aims for about eight); and a new slice once `[slice] max_in_flight` slices (default 2) are open, which `--force` does not pass. On success it writes the slice record.
+1. **Brief.** The coordinator writes the builder prompt to a file under the scratch directory and runs `nonslop slice new <brief.md>`. It refuses a brief without the required sections, without a "Done means" list of checkable items (numbered, or bulleted with `-` or `*`) or without `Scope In` paths; a branch that does not start with `[done].branch_prefix`; a scope that overlaps another open slice (`--force` passes an intended overlap); a scope over 12 files (`--force` passes it with a note; the coordinator aims for about eight); and a new slice once `[slice] max_in_flight` slices (default 2) are open, which `--force` does not pass. On success it writes the slice record.
 2. **Build.** A builder implements it in its own worktree, from the remote default branch, and opens a draft pull request. When it tries to finish, the [finish checks](#finish-checks) run: slop checks, scope, clean tree, pushed, open pull request, the `[done].run` gates.
 3. **Verify.** `nonslop slice verify <branch>` repeats the checks on the pushed commit in a fresh worktree. See [Verify](#verify-independent-of-the-builder).
 4. **Review.** A reviewer judges the diff; `nonslop slice review` records its verdict against the commit it judged. See [Review](#review-verdicts-and-rounds).
@@ -133,9 +133,9 @@ Agents may not edit what decides whether their work passes. The slop checks repo
 - CI and git hooks: `.github/workflows/**`, `.pre-commit-config.yaml`, `lefthook.yml`, `.husky/**`, `.git/hooks/**`;
 - scripts a `[commands]` entry runs (`.sh` and similar), and the `Makefile`, `justfile` or `Taskfile` of a `make`, `just` or `task` command;
 - anything in `[slop] protected`;
-- the gates' own state: slopstop's logs and counters, and `<scratch>/nonslop/`.
+- slopstop's own state: its hit log and retry counters.
 
-The full list is `PROTECTED_DEFAULT` in [tools/slopstop/slop.py](../tools/slopstop/slop.py).
+The full list is `PROTECTED_DEFAULT` in [tools/slopstop/slop.py](../tools/slopstop/slop.py). nonslop's own state, `<scratch>/nonslop/` (logs, slice records, retry counters), is not on that list: the guard denies edits and shell writes there as `path-guard` (see [Hooks](#hooks)).
 
 **An owner-approved gate change.** When you approve a change to a gate file for one slice, the coordinator adds a `## Gate files` section to the brief listing exactly those paths (globs stay inside one path segment). `slice verify` then passes `gate-tampered` on those paths and prints `owner-approved gate change: <path>`; any other gate path still fails. The hooks still keep the builder out of gate files, so the coordinator applies the approved change itself through the GitHub API.
 
@@ -158,15 +158,15 @@ The coordinator edits it locally as things change, writes each of your decisions
 
 ## Hooks
 
-Wired in [hooks/hooks.json](../hooks/hooks.json). Every hook does nothing in a project without `.nonslop.toml`.
+Wired in [hooks/hooks.json](../hooks/hooks.json). Every hook does nothing in a project without `.nonslop.toml`, except slopstop's own `PreToolUse` and `PostToolUse` hooks (`slop.py hook pre` and `hook post`): they also act in a project with a standalone `.slop.toml`, and in any project when `SLOP_ALL=1` is set.
 
 | Hook | Runs | Effect |
 |---|---|---|
 | `SessionStart` (startup, clear, compact) | `scripts/session_start.py` | Rules, project commands, project rules and merge policy, the state file (with a freshness warning) and the open slice records go into the new context. On startup and clear, a "Disk:" line when finished slices still have worktrees. After a compaction in a coordinator session: a line telling it to resume, the open slices built from disk, and the state file's working sections |
 | `PreCompact` (auto, manual) | `scripts/pre_compact.py` | Tells the compaction summary what to keep (your latest instructions and undecided answers, unacted review findings and builder reports, what is being waited on, the step in progress) and what the start hook restores from disk. Never blocks |
 | `SubagentStart` (builder, reviewer) | `scripts/session_start.py --subagent` | The same rules and project commands go into the subagent's context |
-| `PreToolUse` (edits, Bash) | `tools/slopstop/slop.py hook pre` | **Denies** an edit to a gate file or the gates' state, a new suppression or skipped test, removing or disabling a test or assertion, and bypassing git hooks (`--no-verify`) |
-| `PreToolUse` (edits, Bash, Read, Grep) | `scripts/guard.py` | **Denies** merges as in [Merge policy](#merge-policy); force push, push to the default branch, amend or rebase of pushed commits, `git add -f`; in a subagent or worktree `reset --hard`, `clean`, `stash` and whole-tree checkout; removing a worktree with unsaved work; an edit from a worktree into the main checkout or into the installed plugin; reading `.env`, `.secrets` and private keys (`[guard] secret_read`); a subagent running `nonslop slice new`, `review` or `close` |
+| `PreToolUse` (edits, Bash) | `tools/slopstop/slop.py hook pre` | **Denies** an edit to a gate file or slopstop's own state, a new suppression or skipped test, removing or disabling a test or assertion, and bypassing git hooks (`--no-verify`) |
+| `PreToolUse` (edits, Bash, Read, Grep) | `scripts/guard.py` | **Denies** merges as in [Merge policy](#merge-policy); force push, push to the default branch, amend or rebase of pushed commits, `git add -f`; in a subagent or worktree `reset --hard`, `clean`, `stash` and whole-tree checkout; removing a worktree with unsaved work; an edit or shell write into `<scratch>/nonslop/`, into the installed plugin (unless the plugin runs from this checkout), or from a linked worktree into the main checkout (other worktrees and the scratch directory excepted); reading `.env`, `.secrets` and private keys (`[guard] secret_read`); a subagent running `nonslop slice new`, `review` or `close` |
 | `PreToolUse` (`SubagentHandback`) | `scripts/slop_stop.py`, `scripts/done_check.py` | The [finish checks](#finish-checks) for a builder that reports through `SubagentHandback`: a failure withholds the report and shows the builder what to fix |
 | `PostToolUse` (edits) | `tools/slopstop/slop.py hook post` | Findings on the edited file are fed back at once |
 | `Stop`, `SubagentStop` (builder) | `scripts/slop_stop.py`, `scripts/done_check.py` | The [finish checks](#finish-checks). Exit 2 keeps the agent working |
@@ -212,7 +212,7 @@ test = "cargo +1.99.0 test --workspace"
 test = "cargo +1.100.0 test --workspace"
 ```
 
-A list such as `[rules].notes` in a profile replaces the whole list. Hooks and the CLI read the same merged config.
+A list such as `[rules].notes` in a profile replaces the whole list. nonslop's own hooks and the CLI read the same merged config. slopstop does not: it reads `[slop]` from the file as written ([tools/slopstop/slop.py](../tools/slopstop/slop.py) `load_config`), so a `[profile.cloud.slop]` or `[profile.laptop.slop]` table has no effect on the slop checks.
 
 [tools/cloud/setup.sh](../tools/cloud/setup.sh) is the author's setup script for their own projects in a cloud session, an example of what one needs; [tools/cloud/README.md](../tools/cloud/README.md) records what was measured there, including that cloud sessions ignore a project's `permissions.allow`.
 
@@ -226,12 +226,12 @@ A list such as `[rules].notes` in a profile replaces the whole list. Hooks and t
 
 ## Configuration
 
-`nonslop init` copies [templates/nonslop.toml](../templates/nonslop.toml), which documents every key. In short:
+`nonslop init` copies [templates/nonslop.toml](../templates/nonslop.toml), which documents the common keys. It has no `[profile.*]` example (see [Cloud and laptop](#cloud-and-laptop)), and it leaves out several `[slop]` keys: `base`, `max_findings`, `large_file_lines`, `clone_min_lines`, `jscpd_min_tokens` and `allow_suppressions`. All `[slop]` keys and their defaults are `DEFAULTS` in [tools/slopstop/slop.py](../tools/slopstop/slop.py). In short:
 
 | Table | What it sets |
 |---|---|
 | `[commands]` | The exact commands agents must use; every non-empty one is shown to them. Run without a shell |
-| `[slop]` | slopstop tuning: `exclude`, `warn`, `block`, `disable`, `protected`, `allow_suppress` |
+| `[slop]` | slopstop tuning; the template shows `exclude`, `warn`, `block`, `disable`, `protected`, `allow_suppress`, `stop_retries` |
 | `[slice]` | `max_in_flight`, the most open slices (default 2) |
 | `[done]` | Finish checks: `branch_prefix`, `require`, `run`, `gate_timeout_s`, `auto_clean`, `min_free_gb`, `stop_retries` |
 | `[done.expect]` | A pattern a gate's output must contain, so a command that exits 0 having run nothing fails |
@@ -245,7 +245,10 @@ A list such as `[rules].notes` in a profile replaces the whole list. Hooks and t
 
 ## Not verified yet
 
-- A full live run of the 0.2.0 loop: `/nonslop:coordinator` through `slice new`, builder, `slice verify`, reviewer, `slice review`, and the merge check against a real pull request. The parts are tested with scripted payloads and a local `origin`; `gh` against GitHub (pull request lookup, `gh pr checks` exit codes) is not.
-- That `SubagentStop` matches the plugin-scoped agent names used in `hooks/hooks.json`. (The builder's worktree location, its start from the remote default branch, and `SubagentStart` are verified.)
-- The permission lists in `templates/settings.json` under auto mode.
-- Precision of the new rules (`test-removed`, `tautological-assert`, `assert-swallowed`, `dependency-added`) and of the guard on real agent work: they have seeded cases, not yet a triaged corpus.
+The whole loop runs in real sessions: nonslop itself and other projects are built with it, and [docs/STATE.md](STATE.md) records what has been seen there, for example the merge guard refusing and allowing real pull requests and `SubagentStop` firing for `nonslop:builder`. Real hook denials up to 2026-12-05 are triaged in [eval/usage/REPORT.md](../eval/usage/REPORT.md). Not seen yet:
+
+- That a `PreToolUse` deny on `SubagentHandback` holds a real builder's report, and that its `tool_use_id` matches the transcript. That path is tested with scripted payloads (`tests/test_hooks.py`) only.
+- The permission lists in `templates/settings.json` under auto mode. Cloud sessions ignore a project's `permissions.allow` ([tools/cloud/README.md](../tools/cloud/README.md)).
+- Precision of the newer slop rules (`test-removed`, `tautological-assert`, `assert-swallowed`, `dependency-added`) on real agent work: they have seeded cases, and none of their findings is in a triaged sample yet.
+- `slice-guard` (a subagent running `nonslop slice new`, `review` or `close`) had not fired in a real session when the usage report was written, so its precision has no data.
+- Whether the subagents of a cloud session that started before `tools/cloud/setup.sh` installed the plugin get its hooks ([tools/cloud/README.md](../tools/cloud/README.md)).
