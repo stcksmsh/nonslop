@@ -32,26 +32,8 @@ open findings and the next step to the state file, commit and push, report to th
 owner) where you stopped and what comes next, then end the session. The coordinator restarts a fresh one."""
 
 
-def config_path(start: Path) -> Path | None:
-    """The wired project for this session: the nearest .nonslop.toml up from the session folder or, when
-    there is none and the folder is not itself a repository (a cloud session starts in the home folder and
-    clones the repo below it), the first repository directly under it that holds one."""
-    found = find_config(start)
-    if found is not None or (start / ".git").exists():
-        return found
-    try:
-        children = sorted(child for child in start.iterdir() if child.is_dir())
-    except OSError:
-        return None
-    for child in children:
-        candidate = child / ".nonslop.toml"
-        if candidate.is_file() and (child / ".git").exists():
-            return candidate
-    return None
-
-
 def budget(start: Path) -> int:
-    path = config_path(start)
+    path = find_config(start)
     if path is None:
         return 0
     try:

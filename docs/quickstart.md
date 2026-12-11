@@ -22,7 +22,7 @@ Installing plugin "nonslop@nonslop"...√ Successfully installed plugin: nonslop
 The CLI is on PATH only inside Claude Code's Bash tool. In your own shell, this function (bash or zsh) runs the newest installed copy:
 
 ```sh
-nonslop() { "$(ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/nonslop/nonslop/*/ | sort -V | tail -1)bin/nonslop" "$@"; }
+nonslop() { "$(ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/nonslop/nonslop/*/ | sort -V | tail -1)cli/nonslop" "$@"; }
 ```
 
 ## 2. A toy project

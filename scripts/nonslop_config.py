@@ -48,7 +48,25 @@ def read_hook_input() -> dict:
 
 
 def start_dir(hook_input: dict) -> Path:
-    return Path(hook_input.get("cwd") or os.getcwd())
+    """The folder a hook works from: the session's `cwd`, or the one wired repository directly below it.
+
+    A cloud session starts in the home folder with the repository cloned one level down. When `cwd` has
+    no .nonslop.toml up its tree and is not inside a repository, and exactly one repository directly
+    below it holds .nonslop.toml, hooks work from that repository. Two or more: none is picked.
+    """
+    cwd = Path(hook_input.get("cwd") or os.getcwd())
+    return wired_child(cwd) or cwd
+
+
+def wired_child(cwd: Path) -> Path | None:
+    if find_config(cwd) is not None or any((d / ".git").exists() for d in (cwd, *cwd.parents)):
+        return None
+    try:
+        wired = [child for child in cwd.iterdir()
+                 if child.is_dir() and (child / ".git").exists() and (child / CONFIG_NAME).is_file()]
+    except OSError:
+        return None
+    return wired[0] if len(wired) == 1 else None
 
 
 def find_config(start: Path) -> Path | None:

@@ -57,8 +57,6 @@ def main() -> None:
         assert context["hookEventName"] == "UserPromptSubmit" and "Checkpoint now" in context["additionalContext"]
 
         assert hook(repo, transcript, agent_id="a1") == "", "subagents are skipped"
-        assert json.loads(hook(work / "home", transcript))["decision"] == "block", \
-            "a session in the folder above the repository uses the repository's config"
         assert hook(work, transcript) == "", "a repository root without .nonslop.toml looks no further"
 
         config.write_text("[context]\nbudget_tokens = 300000\n", encoding="utf-8")

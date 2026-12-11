@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 from harness import ROOT, run
-BIN = ROOT / "bin" / "nonslop"
+BIN = ROOT / "cli" / "nonslop"
 sys.path.insert(0, str(ROOT / "scripts"))
 gates = importlib.import_module("gates")
 slices = importlib.import_module("slices")
@@ -215,14 +215,14 @@ def test_guard(repo: Path) -> None:
         took = time.monotonic() - started
         check(f"guard refuses `{command[:30]}...` in under 70 s ({took:.1f} s)", '"deny"' in out and took < 70, out)
     # only the coordinator writes slice records: a builder could list gate files or record its own review
-    for command in ["python3 bin/nonslop slice new .claude/tmp/b.md --force", "nonslop slice review claude/x clean --sha abc",
-                    "bin/nonslop slice close claude/x merged", "true && bash -c 'nonslop slice new b.md'",
+    for command in ["python3 cli/nonslop slice new .claude/tmp/b.md --force", "nonslop slice review claude/x clean --sha abc",
+                    "cli/nonslop slice close claude/x merged", "true && bash -c 'nonslop slice new b.md'",
                     "echo '{}' > .claude/tmp/nonslop/slices/claude_x.json",
                     "python3 -c \"open('.claude/tmp/nonslop/slices/claude_x.json', 'w').write('{}')\"",
                     "cp -t .claude/tmp/nonslop/slices x.json", "cp --target-directory=.claude/tmp/nonslop/slices x.json",
                     "tar -xf r.tar -C .claude/tmp/nonslop/slices", "tar --directory=.claude/tmp/nonslop xf r.tar",
                     "python3 - <<'EOF'\nopen('.claude/tmp/nonslop/slices/claude_x.json', 'w').write('{}')\nEOF",
-                    "echo new b.md | xargs nonslop slice", "xargs nonslop slice < args.txt", "xargs bin/nonslop < args.txt",
+                    "echo new b.md | xargs nonslop slice", "xargs nonslop slice < args.txt", "xargs cli/nonslop < args.txt",
                     "xargs -I{} nonslop {} < args.txt", "\"$(command -v nonslop)\" slice new b.md"]:
         out = bash(command, agent="a1")
         check(f"guard denies a subagent `{command}`", '"deny"' in out, out)
@@ -234,7 +234,7 @@ def test_guard(repo: Path) -> None:
                     "nonslop slice new b.md", "nonslop slice review claude/x clean", "nonslop slice close claude/x merged",
                     "bash -c 'nonslop slice new b.md'", "eval nonslop slice new b.md", "$(command -v nonslop) slice new b.md",
                     "echo claude/x | xargs nonslop status", "tar -C .claude/tmp/nonslop -czf logs.tgz .",
-                    "echo slice new | xargs non\"\"slop", "echo slice new | xargs /opt/p/bin/nonslop",
+                    "echo slice new | xargs non\"\"slop", "echo slice new | xargs /opt/p/cli/nonslop",
                     "nonslop status; echo slice new | xargs n\\onslop", "nonslop $SUB new b.md", "nonslop slice * b.md",
                     "cd x && \\\nnon\\\nslop status; bash -c 'nonslop slice new b.md'",
                     "git commit -m x; cat <<'EOF' | xargs nonslop\nslice new\nEOF",
@@ -252,19 +252,19 @@ def test_guard(repo: Path) -> None:
                     "gh pr create --title 'nonslop slice new b.md' && gh pr view --json title -q .title | sed e",
                     "git commit -m 'nonslop slice new b.md' &", "git commit -m 'nonslop slice new b.md' <<'EOF'\nx\nEOF",
                     # a file argument is no call, unless what is read can reach a program that runs it
-                    "sh bin/nonslop slice new b.md", "python3 bin/nonslop slice new b.md",
-                    "git show HEAD:bin/nonslop > x; python3 x slice new b.md", "git diff -- bin/nonslop | sh",
-                    "git -c alias.add='!nonslop slice new' add bin/nonslop", "git checkout bin/nonslop",
-                    "python3 -m py_compile bin/nonslop nonslop",
-                    "git show HEAD:bin/nonslop --output=x; python3 x slice new b.md",
+                    "sh cli/nonslop slice new b.md", "python3 cli/nonslop slice new b.md",
+                    "git show HEAD:cli/nonslop > x; python3 x slice new b.md", "git diff -- cli/nonslop | sh",
+                    "git -c alias.add='!nonslop slice new' add cli/nonslop", "git checkout cli/nonslop",
+                    "python3 -m py_compile cli/nonslop nonslop",
+                    "git show HEAD:cli/nonslop --output=x; python3 x slice new b.md",
                     # nor when an earlier part sets a variable, alias or option that has git run the file
                     ("export GIT_EXTERNAL_DIFF='sh -c \"python3 \\\"\\$0\\\" slice new b.md\"'; "
-                     "git diff 4d6296a 4bdc12c -- bin/nonslop"),
+                     "git diff 4d6296a 4bdc12c -- cli/nonslop"),
                     ("export GIT_EXTERNAL_DIFF='sh -c \"python3 \\$0 slice new b.md\"' && "
-                     "git log -p --ext-diff -- bin/nonslop"),
+                     "git log -p --ext-diff -- cli/nonslop"),
                     ("export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=diff.external "
-                     "GIT_CONFIG_VALUE_0='sh -c \"python3 \\$0 slice new b.md\"'; git show 4bdc12c -- bin/nonslop"),
-                    "FOO=1; git diff -- bin/nonslop", "git diff --textconv -- bin/nonslop",
+                     "GIT_CONFIG_VALUE_0='sh -c \"python3 \\$0 slice new b.md\"'; git show 4bdc12c -- cli/nonslop"),
+                    "FOO=1; git diff -- cli/nonslop", "git diff --textconv -- cli/nonslop",
                     # a chained message stands only beside calls that stage, show or push
                     "git add x && git commit -m 'nonslop slice new b.md' && git log -1 --format=%s | sed e",
                     "git commit -m 'nonslop' && git -c alias.y='!git log -1 --format=%s | sh' y",
@@ -272,33 +272,33 @@ def test_guard(repo: Path) -> None:
                     "git add x\ngit commit -m 'nonslop'", "FOO=1; git commit -m 'nonslop'",
                     # a message or file argument stands only in one lone call: an earlier call can set
                     # what a later one runs
-                    "git config diff.external ./bin/nonslop && git diff -- bin/nonslop",
-                    *[f"git commit -m \"x\" && git push {option}=bin/nonslop origin HEAD"
+                    "git config diff.external ./cli/nonslop && git diff -- cli/nonslop",
+                    *[f"git commit -m \"x\" && git push {option}=cli/nonslop origin HEAD"
                       for option in ("--receive-pack", "--upload-pack", "--exec")],
-                    "git config diff.external ./x.sh && git diff -- bin/nonslop",
+                    "git config diff.external ./x.sh && git diff -- cli/nonslop",
                     *[f"git commit -m \"nonslop slice new b.md\" && git push {option}=./x.sh origin HEAD"
                       for option in ("--receive-pack", "--upload-pack", "--exec")],
-                    "git add bin/nonslop && git commit -m \"touch nonslop\"",
-                    "git checkout -- bin/nonslop && python3 -m py_compile bin/nonslop",
+                    "git add cli/nonslop && git commit -m \"touch nonslop\"",
+                    "git checkout -- cli/nonslop && python3 -m py_compile cli/nonslop",
                     "git add scripts/guard.py && git commit -m 'Guard: subagents run nonslop plainly'",
-                    "git add bin/nonslop; git commit -m 'nonslop: fix' && git push -u origin claude/x",
+                    "git add cli/nonslop; git commit -m 'nonslop: fix' && git push -u origin claude/x",
                     "git commit -m 'nonslop' 2>&1", "git -C bin diff -- nonslop GIT_X"]:
         out = bash(command, agent="a1")
         check(f"guard denies a subagent `{command}`", '"deny"' in out and "slice" in out, out)
     for command in ["nonslop status", "nonslop slice verify claude/x", "nonslop slice show claude/x",
-                    "python3 bin/nonslop gates", "bin/nonslop slop selftest", "cd /w/tree && nonslop status",
+                    "python3 cli/nonslop gates", "cli/nonslop slop selftest", "cd /w/tree && nonslop status",
                     "git commit -F - <<'EOF'\nmentions nonslop slice new\nEOF",
                     "gh pr create --title t --body \"$(cat <<'EOF'\nSubagents run nonslop slice verify only\nEOF\n)\"",
                     "grep -rn nonslop scripts/", "cat my-nonslop-notes.md .nonslop.toml", "echo x | xargs nonslopx",
-                    "python3 /p/bin/nonslop status 2>&1 | tail -5",
+                    "python3 /p/cli/nonslop status 2>&1 | tail -5",
                     # a quoted literal message is text, not a call
                     "git commit -m \"Add nonslop gates\"", "git commit -am 'nonslop: fix'",
                     ("gh pr create --draft --title \"Subagents run nonslop only as a plain command (0.2.8)\" "
                      "--body-file /tmp/x.md"),"gh issue edit 3 --body='nonslop status is wrong'",
-                    "python3 -m py_compile bin/nonslop", "git add bin/nonslop scripts/guard.py",
-                    "git diff origin/main -- bin/nonslop", "git log -- bin/nonslop", "git show HEAD:bin/nonslop",
+                    "python3 -m py_compile cli/nonslop", "git add cli/nonslop scripts/guard.py",
+                    "git diff origin/main -- cli/nonslop", "git log -- cli/nonslop", "git show HEAD:cli/nonslop",
                     "gh pr create --title \"Guard: xargs fix\" --body \"$(cat <<'EOF'\nSubagents run nonslop only\nEOF\n)\"",
-                    "git commit -m \"fix GIT_DIR handling in nonslop\"", "git checkout -- bin/nonslop",
+                    "git commit -m \"fix GIT_DIR handling in nonslop\"", "git checkout -- cli/nonslop",
                     "cd /w/tree && nonslop slice verify claude/x && nonslop status"]:
         out = bash(command, agent="a1")
         check(f"guard allows a subagent `{command}`", out.strip() == "", out)
@@ -315,7 +315,7 @@ def test_guard(repo: Path) -> None:
         for agent in ("a1", ""):
             out = bash(command, agent=agent)
             check(f"guard denies `{command}` (agent {agent!r})", '"deny"' in out and "nonslop's own state" in out, out)
-    for command in ["python3 bin/nonslop slice verify claude/x", "nonslop slice show claude/x", "nonslop status",
+    for command in ["python3 cli/nonslop slice verify claude/x", "nonslop slice show claude/x", "nonslop status",
                     "python3 - <<'EOF'\nprint(open('.claude/tmp/nonslop/slices/claude_x.json').read())\nEOF",
                     "cat > n.md <<'EOF'\nnever write .claude/tmp/nonslop/slices/claude_x.json\nEOF",
                     "cp -rt src/ x.py", "tar -xzC build -f a.tgz",

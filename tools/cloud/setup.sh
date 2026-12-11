@@ -68,7 +68,7 @@ done
 # Base step: the nonslop CLI on PATH, from a checkout beside the repos (cloned when absent: public repo).
 NS=$ROOT/nonslop BIN=${NONSLOP_BIN_DIR:-$HOME/.local/bin}
 if [ ! -e "$NS/.git" ]; then run git clone -q https://github.com/stcksmsh/nonslop "$NS" || { say "FAILED nonslop clone"; exit 1; }; fi
-{ run mkdir -p "$BIN" && run ln -sf "$NS/bin/nonslop" "$BIN/nonslop"; } || { say "FAILED nonslop on PATH"; exit 1; }
+{ run mkdir -p "$BIN" && run ln -sf "$NS/cli/nonslop" "$BIN/nonslop"; } || { say "FAILED nonslop on PATH"; exit 1; }
 
 # The plugin, user scope. Whether its hooks fire in this session is a finding (tools/cloud/README.md).
 if ! command -v claude >/dev/null; then skip plugin "claude CLI not on PATH"
