@@ -1,5 +1,6 @@
 """Agent, skill and rule text must not name GraphQL-backed `gh pr` subcommands (cloud sessions refuse them) or tell a builder to open a draft
-pull request (a draft cannot be merged over REST). The builder and reviewer frontmatter must set `effort` and `maxTurns` within bounds, and
+pull request (a draft cannot be merged over REST). The builder and reviewer frontmatter must set `maxTurns` within bounds and leave `effort`
+unset (it would override the owner's /effort; the coordinator sets effort per spawn), and
 the builder must not arm monitors or watches after its report (each expiry wakes it and it hands the report back again).
 Run: python3 tests/test_agent_text.py"""
 import re
@@ -10,7 +11,6 @@ ROOT = Path(__file__).resolve().parent.parent
 SUBS = r"(view|diff|checks|list|merge|create|ready|edit|status|close|comment|review)\b"
 BAD = re.compile(r"gh (?:(?:-R|--repo)[ =]\S+ )?pr " + SUBS)
 DRAFT = re.compile(r"\bdraft (pull request|PR)\b|\*\*draft\*\* pull request|draft=true", re.I)
-EFFORTS = {"low", "medium", "high", "xhigh", "max"}
 # Most tool calls seen on one correct run: builder ~55, reviewer ~26. maxTurns must leave at least 3x that.
 PEAK_CALLS = {"builder": 55, "reviewer": 26}
 NO_WATCH = "After the report, do not start monitors, watches or background commands; end."
@@ -27,8 +27,8 @@ def frontmatter_problems() -> list[str]:
     for agent, peak in PEAK_CALLS.items():
         path = f"agents/{agent}.md"
         fields = frontmatter(ROOT / path)
-        if fields.get("effort") not in EFFORTS:
-            problems.append(f"{path}: effort {fields.get('effort')!r} is not one of {sorted(EFFORTS)}")
+        if "effort" in fields:
+            problems.append(f"{path}: sets effort; leave it unset so the owner's /effort and the per-spawn effort apply")
         turns = fields.get("maxTurns", "")
         if not turns.isdigit() or not 3 * peak <= int(turns) <= 1000:
             problems.append(f"{path}: maxTurns {turns!r} is not an integer from {3 * peak} to 1000")

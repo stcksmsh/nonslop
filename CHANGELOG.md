@@ -11,7 +11,7 @@ From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:"
 
 ## 0.2.46
 
-The builder and reviewer agents set `effort: high` and `maxTurns` (builder 200, reviewer 100) in their frontmatter, both supported for plugin agents since Claude Code 2.1.78. The turn limits are well above the longest correct runs seen (about 55 tool calls for a builder, 26 for a reviewer), so they only end a runaway agent; one that hits the limit hands back its output marked partial and can be resumed. Builder step 9 now says not to start monitors, watches or background commands after the report: each expiry woke the builder and it handed the same report back again. The rules still reach subagents through the `SubagentStart` hook, not a preloaded skill, because they include project text from `.nonslop.toml` and apply only in wired projects. Upgrade: none.
+The builder and reviewer agents set `maxTurns` in their frontmatter (builder 200, reviewer 100), supported for plugin agents since Claude Code 2.1.78. The limits are well above the longest correct runs seen (about 55 tool calls for a builder, 26 for a reviewer), so they only end a runaway agent; one that hits the limit hands back its output marked partial and can be resumed. `effort` stays unset on purpose: in frontmatter it would override the owner's `/effort`, and the coordinator can set effort per spawn. Builder step 9 now says not to start monitors, watches or background commands after the report: each expiry woke the builder and it handed the same report back again. The rules still reach subagents through the `SubagentStart` hook, not a preloaded skill, because they include project text from `.nonslop.toml` and apply only in wired projects. Upgrade: none.
 
 ## 0.2.45
 

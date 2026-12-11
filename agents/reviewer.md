@@ -4,7 +4,6 @@ description: Fresh-context review of one pull request or branch diff, or of the 
 model: sonnet
 tools: Read, Grep, Glob, Bash
 autoCompactWindow: 200000
-effort: high
 maxTurns: 100
 ---
 

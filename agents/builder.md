@@ -4,7 +4,6 @@ description: Implements exactly one slice on its own branch in its own worktree 
 model: opus
 isolation: worktree
 autoCompactWindow: 200000
-effort: high
 maxTurns: 200
 ---
 
