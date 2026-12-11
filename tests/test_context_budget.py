@@ -1,0 +1,91 @@
+"""The context budget hook. Feeds scripts/context_budget.py the JSON Claude Code would send, with a
+throwaway transcript. No model, no network. Run: python3 tests/test_context_budget.py
+"""
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+HOOK = ROOT / "scripts" / "context_budget.py"
+
+
+def assistant(tokens: int, sidechain: bool = False) -> dict:
+    return {"type": "assistant", "isSidechain": sidechain,
+            "message": {"role": "assistant", "content": [],
+                        "usage": {"input_tokens": 10, "cache_read_input_tokens": tokens - 110,
+                                  "cache_creation_input_tokens": 100, "output_tokens": 5000}}}
+
+
+def write_transcript(path: Path, *entries: dict) -> None:
+    path.write_text("".join(json.dumps(entry) + "\n" for entry in entries) + "not json\n", encoding="utf-8")
+
+
+def hook(cwd: Path, transcript: Path, event: str = "PostToolUse", **extra) -> str:
+    payload = {"hook_event_name": event, "cwd": str(cwd), "transcript_path": str(transcript), **extra}
+    result = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(payload), capture_output=True,
+                            text=True, check=False)
+    assert result.returncode == 0, result.stderr
+    return result.stdout.strip()
+
+
+def main() -> None:
+    scratch_root = ROOT / ".claude" / "tmp"
+    scratch_root.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(dir=scratch_root, prefix="test-budget-"))
+    try:
+        # `work` is a repository without .nonslop.toml, so no lookup climbs into this checkout's own config.
+        subprocess.run(["git", "init", "-q", str(work)], check=True)
+        repo = work / "home" / "repo"
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        config = repo / ".nonslop.toml"
+        config.write_text("[commands]\n", encoding="utf-8")
+        transcript = work / "t.jsonl"
+
+        write_transcript(transcript, assistant(250_000), assistant(199_999), {"type": "user", "message": {}})
+        assert hook(repo, transcript) == "", "under the default budget passes"
+
+        write_transcript(transcript, assistant(150_000), assistant(200_000), assistant(900_000, sidechain=True))
+        out = json.loads(hook(repo, transcript))
+        assert out["decision"] == "block" and "200,000 tokens" in out["reason"], out
+        assert "Checkpoint now" in out["reason"], out
+
+        out = json.loads(hook(repo, transcript, event="UserPromptSubmit"))
+        context = out["hookSpecificOutput"]
+        assert context["hookEventName"] == "UserPromptSubmit" and "Checkpoint now" in context["additionalContext"]
+
+        assert hook(repo, transcript, agent_id="a1") == "", "subagents are skipped"
+        assert json.loads(hook(work / "home", transcript))["decision"] == "block", \
+            "a session in the folder above the repository uses the repository's config"
+        assert hook(work, transcript) == "", "a repository root without .nonslop.toml looks no further"
+
+        config.write_text("[context]\nbudget_tokens = 300000\n", encoding="utf-8")
+        assert hook(repo, transcript) == "", "the configured budget replaces the default"
+        config.write_text("[context]\nbudget_tokens = 0\n", encoding="utf-8")
+        assert hook(repo, transcript) == "", "0 turns it off"
+        config.write_text("[context\n", encoding="utf-8")
+        assert hook(repo, transcript) == "", "an invalid config fails open"
+        config.write_text("[commands]\n", encoding="utf-8")
+
+        assert hook(repo, work / "missing.jsonl") == "", "a missing transcript fails open"
+        write_transcript(transcript, assistant(300_000), {"type": "system", "subtype": "compact_boundary"})
+        assert hook(repo, transcript, event="UserPromptSubmit") == "", "usage from before a compaction is not counted"
+        synthetic = {"type": "assistant", "message": {"model": "<synthetic>", "usage": {"input_tokens": 0}}}
+        write_transcript(transcript, assistant(300_000), synthetic)
+        assert json.loads(hook(repo, transcript))["decision"] == "block", "a synthetic placeholder hides nothing"
+        bad = subprocess.run([sys.executable, str(HOOK)], input="[1, 2]", capture_output=True, text=True, check=False)
+        assert bad.returncode == 0 and bad.stdout == "" and bad.stderr == "", "input that is not an object fails open"
+        write_transcript(transcript, {"type": "assistant", "message": {"content": []}})
+        assert hook(repo, transcript) == "", "a transcript without usage fails open"
+
+        config.unlink()
+        write_transcript(transcript, assistant(500_000))
+        assert hook(repo, transcript) == "", "an unwired project gets nothing"
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    print("context budget: all passed")
+
+
+main()

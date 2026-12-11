@@ -9,6 +9,18 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/compatibility.md](docs/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.36
+
+- **Context budget hook.** After every tool call and prompt in the main session, `scripts/context_budget.py`
+  reads the context size from the transcript (last assistant message: input plus cache read plus cache
+  creation tokens). At or over `[context] budget_tokens` (default 200000, 0 = off) it blocks after each tool
+  call, and adds the same note to each prompt, telling the session to checkpoint: state file, push, report
+  to the coordinator, end the session. Subagents are skipped. An unreadable transcript or config never
+  blocks. A host can force a larger auto-compact window than the project wants, and a plugin cannot set env;
+  this is the budget a plugin can enforce.
+- A session that starts outside a git repository, such as a cloud thread in the home folder with the repo
+  cloned below it, takes its `[context]` from the first repository directly below that has `.nonslop.toml`.
+
 ## 0.2.35
 
 - **`nonslop init` turns the plugin on from the project's own settings.** It now also merges

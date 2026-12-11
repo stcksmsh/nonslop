@@ -169,6 +169,7 @@ Wired in [hooks/hooks.json](../hooks/hooks.json). Every hook does nothing in a p
 | `PreToolUse` (edits, Bash, Read, Grep) | `scripts/guard.py` | **Denies** merges as in [Merge policy](#merge-policy); force push, push to the default branch, amend or rebase of pushed commits, `git add -f`; in a subagent or worktree `reset --hard`, `clean`, `stash` and whole-tree checkout; removing a worktree with unsaved work; an edit or shell write into `<scratch>/nonslop/`, into the installed plugin (unless the plugin runs from this checkout), or from a linked worktree into the main checkout (other worktrees and the scratch directory excepted); reading `.env`, `.secrets` and private keys (`[guard] secret_read`); a subagent running `nonslop slice new`, `review` or `close` |
 | `PreToolUse` (`SubagentHandback`) | `scripts/slop_stop.py`, `scripts/done_check.py` | The [finish checks](#finish-checks) for a builder that reports through `SubagentHandback`: a failure withholds the report and shows the builder what to fix |
 | `PostToolUse` (edits) | `tools/slopstop/slop.py hook post` | Findings on the edited file are fed back at once |
+| `PostToolUse` (every tool), `UserPromptSubmit` | `scripts/context_budget.py` | In the main session, once the transcript shows the context at or over `[context] budget_tokens` (default 200000), **blocks** after each tool call (and adds the same note to each prompt) with: checkpoint to the state file, push, report, end the session. Subagents are skipped; an unreadable transcript never blocks. A session that starts outside a git repository (a cloud thread in the home folder) uses the first repository directly below it that has `.nonslop.toml` |
 | `Stop`, `SubagentStop` (builder) | `scripts/slop_stop.py`, `scripts/done_check.py` | The [finish checks](#finish-checks). Exit 2 keeps the agent working |
 | `PermissionDenied` | `scripts/log_event.py` | The refused call is appended to `<scratch>/nonslop/permission-denied.jsonl`, to tune allow lists from data |
 
@@ -238,6 +239,7 @@ A list such as `[rules].notes` in a profile replaces the whole list. nonslop's o
 | `[verify]` | `run`: the gates `nonslop gates` and `slice verify` run (empty: `[done].run`) |
 | `[merge]` | `guard`, `require`, `allow_no_ci`, `coordinator` |
 | `[guard]` | `secret_read` |
+| `[context]` | `budget_tokens`: main-session context budget (default 200000, 0 = off) |
 | `[state]` | `file`, the coordinator's handover file |
 | `[env]` | `scratch` (git-ignored, default `.claude/tmp`), `audio_sink` |
 | `[rules]` | `notes`: extra one-line rules shown to every agent |

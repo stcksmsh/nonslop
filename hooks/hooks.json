@@ -85,6 +85,15 @@
             "timeout": 60
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}\"/scripts/context_budget.py",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "PermissionDenied": [
@@ -127,6 +136,17 @@
             "type": "command",
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}\"/scripts/done_check.py",
             "timeout": 1900
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}\"/scripts/context_budget.py",
+            "timeout": 10
           }
         ]
       }
