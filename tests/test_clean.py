@@ -5,6 +5,7 @@ a malformed slice record at startup. `gh` is a stub reading a JSON file. Run: py
 import contextlib
 import importlib
 import io
+import itertools
 import json
 import os
 import shutil
@@ -283,6 +284,38 @@ def test_close(fx: Fixture) -> None:
           slices.load(fx.config, fx.repo, "claude/closedirty").get("status") == "merged", out)
 
 
+def test_untracked_only(work: Path) -> None:
+    """Untracked build output not in .gitignore: still unsaved everywhere, but status names it."""
+    fx = Fixture(work / "untracked")
+    pyc = fx.tree("pyc")
+    fx.record("pyc")
+    (pyc / "__pycache__").mkdir()
+    (pyc / "__pycache__" / "x.pyc").write_bytes(b"\0")
+    mixed = fx.tree("mixed")
+    (mixed / "mixed.txt").write_text("changed\n", encoding="utf-8")
+    (mixed / "__pycache__").mkdir()
+    (mixed / "__pycache__" / "y.pyc").write_bytes(b"\0")
+    out = fx.nonslop("status").stdout
+    lines = out.splitlines()
+    start = next((i for i, line in enumerate(lines) if line.startswith("- claude/pyc ")), len(lines))
+    actions = list(itertools.takewhile(lambda line: line.startswith("    -> "), lines[start + 1:]))
+    hint = next((line for line in actions if "untracked" in line), "")
+    check("status: untracked-only worktree still DIRTY", "DIRTY" in line_for(out, "claude/pyc"), out)
+    check("status: untracked-only worktree names the path and points to .gitignore",
+          "__pycache__/" in hint and "`.gitignore`" in hint, out)
+    check("status: tracked change plus untracked file keeps the old message",
+          "worktree holds work that is nowhere else: do not remove it" in out and ".gitignore" not in
+          "\n".join(line for line in lines if "mixed" in line), out)
+    text = fx.nonslop("clean").stdout
+    check("clean: keeps an untracked-only worktree as unsaved",
+          f"keep    {pyc} (claude/pyc): unsaved work: uncommitted changes" in text, text)
+    fx.nonslop("clean", "--apply")
+    check("clean --apply: untracked-only worktree still there", (pyc / "__pycache__" / "x.pyc").exists())
+    text = fx.nonslop("slice", "close", "claude/pyc", "merged").stdout
+    check("slice close: keeps an untracked-only worktree",
+          pyc.exists() and f"kept worktree {pyc}: unsaved work: uncommitted changes" in text, text)
+
+
 def test_session_start(work: Path) -> None:
     fx = Fixture(work / "start")
     fx.tree("running", state=None)
@@ -319,6 +352,7 @@ def body(work: Path) -> None:
     test_clean(fx)
     test_close(fx)
     test_unreadable(fx)
+    test_untracked_only(work)
     test_session_start(work)
 
 

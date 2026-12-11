@@ -90,16 +90,21 @@ def parse_brief(text: str, prefix: str, root: Path | None = None) -> tuple[dict,
         problems.append(f"branch `{branch}` does not start with `{prefix}`, so it would not be checked as a slice")
     scope_in: list[str] = []
     scope_out: list[str] = []
-    words: dict[str, list[str]] = {"In:": [], "Out:": [], "Gate files:": []}
+    words: dict[str, list[str]] = {"In:": [], "Gate files:": []}
     target = None
     for line in found.get("scope", "").splitlines():
         label = re.match(r"^\s*(in|out)\s*:\s*(.*)$", line, re.I)
         if label:
             target = scope_in if label[1].lower() == "in" else scope_out
-            kind = "In:" if label[1].lower() == "in" else "Out:"
-            target.extend(_globs(label[2], root, words[kind]))
+            text = label[2]
         elif target is not None and line.strip():
-            target.extend(_globs(line.lstrip(" -*"), root, words[kind]))
+            text = line.lstrip(" -*")
+        else:
+            continue
+        if target is scope_in:
+            target.extend(_globs(text, root, words["In:"]))
+        elif text.strip():
+            target.append(text.strip())  # prose by design: recorded as written, never enforced
     if found.get("scope") and not scope_in:
         problems.append("`## Scope` has no `In:` paths; name the files or directories the slice may change")
     done = [match[1].strip() for match in re.finditer(r"^\s*(?:\d+[.)]|[-*])\s+(.+)$", found.get("done means", ""), re.M)]
@@ -109,9 +114,8 @@ def parse_brief(text: str, prefix: str, root: Path | None = None) -> tuple[dict,
     if vague:
         problems.append(f"`Done means` item is not checkable: `{vague[0]}`; say what is observable and how")
     gate_files = _globs(found.get("gate files", ""), root, words["Gate files:"])
-    scope_out.extend(words["Out:"])  # prose by design: recorded, never enforced
     for kind, bad in words.items():
-        if bad and kind != "Out:":
+        if bad:
             where = "`## Gate files`" if kind == "Gate files:" else f"`## Scope` `{kind}`"
             problems.append(f"{where} holds words that are not paths: {', '.join(bad)}; put prose elsewhere in the "
                             "brief (a path that does not exist yet needs `/` or an extension, e.g. `./LICENSE`)")
@@ -222,6 +226,16 @@ def unsaved(tree: Path, pr: dict | None = None, timeout: int = 20) -> list[str]:
     if pushed := unpushed(tree, "HEAD", pr, timeout):
         out.append(pushed)
     return out
+
+
+def untracked_only(tree: Path, timeout: int = 20) -> list[str]:
+    """The untracked paths, as `git status` names them, when they are a worktree's only uncommitted
+    changes; [] otherwise. They still count as unsaved: this only tells build leftovers apart."""
+    code, changes = git_out(["status", "--porcelain"], tree, timeout)
+    lines = changes.splitlines()
+    if code != 0 or not lines or not all(line.startswith("?? ") for line in lines):
+        return []
+    return [line[3:] for line in lines]
 
 
 def unpushed(cwd: Path, rev: str, pr: dict | None = None, timeout: int = 20) -> str:

@@ -410,6 +410,14 @@ def test_slices(repo: Path, tree: Path) -> None:
     fields, problems = slices.parse_brief(BRIEF, "claude/")
     check("brief parses", not problems and fields["branch"] == "claude/widget" and len(fields["done"]) == 2
           and fields["scope_in"] == ["src/widget.py", "tests/"], (fields, problems))
+    out_prose = BRIEF.replace("Out: everything else", "Out: README.md and docs/ (a later slice rewrites them)")
+    fields, problems = slices.parse_brief(out_prose, "claude/")
+    check("scope_out keeps the Out text as written", not problems
+          and fields["scope_out"] == ["README.md and docs/ (a later slice rewrites them)"], (fields, problems))
+    fields, _ = slices.parse_brief(BRIEF.replace("Out: everything else", "Out:\n- docs/\n  tools/ , `x.md`\n"), "claude/")
+    check("scope_out: one trimmed entry per Out line", fields["scope_out"] == ["docs/", "tools/ , `x.md`"], fields)
+    fields, _ = slices.parse_brief(BRIEF.replace("Out: everything else\n", ""), "claude/")
+    check("scope_out: no Out line records []", fields["scope_out"] == [], fields)
     _, problems = slices.parse_brief(BRIEF.replace("claude/widget", "feature/widget").replace("1. `src", "`src"), "claude/")
     check("brief lint catches a wrong prefix", any("prefix" in p or "start with" in p for p in problems), problems)
     _, problems = slices.parse_brief("# x\n\n## Task\nt\n\n## Branch\nclaude/x\n\n## Scope\nIn: a\n\n## Done means\n1. works\n", "claude/")
@@ -427,6 +435,8 @@ def test_slices(repo: Path, tree: Path) -> None:
     brief.write_text(BRIEF, encoding="utf-8")
     result = nonslop(repo, "slice", "new", str(brief))
     check("slice new writes a record", result.returncode == 0 and slices.load({}, repo, "claude/widget").get("done"), result.stdout + result.stderr)
+    check("slice new records Out prose as written", slices.load({}, repo, "claude/widget").get("scope_out") == ["everything else"],
+          slices.load({}, repo, "claude/widget"))
     other = brief.with_name("other.md")
     other.write_text(BRIEF.replace("claude/widget", "claude/other").replace("In:  src/widget.py, tests/", "In: tests/"), encoding="utf-8")
     result = nonslop(repo, "slice", "new", str(other))

@@ -385,7 +385,12 @@ def slice_lines(config: dict, root: Path, remote: bool) -> list[str]:
         if tree := trees.get(branch):
             unsaved = slices.unsaved(tree, (prs or {}).get(branch))
             parts.append(f"worktree {tree}" + "".join(f" {word}" for word in unsaved))
-            if unsaved:
+            untracked = slices.untracked_only(tree) if unsaved == ["DIRTY"] else []
+            if untracked:
+                shown = ", ".join(untracked[:3]) + (f" and {len(untracked) - 3} more" if len(untracked) > 3 else "")
+                actions.append(f"worktree holds only untracked files: {shown}; build output belongs in `.gitignore`, "
+                               "anything else is work that is nowhere else: commit and push it. Kept until then")
+            elif unsaved:
                 actions.append("worktree holds work that is nowhere else: do not remove it; resume or commit and push it")
         lines.append("- " + " | ".join(parts))
         lines.extend(f"    -> {action}" for action in actions)
