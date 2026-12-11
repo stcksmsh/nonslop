@@ -228,7 +228,7 @@ A list such as `[rules].notes` in a profile replaces the whole list. nonslop's o
 
 ## Configuration
 
-`nonslop init` copies [templates/nonslop.toml](../templates/nonslop.toml), which documents the common keys. It has no `[profile.*]` example (see [Cloud and laptop](#cloud-and-laptop)), and it leaves out several `[slop]` keys: `base`, `max_findings`, `large_file_lines`, `clone_min_lines`, `jscpd_min_tokens` and `allow_suppressions`. All `[slop]` keys and their defaults are `DEFAULTS` in [tools/slopstop/slop.py](../tools/slopstop/slop.py). In short:
+`nonslop init` copies [templates/nonslop.toml](../templates/nonslop.toml), which documents the common keys. It has no `[profile.*]` example (see [Cloud and laptop](#cloud-and-laptop)), and it leaves out several `[slop]` keys: `base`, `max_findings`, `large_file_lines`, `clone_min_lines`, `jscpd_min_tokens` and `allow_suppressions`. All `[slop]` keys and their defaults are `DEFAULTS` in [tools/slopstop/slop.py](../tools/slopstop/slop.py). The reference, with every key, its default and whether it is stable or experimental, is [docs/compatibility.md](compatibility.md#nonsloptoml). In short:
 
 | Table | What it sets |
 |---|---|

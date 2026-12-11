@@ -9,6 +9,10 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/compatibility.md](docs/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.48
+
+docs/compatibility.md is now the complete list of the 1.0 surface: every command and subcommand, every `hooks/hooks.json` registration (event, matcher, script), the skills and agents, every `.nonslop.toml` table and key with its default, and the environment variables a user may set. Each entry is stable or experimental with a reason; experimental are `nonslop gate`, `nonslop dispatch`, `nonslop stats`, `[profile.*]` with `NONSLOP_SIDE`, `[env] audio_sink`, and the `session_start.py --late` hooks. Variables nonslop only reads from Claude Code, the shell or its selftest are listed under "Not covered". Each known gap before 1.0 now carries a fix or accept proposal. New `tests/test_surface.py` reads the code and fails when an entry is missing from that page or the page names one the code lacks. No behaviour change. Upgrade: none.
+
 ## 0.2.47
 
 The README's Install is now two numbered steps: `claude plugin install nonslop --marketplace stcksmsh/nonslop --scope user`, then `/nonslop:wire` in the project. The older two-command install, the in-session `/plugin` commands, the claude.ai account path and `--plugin-dir` are listed below them as alternatives; docs/quickstart.md section 1 follows the same two steps. Instead of a plain "restart", step 1 now says to start Claude Code or run `/reload-plugins` in an open session. New `tests/install/clean_install.sh` runs step 1 and the model-free part of step 2 (`init --from`, `doctor`, push, `gates`) in a fresh container with no host config; it needs docker and network and is not part of `tests/run_all.py` or CI. Upgrade: none.
