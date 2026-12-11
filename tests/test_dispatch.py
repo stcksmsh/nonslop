@@ -70,12 +70,12 @@ def check(name: str, condition: bool, detail: object = "") -> None:
         print(f"FAIL {name} {str(detail)[:600]}")
 
 
-def call(*args: str) -> tuple[int | str, str]:
+def call(*args: str) -> tuple[int | str | None, str]:
     code, out, _ = call_err(*args)
     return code, out
 
 
-def call_err(*args: str) -> tuple[int | str, str, str]:
+def call_err(*args: str) -> tuple[int | str | None, str, str]:
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         try:
