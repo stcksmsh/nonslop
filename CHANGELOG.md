@@ -9,6 +9,15 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/compatibility.md](docs/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.38
+
+- **Start context for a session that started before its repository.** A cloud session can start while its
+  repository is still cloning; SessionStart then finds nothing wired and adds no rules. Now the first prompt
+  or tool call after the repository appears adds the same start context (`session_start.py --late` on
+  `UserPromptSubmit` and `PostToolUse`), once per session.
+- **`NONSLOP_BUDGET_TOKENS`** in the environment replaces `[context] budget_tokens` (0 = off; a value that is
+  not a number is ignored), so the budget hook can be tried without editing `.nonslop.toml`.
+
 ## 0.2.37
 
 - **The CLI moved from `bin/nonslop` to `cli/nonslop`.** claude.ai refuses an account plugin with files in

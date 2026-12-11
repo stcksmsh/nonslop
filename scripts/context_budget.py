@@ -4,7 +4,8 @@
 The context size is the last main-chain assistant message's `usage`: input_tokens plus
 cache_read_input_tokens plus cache_creation_input_tokens, read from the transcript Claude Code names
 in `transcript_path`. A host can force a larger auto-compact window than the project wants, and a
-plugin cannot set env, so this hook enforces `[context] budget_tokens` (default 200000, 0 = off).
+plugin cannot set env, so this hook enforces `[context] budget_tokens` (default 200000, 0 = off), or
+`NONSLOP_BUDGET_TOKENS` from the environment when that is set.
 
 At or over the budget: PostToolUse blocks with the checkpoint message, which Claude Code shows the
 model after the tool ran; UserPromptSubmit adds the same message as context, because blocking the
@@ -15,6 +16,7 @@ their own frontmatter. Fails open: an unreadable transcript or config never bloc
 """
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -36,6 +38,12 @@ def budget(start: Path) -> int:
     path = find_config(start)
     if path is None:
         return 0
+    override = os.environ.get("NONSLOP_BUDGET_TOKENS", "").strip()
+    if override:  # set in the environment, it replaces [context] budget_tokens; not a number: the file's value
+        try:
+            return max(int(override), 0)
+        except ValueError:
+            pass
     try:
         value = parse_config(path).get("context", {}).get("budget_tokens", DEFAULT_BUDGET)
     except (OSError, ValueError, AttributeError):  # ConfigError and UnicodeDecodeError are ValueErrors

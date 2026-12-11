@@ -35,6 +35,7 @@ from nonslop_config import (  # noqa: E402
     main_root,
     read_hook_input,
     record_session_start,
+    started_here,
     start_dir,
 )
 from slice_cli import disk_size, human, managed, prefix_of, remote_head, worktree_entries, worktrees  # noqa: E402
@@ -348,15 +349,35 @@ def put_cli_on_path() -> None:
         return
 
 
+def late_start(config: dict, root: Path, hook_input: dict) -> int:
+    """UserPromptSubmit and PostToolUse: give the session the start context once, when SessionStart missed it.
+
+    A cloud session can start before its repository has finished cloning, so SessionStart finds nothing
+    wired and adds no rules. The first prompt or tool call after the repository appears adds the same
+    context; the session's start record, written then, keeps it to once. Subagents get theirs at
+    SubagentStart.
+    """
+    session_id = hook_input.get("session_id", "")
+    if not session_id or hook_input.get("agent_id") or started_here(config, root, session_id):
+        return 0
+    record_session_start(config, root, start_dir(hook_input), session_id)
+    event = hook_input.get("hook_event_name") or "UserPromptSubmit"
+    text = render(config, root, with_state=True, hook_input=hook_input)
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}))
+    return 0
+
+
 def main() -> int:
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
     hook_input = {} if mode == "--print" else read_hook_input()
-    if mode not in ("--print", "--subagent"):
+    if mode not in ("--print", "--subagent", "--late"):
         put_cli_on_path()
     loaded = load_config(start_dir(hook_input))
     if loaded is None:
         return 0
     config, root = loaded
+    if mode == "--late":
+        return late_start(config, root, hook_input)
     if mode == "--subagent":
         text = render(config, root, with_state=False)
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "SubagentStart", "additionalContext": text}}))

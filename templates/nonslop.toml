@@ -70,6 +70,7 @@ secret_read = true
 # Main-session context budget in tokens, read from the transcript after every tool call and prompt.
 # At or over it, nonslop tells the session to checkpoint (state file, push, report) and end. 0 = off.
 # Subagents are not counted: builders and reviewers set autoCompactWindow in their frontmatter.
+# NONSLOP_BUDGET_TOKENS in the environment replaces this value (for example to test the hook).
 budget_tokens = 200000
 
 [state]
