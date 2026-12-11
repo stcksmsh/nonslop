@@ -55,7 +55,16 @@ def main() -> None:
         merged = json.loads((wired / ".claude" / "settings.json").read_text(encoding="utf-8"))
         assert merged["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] == "300000", "an existing value must be kept"
         assert merged["enabledPlugins"] == {"nonslop@nonslop": False, "other@x": True}, merged
-        assert "nonslop" in merged["extraKnownMarketplaces"], merged
+        assert merged["extraKnownMarketplaces"]["nonslop"]["source"] == \
+            {"source": "github", "repo": "stcksmsh/nonslop"}, merged
+
+        broken = work / "broken"
+        subprocess.run(["git", "init", "-q", str(broken)], check=True)
+        (broken / ".claude").mkdir()
+        (broken / ".claude" / "settings.json").write_text('{"enabledPlugins": []}', encoding="utf-8")
+        result = init(broken, first)
+        assert result.returncode == 1 and "enabledPlugins must be an object" in result.stderr, result.stderr
+        assert "Traceback" not in result.stderr, result.stderr
     finally:
         shutil.rmtree(work, ignore_errors=True)
 

@@ -1,6 +1,6 @@
 # Compatibility
 
-This page lists what nonslop keeps stable for scripts, CI and wired projects, and how version numbers say when that changes. It is read off the code on `main` at 0.2.34. Each exit code names the file and function it comes from.
+This page lists what nonslop keeps stable for scripts, CI and wired projects, and how version numbers say when that changes. It is read off the code on `main` at 0.2.35. Each exit code names the file and function it comes from.
 
 ## Versioning policy
 
