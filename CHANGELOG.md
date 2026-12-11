@@ -5,6 +5,17 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
 
 "Upgrade" lists what a wired project must change by hand after updating, if anything.
 
+## 0.2.32
+
+- **`nonslop status` names untracked-only leftovers.** When a worktree's only changes are untracked files
+  (such as a `__pycache__/` the project does not ignore), its `->` line names the first few paths and says
+  that build output belongs in `.gitignore`. The worktree is still marked `DIRTY` and still kept by
+  `nonslop clean` and `slice close`; tracked changes keep the old message.
+- **`nonslop slice new` records `Scope Out` as written.** `scope_out` holds one trimmed entry per line of the
+  brief's `Out:` text, prose and paths alike, instead of single words. It is `[]` when there is no Out text.
+
+Upgrade: nothing required.
+
 ## 0.2.31
 
 - **`nonslop --help`, `-h` and `help` exit 0.** They print the usage as before. No command, or an unknown
