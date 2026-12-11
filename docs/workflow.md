@@ -6,7 +6,7 @@ How the parts of nonslop fit together: who does what, how one slice goes from a 
 
 - **Owner**: you. You give the goal, answer decisions, provide secrets, and merge (or let the coordinator merge, see [Merge policy](#merge-policy)). Only you change `.nonslop.toml`, lint, test and CI configuration. "Merged", "engineering-complete" and "owner-accepted" are three separate statuses, and only you give the last one.
 - **Coordinator**: the main Claude Code session, started with `/nonslop:coordinator` ([skills/coordinator/SKILL.md](../skills/coordinator/SKILL.md)). It turns the goal into slices, writes each brief, dispatches builders, runs `slice verify`, dispatches reviewers, watches CI and keeps the state file. It does not implement, except for truly minimal edits (at most three small edits in one file). It sends you one line when you have something to do: `ACTION: merge #n`, `ACTION: check <what>`, `ACTION: decide <question>`.
-- **Builder**: a subagent, `nonslop:builder` ([agents/builder.md](../agents/builder.md)). It implements exactly one slice on its own branch in its own worktree, opens a draft pull request, reports `DONE` or `BLOCKED`, and stops. It cannot ask you anything directly; a `BLOCKED` report with one answerable question is how it asks.
+- **Builder**: a subagent, `nonslop:builder` ([agents/builder.md](../agents/builder.md)). It implements exactly one slice on its own branch in its own worktree, opens a pull request, reports `DONE` or `BLOCKED`, and stops. It cannot ask you anything directly; a `BLOCKED` report with one answerable question is how it asks.
 - **Reviewer**: a read-only subagent, `nonslop:reviewer` ([agents/reviewer.md](../agents/reviewer.md)). It reads one diff with fresh context, judges it against the brief's numbered items, and returns a verdict. It never edits, and it does not run the tests: the coordinator's verify result is its evidence.
 
 Every agent in a wired project receives the same rules ([rules/core.md](../rules/core.md)) plus the project's commands and `[rules].notes`, injected by the `SessionStart` and `SubagentStart` hooks ([scripts/session_start.py](../scripts/session_start.py)). A main session also gets the state file and the open slice records, plus a warning when the state file differs from the remote default branch's copy and, on startup and clear, a "Disk:" line; a subagent gets neither the state file nor the slice records. `nonslop rules` prints the main session's version without the freshness warning and the "Disk:" line.
@@ -14,7 +14,7 @@ Every agent in a wired project receives the same rules ([rules/core.md](../rules
 ## A slice, start to merge
 
 1. **Brief.** The coordinator writes the builder prompt to a file under the scratch directory and runs `nonslop slice new <brief.md>`. It refuses a brief without the required sections, without a "Done means" list of checkable items (numbered, or bulleted with `-` or `*`) or without `Scope In` paths; a branch that does not start with `[done].branch_prefix`; a scope that overlaps another open slice (`--force` passes an intended overlap); a scope over 12 files (`--force` passes it with a note; the coordinator aims for about eight); and a new slice once `[slice] max_in_flight` slices (default 2) are open, which `--force` does not pass. On success it writes the slice record.
-2. **Build.** A builder implements it in its own worktree, from the remote default branch, and opens a draft pull request. When it tries to finish, the [finish checks](#finish-checks) run: slop checks, scope, clean tree, pushed, open pull request, the `[done].run` gates.
+2. **Build.** A builder implements it in its own worktree, from the remote default branch, and opens a pull request. When it tries to finish, the [finish checks](#finish-checks) run: slop checks, scope, clean tree, pushed, open pull request, the `[done].run` gates.
 3. **Verify.** `nonslop slice verify <branch>` repeats the checks on the pushed commit in a fresh worktree. See [Verify](#verify-independent-of-the-builder).
 4. **Review.** A reviewer judges the diff; `nonslop slice review` records its verdict against the commit it judged. See [Review](#review-verdicts-and-rounds).
 5. **CI.** The coordinator waits for every check on the pull request.
@@ -55,7 +55,7 @@ Out: <what must not be touched, and who is working there>
 <cases the task does not state but the code will meet, and the behaviour wanted, or "owner to decide">
 
 ## Deliverables
-Draft PR. <captures, clips or renders, and how to make them>
+PR. <captures, clips or renders, and how to make them>
 
 ## Precepts
 <UI slices only: precept IDs from docs/PRECEPTS.md, tokens in docs/DESIGN.md>
