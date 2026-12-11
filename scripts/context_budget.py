@@ -14,13 +14,18 @@ when `budget_tokens` is not in the file: three quarters of the window, capped at
 triggers about 33k below the auto-compact window (measured 2026-12-10), so the budget has to fire first:
 a 200K window compacts near 167k and gets 150000; a 1M window (auto-compact window ~400K by default,
 or 250k under the coordinator's `/autocompact 250k`) compacts at ~217k or later and gets 200000, where a
-checkpoint is still cheap. With no window in the input (older Claude Code, UserPromptSubmit) or a
-malformed or zero one, the default is 200000.
+checkpoint is still cheap. That holds for windows over 132k, and only while the auto-compact window is more
+than the budget plus ~33k (over ~183k on a 200K window, over ~233k on a 1M one): a lower `/autocompact`
+compacts earlier, and hook input does not say so. The window is kept per session in scratch, so
+UserPromptSubmit, which gets none, uses the window the last tool hook saw. With no window seen (older
+Claude Code) or a malformed or zero one, the default is 200000.
 
-At or over the budget: PostToolBatch adds the checkpoint message as context before the next model call
-(its `decision: "block"` would end the turn, leaving the model no turn to checkpoint in); PostToolUse
-blocks with the message, which Claude Code shows the model next to the tool result; UserPromptSubmit adds
-the same message as context, because blocking the prompt would hide it from the model.
+At or over the budget: PostToolBatch (what hooks/hooks.json registers) adds the checkpoint message as
+context before the next model call (its `decision: "block"` would end the turn, leaving the model no turn
+to checkpoint in); UserPromptSubmit adds it as context too, because blocking the prompt would hide it from
+the model. PostToolUse blocks with the message, which Claude Code shows the model next to the tool result;
+hooks/hooks.json does not register it, and it stays for a Claude Code without PostToolBatch, where
+registering this script on PostToolUse instead is the fallback.
 
 A cloud session has no transcript on disk (`transcript_path` is empty), so there the hook estimates:
 a fixed allowance for the system prompt and tools, plus the characters of every prompt, tool input and
@@ -60,6 +65,28 @@ def window_size(hook_input: dict) -> int | None:
     window = hook_input.get("context_window")
     size = window.get("context_window_size") if isinstance(window, dict) else None
     return size if isinstance(size, int) and not isinstance(size, bool) and size > 0 else None
+
+
+def session_window(hook_input: dict, start: Path) -> int | None:
+    """The window from this input, else the last one this session's tool hooks saw (kept in scratch), else None.
+
+    UserPromptSubmit gets no window; without the stored one it would fall back to 200000, above a 200K
+    window's compaction point, and never fire."""
+    window = window_size(hook_input)
+    session_id = hook_input.get("session_id")
+    loaded = load_config(start)
+    if not session_id or loaded is None:
+        return window
+    path = session_file(*loaded, session_id, ".window")
+    if window:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(str(window), encoding="utf-8")
+        return window
+    try:
+        stored = int(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return stored if stored > 0 else None
 
 
 def budget(start: Path, window: int | None) -> int:
@@ -150,7 +177,7 @@ def check() -> int:
     if not isinstance(hook_input, dict) or hook_input.get("agent_id"):
         return 0
     start = start_dir(hook_input)
-    limit = budget(start, window_size(hook_input))
+    limit = budget(start, session_window(hook_input, start))
     if not limit:
         return 0
     transcript = hook_input.get("transcript_path", "")

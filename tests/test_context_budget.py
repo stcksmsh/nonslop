@@ -132,8 +132,27 @@ def main() -> None:
         out = json.loads(hook(repo, transcript, event="PostToolBatch", tool_calls=calls, session_id="cloud-3",
                               transcript_path=""))
         assert "an estimated" in out["hookSpecificOutput"]["additionalContext"], "a batch counts every call"
-        assert hook(repo, transcript, event="PostToolBatch", tool_calls="junk", session_id="cloud-4",
-                    transcript_path="") == "", "a malformed batch adds nothing"
+        # A crash is swallowed (fails open) and prints nothing, so seed the estimate past the budget: a
+        # malformed batch that is handled adds nothing and still reports.
+        (estimate.parent / "cloud-4.context").write_text(str(4 * 200_000), encoding="utf-8")
+        for junk in ("junk", [1, None, "x"]):
+            out = json.loads(hook(repo, transcript, event="PostToolBatch", tool_calls=junk, session_id="cloud-4",
+                                  transcript_path=""))
+            assert "estimated 230,000 tokens" in out["hookSpecificOutput"]["additionalContext"], \
+                f"a malformed batch {junk!r} adds nothing and does not crash"
+
+        # UserPromptSubmit gets no window: it uses the one this session's last tool hook saw.
+        write_transcript(transcript, assistant(160_000))
+        assert hook(repo, transcript, event="UserPromptSubmit", session_id="s-win") == "", \
+            "no stored window: 200000"
+        out = json.loads(hook(repo, transcript, event="PostToolBatch", session_id="s-win", tool_calls=[],
+                              context_window={"context_window_size": 200_000}))
+        assert "budget of 150,000" in out["hookSpecificOutput"]["additionalContext"], out
+        out = json.loads(hook(repo, transcript, event="UserPromptSubmit", session_id="s-win"))
+        assert "budget of 150,000" in out["hookSpecificOutput"]["additionalContext"], \
+            "UserPromptSubmit uses the stored window"
+        assert hook(repo, transcript, event="UserPromptSubmit", session_id="s-other") == "", \
+            "the stored window is per session"
 
         config.unlink()
         write_transcript(transcript, assistant(500_000))
