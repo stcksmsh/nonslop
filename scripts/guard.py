@@ -1166,8 +1166,6 @@ class Guard:
                 return (f"{repo}'s .nonslop.toml sets `{bad}` to something other than a [{bad}] table, so its merge "
                         f"settings cannot be read. Fix that file in {repo}; if the owner said to merge anyway, they merge it.")
             merge, done = config.get("merge", {}), config.get("done", {})
-            if (url := re.search(r"/pull/(\d+)", pr)):
-                pr = url[1]
             return self.unready_reason(pr, merge, repo, done, note)
         merge = self.config.get("merge", {})
         if merge.get("guard", True) is False:
@@ -1219,12 +1217,13 @@ class Guard:
     def pull_request(self, pr: str, repo: str, base: str) -> dict | None:
         """number, headRefName, headRefOid and state (OPEN, CLOSED or MERGED) of the pull request a merge names:
         a number, a URL, a branch, or "" for the current branch's. None when it cannot be looked up."""
-        if (url := re.search(r"/pull/(\d+)", pr)):
+        # as gh reads its argument: an http(s) pull request URL, a number (`#7` too), else a branch name
+        if (url := re.match(r"https?://[^/]+/[^/]+/[^/]+/pull/(\d+)(?:[/?#]|$)", pr)):
             pr = url[1]
-        if pr.isdigit():
-            found = self.api(f"{base}/pulls/{pr}")
+        if re.fullmatch(r"#?\d+", pr):
+            found = self.api(f"{base}/pulls/{pr.lstrip('#')}")
         else:
-            branch = pr or git_out(["branch", "--show-current"], self.cwd)[1].strip()
+            branch = pr or self.merge_branch()
             owner = repo.split("/")[0] if repo else "{owner}"
             listed = self.api(f"{base}/pulls?head={owner}:{quote(branch, safe='/')}&state=all&per_page=100") if branch else None
             pulls = [p for p in listed if isinstance(p, dict)] if isinstance(listed, list) else []
@@ -1240,25 +1239,41 @@ class Guard:
         ok = isinstance(info["headRefName"], str) and isinstance(info["headRefOid"], str)
         return info if ok and re.fullmatch(r"[0-9a-f]{40}", info["headRefOid"]) else None
 
+    def merge_branch(self) -> str:
+        """The branch whose pull request a bare `gh pr merge` merges: the current branch's push target
+        (branch.<name>.merge), else its own name."""
+        branch = git_out(["branch", "--show-current"], self.cwd)[1].strip()
+        if not branch:
+            return ""
+        code, target = git_out(["config", f"branch.{branch}.merge"], self.cwd)
+        target = target.strip() if code == 0 else ""
+        return target.removeprefix("refs/heads/") if target.startswith("refs/heads/") else branch
+
+    def pages(self, path: str, key: str) -> list | None:
+        """Every item under `key` of a paged REST answer; None when a page cannot be read or there are
+        more than 1000 (not all seen, so not proven)."""
+        items: list = []
+        for page in range(1, 11):
+            data = self.api(f"{path}?per_page=100&page={page}")
+            if not isinstance(data, dict) or not isinstance(data.get(key), list):
+                return None
+            items += data[key]
+            if len(data[key]) < 100:
+                return items
+        return None
+
     def ci_problem(self, head: str, merge: dict, base: str) -> str | None:
         """Every check run and commit status on the head: all must have passed (no `--required` filter over REST)."""
         unreadable = "could not read this head's CI over the GitHub REST API, so CI is not proven passing"
-        runs: list = []
-        for page in range(1, 11):
-            data = self.api(f"{base}/commits/{head}/check-runs?per_page=100&page={page}")
-            if not isinstance(data, dict) or not isinstance(data.get("check_runs"), list):
-                return unreadable
-            runs += data["check_runs"]
-            if len(data["check_runs"]) < 100:
-                break
-        status = self.api(f"{base}/commits/{head}/status")
-        if not isinstance(status, dict) or not isinstance(status.get("statuses") or [], list):
+        runs = self.pages(f"{base}/commits/{head}/check-runs", "check_runs")
+        statuses = self.pages(f"{base}/commits/{head}/status", "statuses")
+        if runs is None or statuses is None:
             return unreadable
         checks = [(r.get("name"), "pending" if r.get("status") != "completed" else
                    "pass" if r.get("conclusion") in ("success", "neutral", "skipped") else "fail")
                   for r in runs if isinstance(r, dict)]
         checks += [(s.get("context"), {"success": "pass", "pending": "pending"}.get(str(s.get("state")), "fail"))
-                   for s in status.get("statuses") or [] if isinstance(s, dict)]
+                   for s in statuses if isinstance(s, dict)]
         if not checks:
             if merge.get("allow_no_ci", False):
                 return None

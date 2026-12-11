@@ -546,9 +546,12 @@ elif path.startswith(base + "commits/" + head + "/check-runs?") and ci != "unrea
                      {"name": "lint", "status": "completed", "conclusion": "skipped"}],
             "fail": [{"name": "ci", "status": "completed", "conclusion": "failure"},
                      {"name": "docs", "status": "in_progress", "conclusion": None}],
-            "pending": [{"name": "ci", "status": "queued", "conclusion": None}]}.get(ci, [])
+            "pending": [{"name": "ci", "status": "queued", "conclusion": None}],
+            "many": [{"name": f"ok{i}", "status": "completed", "conclusion": "success"} for i in range(100)]}.get(ci, [])
+    if ci == "many" and path.endswith("&page=2"):
+        runs = [{"name": "late", "status": "completed", "conclusion": "failure"}]
     print(json.dumps({"total_count": len(runs), "check_runs": runs}))
-elif path == base + "commits/" + head + "/status":
+elif path.startswith(base + "commits/" + head + "/status?"):
     statuses = [{"context": "legacy", "state": "error"}] if ci == "status-fail" else []
     print(json.dumps({"state": "pending" if not statuses else "failure", "statuses": statuses}))
 else:
@@ -585,6 +588,11 @@ def test_merge_log(repo: Path, work: Path) -> None:
     out, last = merge("claude/ready")
     check("a branch named in the merge is found over REST, its open pull request first",
           out.strip() == "" and last.get("pr") == "7", (out, last))
+    out, last = merge("'#7'")
+    check("`#7` names pull request 7, as gh reads it", out.strip() == "" and last.get("pr") == "7", (out, last))
+    out, _ = merge("claude/x/pull/7")
+    check("a branch name holding /pull/7 is looked up as a branch, not as pull request 7",
+          '"deny"' in out and "could not look this pull request up" in out, out)
     out, _ = merge("9")
     check("a merged pull request is refused as MERGED", '"deny"' in out and "is MERGED, not open" in out, out)
     out, _ = merge("12")
@@ -592,7 +600,7 @@ def test_merge_log(repo: Path, work: Path) -> None:
           '"deny"' in out and "could not look this pull request up over the GitHub REST API" in out, out)
     for ci, word in [("fail", "CI is failing: ci\\n"), ("pending", "CI is still running"),
                      ("status-fail", "CI is failing: legacy"), ("none", "no CI checks ran"),
-                     ("unreadable", "could not read this head's CI")]:
+                     ("unreadable", "could not read this head's CI"), ("many", "CI is failing: late")]:
         os.environ["FAKE_CI"] = ci
         try:
             out, _ = merge("7")
@@ -615,7 +623,7 @@ elif path == "pulls/5":
     print(json.dumps({"number": 5, "head": {"ref": "claude/x", "sha": head}, "state": "open", "merged_at": None}))
 elif path.startswith("commits/" + head + "/check-runs?"):
     print(json.dumps({"total_count": 0, "check_runs": []}))
-elif path == "commits/" + head + "/status":
+elif path.startswith("commits/" + head + "/status?"):
     print(json.dumps({"state": "pending", "statuses": []}))
 else:
     sys.exit(1)
