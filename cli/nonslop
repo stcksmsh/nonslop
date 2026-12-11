@@ -62,11 +62,11 @@ def load_project(root: Path) -> dict:
     return parse_config(path)
 
 
-# Allowed by earlier templates. Each can run any command, which defeats the deny list
-# (`env rm -rf ...`, `find -exec`, `gh api -X DELETE`), so `init` takes them out again.
 # Older templates wrote this env key, which overrides the user's /autocompact choice.
 RETIRED_COMPACT_ENV = ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "200000")
 
+# Allowed by earlier templates. Each can run any command, which defeats the deny list
+# (`env rm -rf ...`, `find -exec`, `gh api -X DELETE`), so `init` takes them out again.
 RETIRED_ALLOW = ("Bash(env:*)", "Bash(timeout:*)", "Bash(python3:*)", "Bash(find:*)", "Bash(gh api:*)")
 
 

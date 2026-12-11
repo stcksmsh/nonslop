@@ -58,6 +58,9 @@ def main() -> None:
         assert merged["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] == "300000", "a person's value must be kept"
         assert "overrides the user's /autocompact" in result.stdout, result.stdout
         assert "autoCompactWindow" not in merged, merged
+        assert merged["enabledPlugins"] == {"nonslop@nonslop": False, "other@x": True}, merged
+        assert merged["extraKnownMarketplaces"]["nonslop"]["source"] == \
+            {"source": "github", "repo": "stcksmsh/nonslop"}, merged
 
         legacy = work / "legacy"
         subprocess.run(["git", "init", "-q", str(legacy)], check=True)
@@ -74,9 +77,6 @@ def main() -> None:
         assert cleaned["autoCompactWindow"] == 150000, "a person's autoCompactWindow must be kept"
         init(legacy, first)
         assert (legacy / ".claude" / "settings.json").read_text(encoding="utf-8") == after, "init must be idempotent"
-        assert merged["enabledPlugins"] == {"nonslop@nonslop": False, "other@x": True}, merged
-        assert merged["extraKnownMarketplaces"]["nonslop"]["source"] == \
-            {"source": "github", "repo": "stcksmsh/nonslop"}, merged
 
         broken = work / "broken"
         subprocess.run(["git", "init", "-q", str(broken)], check=True)
