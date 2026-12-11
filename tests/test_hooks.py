@@ -715,9 +715,13 @@ def test_merge_other_repo(repo: Path, work: Path) -> None:
 
 
 FAKE_GH_PR = """\
-import os, sys
-if sys.argv[1:3] == ["pr", "view"]:
-    print(open(os.environ["FAKE_PR"], encoding="utf-8").read())
+import json, os, sys
+if sys.argv[1:2] == ["api"] and "/pulls?head=" in sys.argv[2]:
+    pr = json.loads(open(os.environ["FAKE_PR"], encoding="utf-8").read())
+    state = pr["state"]
+    print(json.dumps([{"number": pr["number"], "state": "open" if state == "OPEN" else "closed",
+                       "merged_at": "2026-01-01T00:00:00Z" if state == "MERGED" else None,
+                       "head": {"ref": "b", "sha": pr["headRefOid"]}}]))
 else:
     sys.exit(1)
 """

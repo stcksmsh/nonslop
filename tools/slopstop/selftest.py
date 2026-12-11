@@ -124,7 +124,11 @@ CASES = [
             pub fn nothing() {}
             """),
          want={"narrating-comment", "doc-restates-sig", "silent-fallback", "let-underscore-var",
-               "thin-wrapper", "variant-of-existing", "single-impl-trait", "rs-empty-fn"}),
+               "thin-wrapper", "variant-of-existing", "single-impl-trait"}),
+    dict(name="rust: empty function (ast-grep)", path="src/empty.rs", tools=["ast-grep"],
+         base="pub fn id(x: f32) -> f32 { x }\n",
+         new="pub fn id(x: f32) -> f32 { x }\npub fn nothing() {}\n",
+         want={"rs-empty-fn"}),
     dict(name="rust: legitimate comments, docs and helpers stay quiet", path="src/ok.rs", tools=[],
          base="pub fn id(x: f32) -> f32 { x }\n",
          new=D("""\

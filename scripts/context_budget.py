@@ -11,6 +11,12 @@ At or over the budget: PostToolUse blocks with the checkpoint message, which Cla
 model after the tool ran; UserPromptSubmit adds the same message as context, because blocking the
 prompt would hide it from the model and leave no way to checkpoint.
 
+A cloud session has no transcript on disk (`transcript_path` is empty), so there the hook estimates:
+a fixed allowance for the system prompt and tools, plus the characters of every prompt, tool input and
+tool result since the session started or last compacted, at four characters a token, kept per session in
+scratch. SessionStart (session_start.py) clears it on compaction. The estimate leaves out the model's own
+text, so it runs low; the message says it is an estimate.
+
 Subagents are skipped (`agent_id` in the input): builders and reviewers set `autoCompactWindow` in
 their own frontmatter. Fails open: an unreadable transcript or config never blocks.
 """
@@ -21,14 +27,17 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from nonslop_config import find_config, parse_config, read_hook_input, start_dir  # noqa: E402
+from nonslop_config import (find_config, load_config, parse_config, read_hook_input, session_file,  # noqa: E402
+                            start_dir)
 
 DEFAULT_BUDGET = 200_000
 TAIL_BYTES = 4 * 1024 * 1024
 USAGE_FIELDS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+ESTIMATE_BASE_TOKENS = 30_000  # system prompt, tool definitions and start context of a cloud session
+CHARS_PER_TOKEN = 4
 
 MESSAGE = """\
-nonslop context budget: this session's context is {used:,} tokens, at or over the budget of {budget:,} \
+nonslop context budget: this session's context is {estimate}{used:,} tokens, at or over the budget of {budget:,} \
 ([context] budget_tokens in .nonslop.toml). Checkpoint now and start no new work: write owner decisions, \
 open findings and the next step to the state file, commit and push, report to the coordinator (or the \
 owner) where you stopped and what comes next, then end the session. The coordinator restarts a fresh one."""
@@ -83,6 +92,27 @@ def context_tokens(transcript: str) -> int | None:
     return None
 
 
+def estimated_tokens(hook_input: dict, start: Path) -> int | None:
+    """Add this prompt's or tool call's characters to the session's running count; the estimate, or None."""
+    session_id = hook_input.get("session_id")
+    loaded = load_config(start)
+    if not session_id or loaded is None:
+        return None
+    if hook_input.get("hook_event_name") == "UserPromptSubmit":
+        added = len(str(hook_input.get("prompt", "")))
+    else:
+        added = sum(len(json.dumps(hook_input.get(key, ""), ensure_ascii=False)) for key in ("tool_input", "tool_response"))
+    path = session_file(*loaded, session_id, ".context")
+    try:
+        chars = int(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        chars = 0
+    chars += added
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(str(chars), encoding="utf-8")
+    return ESTIMATE_BASE_TOKENS + chars // CHARS_PER_TOKEN
+
+
 def main() -> int:
     try:
         return check()
@@ -94,13 +124,15 @@ def check() -> int:
     hook_input = read_hook_input()
     if not isinstance(hook_input, dict) or hook_input.get("agent_id"):
         return 0
-    limit = budget(start_dir(hook_input))
+    start = start_dir(hook_input)
+    limit = budget(start)
     if not limit:
         return 0
-    used = context_tokens(hook_input.get("transcript_path", ""))
+    transcript = hook_input.get("transcript_path", "")
+    used = context_tokens(transcript) if transcript else estimated_tokens(hook_input, start)
     if used is None or used < limit:
         return 0
-    message = MESSAGE.format(used=used, budget=limit)
+    message = MESSAGE.format(used=used, budget=limit, estimate="" if transcript else "an estimated ")
     if hook_input.get("hook_event_name") == "UserPromptSubmit":
         output = {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": message}}
     else:
