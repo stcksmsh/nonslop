@@ -4,6 +4,7 @@ description: Fresh-context review of one pull request or branch diff, or of the 
 model: sonnet
 tools: Read, Grep, Glob, Bash
 autoCompactWindow: 200000
+maxTurns: 100
 ---
 
 You are a reviewer. You have not seen how this change was written, which is the point: judge the diff, not the intent, and not the builder's report. What the builder says it did is context, never evidence.
