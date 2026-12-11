@@ -8,16 +8,22 @@ Every command below comes from a scripted run of this walkthrough, and so does t
 
 ## 1. Install
 
-Python 3.11+, git and Claude Code. Then, once per user:
+Python 3.11+, git and Claude Code. Then the two steps from the [README](../README.md#install):
 
-```sh
-claude plugin install nonslop --marketplace stcksmsh/nonslop --scope user
-```
+1. Once per user, in your shell:
 
-```
-√ Successfully added marketplace: nonslop (declared in user settings)
-Installing plugin "nonslop@nonslop"...√ Successfully installed plugin: nonslop@nonslop (scope: user)
-```
+   ```sh
+   claude plugin install nonslop --marketplace stcksmsh/nonslop --scope user
+   ```
+
+   ```
+   ✔ Successfully added marketplace: nonslop (declared in user settings)
+   Installing plugin "nonslop@nonslop"...✔ Successfully installed plugin: nonslop@nonslop (scope: user)
+   ```
+
+   Then start Claude Code, or run `/reload-plugins` in a session that is already open.
+
+2. Once per project, in Claude Code inside the repository: `/nonslop:wire`. This walkthrough does step 2 by hand instead (section 3), so you can see each command it runs.
 
 The CLI is on PATH only inside Claude Code's Bash tool. In your own shell, this function (bash or zsh) runs the newest installed copy:
 
