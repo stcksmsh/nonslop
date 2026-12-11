@@ -1,6 +1,7 @@
 """Shared helpers for nonslop hook scripts. Stdlib only, Python 3.11+."""
 
 import hashlib
+import importlib
 import json
 import os
 import re
@@ -48,7 +49,23 @@ def read_hook_input() -> dict:
 
 
 def start_dir(hook_input: dict) -> Path:
-    return Path(hook_input.get("cwd") or os.getcwd())
+    """The folder a hook works from: the session's `cwd`, or the one wired repository directly below it.
+
+    A cloud session starts in the home folder with the repository cloned one level down. When `cwd` has
+    no .nonslop.toml up its tree and is not inside a repository, and exactly one repository directly
+    below it holds .nonslop.toml, hooks work from that repository. A nonslop checkout beside it does not
+    count when there are others. Two or more left: none is picked.
+    """
+    cwd = Path(hook_input.get("cwd") or os.getcwd())
+    return wired_child(cwd) or cwd
+
+
+def wired_child(cwd: Path) -> Path | None:
+    if find_config(cwd) is not None or any((d / ".git").exists() for d in (cwd, *cwd.parents)):
+        return None
+    # slopstop's hooks apply the same rule; import it only on this rare path, slop.py is large
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools" / "slopstop"))
+    return importlib.import_module("slop").wired_child(cwd)
 
 
 def find_config(start: Path) -> Path | None:

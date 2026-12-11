@@ -134,7 +134,7 @@ note = "whole value"
 def doctor(project: Path, **env: str) -> str:
     """`nonslop doctor` in project with only the given side variables set."""
     base = {k: v for k, v in os.environ.items() if k not in ("NONSLOP_SIDE", "CLAUDE_CODE_REMOTE")}
-    result = subprocess.run([sys.executable, str(ROOT / "bin" / "nonslop"), "doctor"], cwd=project,
+    result = subprocess.run([sys.executable, str(ROOT / "cli" / "nonslop"), "doctor"], cwd=project,
                             env={**base, **env}, capture_output=True, text=True, check=False)
     return result.stdout + result.stderr
 

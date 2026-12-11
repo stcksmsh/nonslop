@@ -9,6 +9,18 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/compatibility.md](docs/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.37
+
+- **The CLI moved from `bin/nonslop` to `cli/nonslop`.** claude.ai refuses an account plugin with files in
+  its `bin/` folder. `nonslop` stays on PATH inside Claude Code: the SessionStart hook adds `cli/` to the
+  Bash tool's PATH through `$CLAUDE_ENV_FILE`, in every session where the plugin is enabled. The guard
+  accepts both paths.
+- **Hooks find the repository one folder down.** A session that starts outside any repository (a cloud
+  thread in the home folder) works on the repository directly below it when exactly one holds
+  `.nonslop.toml`; with two or more, nonslop stays off. All nonslop hooks and slopstop's hooks use this.
+- Upgrade: a shell function or symlink that points at `<plugin>/bin/nonslop` must point at
+  `<plugin>/cli/nonslop`; re-run `tools/cloud/setup.sh` where it linked the CLI.
+
 ## 0.2.36
 
 - **Context budget hook.** After every tool call and prompt in the main session, `scripts/context_budget.py`
@@ -19,7 +31,7 @@ From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:"
   blocks. A host can force a larger auto-compact window than the project wants, and a plugin cannot set env;
   this is the budget a plugin can enforce.
 - A session that starts outside a git repository, such as a cloud thread in the home folder with the repo
-  cloned below it, takes its `[context]` from the first repository directly below that has `.nonslop.toml`.
+  cloned below it, takes its `[context]` from the one repository directly below it that has `.nonslop.toml`.
 
 ## 0.2.35
 

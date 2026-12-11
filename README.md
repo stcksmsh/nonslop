@@ -48,10 +48,10 @@ Restart Claude Code afterwards. To work on nonslop itself without installing it,
 Inside Claude Code, `nonslop` is on PATH in the Bash tool while the plugin is enabled; agents and the slash commands use it there. In your own terminal it is not. After a user install it lives in the plugin cache, under a directory named for the version. This shell function (bash or zsh) runs the newest installed copy, from `$CLAUDE_CONFIG_DIR` when that is set:
 
 ```sh
-nonslop() { "$(ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/nonslop/nonslop/*/ | sort -V | tail -1)bin/nonslop" "$@"; }
+nonslop() { "$(ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/nonslop/nonslop/*/ | sort -V | tail -1)cli/nonslop" "$@"; }
 ```
 
-`claude plugin list` shows the installed version. Or clone this repository and use `bin/nonslop` from the checkout; `nonslop doctor` shows the installed plugin's version next to the version of the copy it runs from. The rest of this README writes plain `nonslop`.
+`claude plugin list` shows the installed version. Or clone this repository and use `cli/nonslop` from the checkout; `nonslop doctor` shows the installed plugin's version next to the version of the copy it runs from. The rest of this README writes plain `nonslop`.
 
 ## Quickstart
 
@@ -138,7 +138,7 @@ So on that project the checks found most seeded slop, but few of their findings 
 ## Layout
 
 ```
-bin/nonslop        CLI
+cli/nonslop        CLI
 scripts/           hook entry points, the guard, the gate runner, slice records, stats (stdlib Python)
 tools/slopstop/    static slop checks and the shell-command reader, self-contained (see NONSLOP-CHANGES.md)
 tests/             hook payload tests and the slice commands end to end

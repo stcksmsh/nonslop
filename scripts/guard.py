@@ -113,7 +113,7 @@ DELIMITER = re.compile(r"""(?:'[^']*'|"[^"\\$`]*"|\\[^\n]|[\w.@%+=:,/-])+""")
 TEXT_ONLY = {"cat", "tee", "echo", "printf", "gh", "git", "cd", "pushd", "popd", "mkdir", "true", ":"}
 # `nonslop` as a word or a path's last part; not `.nonslop.toml`, `nonslop_config` or `tmp/nonslop/`
 NONSLOP = re.compile(r"(?<![\w.-])nonslop(?![\w./-])")
-NONSLOP_PROG = re.compile(r"(?:.*/)?bin/nonslop|nonslop")
+NONSLOP_PROG = re.compile(r"(?:.*/)?(?:bin|cli)/nonslop|nonslop")
 # the programs a subagent may name nonslop to: they only read, and run nothing they are given
 SEARCHERS = {"grep", "egrep", "fgrep", "cat", "head", "tail", "wc"}
 NOT_LITERAL = re.compile(r"[$`*?\[{]")  # a word the shell may expand into other words
@@ -594,7 +594,7 @@ def inside(path: Path, parent: Path | None) -> bool:
 
 
 def slice_subcommand(simple) -> str | None:
-    """The word after `nonslop slice` (also `python3 bin/nonslop slice`), "" when there is none;
+    """The word after `nonslop slice` (also `python3 cli/nonslop slice`), "" when there is none;
     None when this is not a `nonslop slice` call."""
     argv = simple.argv
     # an empty program is a substitution, as in `"$(command -v nonslop)" slice ...`
@@ -684,7 +684,7 @@ def file_call(argv: list[str]) -> bool:
 
 def plain_mentions(argv: list[str], command: str, lone: bool) -> int:
     """The `nonslop` words in one top-level command that may stand: all of them in a plain call
-    (`nonslop ...`, `bin/nonslop ...`, `python3 <path>/bin/nonslop ...` with literal words) or a search;
+    (`nonslop ...`, `cli/nonslop ...`, `python3 <path>/cli/nonslop ...` with literal words) or a search;
     and, when the command is this one call alone and sets nothing (`lone`), those in a message (see
     messages) or in path arguments of a file_call."""
     words = [dequoted(word) for word in argv]
@@ -838,7 +838,8 @@ class Guard:
         self.input = hook_input
         self.config = config
         self.root = root                       # where .nonslop.toml is: this worktree's root
-        self.start = start_dir(hook_input)
+        # where the shell really runs: the session's cwd, even when the config came from a repository below it
+        self.start = Path(hook_input.get("cwd") or os.getcwd())
         # where the part of a command being judged runs (see places)
         self.cwd = self.start
         self.switched: dict[str, str] = {}
@@ -1285,7 +1286,7 @@ class Guard:
             return "secret-read", self.secret_message(hit)
         if self.subagent and hidden_nonslop(command, bodies):
             return "slice-guard", ("run nonslop as its own plain command (`nonslop status`, "
-                                   "`python3 bin/nonslop slice verify claude/x`) with literal words: not through "
+                                   "`python3 cli/nonslop slice verify claude/x`) with literal words: not through "
                                    "xargs, a shell, `eval`, a substitution, a variable or another program, and not "
                                    "named in its words except to search for it (`grep -rn nonslop scripts/`).")
         if (not self.subagent and self.config.get("merge", {}).get("guard", True) is not False

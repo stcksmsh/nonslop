@@ -9,7 +9,7 @@ from harness import ROOT, run
 sys.path.insert(0, str(ROOT / "scripts"))
 from nonslop_config import load_config, state_dir
 
-BIN = ROOT / "bin" / "nonslop"
+BIN = ROOT / "cli" / "nonslop"
 PY = sys.executable
 passed = failed = 0
 

@@ -7,10 +7,10 @@ Issues and pull requests are welcome. For a bug, say what you ran, what you expe
 From a checkout, with Python 3.11 or newer and git:
 
 ```sh
-python3 bin/nonslop gates
+python3 cli/nonslop gates
 ```
 
-This runs the `[verify].run` gates from this repository's own `.nonslop.toml`, which is what CI runs: every `tests/test_*.py` (`python3 tests/run_all.py`), the slopstop selftest (`python3 bin/nonslop slop selftest`), and two compile checks. Gates run in order and stop at the first failure; each test file can also be run on its own (`python3 tests/test_hooks.py`).
+This runs the `[verify].run` gates from this repository's own `.nonslop.toml`, which is what CI runs: every `tests/test_*.py` (`python3 tests/run_all.py`), the slopstop selftest (`python3 cli/nonslop slop selftest`), and two compile checks. Gates run in order and stop at the first failure; each test file can also be run on its own (`python3 tests/test_hooks.py`).
 
 Some cases need the optional checkers. CI installs them with:
 

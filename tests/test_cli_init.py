@@ -1,4 +1,4 @@
-"""Checks `nonslop init --from` and the settings it merges. Run: python3 tests/test_cli_init.py [path/to/bin/nonslop]"""
+"""Checks `nonslop init --from` and the settings it merges. Run: python3 tests/test_cli_init.py [path/to/cli/nonslop]"""
 import json
 import shutil
 import subprocess
@@ -7,7 +7,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-BIN = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT / "bin" / "nonslop"
+BIN = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT / "cli" / "nonslop"
 
 
 def init(repo: Path, source: Path) -> subprocess.CompletedProcess:

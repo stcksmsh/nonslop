@@ -1,4 +1,4 @@
-"""Checks `nonslop gates`, the CLI's usage and config errors, and tests/run_all.py. Run: python3 tests/test_cli_gates.py [path/to/bin/nonslop]"""
+"""Checks `nonslop gates`, the CLI's usage and config errors, and tests/run_all.py. Run: python3 tests/test_cli_gates.py [path/to/cli/nonslop]"""
 import json
 import shutil
 import subprocess
@@ -7,7 +7,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-BIN = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT / "bin" / "nonslop"
+BIN = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT / "cli" / "nonslop"
 PY = sys.executable
 
 

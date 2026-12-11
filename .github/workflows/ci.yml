@@ -35,4 +35,4 @@ jobs:
       - name: Gates from .nonslop.toml
         # [verify].run: every tests/test_*.py, the slopstop selftest and the compile checks.
         # The tests commit in throwaway repositories and set their own identity there.
-        run: python bin/nonslop gates
+        run: python cli/nonslop gates

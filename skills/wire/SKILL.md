@@ -9,7 +9,7 @@ Wire this repo to nonslop. You propose; the owner merges. Never commit to the de
 
 Once `init` has run, the repo is opted in and hooks deny edits to `.nonslop.toml` and `.claude/settings.json`. After init, never touch either file. Any later change goes to the owner as a proposed diff. If a hook still blocks you or reports `gate-tampered` on them, stop and report; never revert or work around it.
 
-NONSLOP: this skill's base directory (given when it loaded) is `<plugin>/skills/wire`. Run `realpath <base>/../../bin/nonslop` once and use that absolute path. Run every NONSLOP call from the target repo root (or the dry-run worktree). Do not hard-code a user path.
+NONSLOP: this skill's base directory (given when it loaded) is `<plugin>/skills/wire`. Run `realpath <base>/../../cli/nonslop` once and use that absolute path. Run every NONSLOP call from the target repo root (or the dry-run worktree). Do not hard-code a user path.
 
 ## 1. Orient
 

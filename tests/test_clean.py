@@ -15,7 +15,7 @@ from pathlib import Path
 
 from harness import ROOT, run
 
-BIN = ROOT / "bin" / "nonslop"
+BIN = ROOT / "cli" / "nonslop"
 sys.path.insert(0, str(ROOT / "scripts"))
 slices = importlib.import_module("slices")
 nonslop_config = importlib.import_module("nonslop_config")

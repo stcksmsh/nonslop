@@ -1219,7 +1219,27 @@ def read_hook_input() -> dict:
 
 def hook_root(inp: dict) -> Path:
     cwd = Path(inp.get("cwd") or os.getcwd())  # cwd follows worktrees; CLAUDE_PROJECT_DIR does not
-    return git_root(cwd) or cwd
+    return git_root(cwd) or wired_child(cwd) or cwd
+
+def wired_child(cwd: Path) -> Path | None:
+    """A session outside any repository (a cloud session in the home folder) with exactly one repository
+    directly below it that holds .nonslop.toml works on that repository; a nonslop checkout beside it
+    does not count when there are others; with two or more left, on none.
+    Same rule as nonslop's scripts/nonslop_config.py `wired_child`."""
+    try:
+        wired = [c for c in cwd.iterdir() if c.is_dir() and (c / ".git").exists() and (c / ".nonslop.toml").is_file()]
+    except OSError:
+        return None
+    if len(wired) > 1:  # a nonslop checkout cloned beside the project is not the project
+        wired = [c for c in wired if not is_nonslop_checkout(c)]
+    return wired[0] if len(wired) == 1 else None
+
+def is_nonslop_checkout(path: Path) -> bool:
+    try:
+        manifest = json.loads((path / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(manifest, dict) and manifest.get("name") == "nonslop"
 
 def proposed_texts(inp: dict) -> tuple[str, str, str]:
     """(file_path, whole_file_before, whole_file_after) for Edit/Write/MultiEdit tool inputs."""

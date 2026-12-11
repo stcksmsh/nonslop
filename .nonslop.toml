@@ -7,15 +7,15 @@
 # No shell syntax (pipes, &&, VAR=x): commands are run without a shell. Wrap anything complex in a script.
 # [verify].run lists the gates; CI and `nonslop slice verify` both run them via `nonslop gates`.
 tests = "python3 tests/run_all.py"
-test = "python3 bin/nonslop slop selftest"
+test = "python3 cli/nonslop slop selftest"
 compile = "python3 -m compileall -q scripts tools"
-compile_cli = "python3 -m py_compile bin/nonslop"
+compile_cli = "python3 -m py_compile cli/nonslop"
 validate = "claude plugin validate ."
 
 [slop]
 # Seeded slop is the test data here: the eval seeds and the selftest cases must keep their slop.
 exclude = ["eval/**", "tools/slopstop/selftest.py"]
-# House pattern: scripts put their own directory on sys.path, then import (scripts/*.py, bin/nonslop).
+# House pattern: scripts put their own directory on sys.path, then import (scripts/*.py, cli/nonslop).
 allow_suppress = ["noqa: E402"]
 
 [done]

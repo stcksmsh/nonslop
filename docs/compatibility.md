@@ -15,19 +15,19 @@ The version is `version` in [.claude-plugin/plugin.json](../.claude-plugin/plugi
 
 ### Commands and exit codes
 
-`nonslop --help`, `-h` or `help` prints the usage and exits 0. No command, or an unknown one, prints the same usage and exits 2 ([bin/nonslop](../bin/nonslop) `main`).
+`nonslop --help`, `-h` or `help` prints the usage and exits 0. No command, or an unknown one, prints the same usage and exits 2 ([cli/nonslop](../cli/nonslop) `main`).
 
-Every command below that reads `.nonslop.toml`, except `rules`, exits 1 with a message when the current directory is not in a git repository or the project has no `.nonslop.toml` (`bin/nonslop` `project_root`, `load_project`; [scripts/slice_cli.py](../scripts/slice_cli.py) `project`; [scripts/stats.py](../scripts/stats.py) `cmd_stats`). `rules` exits 0 silently there (see [Known gaps](#known-gaps-before-10)). When `.nonslop.toml` is not valid TOML, every command that reads it, `rules` included, prints one line `nonslop: .nonslop.toml: <error>` on stderr and exits 1 ([scripts/nonslop_config.py](../scripts/nonslop_config.py) `parse_config`, `ConfigError`).
+Every command below that reads `.nonslop.toml`, except `rules`, exits 1 with a message when the current directory is not in a git repository or the project has no `.nonslop.toml` (`cli/nonslop` `project_root`, `load_project`; [scripts/slice_cli.py](../scripts/slice_cli.py) `project`; [scripts/stats.py](../scripts/stats.py) `cmd_stats`). `rules` exits 0 silently there (see [Known gaps](#known-gaps-before-10)). When `.nonslop.toml` is not valid TOML, every command that reads it, `rules` included, prints one line `nonslop: .nonslop.toml: <error>` on stderr and exits 1 ([scripts/nonslop_config.py](../scripts/nonslop_config.py) `parse_config`, `ConfigError`).
 
 A usage error, which includes an argument the table does not list, prints the command's usage line on stderr and exits 2, except `nonslop gate`, where 2 means park and a usage error exits 64 (`nonslop_config.py` `usage_error`). It runs nothing.
 
 | Command | Exit codes | Read from |
 |---|---|---|
-| `nonslop init [--from <file.toml>]` | 0 wired; 1 unreadable or invalid `--from` file, `.claude/settings.json` that is not valid JSON, or not in a git repository; 2 usage error | `bin/nonslop` `cmd_init`, `merge_settings` |
-| `nonslop doctor` | the exit code of `slop doctor`, which is 0 ([tools/slopstop/slop.py](../tools/slopstop/slop.py) `cmd_doctor`); 1 when not wired; 2 any argument | `bin/nonslop` `cmd_doctor` |
-| `nonslop check [--all \| --staged \| --base <ref>] [--fast] [--json]` | 0 no blocking slop finding and every `[done].run` gate passed; 1 otherwise; 2 usage error, also `--base` without a ref. The arguments go to `slop check` | `bin/nonslop` `cmd_check`; `slop.py` `cmd_check` |
-| `nonslop gates` | 0 every gate in `[verify].run` (else `[done].run`) passed; 1 a gate failed, timed out or could not start, or no gates are configured; 2 any argument | `bin/nonslop` `cmd_gates`; [scripts/gates.py](../scripts/gates.py) `run_gates` |
-| `nonslop rules` | 0, also outside a wired project; 1 invalid `.nonslop.toml`; 2 any argument | `bin/nonslop` `cmd_rules`; [scripts/session_start.py](../scripts/session_start.py) `main` |
+| `nonslop init [--from <file.toml>]` | 0 wired; 1 unreadable or invalid `--from` file, `.claude/settings.json` that is not valid JSON, or not in a git repository; 2 usage error | `cli/nonslop` `cmd_init`, `merge_settings` |
+| `nonslop doctor` | the exit code of `slop doctor`, which is 0 ([tools/slopstop/slop.py](../tools/slopstop/slop.py) `cmd_doctor`); 1 when not wired; 2 any argument | `cli/nonslop` `cmd_doctor` |
+| `nonslop check [--all \| --staged \| --base <ref>] [--fast] [--json]` | 0 no blocking slop finding and every `[done].run` gate passed; 1 otherwise; 2 usage error, also `--base` without a ref. The arguments go to `slop check` | `cli/nonslop` `cmd_check`; `slop.py` `cmd_check` |
+| `nonslop gates` | 0 every gate in `[verify].run` (else `[done].run`) passed; 1 a gate failed, timed out or could not start, or no gates are configured; 2 any argument | `cli/nonslop` `cmd_gates`; [scripts/gates.py](../scripts/gates.py) `run_gates` |
+| `nonslop rules` | 0, also outside a wired project; 1 invalid `.nonslop.toml`; 2 any argument | `cli/nonslop` `cmd_rules`; [scripts/session_start.py](../scripts/session_start.py) `main` |
 | `nonslop slice new <brief.md> [--force]` | 0 record written; 1 brief not ready, a record for the branch already open (without `--force`), `[slice] max_in_flight` reached (`--force` does not pass it), scope overlaps an open slice or covers more than 12 files (without `--force`), unreadable brief; 2 usage error, also an option other than `--force` | `slice_cli.py` `cmd_new` |
 | `nonslop slice verify <branch>` | 0 verified; 1 a check failed. Also 1, with no verdict line, when the branch is not on origin, is missing, or its worktree cannot be created; 2 usage error | `slice_cli.py` `cmd_verify` |
 | `nonslop slice review <branch> <clean\|minor\|must-fix> [--sha <sha>]` | 0 verdict recorded; 1 `--sha` does not match the branch head (stale verdict), branch missing; 2 usage error, also `--sha` without a value | `slice_cli.py` `cmd_review` |
@@ -37,7 +37,7 @@ A usage error, which includes an argument the table does not list, prints the co
 | `nonslop status [--no-remote]` | 0; 2 any other argument. `--no-remote` skips fetching and GitHub | `slice_cli.py` `cmd_status` |
 | `nonslop clean [--apply]` | 0; 1 `gh pr list` failed or gh is missing (nothing removed); 2 usage error | `slice_cli.py` `cmd_clean` |
 | `nonslop stats [--json] [--since <days>]` | 0; 2 usage error, also `--since` without a number after it | `stats.py` `cmd_stats` |
-| `nonslop slop <args>` | the exit code of `tools/slopstop/slop.py <args>`, passed through | `bin/nonslop` `cmd_slop`; `slop.py` `main` |
+| `nonslop slop <args>` | the exit code of `tools/slopstop/slop.py <args>`, passed through | `cli/nonslop` `cmd_slop`; `slop.py` `main` |
 | `nonslop gate [--wait] [--interval <s>] [--path <dir>]` | 0 every check passed; 1 a check failed; 2 park (on battery below 20%); 64 usage error. `--wait` repeats on 1 only | [scripts/gate.py](../scripts/gate.py) `cmd_gate`, `evaluate` |
 | `nonslop dispatch next <queue.toml> --owner <id> --pid <pid>` | 0 a job claimed; 1 nothing can be claimed now, the gate failed, invalid queue or state file; 2 park or usage error | [scripts/dispatch.py](../scripts/dispatch.py) `cmd_next`, `cmd_dispatch` |
 | `nonslop dispatch done <queue.toml> <n>` | 0 marked done; 1 no job `n`, invalid queue or state file; 2 usage error | `dispatch.py` `cmd_done` |
@@ -55,7 +55,7 @@ These are printed on stdout. Other lines around them are for people and may chan
 - `ESCALATE: <text>`: `slice review` recorded the third must-fix round or more.
 - The last line of `slice verify` when it reached a verdict: one JSON object, `{"type": "verdict", "slice": <branch>, "sha": <full sha>, "ok": <bool>, "failures": <int>}` (`slice_cli.py` `cmd_verify`).
 - `slice show`: the slice record as one JSON object (see [Slice records](#slice-records)).
-- `nonslop check --json`: slopstop's findings as a JSON array of objects with `rule`, `file`, `line`, `msg`, `sev` (`block` or `warn`), `tool` and `hint` (`slop.py` `cmd_check`). With `--json`, stdout holds only that array; the gate lines go to stderr (`bin/nonslop` `cmd_check`).
+- `nonslop check --json`: slopstop's findings as a JSON array of objects with `rule`, `file`, `line`, `msg`, `sev` (`block` or `warn`), `tool` and `hint` (`slop.py` `cmd_check`). With `--json`, stdout holds only that array; the gate lines go to stderr (`cli/nonslop` `cmd_check`).
 - `stats --json`: one JSON object with `gates`, `hook_logs`, `tokens_by_branch` and `slices`. `slices` maps each slice branch to `{status, dispatches, review_rounds, must_fix_rounds, verify}`, where `verify` is `true`, `false` or `null` (`stats.py` `collect`, `slice_stats`). The keys inside `gates`, `hook_logs` and `tokens_by_branch` follow slopstop's rules and the hook logs, and are not covered.
 - `dispatch next`: a claim prints `job <n>: <repo> <branch> ...`; `<n>` is the number `dispatch done` takes (`dispatch.py` `describe`).
 
@@ -84,7 +84,7 @@ One JSON file per slice branch under `<scratch>/nonslop/slices/` in the main che
 
 ### What `nonslop init` sets up, and the hooks
 
-`nonslop init` writes no hooks. It copies the template to `.nonslop.toml` when that file is missing, merges `env` (`CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH`, `CLAUDE_CODE_AUTO_COMPACT_WINDOW`), `extraKnownMarketplaces.nonslop`, `enabledPlugins["nonslop@nonslop"]` (keeping any value already set) and the `permissions` lists of [templates/settings.json](../templates/settings.json) into `.claude/settings.json`, removes the retired allow rules in `RETIRED_ALLOW`, and adds `.claude/tmp/` to `.gitignore` (`bin/nonslop` `cmd_init`, `merge_settings`). Which files it touches is stable; the rules inside the permission lists are not (see [Not covered](#not-covered)).
+`nonslop init` writes no hooks. It copies the template to `.nonslop.toml` when that file is missing, merges `env` (`CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH`, `CLAUDE_CODE_AUTO_COMPACT_WINDOW`), `extraKnownMarketplaces.nonslop`, `enabledPlugins["nonslop@nonslop"]` (keeping any value already set) and the `permissions` lists of [templates/settings.json](../templates/settings.json) into `.claude/settings.json`, removes the retired allow rules in `RETIRED_ALLOW`, and adds `.claude/tmp/` to `.gitignore` (`cli/nonslop` `cmd_init`, `merge_settings`). Which files it touches is stable; the rules inside the permission lists are not (see [Not covered](#not-covered)).
 
 The hooks come from the plugin itself, [hooks/hooks.json](../hooks/hooks.json), for every project with the plugin enabled. The events it uses are stable: `SessionStart`, `PreCompact`, `SubagentStart` (for `nonslop:builder` and `nonslop:reviewer`), `PreToolUse` (edits, Bash, Read, Grep and `SubagentHandback`), `PostToolUse` (edits), `PermissionDenied`, `Stop` and `SubagentStop` (for `nonslop:builder`). So are the agent names `nonslop:builder` and `nonslop:reviewer`.
 
@@ -97,7 +97,7 @@ The hooks come from the plugin itself, [hooks/hooks.json](../hooks/hooks.json), 
 - `eval/`.
 - `tools/cloud/`, which is the author's setup for their own repositories ([tools/cloud/README.md](../tools/cloud/README.md)).
 - The rules text agents receive (`rules/core.md`), the agent and skill prompts, and the guard's list of denied commands.
-- The `permissions` allow and deny lists in [templates/settings.json](../templates/settings.json) and `RETIRED_ALLOW` in `bin/nonslop`, which `nonslop init` merges into a project.
+- The `permissions` allow and deny lists in [templates/settings.json](../templates/settings.json) and `RETIRED_ALLOW` in `cli/nonslop`, which `nonslop init` merges into a project.
 
 ## Known gaps before 1.0
 

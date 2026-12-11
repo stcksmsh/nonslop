@@ -5,7 +5,7 @@ from pathlib import Path
 
 from harness import ROOT, run
 
-BIN = ROOT / "bin" / "nonslop"
+BIN = ROOT / "cli" / "nonslop"
 passed = failed = 0
 
 
