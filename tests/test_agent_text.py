@@ -1,5 +1,7 @@
 """Agent, skill and rule text must not name GraphQL-backed `gh pr` subcommands (cloud sessions refuse them) or tell a builder to open a draft
-pull request (a draft cannot be merged over REST). Run: python3 tests/test_agent_text.py"""
+pull request (a draft cannot be merged over REST). The builder and reviewer frontmatter must set `effort` and `maxTurns` within bounds, and
+the builder must not arm monitors or watches after its report (each expiry wakes it and it hands the report back again).
+Run: python3 tests/test_agent_text.py"""
 import re
 import sys
 from pathlib import Path
@@ -8,6 +10,32 @@ ROOT = Path(__file__).resolve().parent.parent
 SUBS = r"(view|diff|checks|list|merge|create|ready|edit|status|close|comment|review)\b"
 BAD = re.compile(r"gh (?:(?:-R|--repo)[ =]\S+ )?pr " + SUBS)
 DRAFT = re.compile(r"\bdraft (pull request|PR)\b|\*\*draft\*\* pull request|draft=true", re.I)
+EFFORTS = {"low", "medium", "high", "xhigh", "max"}
+# Most tool calls seen on one correct run: builder ~55, reviewer ~26. maxTurns must leave at least 3x that.
+PEAK_CALLS = {"builder": 55, "reviewer": 26}
+NO_WATCH = "After the report, do not start monitors, watches or background commands; end."
+
+
+def frontmatter(path: Path) -> dict:
+    lines = path.read_text().splitlines()
+    end = lines.index("---", 1)
+    return dict(line.split(": ", 1) for line in lines[1:end] if ": " in line)
+
+
+def frontmatter_problems() -> list[str]:
+    problems = []
+    for agent, peak in PEAK_CALLS.items():
+        path = f"agents/{agent}.md"
+        fields = frontmatter(ROOT / path)
+        if fields.get("effort") not in EFFORTS:
+            problems.append(f"{path}: effort {fields.get('effort')!r} is not one of {sorted(EFFORTS)}")
+        turns = fields.get("maxTurns", "")
+        if not turns.isdigit() or not 3 * peak <= int(turns) <= 1000:
+            problems.append(f"{path}: maxTurns {turns!r} is not an integer from {3 * peak} to 1000")
+    step9 = next((line for line in (ROOT / "agents/builder.md").read_text().splitlines() if line.startswith("9. ")), "")
+    if NO_WATCH not in step9:
+        problems.append(f"agents/builder.md: step 9 lacks {NO_WATCH!r}")
+    return problems
 
 
 def main() -> int:
@@ -17,7 +45,7 @@ def main() -> int:
         for p in files
         for n, line in enumerate(p.read_text().splitlines(), 1)
         if BAD.search(line) or DRAFT.search(line)
-    ]
+    ] + frontmatter_problems()
     print("\n".join(hits) or "test_agent_text: ok")
     return 1 if hits else 0
 
