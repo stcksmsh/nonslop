@@ -131,6 +131,33 @@ note = "whole value"
 """
 
 
+def doctor(project: Path, **env: str) -> str:
+    """`nonslop doctor` in project with only the given side variables set."""
+    base = {k: v for k, v in os.environ.items() if k not in ("NONSLOP_SIDE", "CLAUDE_CODE_REMOTE")}
+    result = subprocess.run([sys.executable, str(ROOT / "bin" / "nonslop"), "doctor"], cwd=project,
+                            env={**base, **env}, capture_output=True, text=True, check=False)
+    return result.stdout + result.stderr
+
+
+def cli_profile_cases(work: Path) -> None:
+    project = work / "cli-profiled"
+    project.mkdir()
+    (project / ".nonslop.toml").write_text(PROFILED, encoding="utf-8")
+    git(project, "init", "-q")
+    cloud = doctor(project, CLAUDE_CODE_REMOTE="true")
+    check("doctor in a cloud session: side, profile applied, cloud command, laptop fmt",
+          "side      cloud (profile.cloud: applied)" in cloud and "command   test: cargo +1.100.0" in cloud
+          and "command   fmt: cargo +1.99.0" in cloud, cloud)
+    laptop = doctor(project)
+    check("doctor on the laptop: no laptop profile, file commands",
+          "side      laptop (profile.laptop: none in .nonslop.toml)" in laptop
+          and "command   test: cargo +1.99.0" in laptop, laptop)
+    (project / ".nonslop.toml").write_text('[commands]\ntest = "x"\n\n[profile]\ncloud = "not a table"\n', encoding="utf-8")
+    scalar = doctor(project, CLAUDE_CODE_REMOTE="true")
+    check("doctor: a profile that is not a table is not reported as applied",
+          "side      cloud (profile.cloud: none in .nonslop.toml)" in scalar, scalar)
+
+
 def profile_cases(work: Path) -> None:
     project = work / "profiled"
     (project / ".git").mkdir(parents=True)
@@ -161,6 +188,7 @@ def profile_cases(work: Path) -> None:
 def body(work: Path) -> None:
     static_cases()
     profile_cases(work)
+    cli_profile_cases(work)
     root = work / "projects"
     kabl = repo(root, "kabl", KABL_CI, {".nonslop.toml": '[env]\nscratch = "scratch-x"\n'})
     aegis = repo(root, "aegis", AEGIS_CI, {"scripts/fetch-restic.sh": "exit 1\n", "scripts/fetch-restore-kit.sh": "exit 0\n",

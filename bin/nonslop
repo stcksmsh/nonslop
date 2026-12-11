@@ -155,7 +155,7 @@ def cmd_doctor(_args: list[str]) -> int:
     config = load_project(root)
     print(f"project   {root}")
     profiles = config.get("profile", {})
-    applied = "applied" if isinstance(profiles, dict) and side() in profiles else "none in .nonslop.toml"
+    applied = "applied" if isinstance(profiles, dict) and isinstance(profiles.get(side()), dict) else "none in .nonslop.toml"
     print(f"side      {side()} (profile.{side()}: {applied})")
     for name, command in config.get("commands", {}).items():
         print(f"command   {name}: {command or '(empty)'}")
