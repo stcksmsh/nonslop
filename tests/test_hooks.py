@@ -986,6 +986,23 @@ def test_shared_slop_logs(repo: Path) -> None:
     check("slop-stop reads a release from the common git dir", record.get("status") == "released"
           and record.get("slop_released", {}).get("findings") == released["claude/rel"]["findings"], record)
 
+    # What `nonslop slice verify` writes when it passes at the released commit.
+    slices.touch(config, tree, "claude/rel", status="open",
+                 verify={"sha": git(tree, "rev-parse", "HEAD"), "ok": True, "failures": [], "notes": [], "ts": int(time.time())})
+    importlib.import_module("slop_stop").note_release(config, tree, "claude/rel")
+    record = slices.load(config, tree, "claude/rel")
+    check("a release already copied does not undo a later passing verify at the same commit",
+          record.get("status") == "open", record)
+
+    git(tree, "commit", "-q", "--allow-empty", "-m", "after release")
+    released = {"claude/rel": {"ts": released["claude/rel"]["ts"] + 1, "session": "r2",
+                               "sha": git(tree, "rev-parse", "HEAD"), "findings": ["src/b.py:1 [stub-added] block"]}}
+    (common / "slopstop" / "released.json").write_text(json.dumps(released), encoding="utf-8")
+    importlib.import_module("slop_stop").note_release(config, tree, "claude/rel")
+    record = slices.load(config, tree, "claude/rel")
+    check("a newer release at a new commit is still copied", record.get("status") == "released"
+          and record.get("slop_released", {}).get("sha") == released["claude/rel"]["sha"], record)
+
     now = time.time()
     with (common / "slopstop" / "hits.jsonl").open("a", encoding="utf-8") as handle:
         handle.write(json.dumps({"ts": now, "event": "pre", "branch": "claude/rel", "rule": "shared-rule",

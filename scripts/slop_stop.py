@@ -100,11 +100,19 @@ def check(hook_input: dict, on_handback: bool, config: dict, root: Path) -> int:
 
 def note_release(config: dict, cwd: Path, branch: str) -> None:
     """slopstop lets an agent go after repeated identical findings and notes it in its own state.
-    Copy that into the slice record, which outlives the worktree."""
+    Copy that into the slice record, which outlives the worktree. slopstop never removes the entry, so a
+    release is copied once: copying it again would undo a later verify that proved the same commit."""
     code, git_dir = git_out(["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd)
     released = read_json(Path(git_dir) / "slopstop" / "released.json").get(branch) if code == 0 else None
-    if released and released.get("sha") == git_out(["rev-parse", "HEAD"], cwd)[1]:
-        slices.touch(config, cwd, branch, status="released", slop_released=released)
+    head = git_out(["rev-parse", "HEAD"], cwd)[1]
+    if not released or released.get("sha") != head:
+        return
+    record = slices.load(config, cwd, branch)
+    held = record.get("slop_released") or {}
+    verify = record.get("verify") or {}
+    if (held.get("ts"), held.get("sha")) == (released.get("ts"), head) or (verify.get("ok") and verify.get("sha") == head):
+        return
+    slices.touch(config, cwd, branch, status="released", slop_released=released)
 
 
 if __name__ == "__main__":
