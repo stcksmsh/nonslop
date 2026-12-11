@@ -9,6 +9,10 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/compatibility.md](docs/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.44
+
+The context budget hook reads `context_window.context_window_size`, which Claude Code 2.1.345 sends to tool, permission and Stop hooks. With no `budget_tokens` in `.nonslop.toml`, the default is now three quarters of the window, capped at 200000: 150000 on a 200K-window model, where auto-compaction near 167k came before the old 200000 budget, and 200000 on a 1M model as before. The window is kept per session, so `UserPromptSubmit`, which gets none, uses the same budget. With no window seen (older Claude Code) or a malformed one, it stays 200000. Hook input carries no current usage, so usage still comes from the transcript or the cloud estimate. The hook also handles `PostToolBatch` (one check per batch of parallel tool calls, adding the message as context instead of ending the turn), and the template leaves `budget_tokens` commented out. Upgrade: to get the derived default in an already wired project, comment out `budget_tokens = 200000` in `.nonslop.toml`; an explicit value still wins. The plugin's own hooks.json moves the check from `PostToolUse` to `PostToolBatch`.
+
 ## 0.2.43
 
 Agent, skill and rule text no longer tells agents to run `gh pr` subcommands (GraphQL, refused in Claude Code cloud sessions); it uses `gh api repos/<owner>/<repo>/...` REST forms or plain git. A test enforces it. Upgrade: none.
