@@ -223,6 +223,9 @@ def main() -> int:
     commands = {"init": cmd_init, "doctor": cmd_doctor, "check": cmd_check, "gates": cmd_gates, "rules": cmd_rules, "slop": cmd_slop,
                 "slice": cmd_slice, "status": cmd_status, "stats": cmd_stats,
                 "clean": cmd_clean, "gate": cmd_gate, "dispatch": cmd_dispatch}
+    if len(sys.argv) == 2 and sys.argv[1] in ("--help", "-h", "help"):
+        print(__doc__.strip())
+        return 0
     if len(sys.argv) < 2 or sys.argv[1] not in commands:
         print(__doc__.strip())
         return 2

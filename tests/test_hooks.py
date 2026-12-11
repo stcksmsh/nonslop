@@ -461,6 +461,11 @@ def test_slices(repo: Path, tree: Path) -> None:
 
     result = nonslop(repo, "slice", "verify", "claude/widget")
     check("verify fails on the out-of-scope change, independent of the builder", result.returncode == 1 and "scope" in result.stdout, result.stdout)
+    lines = result.stdout.strip().splitlines()
+    sha9 = git(tree, "rev-parse", "HEAD")[:9]
+    check("a failed verify ends with a human summary, then the JSON verdict",
+          len(lines) >= 2 and lines[-2] == f"FAIL claude/widget at {sha9}: 1 failure(s)"
+          and json.loads(lines[-1]).get("ok") is False, result.stdout)
     git(tree, "checkout", "-q", "origin/main", "--", "src/a.py")
     git(tree, "commit", "-qm", "back in scope")
     git(tree, "push", "-q")
@@ -473,6 +478,11 @@ def test_slices(repo: Path, tree: Path) -> None:
     check("verify passes at the pushed head and clears the release",
           result.returncode == 0 and record["verify"] == {**record["verify"], "sha": head, "ok": True}
           and record["status"] == "open", result.stdout + result.stderr)
+    lines = result.stdout.strip().splitlines()
+    check("a passed verify ends with a human line, then the JSON verdict",
+          len(lines) >= 2 and lines[-2] == f"ok  claude/widget verified at {head[:9]}"
+          and json.loads(lines[-1]) == {"type": "verdict", "slice": "claude/widget", "sha": head, "ok": True, "failures": 0},
+          result.stdout)
     check("verify leaves no worktree behind", git(repo, "worktree", "list") == trees_before)
     check("not ready without a review", any("review" in p for p in slices.merge_blockers(record, head, ["verify", "review"])))
     result = nonslop(repo, "slice", "review", "claude/widget", "clean", "--sha", "0000000")
@@ -943,6 +953,10 @@ def test_stats(repo: Path) -> None:
     check("stats reports the slice and the finish-check log",
           data.get("slices", {}).get("claude/widget", {}).get("must_fix_rounds") == 3
           and "released" in data.get("hook_logs", {}).get("done-check", {}), result.stdout[:600] + result.stderr)
+    result = nonslop(repo, "stats")
+    row = next((line for line in result.stdout.splitlines() if line.strip().startswith("claude/widget ")), "")
+    check("stats prints a slice row as key value pairs, not a dict",
+          "must_fix_rounds 3" in row and "verify " in row and "{" not in row and "'" not in row, result.stdout[-600:])
 
 
 def test_shared_slop_logs(repo: Path) -> None:
