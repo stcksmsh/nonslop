@@ -95,6 +95,27 @@ nonslop dispatch label <repo-dir> <pr> needs-device|cloud-ok   # set one label o
 The queue is `[[job]]` tables (`repo`, `branch`, `pr`, `heavy`, `note`) in priority order; the state is `<queue>.state.json` beside it.
 A claim lives while its `--pid` runs: from Claude Code's Bash tool pass `--pid $PPID` (the tool's shell's parent is the long-lived claude process). A reused pid can keep a dead claim alive; `done` does not check who holds the job; a USB power supply that is online counts as AC.
 
+## Cloud sessions and the laptop
+
+Two swarms share one repository through Git and pull requests. A cloud session (Claude Duet thread or
+claude.ai/code) implements and reviews; the laptop builds, runs and tests what needs the machine. A PR
+labelled `needs-device` belongs to the laptop (`nonslop dispatch`), one labelled `cloud-ok` to the cloud.
+
+```sh
+bash tools/cloud/setup.sh [--dry-run] [DIR]   # first step of a cloud session, or its environment setup script
+```
+
+`[profile.cloud]` and `[profile.laptop]` tables in `.nonslop.toml` override the rest of the file key by key on
+that side (`NONSLOP_SIDE`, else `cloud` when `CLAUDE_CODE_REMOTE=true`, else `laptop`), so one file can pin a
+laptop-only toolchain or path and still give cloud agents working commands:
+
+```toml
+[profile.cloud.commands]
+test = "cargo +1.100.0 test --workspace"
+```
+
+What works in a cloud session, measured, and what still blocks each project: `tools/cloud/README.md`.
+
 ## A slice, start to merge
 
 1. The coordinator writes the builder prompt to a file and runs `nonslop slice new`. A brief without numbered, checkable "Done means" items or `Scope In` paths is refused, and so is a scope that overlaps a slice in flight, or a new slice when `[slice] max_in_flight` (default 2) slices are already open; `--force` does not pass that limit.
@@ -137,6 +158,7 @@ skills/            coordinator
 hooks/hooks.json   Claude Code hook wiring
 templates/         what `nonslop init` puts in a project
 examples/          a real project's .nonslop.toml
+tools/cloud/       setup script for cloud sessions, and what was measured there
 eval/              how slopstop and a competitor were measured: reports, seeds, triage
 .claude-plugin/    plugin manifest and marketplace entry
 ```
