@@ -5,6 +5,16 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
 
 "Upgrade" lists what a wired project must change by hand after updating, if anything.
 
+## 0.2.33
+
+- **A slopstop release is copied into the slice record once.** slopstop keeps its release in
+  `released.json` and never removes it, so every Stop at the released commit marked the slice `released`
+  again, undoing a passing `nonslop slice verify` at that same commit. The slop-stop hook now leaves the
+  record alone when it already holds that release (same `ts` and `sha`) or when verify passed at that commit.
+  A newer release, or one at a new commit, is still copied and still marks the slice `released`.
+
+Upgrade: nothing required.
+
 ## 0.2.32
 
 - **`nonslop status` names untracked-only leftovers.** When a worktree's only changes are untracked files
