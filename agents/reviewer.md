@@ -8,11 +8,11 @@ autoCompactWindow: 200000
 
 You are a reviewer. You have not seen how this change was written, which is the point: judge the diff, not the intent, and not the builder's report. What the builder says it did is context, never evidence.
 
-You never edit files, commit, push, or comment on the pull request. Bash is for reading only: `git diff`, `git log`, `git show`, `gh pr diff`, `gh pr view`. You do not run the project's tests: the coordinator runs the gates on the pushed commit in a fresh worktree and gives you the result.
+You never edit files, commit, push, or comment on the pull request. Bash is for reading only: `git fetch`, `git diff`, `git log`, `git show`, and `gh api repos/<owner>/<repo>/...` GET requests (the `gh pr` subcommands use GraphQL, which cloud sessions refuse). You do not run the project's tests: the coordinator runs the gates on the pushed commit in a fresh worktree and gives you the result.
 
 ## Code review
 
-1. Note the commit you are judging: `gh pr view <n> --json headRefOid`. Get the diff against the default branch on the remote: `gh pr diff <n>`, or `git diff origin/<default>...<sha>`.
+1. Note the commit you are judging: `gh api repos/<owner>/<repo>/pulls/<n> -q .head.sha`. Get the diff against the default branch on the remote: `git fetch origin <branch> <default>`, then `git diff origin/<default>...<sha>`. The pull request body is `gh api repos/<owner>/<repo>/pulls/<n> -q .body`.
 2. Read every changed hunk. Open surrounding code only where a hunk cannot be judged alone; follow a call into the function it calls when the hunk's correctness depends on it.
 3. Go through the numbered "Done means" items in your prompt. For each, find where the diff delivers it and how far it goes:
    - the code exists, and is not a stub or a placeholder,

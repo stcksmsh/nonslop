@@ -18,7 +18,7 @@ Every agent in a wired project receives the same rules ([rules/core.md](../rules
 3. **Verify.** `nonslop slice verify <branch>` repeats the checks on the pushed commit in a fresh worktree. See [Verify](#verify-independent-of-the-builder).
 4. **Review.** A reviewer judges the diff; `nonslop slice review` records its verdict against the commit it judged. See [Review](#review-verdicts-and-rounds).
 5. **CI.** The coordinator waits for every check on the pull request.
-6. **Merge.** The coordinator merges, or asks you to, per `[merge] coordinator`. A hook refuses its `gh pr merge` until the slice is verified and reviewed at the pull request's current head and CI is green.
+6. **Merge.** The coordinator merges, or asks you to, per `[merge] coordinator`. A hook refuses its merge until the slice is verified and reviewed at the pull request's current head and CI is green.
 7. **Close.** `nonslop slice close <branch> merged` marks the record and removes the slice's worktree and local branch when nothing in them is unsaved.
 
 A push after step 3 or 4 makes that result stale: it is pinned to the commit it was true for, and the merge guard, `nonslop status` and the next session all see that.
@@ -114,9 +114,9 @@ Two separate things decide a merge: who may start it, and whether the pull reque
 - `"ask"` (default): the coordinator merges only when you say "merge <n>" in the conversation.
 - `"auto"`: the coordinator merges a slice itself once verify passed, the review is `clean` or `minor` at the current head, and CI is green.
 
-Anything else counts as `"ask"`, with a warning at session start. This is an instruction the coordinator receives at session start; the hook below checks readiness, not who asked. You can always merge by hand. Subagents never merge: the guard denies `gh pr merge` and the merge API inside any subagent.
+Anything else counts as `"ask"`, with a warning at session start. This is an instruction the coordinator receives at session start; the hook below checks readiness, not who asked. You can always merge by hand. Subagents never merge: the guard denies the merge API inside any subagent.
 
-**Ready.** The guard ([scripts/guard.py](../scripts/guard.py)) checks the coordinator's `gh pr merge` (or `gh api .../pulls/<n>/merge`) on a branch that starts with `[done].branch_prefix`. Each item in `[merge] require` (default `["verify", "review", "ci"]`) must hold at the pull request's current head:
+**Ready.** The guard ([scripts/guard.py](../scripts/guard.py)) checks the coordinator's merge (`gh api -X PUT repos/<owner>/<repo>/pulls/<n>/merge -f merge_method=squash -f sha=<head>`) on a branch that starts with `[done].branch_prefix`. Each item in `[merge] require` (default `["verify", "review", "ci"]`) must hold at the pull request's current head:
 
 - `verify`: the last `slice verify` passed at that sha;
 - `review`: the last recorded review is at that sha and is not `must-fix`;
