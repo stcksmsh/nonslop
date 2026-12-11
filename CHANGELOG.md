@@ -5,6 +5,21 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
 
 "Upgrade" lists what a wired project must change by hand after updating, if anything.
 
+## 0.2.31
+
+- **`nonslop --help`, `-h` and `help` exit 0.** They print the usage as before. No command, or an unknown
+  one, still prints the usage and exits 2.
+- **`nonslop slice verify` prints a human summary.** Just before the JSON verdict line it prints
+  `ok  <branch> verified at <sha9>` on a pass, or `FAIL <branch> at <sha9>: <n> failure(s)` after the
+  `FAIL` lines on a failure. The JSON verdict line is unchanged and still last.
+- **`nonslop stats` prints slice rows as `key value` pairs** (`status open  dispatches 1  review_rounds 1
+  must_fix_rounds 0  verify yes`) instead of a Python dict; `verify` reads `yes`, `no` or `none`.
+  `--json` is unchanged.
+- **The coordinator and wire skills no longer assume the owner's gender**: they say "they" or "the owner".
+
+Upgrade: nothing required. A script that reads `slice verify` output should read the last line, which is
+still the JSON verdict.
+
 ## 0.2.30
 
 - **Fixed: `nonslop slice verify` checks only the pushed head.** A branch that exists only locally used to

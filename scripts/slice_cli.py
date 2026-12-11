@@ -203,6 +203,10 @@ def cmd_verify(args: list[str]) -> int:
         print(f"note: {line}")
     for failure in failures:
         print(f"FAIL {failure}")
+    if ok:
+        print(f"ok  {branch} verified at {head[:9]}")
+    else:
+        print(f"FAIL {branch} at {head[:9]}: {len(failures)} failure(s)")
     print(json.dumps({"type": "verdict", "slice": branch, "sha": head, "ok": ok, "failures": len(failures)}))
     return 0 if ok else 1
 

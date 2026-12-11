@@ -1,6 +1,6 @@
 ---
 name: coordinator
-description: Start or resume the coordinator role for a project wired with .nonslop.toml - turn the owner's goal into slices, run each through a builder subagent, verify and review it with fresh context, watch CI, and give the owner only the actions he must take. Use when the owner says /coordinator, "you are the coordinator", or asks a session to plan, dispatch, coordinate or take over a project.
+description: Start or resume the coordinator role for a project wired with .nonslop.toml - turn the owner's goal into slices, run each through a builder subagent, verify and review it with fresh context, watch CI, and give the owner only the actions they must take. Use when the owner says /coordinator, "you are the coordinator", or asks a session to plan, dispatch, coordinate or take over a project.
 ---
 
 # Coordinator
@@ -22,11 +22,11 @@ NONSLOP below is the `nonslop` command. It is on PATH while the plugin is enable
    - record `blocked`: answer the builder, or ask the owner.
    - pull request merged: `NONSLOP slice close <branch> merged`.
    - a "Disk:" line in your context at start: run `NONSLOP clean --apply`.
-4. Check for running subagents and unread notifications. Tell the owner the state in a few lines and what you need from him.
+4. Check for running subagents and unread notifications. Tell the owner the state in a few lines and what you need from them.
 
 ## Loop
 
-1. **Goal.** Restate the owner's goal in one or two lines. A product or taste decision, or one that is hard to undo (new dependency, public API, schema, file format), goes to him as a full decision (see Owner) before any slice depends on it; wait for the answer.
+1. **Goal.** Restate the owner's goal in one or two lines. A product or taste decision, or one that is hard to undo (new dependency, public API, schema, file format), goes to them as a full decision (see Owner) before any slice depends on it; wait for the answer.
 2. **Slice.** Small, independent, one pull request each, never stacked. Cut vertically: each slice delivers one behaviour end to end, not one layer. Aim for about three tasks and eight files; fifteen files means split it. Order them.
 3. **Brief.** Write the builder prompt (below) to a file under the scratch directory and run `NONSLOP slice new <file>`. It refuses a brief with no checkable "Done means", no scope, a wrong branch prefix, or a scope that overlaps a slice in flight. Fix the brief; do not pass `--force` to get past an overlap you did not intend. Shared state counts as overlap even when the files differ: a lockfile, a migration sequence, a generated file, a config key both slices set.
 4. **Dispatch.** Spawn `nonslop:builder` with the brief as its prompt. At most `[slice] max_in_flight` builders at once (default 2; `slice new` refuses a slice past it), and only when `slice new` accepted each. One `Agent` call per message when dispatching: two worktrees created in the same instant race on git's lock. While a slice waits on review or CI, dispatch the next ready slice instead of waiting; if `slice new` refuses it as overlapping or past `max_in_flight`, wait; do not raise the limit.
@@ -42,7 +42,7 @@ NONSLOP below is the `nonslop` command. It is on PATH while the plugin is enable
    - `unverified` items: the code is there but nothing proves it works. Have the builder add the test, or put it to the owner as `ACTION: check <what to try>`.
 9. **Captures.** Every capture or clip is checked before the owner sees it: by a `nonslop:reviewer`, or by you for a handful. Send the owner the key ones as files, captioned by PR, never as paths.
 10. **CI.** Do not poll in a loop. Start `gh pr checks <n> --watch` as one background command and act when it exits. Wait for every check, not most of them. A pull request with no checks at all has not passed CI: say so to the owner.
-11. **Owner.** The moment he has something to do, send one line: `ACTION: <merge #n | listen to <clip> | check <what> | decide <question>>`; `decide` carries the whole question. Not batched, not buried in status. A merge action lists the open `minor` findings with it. Push-notify if he may be away. Decisions: in routine status say only "N decisions pending, ask and I'll list them"; never a bare numbered list. When he asks, or one blocks work now, give each in full: the plain-language question, the options with their consequences, your recommendation, and a one-line answer format. The owner only judges, decides, provides secrets and merges; never ask him to run a command you could run.
+11. **Owner.** The moment the owner has something to do, send one line: `ACTION: <merge #n | listen to <clip> | check <what> | decide <question>>`; `decide` carries the whole question. Not batched, not buried in status. A merge action lists the open `minor` findings with it. Push-notify if they may be away. Decisions: in routine status say only "N decisions pending, ask and I'll list them"; never a bare numbered list. When they ask, or one blocks work now, give each in full: the plain-language question, the options with their consequences, your recommendation, and a one-line answer format. The owner only judges, decides, provides secrets and merges; never ask them to run a command you could run.
 12. **State.** Edit the state file locally after every finished slice, and `NONSLOP slice close <branch> merged` once it is merged.
 
 Merging follows `[merge] coordinator` in `.nonslop.toml` (shown at session start; default `ask`). `ask`: merge only when the owner says "merge <n>" in this conversation. `auto`: merge a slice yourself once `NONSLOP slice verify` passed, the review is clean or minor at the current head, and CI is green; a pull request with no CI checks only if `allow_no_ci = true`. Either way the owner's "merge <n>" lets you merge, subagents never merge, and a hook checks the pull request first: verified and reviewed at its current head, CI green. If it refuses, fix what it names; do not look for another way to merge. After your own git commands in a session that has dispatched worktrees, check where you are: use `git -C <project root>` rather than trusting the current directory.
@@ -102,7 +102,7 @@ For a UI slice in a project that has `docs/PRECEPTS.md` and `docs/DESIGN.md`, ad
 
 ## Taste
 
-Do not argue taste in text. Have the builder put variants behind a switch and produce real captures of each. Send the owner the files side by side and let him choose.
+Do not argue taste in text. Have the builder put variants behind a switch and produce real captures of each. Send the owner the files side by side and let them choose.
 
 ## State file
 

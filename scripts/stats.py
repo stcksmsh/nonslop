@@ -158,6 +158,15 @@ def collect(config: dict, root: Path, since: float) -> dict:
             "tokens_by_branch": token_stats(main, since), "slices": slice_stats(config, main)}
 
 
+def shown(value: object) -> str:
+    """A slice row's value as plain text: yes/no for a boolean, none for a missing value."""
+    if value is None:
+        return "none"
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    return str(value)
+
+
 def render(data: dict) -> str:
     lines = ["## Gate findings (rule: event:decision count)"]
     lines += [f"  {rule:26} " + "  ".join(f"{k} {v}" for k, v in sorted(counts.items()))
@@ -175,7 +184,8 @@ def render(data: dict) -> str:
     if not data["tokens_by_branch"]:
         lines.append("  no transcripts found for this project")
     lines.append("## Slices")
-    lines += [f"  {branch[:40]:40} {row}" for branch, row in data["slices"].items()] or ["  no slice records"]
+    lines += [f"  {branch[:40]:40} " + "  ".join(f"{key} {shown(value)}" for key, value in row.items())
+              for branch, row in data["slices"].items()] or ["  no slice records"]
     return "\n".join(lines)
 
 

@@ -81,6 +81,14 @@ def main() -> None:
         assert (work / "c-ran").exists(), "files after a failing one must still run"
         (fake / "tests" / "test_b.py").write_text("pass\n", encoding="utf-8")
         assert run(runner).returncode == 0
+
+        # Asking for help is not an error; no command or an unknown one still is.
+        for ask in (["--help"], ["-h"], ["help"]):
+            result = run([PY, str(BIN), *ask])
+            assert result.returncode == 0 and "nonslop init" in result.stdout, (ask, result.returncode, result.stdout)
+        for wrong in ([], ["bogus"]):
+            result = run([PY, str(BIN), *wrong])
+            assert result.returncode == 2 and "nonslop init" in result.stdout, (wrong, result.returncode, result.stdout)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 

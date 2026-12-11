@@ -37,7 +37,7 @@ Write `<repo>/.claude/tmp/wire/draft.toml` (not named `.nonslop.toml`) from `tem
 3. From inside that worktree: `NONSLOP slop check --base <oid>^1 --json`
 4. `git worktree remove --force <repo>/.claude/tmp/wire/<pr>`
 
-The copied draft always shows `gate-tampered` on `.nonslop.toml` in the dry run; ignore that one finding, it is an artifact. Then `git worktree prune`. Summarise findings per rule. For noisy rules, ask the owner numbered questions proposing `[slop] warn` or `disable` entries. Apply answers to the draft only. Never weaken a gate without his answer.
+The copied draft always shows `gate-tampered` on `.nonslop.toml` in the dry run; ignore that one finding, it is an artifact. Then `git worktree prune`. Summarise findings per rule. For noisy rules, ask the owner numbered questions proposing `[slop] warn` or `disable` entries. Apply answers to the draft only. Never weaken a gate without the owner's answer.
 
 ## 4. Init and PR
 
