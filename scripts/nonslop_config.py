@@ -171,6 +171,11 @@ def record_session_start(config: dict, root: Path, cwd: Path, session_id: str) -
     path.write_text(tree_state(cwd), encoding="utf-8")
 
 
+def started_here(config: dict, root: Path, session_id: str) -> bool:
+    """Did SessionStart (or a late start, see session_start.py --late) already run for this session here?"""
+    return bool(session_id) and _start_file(config, root, session_id).exists()
+
+
 def unchanged_since_start(config: dict, root: Path, cwd: Path, session_id: str) -> bool:
     """True when this session has changed nothing yet; its Stop must not judge work done before it."""
     if not session_id:

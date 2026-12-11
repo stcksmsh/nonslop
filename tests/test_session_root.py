@@ -28,6 +28,13 @@ def repo(path: Path, wired: bool) -> Path:
     return path
 
 
+def run_late(payload: dict) -> str:
+    result = subprocess.run([sys.executable, str(ROOT / "scripts" / "session_start.py"), "--late"],
+                            input=json.dumps(payload), capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr
+    return result.stdout.strip()
+
+
 def main() -> None:
     # The system temp folder, not .claude/tmp: the case under test is a session outside every repository,
     # and anything under this checkout is inside one.
@@ -58,6 +65,30 @@ def main() -> None:
         (clone / ".claude-plugin" / "plugin.json").write_text('{"name": "nonslop"}', encoding="utf-8")
         assert start_dir({"cwd": str(home)}) == kabl, "a nonslop checkout beside the project does not count"
         assert hook_root({"cwd": str(home)}) == kabl, "slopstop: the nonslop checkout does not count either"
+
+        # SessionStart ran while the repository was still cloning: the first prompt or tool call after it
+        # appears adds the start context, once per session.
+        late = {"cwd": str(home), "session_id": "s-late", "hook_event_name": "PostToolUse"}
+        first = run_late(late)
+        context = json.loads(first)["hookSpecificOutput"]
+        assert context["hookEventName"] == "PostToolUse" and "# nonslop" in context["additionalContext"], first
+        assert run_late({**late, "hook_event_name": "UserPromptSubmit"}) == "", "only once per session"
+        assert run_late({**late, "session_id": "s-sub", "agent_id": "a1"}) == "", "subagents get SubagentStart"
+        assert run_late({**late, "session_id": ""}) == "", "no session id, no late start"
+
+        # a normal start: SessionStart wrote the record, so --late adds nothing
+        start = {"hook_event_name": "SessionStart", "source": "startup", "cwd": str(kabl), "session_id": "s-normal"}
+        subprocess.run([sys.executable, str(ROOT / "scripts" / "session_start.py")], input=json.dumps(start),
+                       capture_output=True, text=True, check=True)
+        assert run_late({**late, "cwd": str(kabl), "session_id": "s-normal"}) == "", "SessionStart already ran"
+
+        # a session that moved into a linked worktree has its start record in the main checkout
+        subprocess.run(["git", "-C", str(kabl), "add", ".nonslop.toml"], check=True)
+        subprocess.run(["git", "-C", str(kabl), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "wire"],
+                       check=True)
+        tree = work / "tree"
+        subprocess.run(["git", "-C", str(kabl), "worktree", "add", "-q", str(tree)], check=True)
+        assert run_late({**late, "cwd": str(tree), "session_id": "s-normal"}) == "", "a worktree is not a missed start"
 
         repo(home / "aegis", wired=True)
         assert start_dir({"cwd": str(home)}) == home, "two wired repositories: none is picked"

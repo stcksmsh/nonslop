@@ -2,6 +2,7 @@
 throwaway transcript. No model, no network. Run: python3 tests/test_context_budget.py
 """
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -23,10 +24,11 @@ def write_transcript(path: Path, *entries: dict) -> None:
     path.write_text("".join(json.dumps(entry) + "\n" for entry in entries) + "not json\n", encoding="utf-8")
 
 
-def hook(cwd: Path, transcript: Path, event: str = "PostToolUse", **extra) -> str:
+def hook(cwd: Path, transcript: Path, event: str = "PostToolUse", env: dict | None = None, **extra) -> str:
     payload = {"hook_event_name": event, "cwd": str(cwd), "transcript_path": str(transcript), **extra}
+    environ = {key: value for key, value in os.environ.items() if key != "NONSLOP_BUDGET_TOKENS"}
     result = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(payload), capture_output=True,
-                            text=True, check=False)
+                            text=True, check=False, env={**environ, **(env or {})})
     assert result.returncode == 0, result.stderr
     return result.stdout.strip()
 
@@ -62,6 +64,10 @@ def main() -> None:
 
         config.write_text("[context]\nbudget_tokens = 300000\n", encoding="utf-8")
         assert hook(repo, transcript) == "", "the configured budget replaces the default"
+        assert json.loads(hook(repo, transcript, env={"NONSLOP_BUDGET_TOKENS": "1000"}))["decision"] == "block", \
+            "NONSLOP_BUDGET_TOKENS replaces [context] budget_tokens"
+        assert hook(repo, transcript, env={"NONSLOP_BUDGET_TOKENS": "0"}) == "", "NONSLOP_BUDGET_TOKENS=0 turns it off"
+        assert hook(repo, transcript, env={"NONSLOP_BUDGET_TOKENS": "lots"}) == "", "a non-number falls back to the file"
         config.write_text("[context]\nbudget_tokens = 0\n", encoding="utf-8")
         assert hook(repo, transcript) == "", "0 turns it off"
         config.write_text("[context\n", encoding="utf-8")
