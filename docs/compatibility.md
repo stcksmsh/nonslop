@@ -214,7 +214,7 @@ The names are stable; their prompts are not (see [Not covered](#not-covered)).
 - `tools/cloud/`, which is the author's setup for their own repositories ([tools/cloud/README.md](../tools/cloud/README.md)).
 - The rules text agents receive (`rules/core.md`), the agent and skill prompts, and the guard's list of denied commands.
 - The `permissions` allow and deny lists in [templates/settings.json](../templates/settings.json) and `RETIRED_ALLOW` in `cli/nonslop`, which `nonslop init` merges into a project.
-- Environment variables nonslop reads but does not own: `CLAUDE_CODE_REMOTE`, `CLAUDE_ENV_FILE` and `CLAUDE_CONFIG_DIR`, which Claude Code sets or reads itself, and `CDPATH`, which the guard reads to judge `cd`. `SLOP_ONLY_TOOLS` is set by slopstop's selftest only, to keep its verdict independent of the machine.
+- Environment variables nonslop reads but does not own: `CLAUDE_CODE_REMOTE`, `CLAUDE_ENV_FILE` and `CLAUDE_CONFIG_DIR`, which Claude Code sets or reads itself, `CDPATH`, which the guard reads to judge `cd`, and `GH_REPO` and `GH_HOST`, which are `gh`'s own: the guard treats either one being set (in the environment, in an assignment or after `env`) as "cannot tell which repo a merge targets" and refuses the merge. `SLOP_ONLY_TOOLS` is set by slopstop's selftest only, to keep its verdict independent of the machine.
 
 ## Known gaps before 1.0
 

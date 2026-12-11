@@ -207,8 +207,16 @@ check_status(".nonslop.toml", key_rows)
 # ---------------------------------------------------------------- environment variables
 sources = [ROOT / "cli" / "nonslop", *sorted((ROOT / "scripts").glob("*.py")),
            *sorted(p for p in (ROOT / "tools" / "slopstop").glob("*.py") if p.name != "selftest.py")]
-env_pattern = re.compile(r'os\.environ(?:\.get\(|\[)\s*"([A-Z][A-Z0-9_]*)"|getenv\(\s*"([A-Z][A-Z0-9_]*)"')
-code_env = {a or b for path in sources for a, b in env_pattern.findall(path.read_text(encoding="utf-8"))}
+env_pattern = re.compile(r'os\.environ(?:\.get\(|\[)\s*"([A-Z][A-Z0-9_]*)"|getenv\(\s*"([A-Z][A-Z0-9_]*)"'
+                         r'|"([A-Z][A-Z0-9_]*)"\s+in\s+os\.environ')
+# `k in os.environ ... for k in ("A", "B")` and the `.get(k)` form: names given as a literal tuple
+env_loop_pattern = re.compile(r'(?:\bk in os\.environ|os\.environ\.get\(k\))[^\n]*?\bfor k in \(([^)]*)\)')
+code_env = set()
+for path in sources:
+    text = path.read_text(encoding="utf-8")
+    code_env |= {name for groups in env_pattern.findall(text) for name in groups if name}
+    for names in env_loop_pattern.findall(text):
+        code_env |= set(re.findall(r'"([A-Z][A-Z0-9_]*)"', names))
 env_rows = table_rows(section("### Environment variables"))
 not_covered = section("## Not covered")
 doc_env = {r[0] for r in env_rows}
@@ -219,6 +227,21 @@ for name in sorted(code_env - doc_env):
 for name in sorted(doc_env - code_env):
     failures.append(f"environment variable {name} is in docs/compatibility.md but the code does not read it")
 check_status("environment variables", env_rows)
+
+# ---------------------------------------------------------------- template covers [slop] DEFAULTS
+# The scan above finds a key read through a function parameter only when the template or DEFAULTS has it, so
+# for [slop] they must agree. Other tables have no DEFAULTS dict: a key read there through a parameter and
+# missing from both the template and the doc table is not found.
+INTERNAL_DEFAULTS: dict[str, str] = {}  # DEFAULTS key -> why it is left out of the template
+template_slop = set(template.get("slop", {}))
+current = ""
+for line in template_text.splitlines():
+    if heading := re.fullmatch(r"#?\s*\[([a-z_.]+)\]", line.strip()):
+        current = heading.group(1)
+    elif (commented := re.match(r"#\s*([a-z_]+)\s*=", line)) and current == "slop":
+        template_slop.add(commented.group(1))
+for key in sorted({k.value for k in defaults.keys} - set(INTERNAL_DEFAULTS) - template_slop):
+    failures.append(f"slopstop DEFAULTS key {key} is not in templates/nonslop.toml (a commented line counts)")
 
 for line in failures:
     print(f"FAIL  {line}")

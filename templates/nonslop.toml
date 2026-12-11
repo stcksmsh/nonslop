@@ -11,6 +11,12 @@ clean = ""
 
 [slop]
 # Static slop checks (tools/slopstop). All keys are optional; these are the common ones.
+# base = "auto"                                     # what `check` diffs against: auto, HEAD or a ref
+# max_findings = 8                                  # most findings shown at once
+# large_file_lines = 1500                           # line count at which file-too-large fires
+# clone_min_lines = 8                               # fewest lines of an added block near-duplicate-code matches
+# jscpd_min_tokens = 50                             # smallest clone jscpd reports
+# allow_suppressions = false                        # true: agents may add any lint suppression
 # allow_suppress = ["clippy::too_many_arguments"]   # suppressions agents may still add
 # exclude = ["docs/**"]                             # extends the built-in excludes
 # warn = ["file-too-large"]                         # downgrade a rule to advisory
@@ -90,3 +96,8 @@ scratch = ".claude/tmp"
 [rules]
 # Extra one-line rules for this project, shown to every agent.
 notes = []
+
+# [profile.cloud]
+# EXPERIMENTAL: tables laid over the rest of this file, key by key, in a cloud session; [profile.laptop]
+# is the same elsewhere. Example: a lighter test command in the cloud.
+# commands.test = "make test-fast"
