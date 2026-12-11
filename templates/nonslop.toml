@@ -67,11 +67,13 @@ coordinator = "ask"
 secret_read = true
 
 [context]
-# Main-session context budget in tokens, read from the transcript after every tool call and prompt.
+# Main-session context budget in tokens, read from the transcript after every tool batch and prompt.
 # At or over it, nonslop tells the session to checkpoint (state file, push, report) and end. 0 = off.
+# Unset, it is three quarters of the model's context window, capped at 200000 (200000 when Claude Code
+# does not send the window), so it fires before auto-compaction (about 33k under the window).
 # Subagents are not counted: builders and reviewers set autoCompactWindow in their frontmatter.
 # NONSLOP_BUDGET_TOKENS in the environment replaces this value (for example to test the hook).
-budget_tokens = 200000
+# budget_tokens = 200000
 
 [state]
 # The single handover file the coordinator keeps. Printed at every session start.

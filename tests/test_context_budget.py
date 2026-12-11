@@ -62,6 +62,33 @@ def main() -> None:
         assert json.loads(hook(repo / "src", transcript))["decision"] == "block", "a subfolder uses its repository's config"
         assert hook(work, transcript) == "", "a repository root without .nonslop.toml looks no further"
 
+        # Claude Code 2.1.345 sends context_window.context_window_size; with no budget_tokens in the file the
+        # default is three quarters of it, capped at 200000.
+        write_transcript(transcript, assistant(160_000))
+        assert hook(repo, transcript) == "", "no window: the default stays 200000"
+        out = json.loads(hook(repo, transcript, context_window={"context_window_size": 200_000}))
+        assert out["decision"] == "block" and "budget of 150,000" in out["reason"], "a 200K window gets 150000"
+        assert hook(repo, transcript, context_window={"context_window_size": 1_000_000}) == "", \
+            "a 1M window is capped at 200000"
+        for malformed in ({"context_window_size": 0}, {"context_window_size": "200000"}, {"context_window_size": True},
+                          {}, 200_000, None):
+            assert hook(repo, transcript, context_window=malformed) == "", f"malformed window {malformed!r} is ignored"
+        write_transcript(transcript, assistant(200_000))
+        out = json.loads(hook(repo, transcript, context_window={"context_window_size": 1_000_000}))
+        assert out["decision"] == "block" and "budget of 200,000" in out["reason"], out
+        out = json.loads(hook(repo, transcript, event="PostToolBatch", context_window={"context_window_size": 1_000_000},
+                              tool_calls=[]))
+        context = out["hookSpecificOutput"]
+        assert context["hookEventName"] == "PostToolBatch" and "Checkpoint now" in context["additionalContext"], \
+            "PostToolBatch adds context instead of ending the turn"
+        write_transcript(transcript, assistant(160_000))
+        config.write_text("[context]\nbudget_tokens = 170000\n", encoding="utf-8")
+        assert hook(repo, transcript, context_window={"context_window_size": 200_000}) == "", \
+            "budget_tokens in the file wins over the window"
+        config.write_text("[context]\nbudget_tokens = 0\n", encoding="utf-8")
+        assert hook(repo, transcript, context_window={"context_window_size": 200_000}) == "", "0 still turns it off"
+        write_transcript(transcript, assistant(150_000), assistant(200_000), assistant(900_000, sidechain=True))
+
         config.write_text("[context]\nbudget_tokens = 300000\n", encoding="utf-8")
         assert hook(repo, transcript) == "", "the configured budget replaces the default"
         assert json.loads(hook(repo, transcript, env={"NONSLOP_BUDGET_TOKENS": "1000"}))["decision"] == "block", \
@@ -101,6 +128,12 @@ def main() -> None:
                     transcript_path="") == "", \
             "a cleared estimate (compaction) starts over"
         assert hook(repo, transcript, tool_response=big, transcript_path="") == "", "no session id fails open"
+        calls = [{"tool_input": {}, "tool_response": "w" * (4 * 100_000)}] * 2
+        out = json.loads(hook(repo, transcript, event="PostToolBatch", tool_calls=calls, session_id="cloud-3",
+                              transcript_path=""))
+        assert "an estimated" in out["hookSpecificOutput"]["additionalContext"], "a batch counts every call"
+        assert hook(repo, transcript, event="PostToolBatch", tool_calls="junk", session_id="cloud-4",
+                    transcript_path="") == "", "a malformed batch adds nothing"
 
         config.unlink()
         write_transcript(transcript, assistant(500_000))
