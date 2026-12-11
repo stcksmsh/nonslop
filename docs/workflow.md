@@ -1,0 +1,251 @@
+# The nonslop workflow
+
+How the parts of nonslop fit together: who does what, how one slice goes from a goal to a merged pull request, what each gate and hook checks, and what is configurable. Everything here is what the code in this repository does; file names are given so you can check. For a hands-on run, see [quickstart.md](quickstart.md).
+
+## Roles
+
+- **Owner**: you. You give the goal, answer decisions, provide secrets, and merge (or let the coordinator merge, see [Merge policy](#merge-policy)). Only you change `.nonslop.toml`, lint, test and CI configuration. "Merged", "engineering-complete" and "owner-accepted" are three separate statuses, and only you give the last one.
+- **Coordinator**: the main Claude Code session, started with `/nonslop:coordinator` ([skills/coordinator/SKILL.md](../skills/coordinator/SKILL.md)). It turns the goal into slices, writes each brief, dispatches builders, runs `slice verify`, dispatches reviewers, watches CI and keeps the state file. It does not implement, except for truly minimal edits (at most three small edits in one file). It sends you one line when you have something to do: `ACTION: merge #n`, `ACTION: check <what>`, `ACTION: decide <question>`.
+- **Builder**: a subagent, `nonslop:builder` ([agents/builder.md](../agents/builder.md)). It implements exactly one slice on its own branch in its own worktree, opens a draft pull request, reports `DONE` or `BLOCKED`, and stops. It cannot ask you anything directly; a `BLOCKED` report with one answerable question is how it asks.
+- **Reviewer**: a read-only subagent, `nonslop:reviewer` ([agents/reviewer.md](../agents/reviewer.md)). It reads one diff with fresh context, judges it against the brief's numbered items, and returns a verdict. It never edits, and it does not run the tests: the coordinator's verify result is its evidence.
+
+Every agent in a wired project receives the same rules ([rules/core.md](../rules/core.md)) plus the project's commands and `[rules].notes`, injected by the `SessionStart` and `SubagentStart` hooks. `nonslop rules` prints exactly what they receive.
+
+## A slice, start to merge
+
+1. **Brief.** The coordinator writes the builder prompt to a file under the scratch directory and runs `nonslop slice new <brief.md>`. It refuses a brief without the required sections, without numbered checkable "Done means" items or without `Scope In` paths; a branch that does not start with `[done].branch_prefix`; a scope that overlaps another open slice (`--force` passes an intended overlap); a scope over 12 files (`--force` passes it with a note; the coordinator aims for about eight); and a new slice once `[slice] max_in_flight` slices (default 2) are open, which `--force` does not pass. On success it writes the slice record.
+2. **Build.** A builder implements it in its own worktree, from the remote default branch, and opens a draft pull request. When it tries to finish, the [finish checks](#finish-checks) run: slop checks, scope, clean tree, pushed, open pull request, the `[done].run` gates.
+3. **Verify.** `nonslop slice verify <branch>` repeats the checks on the pushed commit in a fresh worktree. See [Verify](#verify-independent-of-the-builder).
+4. **Review.** A reviewer judges the diff; `nonslop slice review` records its verdict against the commit it judged. See [Review](#review-verdicts-and-rounds).
+5. **CI.** The coordinator waits for every check on the pull request.
+6. **Merge.** The coordinator merges, or asks you to, per `[merge] coordinator`. A hook refuses its `gh pr merge` until the slice is verified and reviewed at the pull request's current head and CI is green.
+7. **Close.** `nonslop slice close <branch> merged` marks the record and removes the slice's worktree and local branch when nothing in them is unsaved.
+
+A push after step 3 or 4 makes that result stale: it is pinned to the commit it was true for, and the merge guard, `nonslop status` and the next session all see that.
+
+`nonslop status` is the coordinator's view of all this: every slice branch and worktree with its pull request, CI, record, verify and review, what is stale or holds unsaved work, and a `->` line saying what to do. It reads git and GitHub, so after a crash or a new session it is the truth, not anyone's memory.
+
+## The slice brief
+
+The brief is the builder's whole starting context besides the rules. The format, from the coordinator skill:
+
+```
+# <slice title>
+
+## Task
+<what and why>
+
+## Branch
+claude/<slice>, from origin/<default>
+
+## Requires
+<what must already exist, or: nothing>
+
+## Scope
+In:  <files, directories or globs the slice may change, comma-separated>
+Out: <what must not be touched, and who is working there>
+
+## Facts
+<what earlier builders found that cost effort to find, each with the date or commit it was true at>
+
+## Constraints
+<slice-specific constraints>
+
+## Edges
+<cases the task does not state but the code will meet, and the behaviour wanted, or "owner to decide">
+
+## Deliverables
+Draft PR. <captures, clips or renders, and how to make them>
+
+## Precepts
+<UI slices only: precept IDs from docs/PRECEPTS.md, tokens in docs/DESIGN.md>
+
+## Gate files
+<only when the owner approved a gate change for this slice: exactly those paths>
+
+## Done means
+1. <one observable end state, and the command or test that shows it: "X does Y; `<command>` fails when it does not">
+2. <...>
+```
+
+`slice new` requires `## Task`, `## Branch`, `## Scope` (with `In:` paths) and `## Done means` ([scripts/slices.py](../scripts/slices.py)); the other sections are for the builder. `Scope In` must hold only paths or globs: a word that is not a path is refused rather than silently dropped. A path that does not exist yet needs a `/` or an extension.
+
+**Why "Done means" must be checkable.** Each item is what the builder delivers, what the reviewer checks one by one, and what the pull request body gives evidence for. "Works", "done", "complete" and "tests pass" are refused by `slice new` because nothing can fail them. An item names what can be observed and how it fails: "`sub(5, 3)` returns 2; `python3 -m unittest discover -s tests` fails when it does not." A reviewer marks an item that is present but has no test that would fail without it as `unverified`, not `pass`.
+
+`Scope In` is enforced twice: the builder's finish check refuses changes outside it, and so does `slice verify`. Include the tests, and the lockfile when the slice adds a dependency.
+
+## Verify, independent of the builder
+
+`nonslop slice verify <branch>` ([scripts/slice_cli.py](../scripts/slice_cli.py)) fetches the branch, checks out its pushed head in a fresh detached worktree under the scratch directory, and checks:
+
+- the branch contains the current `origin/<default>`;
+- no file changed outside the slice's `Scope In`;
+- the slop checks on everything the branch added since the merge base;
+- the `[verify].run` gates (else `[done].run`), as configured in that commit's `.nonslop.toml`.
+
+It removes the worktree afterwards, writes the result with the commit sha into the slice record, and prints each failure as a `FAIL` line, then a summary line (`ok  <branch> verified at <sha9>` or `FAIL <branch> at <sha9>: <n> failure(s)`), then one JSON line for scripts. Exit 0 on pass, 1 on failure.
+
+A branch that is not on `origin` yet is refused ("push it, then verify") and nothing is recorded: verify judges only what others can see.
+
+What the builder said it ran is never read. A builder's `checks:` lines are not evidence; the verify result is. A verify that passes on a slice that was `released` puts it back to `open`.
+
+## Review verdicts and rounds
+
+The coordinator gives the reviewer the pull request number, the brief's numbered items and `Scope In`, and the verify result. The reviewer returns:
+
+```
+VERDICT: <clean | minor | must-fix> at <head sha>
+done: <item number> <pass | fail | unverified> <where, or what is missing>
+<file>:<line> [must-fix|minor] <the rule broken, and the input or state that shows it>
+```
+
+`nonslop slice review <branch> <clean|minor|must-fix> --sha <sha>` records it. A verdict for a sha that is no longer the branch head is refused as stale.
+
+- `clean` or `minor`: the slice can go to merge. Open minors are listed with the merge action.
+- `must-fix`: the findings go back to the same builder (or a fresh one with the branch name, if the first one's context is long), together with every minor the coordinator wants fixed. Then verify and review again. A later round reviews only the slice's own changes since the last reviewed sha.
+- After the third must-fix round, `slice review` prints `ESCALATE` and `status` says to escalate: the coordinator stops sending it back and gives you `ACTION: decide` with the open findings.
+
+## Merge policy
+
+Two separate things decide a merge: who may start it, and whether the pull request is ready.
+
+**Who.** `[merge] coordinator` in `.nonslop.toml`:
+
+- `"ask"` (default): the coordinator merges only when you say "merge <n>" in the conversation.
+- `"auto"`: the coordinator merges a slice itself once verify passed, the review is `clean` or `minor` at the current head, and CI is green.
+
+Anything else counts as `"ask"`, with a warning at session start. This is an instruction the coordinator receives at session start; the hook below checks readiness, not who asked. You can always merge by hand. Subagents never merge: the guard denies `gh pr merge` and the merge API inside any subagent.
+
+**Ready.** The guard ([scripts/guard.py](../scripts/guard.py)) checks the coordinator's `gh pr merge` (or `gh api .../pulls/<n>/merge`) on a branch that starts with `[done].branch_prefix`. Each item in `[merge] require` (default `["verify", "review", "ci"]`) must hold at the pull request's current head:
+
+- `verify`: the last `slice verify` passed at that sha;
+- `review`: the last recorded review is at that sha and is not `must-fix`;
+- `ci`: `gh pr checks` passes. Running checks are refused; a pull request with no checks at all is refused unless `[merge] allow_no_ci = true`.
+
+If any fails, the merge is denied with the list of reasons. `[merge] guard = false` turns the check off. A pull request whose branch is not a slice branch is not checked. A merge in another repository is judged by that repository's own `.nonslop.toml`.
+
+## Gate files
+
+Agents may not edit what decides whether their work passes. The slop checks report a change to any of these as `gate-tampered`, and the `PreToolUse` hook denies the edit (also through Bash):
+
+- `.nonslop.toml`, `.slop.toml`, `.slop/**`, `.claude/settings.json`, `.claude/settings.local.json`, `.claude/hooks/**`;
+- lint, type-check, test-runner and formatter configuration (`ruff.toml`, `pyrightconfig.json`, `pytest.ini`, `setup.cfg`, `biome.json`, `eslint.config.*`, `jest.config.*`, `clippy.toml`, `rustfmt.toml`, `.golangci.yml` and others), and the lint sections of `Cargo.toml`, `pyproject.toml`, `package.json`, Gradle files and `tsconfig.json`;
+- CI and git hooks: `.github/workflows/**`, `.pre-commit-config.yaml`, `lefthook.yml`, `.husky/**`, `.git/hooks/**`;
+- scripts a `[commands]` entry runs (`.sh` and similar), and the `Makefile`, `justfile` or `Taskfile` of a `make`, `just` or `task` command;
+- anything in `[slop] protected`;
+- the gates' own state: slopstop's logs and counters, and `<scratch>/nonslop/`.
+
+The full list is `PROTECTED_DEFAULT` in [tools/slopstop/slop.py](../tools/slopstop/slop.py).
+
+**An owner-approved gate change.** When you approve a change to a gate file for one slice, the coordinator adds a `## Gate files` section to the brief listing exactly those paths (globs stay inside one path segment). `slice verify` then passes `gate-tampered` on those paths and prints `owner-approved gate change: <path>`; any other gate path still fails. The hooks still keep the builder out of gate files, so the coordinator applies the approved change itself through the GitHub API.
+
+## The state file
+
+`[state] file` (default `docs/STATE.md`) is the coordinator's only handover between sessions. It is printed into every session's context at start, with a warning when the local copy differs from the remote default branch's. At most 60 lines, with these sections:
+
+```
+# State <date>
+## Goal
+## Done            (slice, PR, commit)
+## In flight       (slice, branch, who; from `nonslop status`)
+## Next            (ordered)
+## Waiting on owner
+## Decisions       (what was decided, and why)
+## Hard-won facts
+```
+
+The coordinator edits it locally as things change, writes each of your decisions to Decisions in the same turn, and commits it once per session through one state pull request. A new coordinator reads only this file, then runs `nonslop status`.
+
+## Hooks
+
+Wired in [hooks/hooks.json](../hooks/hooks.json). Every hook does nothing in a project without `.nonslop.toml`.
+
+| Hook | Runs | Effect |
+|---|---|---|
+| `SessionStart` (startup, clear, compact) | `scripts/session_start.py` | Rules, project commands, project rules and merge policy, the state file (with a freshness warning) and the open slice records go into the new context. On startup and clear, a "Disk:" line when finished slices still have worktrees. After a compaction in a coordinator session: a line telling it to resume, the open slices built from disk, and the state file's working sections |
+| `PreCompact` (auto, manual) | `scripts/pre_compact.py` | Tells the compaction summary what to keep (your latest instructions and undecided answers, unacted review findings and builder reports, what is being waited on, the step in progress) and what the start hook restores from disk. Never blocks |
+| `SubagentStart` (builder, reviewer) | `scripts/session_start.py --subagent` | The same rules and project commands go into the subagent's context |
+| `PreToolUse` (edits, Bash) | `tools/slopstop/slop.py hook pre` | **Denies** an edit to a gate file or the gates' state, a new suppression or skipped test, removing or disabling a test or assertion, and bypassing git hooks (`--no-verify`) |
+| `PreToolUse` (edits, Bash, Read, Grep) | `scripts/guard.py` | **Denies** merges as in [Merge policy](#merge-policy); force push, push to the default branch, amend or rebase of pushed commits, `git add -f`; in a subagent or worktree `reset --hard`, `clean`, `stash` and whole-tree checkout; removing a worktree with unsaved work; an edit from a worktree into the main checkout or into the installed plugin; reading `.env`, `.secrets` and private keys (`[guard] secret_read`); a subagent running `nonslop slice new`, `review` or `close` |
+| `PreToolUse` (`SubagentHandback`) | `scripts/slop_stop.py`, `scripts/done_check.py` | The [finish checks](#finish-checks) for a builder that reports through `SubagentHandback`: a failure withholds the report and shows the builder what to fix |
+| `PostToolUse` (edits) | `tools/slopstop/slop.py hook post` | Findings on the edited file are fed back at once |
+| `Stop`, `SubagentStop` (builder) | `scripts/slop_stop.py`, `scripts/done_check.py` | The [finish checks](#finish-checks). Exit 2 keeps the agent working |
+| `PermissionDenied` | `scripts/log_event.py` | The refused call is appended to `<scratch>/nonslop/permission-denied.jsonl`, to tune allow lists from data |
+
+A hook that denies says what it matched and what to do instead. If a denying hook hits an internal error it denies and logs the crash rather than pass silently; you can set `SLOP_FAIL_OPEN=1` in Claude Code's environment if a bug there ever blocks real work.
+
+### Finish checks
+
+They run only on branches that start with `[done].branch_prefix` (default `claude/`), and only once the session has changed something (HEAD, tracked or untracked files since it started), so a coordinator on the default branch is never blocked.
+
+1. `slop_stop.py`: the full slop check on the branch. Only blocking findings keep the agent working; advisories are logged, not shown.
+2. `done_check.py`: changes stay inside the slice's `Scope In`; then each item of `[done].require` (default `clean_tree`, `pushed`, `pr`); then, only when those pass, the `[done].run` gates; then `[done].min_free_gb` free disk. When all pass and `[done].auto_clean` is set, it runs `[commands].clean`. A builder that ends off its slice branch fails.
+
+A report that starts with `BLOCKED` is a question, not a claim of done: it is let through and the record is marked `blocked`. When the same failures have come back more than `[done].stop_retries` times (default 2), in a row or not, the agent is let go so it cannot loop forever. That is recorded as `released`, not done; `status` and the next session show it, and only a passing `slice verify` at its head clears it.
+
+## Heavy jobs: `gate` and `dispatch`
+
+For a machine that can run only one heavy build at a time ([scripts/gate.py](../scripts/gate.py), [scripts/dispatch.py](../scripts/dispatch.py)).
+
+```sh
+nonslop gate [--wait] [--interval 60] [--path DIR]   # memory >= 8 GB, 1-min load < 16, AC or battery >= 40%, disk >= 10 GB;
+                                                     # exit 0 pass, 1 fail, 2 park (on battery below 20%)
+nonslop dispatch next <queue.toml> --owner ID --pid PID     # gate, then claim the first free job; one heavy job at a time
+nonslop dispatch done <queue.toml> <n>                      # mark job n done, release its claim and the heavy lock
+nonslop dispatch show <queue.toml>                          # jobs with owner, lock, done
+nonslop dispatch label <repo-dir> <pr> needs-device|cloud-ok   # set one label on the PR, remove the other
+```
+
+`gate` reads `/proc` and `/sys`, so it is Linux only; a missing entry fails its check. The queue is `[[job]]` tables (`repo`, `branch`, `pr`, `heavy`, `note`) in priority order; claims, done marks and the heavy lock are in `<queue>.state.json` beside it. A claim lives while its `--pid` runs: from Claude Code's Bash tool pass `--pid $PPID`. A reused pid can keep a dead claim alive, `done` does not check who holds the job, and a USB power supply that is online counts as AC.
+
+## Cloud and laptop
+
+One repository can be worked on from two places: Claude Code cloud sessions, which implement and review, and your own machine, which builds, runs and tests what needs the hardware. They share work through git and pull requests. A pull request labelled `needs-device` belongs to the machine next, one labelled `cloud-ok` to the cloud; `nonslop dispatch label` sets one and removes the other.
+
+The side is `NONSLOP_SIDE` when set to `cloud` or `laptop`, else `cloud` when `CLAUDE_CODE_REMOTE=true`, else `laptop`. `nonslop doctor` prints it. `[profile.cloud]` and `[profile.laptop]` tables in `.nonslop.toml` are laid over the rest of the file key by key on that side, so one file can pin a machine-only toolchain or path and still give cloud agents commands that work:
+
+```toml
+[commands]
+test = "cargo +1.99.0 test --workspace"
+
+[profile.cloud.commands]
+test = "cargo +1.100.0 test --workspace"
+```
+
+A list such as `[rules].notes` in a profile replaces the whole list. Hooks and the CLI read the same merged config.
+
+[tools/cloud/setup.sh](../tools/cloud/setup.sh) is the author's setup script for their own projects in a cloud session, an example of what one needs; [tools/cloud/README.md](../tools/cloud/README.md) records what was measured there, including that cloud sessions ignore a project's `permissions.allow`.
+
+## Logs and stats
+
+- slopstop logs every hook call and each finding, with its timing and branch, to `slopstop/hits.jsonl` in the git common directory (`.git/`), shared by every worktree and kept when one is removed.
+- The finish checks and the guard log their decisions to `<scratch>/nonslop/{slop-stop,done-check,guard,merge-guard}.jsonl` in the main checkout.
+- Slice records are JSON files in `<scratch>/nonslop/slices/`, one per branch. `nonslop slice show <branch>` prints one.
+
+`nonslop stats [--json] [--since <days>]` ([scripts/stats.py](../scripts/stats.py)) reads those logs, the slice records, and Claude Code's session transcripts: gate hits per rule, hook time, tokens per branch, review rounds, verify results and releases. Nothing is estimated; a number it cannot measure is left out.
+
+## Configuration
+
+`nonslop init` copies [templates/nonslop.toml](../templates/nonslop.toml), which documents every key. In short:
+
+| Table | What it sets |
+|---|---|
+| `[commands]` | The exact commands agents must use; every non-empty one is shown to them. Run without a shell |
+| `[slop]` | slopstop tuning: `exclude`, `warn`, `block`, `disable`, `protected`, `allow_suppress` |
+| `[slice]` | `max_in_flight`, the most open slices (default 2) |
+| `[done]` | Finish checks: `branch_prefix`, `require`, `run`, `gate_timeout_s`, `auto_clean`, `min_free_gb`, `stop_retries` |
+| `[done.expect]` | A pattern a gate's output must contain, so a command that exits 0 having run nothing fails |
+| `[verify]` | `run`: the gates `nonslop gates` and `slice verify` run (empty: `[done].run`) |
+| `[merge]` | `guard`, `require`, `allow_no_ci`, `coordinator` |
+| `[guard]` | `secret_read` |
+| `[state]` | `file`, the coordinator's handover file |
+| `[env]` | `scratch` (git-ignored, default `.claude/tmp`), `audio_sink` |
+| `[rules]` | `notes`: extra one-line rules shown to every agent |
+| `[profile.cloud]`, `[profile.laptop]` | Per-side overrides, see [Cloud and laptop](#cloud-and-laptop) |
+
+## Not verified yet
+
+- A full live run of the 0.2.0 loop: `/nonslop:coordinator` through `slice new`, builder, `slice verify`, reviewer, `slice review`, and the merge check against a real pull request. The parts are tested with scripted payloads and a local `origin`; `gh` against GitHub (pull request lookup, `gh pr checks` exit codes) is not.
+- That `SubagentStop` matches the plugin-scoped agent names used in `hooks/hooks.json`. (The builder's worktree location, its start from the remote default branch, and `SubagentStart` are verified.)
+- The permission lists in `templates/settings.json` under auto mode.
+- Precision of the new rules (`test-removed`, `tautological-assert`, `assert-swallowed`, `dependency-added`) and of the guard on real agent work: they have seeded cases, not yet a triaged corpus.
