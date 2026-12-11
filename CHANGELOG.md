@@ -9,6 +9,18 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/compatibility.md](docs/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.41
+
+- **A released hand-back carries its findings to the coordinator.** When a builder's third SubagentHandback
+  is let through with finish checks still failing, the open findings (done-check's and slop-stop's) are
+  appended to the report itself through PreToolUse `updatedInput`, under "nonslop: released with open
+  finish-check findings:", cut at 40 lines. Before, they only went out as a systemMessage the coordinator
+  never saw. The hooks docs do not say how several hooks' `updatedInput` on one call combine, so only
+  done-check rewrites the report; it waits for slop-stop's verdict on the same call. BLOCKED reports and
+  non-builder hand-backs are never rewritten.
+- Tests run both checks in parallel on every denial pattern (slop-stop only, done-check only, alternating,
+  both on one call), with and without a `tool_use_id`: none denies a third hand-back.
+
 ## 0.2.40
 
 Claude Code cloud sessions, found by running one:

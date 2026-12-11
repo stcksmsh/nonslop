@@ -950,6 +950,72 @@ def test_handback(work: Path) -> None:
     code, _, _ = script("slop_stop.py", handback("DONE 1 abc", "r2", "toolu_r2", "Explore"), SLOP_ALL="1")
     check("slop-stop leaves a hand-back by an agent other than the builder alone", code == 0)
 
+    # Claude Code runs both checks on a hand-back at once and drops the report after a third denial.
+    # slopstop's findings come and go with SLOP_ALL, done-check's with an uncommitted file.
+    def both(payload: dict, slop: bool, done: bool) -> tuple[bool, str, str]:
+        """Whether the hand-back was denied, the report as delivered, and done-check's stdout."""
+        open_file = tree / "open.txt"
+        if done:
+            open_file.write_text("unsaved\n", encoding="utf-8")
+        (state / "done-check.json").unlink(missing_ok=True)  # so only the hand-back count can release
+        env = {**os.environ, "SLOP_ALL": "1" if slop else "0"}
+        runs = [subprocess.Popen([sys.executable, str(ROOT / "scripts" / name)], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+                for name in ("slop_stop.py", "done_check.py")]
+        results = [run.communicate(json.dumps(payload), timeout=300) for run in runs]
+        open_file.unlink(missing_ok=True)
+        denied = any(run.returncode == 2 for run in runs)
+        out = results[1][0]
+        delivered = payload["tool_input"]["message"]
+        if out.strip():
+            delivered = json.loads(out).get("hookSpecificOutput", {}).get("updatedInput", {}).get("message", delivered)
+        return denied, delivered, out
+
+    patterns = {"slop-stop only": [(True, False)] * 3, "done-check only": [(False, True)] * 3,
+                "alternating": [(True, False), (False, True), (True, True)],
+                "alternating, done-check first": [(False, True), (True, False), (True, True)],
+                "both on the same call": [(True, True)] * 3}
+    for with_id in (True, False):
+        for k, (name, steps) in enumerate(patterns.items()):
+            agent = f"p{k}{'id' if with_id else 'noid'}"
+            denials, outcome = 0, None
+            for n, (slop, done) in enumerate(steps):
+                payload = {**handback(f"DONE 1 abc\n{name}", agent, f"toolu_{agent}{n}" if with_id else None),
+                           "session_id": f"hb-{agent}"}
+                denied, delivered, out = both(payload, slop, done)
+                if not denied:
+                    outcome = (n, slop, done, delivered, out)
+                    break
+                denials += 1
+            label = f"{name}, {'with' if with_id else 'without'} tool_use_id"
+            check(f"no third denied hand-back: {label}", outcome is not None and denials <= 2
+                  and (outcome[0] == 2 or not with_id), (denials, outcome))
+            if outcome is None:
+                continue
+            _, slop, done, delivered, out = outcome
+            check(f"the released report carries the open findings: {label}",
+                  delivered.startswith(f"DONE 1 abc\n{name}\n\nnonslop: released with open finish-check findings:")
+                  and (not slop or "- slop-stop: slopstop" in delivered and "pyproject.toml" in delivered)
+                  and (not done or "- done-check: " in delivered and "uncommitted" in delivered),
+                  (delivered, out))
+    (tree / "open.txt").write_text("unsaved\n", encoding="utf-8")
+    for n in range(2):
+        nonslop_config.note_handback(config, tree, "done-check", handback("x", "b20", f"toolu_b20{n}"), denied=True)
+    denied, delivered, out = both(handback("BLOCKED\nopen: which format?", "b20", "toolu_b20c"), True, True)
+    check("a BLOCKED hand-back passes untouched", not denied and delivered == "BLOCKED\nopen: which format?"
+          and "updatedInput" not in out, (denied, out))
+    for n in range(2):
+        nonslop_config.note_handback(config, tree, "done-check", handback("x", "r3", f"toolu_r3{n}"), denied=True)
+    reviewer = handback("DONE 1 abc", "r3", "toolu_r3c", "nonslop:reviewer")
+    denied, delivered, out = both(reviewer, True, True)
+    check("a reviewer's hand-back is never rewritten", not denied and out == "", (denied, out))
+    (tree / "open.txt").unlink(missing_ok=True)
+    long = nonslop_config.with_findings({"message": "DONE 1 abc", "other": 1}, [f"- f{n}" for n in range(55)])
+    lines = long["message"].splitlines()
+    check("findings past 40 lines are cut and counted",
+          long["other"] == 1 and "- f39" in lines and "- f40" not in lines and lines[-1] == "... 15 more lines cut",
+          lines[-3:])
+
 
 GATE_BRIEF = """\
 # Owner-approved gate change
