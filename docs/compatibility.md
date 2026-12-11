@@ -34,7 +34,7 @@ Every command below that reads `.nonslop.toml` exits 1 with a message when the c
 | `nonslop slice` (no or unknown subcommand) | 2, with the subcommand usage | `slice_cli.py` `cmd_slice` |
 | `nonslop status [--no-remote]` | 0 | `slice_cli.py` `cmd_status` |
 | `nonslop clean [--apply]` | 0; 1 `gh pr list` failed or gh is missing (nothing removed), usage error | `slice_cli.py` `cmd_clean` |
-| `nonslop stats [--json] [--since <days>]` | 0; 1 usage error | `stats.py` `cmd_stats` |
+| `nonslop stats [--json] [--since <days>]` | 0; 1 `--since` without a number after it | `stats.py` `cmd_stats` |
 | `nonslop slop <args>` | the exit code of `tools/slopstop/slop.py <args>`, passed through | `bin/nonslop` `cmd_slop`; `slop.py` `main` |
 | `nonslop gate [--wait] [--interval <s>] [--path <dir>]` | 0 every check passed; 1 a check failed, or usage error; 2 park (on battery below 20%). `--wait` repeats on 1 only | [scripts/gate.py](../scripts/gate.py) `cmd_gate`, `evaluate` |
 | `nonslop dispatch next <queue.toml> --owner <id> --pid <pid>` | 0 a job claimed; 1 nothing can be claimed now, the gate failed, invalid queue or state file, usage error; 2 park | [scripts/dispatch.py](../scripts/dispatch.py) `cmd_next`, `cmd_dispatch` |
@@ -49,12 +49,12 @@ A command name, an argument listed here, or the meaning of one of these exit cod
 These are printed on stdout. Other lines around them are for people and may change.
 
 - `ok  <text>`: success of `slice new`, `slice verify`, `slice review` and `slice close` (two spaces after `ok`).
-- `FAIL <text>`: one per failure of `slice verify`, then a summary `FAIL <branch> at <sha9>: <n> failure(s)`.
+- `FAIL <text>`: one per failure of `slice verify`, then a summary `FAIL <branch> at <sha9>: <n> failure(s)`. The text of a gate failure ([scripts/gates.py](../scripts/gates.py) `run_gate`) and of a slop-check failure spans several lines, so a `FAIL` line can be followed by continuation lines without the prefix. Count failures from the verdict line, not by counting `FAIL` lines.
 - `ESCALATE: <text>`: `slice review` recorded the third must-fix round or more.
 - The last line of `slice verify` when it reached a verdict: one JSON object, `{"type": "verdict", "slice": <branch>, "sha": <full sha>, "ok": <bool>, "failures": <int>}` (`slice_cli.py` `cmd_verify`).
 - `slice show`: the slice record as one JSON object (see [Slice records](#slice-records)).
 - `nonslop check --json`: slopstop's findings as a JSON array of objects with `rule`, `file`, `line`, `msg`, `sev` (`block` or `warn`), `tool` and `hint` (`slop.py` `cmd_check`). See the gap below about the lines that follow it.
-- `stats --json`: one JSON object with `gates`, `hook_logs`, `tokens_by_branch` and `slices`; each `slices` entry has `status`, `dispatches`, `review_rounds`, `must_fix_rounds` and `verify` (`true`, `false` or `null`) (`stats.py` `collect`, `slice_stats`). The keys inside `gates`, `hook_logs` and `tokens_by_branch` follow slopstop's rules and the hook logs, and are not covered.
+- `stats --json`: one JSON object with `gates`, `hook_logs`, `tokens_by_branch` and `slices`. `slices` maps each slice branch to `{status, dispatches, review_rounds, must_fix_rounds, verify}`, where `verify` is `true`, `false` or `null` (`stats.py` `collect`, `slice_stats`). The keys inside `gates`, `hook_logs` and `tokens_by_branch` follow slopstop's rules and the hook logs, and are not covered.
 - `dispatch next`: a claim prints `job <n>: <repo> <branch> ...`; `<n>` is the number `dispatch done` takes (`dispatch.py` `describe`).
 
 ### `.nonslop.toml`
@@ -82,7 +82,7 @@ One JSON file per slice branch under `<scratch>/nonslop/slices/` in the main che
 
 ### What `nonslop init` sets up, and the hooks
 
-`nonslop init` writes no hooks. It copies the template to `.nonslop.toml` when that file is missing, merges `env` (`CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH`) and the `permissions` lists of [templates/settings.json](../templates/settings.json) into `.claude/settings.json`, removes the retired allow rules in `RETIRED_ALLOW`, and adds `.claude/tmp/` to `.gitignore` (`bin/nonslop` `cmd_init`, `merge_settings`). The permission lists may gain or lose rules in a minor release.
+`nonslop init` writes no hooks. It copies the template to `.nonslop.toml` when that file is missing, merges `env` (`CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH`) and the `permissions` lists of [templates/settings.json](../templates/settings.json) into `.claude/settings.json`, removes the retired allow rules in `RETIRED_ALLOW`, and adds `.claude/tmp/` to `.gitignore` (`bin/nonslop` `cmd_init`, `merge_settings`). Which files it touches is stable; the rules inside the permission lists are not (see [Not covered](#not-covered)).
 
 The hooks come from the plugin itself, [hooks/hooks.json](../hooks/hooks.json), for every project with the plugin enabled. The events it uses are stable: `SessionStart`, `PreCompact`, `SubagentStart` (for `nonslop:builder` and `nonslop:reviewer`), `PreToolUse` (edits, Bash, Read, Grep and `SubagentHandback`), `PostToolUse` (edits), `PermissionDenied`, `Stop` and `SubagentStop` (for `nonslop:builder`). So are the agent names `nonslop:builder` and `nonslop:reviewer`.
 
@@ -95,14 +95,16 @@ The hooks come from the plugin itself, [hooks/hooks.json](../hooks/hooks.json), 
 - `eval/`.
 - `tools/cloud/`, which is the author's setup for their own repositories ([tools/cloud/README.md](../tools/cloud/README.md)).
 - The rules text agents receive (`rules/core.md`), the agent and skill prompts, and the guard's list of denied commands.
+- The `permissions` allow and deny lists in [templates/settings.json](../templates/settings.json) and `RETIRED_ALLOW` in `bin/nonslop`, which `nonslop init` merges into a project.
 
 ## Known gaps before 1.0
 
 Behaviour the code has today that a script may trip on. They are listed here, not fixed in this change.
 
-- A usage error exits 1, the same code as a failure, in every subcommand (each calls `sys.exit` with a message). Only an unknown top-level command and `nonslop slice` without a subcommand exit 2. So for `gate`, `gates`, `check` and `slice verify` a script cannot tell a mistyped call from a failed check by the exit code. `dispatch` documents this; the others do not.
+- The commands that check their arguments (`init`, `slice new`, `slice verify`, `slice review`, `slice close`, `slice show`, `clean`, `stats --since`, `gate` and `dispatch`) exit 1 with a usage line on a bad call, the same code as a failure. Only an unknown top-level command and `nonslop slice` without a subcommand exit 2. So for `gate` and `slice verify` a script cannot tell a mistyped call from a failed check by the exit code. `dispatch` documents this; the others do not.
+- Some commands ignore arguments they do not know and run as if they were absent, with no usage error: `doctor`, `gates` and `rules` ignore all arguments (`bin/nonslop` `cmd_doctor`, `cmd_gates`, `cmd_rules`); `check` ignores unknown flags and stray words (`slop.py` `cmd_check`), so `nonslop check --bogus` runs and can exit 0; `stats` ignores everything but `--json` and `--since`, so `nonslop stats --jsn` prints text and exits 0 (`stats.py` `cmd_stats`); `status` ignores everything but `--no-remote` (`slice_cli.py` `cmd_status`); `slice new` ignores any argument starting with `--` other than `--force` (`slice_cli.py` `cmd_new`). `--no-remote` is not in `nonslop --help`.
+- `nonslop check --base` with no ref after it makes the slopstop step end with a Python traceback; the gates still run and the command exits 1 (`slop.py` `cmd_check`, `bin/nonslop` `cmd_check`).
 - A `.nonslop.toml` that is not valid TOML ends every command that reads it with a Python traceback and exit 1 (`bin/nonslop` `load_project`, `nonslop_config.py` `load_config` do not catch `tomllib.TOMLDecodeError`).
 - `nonslop check --json` prints the JSON array, then `nonslop: gates passed` or the gate failures on the same stdout when `[done].run` is set, so stdout is not one JSON document (`bin/nonslop` `cmd_check`).
 - `nonslop slice review <branch> <verdict> --sha` with no value after `--sha` records the verdict against the current head without the stale check (`slice_cli.py` `cmd_review`).
 - `nonslop rules` outside a wired project prints nothing and exits 0, where the other commands exit 1 with a message (`session_start.py` `main`).
-- `nonslop slice new` ignores any argument starting with `--` other than `--force`, and `nonslop status` ignores arguments other than `--no-remote`, without a usage error. `--no-remote` is not in `nonslop --help`.
