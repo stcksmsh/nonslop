@@ -1,4 +1,5 @@
-"""Checks `nonslop init --from`. Run: python3 tests/test_cli_init.py [path/to/bin/nonslop]"""
+"""Checks `nonslop init --from` and the settings it merges. Run: python3 tests/test_cli_init.py [path/to/bin/nonslop]"""
+import json
 import shutil
 import subprocess
 import sys
@@ -36,6 +37,34 @@ def main() -> None:
         assert init(repo, second).returncode == 0
         assert (repo / ".nonslop.toml").read_text(encoding="utf-8") == first.read_text(encoding="utf-8"), \
             "an existing .nonslop.toml must be kept"
+
+        settings = json.loads((repo / ".claude" / "settings.json").read_text(encoding="utf-8"))
+        assert settings["enabledPlugins"] == {"nonslop@nonslop": True}, settings
+        assert settings["extraKnownMarketplaces"]["nonslop"]["source"] == \
+            {"source": "github", "repo": "stcksmsh/nonslop"}, settings
+        assert settings["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] == "200000", settings
+
+        wired = work / "wired"
+        subprocess.run(["git", "init", "-q", str(wired)], check=True)
+        (wired / ".claude").mkdir()
+        (wired / ".claude" / "settings.json").write_text(json.dumps({
+            "env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "300000"},
+            "enabledPlugins": {"nonslop@nonslop": False, "other@x": True},
+        }), encoding="utf-8")
+        assert init(wired, first).returncode == 0
+        merged = json.loads((wired / ".claude" / "settings.json").read_text(encoding="utf-8"))
+        assert merged["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] == "300000", "an existing value must be kept"
+        assert merged["enabledPlugins"] == {"nonslop@nonslop": False, "other@x": True}, merged
+        assert merged["extraKnownMarketplaces"]["nonslop"]["source"] == \
+            {"source": "github", "repo": "stcksmsh/nonslop"}, merged
+
+        broken = work / "broken"
+        subprocess.run(["git", "init", "-q", str(broken)], check=True)
+        (broken / ".claude").mkdir()
+        (broken / ".claude" / "settings.json").write_text('{"enabledPlugins": []}', encoding="utf-8")
+        result = init(broken, first)
+        assert result.returncode == 1 and "enabledPlugins must be an object" in result.stderr, result.stderr
+        assert "Traceback" not in result.stderr, result.stderr
     finally:
         shutil.rmtree(work, ignore_errors=True)
 

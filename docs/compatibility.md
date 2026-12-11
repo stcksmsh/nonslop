@@ -1,6 +1,6 @@
 # Compatibility
 
-This page lists what nonslop keeps stable for scripts, CI and wired projects, and how version numbers say when that changes. It is read off the code on `main` at 0.2.34. Each exit code names the file and function it comes from.
+This page lists what nonslop keeps stable for scripts, CI and wired projects, and how version numbers say when that changes. It is read off the code on `main` at 0.2.35. Each exit code names the file and function it comes from.
 
 ## Versioning policy
 
@@ -84,7 +84,7 @@ One JSON file per slice branch under `<scratch>/nonslop/slices/` in the main che
 
 ### What `nonslop init` sets up, and the hooks
 
-`nonslop init` writes no hooks. It copies the template to `.nonslop.toml` when that file is missing, merges `env` (`CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH`) and the `permissions` lists of [templates/settings.json](../templates/settings.json) into `.claude/settings.json`, removes the retired allow rules in `RETIRED_ALLOW`, and adds `.claude/tmp/` to `.gitignore` (`bin/nonslop` `cmd_init`, `merge_settings`). Which files it touches is stable; the rules inside the permission lists are not (see [Not covered](#not-covered)).
+`nonslop init` writes no hooks. It copies the template to `.nonslop.toml` when that file is missing, merges `env` (`CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH`, `CLAUDE_CODE_AUTO_COMPACT_WINDOW`), `extraKnownMarketplaces.nonslop`, `enabledPlugins["nonslop@nonslop"]` (keeping any value already set) and the `permissions` lists of [templates/settings.json](../templates/settings.json) into `.claude/settings.json`, removes the retired allow rules in `RETIRED_ALLOW`, and adds `.claude/tmp/` to `.gitignore` (`bin/nonslop` `cmd_init`, `merge_settings`). Which files it touches is stable; the rules inside the permission lists are not (see [Not covered](#not-covered)).
 
 The hooks come from the plugin itself, [hooks/hooks.json](../hooks/hooks.json), for every project with the plugin enabled. The events it uses are stable: `SessionStart`, `PreCompact`, `SubagentStart` (for `nonslop:builder` and `nonslop:reviewer`), `PreToolUse` (edits, Bash, Read, Grep and `SubagentHandback`), `PostToolUse` (edits), `PermissionDenied`, `Stop` and `SubagentStop` (for `nonslop:builder`). So are the agent names `nonslop:builder` and `nonslop:reviewer`.
 

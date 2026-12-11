@@ -9,6 +9,15 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/compatibility.md](docs/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.35
+
+- **`nonslop init` turns the plugin on from the project's own settings.** It now also merges
+  `extraKnownMarketplaces.nonslop` (GitHub source `stcksmsh/nonslop`), `enabledPlugins["nonslop@nonslop"]`
+  and `env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = "200000"` into `.claude/settings.json`, so a session that trusts
+  the project loads the hooks without a user-scope install. Existing values are kept, including a plugin
+  switched off on purpose. nonslop's own `.claude/settings.json` carries the same keys.
+- Upgrade: run `nonslop init` again in each wired project and commit `.claude/settings.json`.
+
 ## 0.2.34
 
 - **Usage errors exit 2.** Every command that rejects a call now prints its usage line on stderr and exits 2

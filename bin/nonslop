@@ -79,8 +79,10 @@ def merge_settings(target: Path) -> None:
         settings = json.loads(target.read_text(encoding="utf-8"))
     except json.JSONDecodeError as error:
         sys.exit(f"nonslop: {target} is not valid JSON ({error}); fix it first")
-    for key in ("env",):
+    for key in ("env", "extraKnownMarketplaces", "enabledPlugins"):
         merged = settings.setdefault(key, {})
+        if not isinstance(merged, dict):
+            sys.exit(f"nonslop: {target}: {key} must be an object; fix it first")
         for name, value in template[key].items():
             merged.setdefault(name, value)
     permissions = settings.setdefault("permissions", {})
