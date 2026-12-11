@@ -9,6 +9,15 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/compatibility.md](docs/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.42
+
+- **`nonslop init` no longer overrides the user's `/autocompact`.** It stopped writing
+  `env.CLAUDE_CODE_AUTO_COMPACT_WINDOW`, and writes no `autoCompactWindow` either: the docs say a window set
+  in a higher-priority scope than the user's keeps the session on that window, and shared project settings
+  outrank user settings. The context_budget hook and the agents' frontmatter still hold the budget. On a
+  re-run, init removes the env key only when it is exactly `"200000"`; any other value stays with a printed note.
+- Upgrade: none. Wired projects lose the key on their next `nonslop init`.
+
 ## 0.2.41
 
 - **A released hand-back carries its findings to the coordinator.** When a builder's third SubagentHandback

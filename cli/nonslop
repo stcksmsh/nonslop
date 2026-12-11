@@ -62,6 +62,9 @@ def load_project(root: Path) -> dict:
     return parse_config(path)
 
 
+# Older templates wrote this env key, which overrides the user's /autocompact choice.
+RETIRED_COMPACT_ENV = ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "200000")
+
 # Allowed by earlier templates. Each can run any command, which defeats the deny list
 # (`env rm -rf ...`, `find -exec`, `gh api -X DELETE`), so `init` takes them out again.
 RETIRED_ALLOW = ("Bash(env:*)", "Bash(timeout:*)", "Bash(python3:*)", "Bash(find:*)", "Bash(gh api:*)")
@@ -85,6 +88,13 @@ def merge_settings(target: Path) -> None:
             sys.exit(f"nonslop: {target}: {key} must be an object; fix it first")
         for name, value in template[key].items():
             merged.setdefault(name, value)
+    name, written = RETIRED_COMPACT_ENV
+    if name in settings["env"]:
+        if settings["env"][name] == written:
+            del settings["env"][name]
+            print(f"  remove  env.{name}")
+        else:
+            print(f"  note    env.{name} is {settings['env'][name]!r}; it overrides the user's /autocompact")
     permissions = settings.setdefault("permissions", {})
     for kind in ("allow", "deny"):
         existing = permissions.setdefault(kind, [])
