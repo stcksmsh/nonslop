@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import tomllib
 import uuid
 from pathlib import Path
@@ -264,6 +265,8 @@ BUILDER = "nonslop:builder"
 # without delivering its report. The finish checks stop denying before that, so a report is never lost.
 HANDBACK_DENIALS = 2
 FINISH_CHECKS = ("slop-stop", "done-check")
+RELEASE_WAIT = 120  # seconds done-check waits for slop-stop's verdict on the same hand-back
+RELEASE_LINES = 40
 
 
 def handback_report(hook_input: dict) -> str | None:
@@ -332,12 +335,18 @@ def handback_denials(config: dict, cwd: Path, agent: str, hooks: tuple[str, ...]
     return len(denied)
 
 
-def note_handback(config: dict, cwd: Path, hook: str, hook_input: dict, denied: bool) -> None:
+def note_handback(config: dict, cwd: Path, hook: str, hook_input: dict, denied: bool,
+                  started: float = 0.0, released: str = "") -> float:
     """Remember what `hook` decided on this SubagentHandback call, for the next call and for SubagentStop.
 
-    Each hook keeps its own file: both run on the same call at the same time."""
+    Each hook keeps its own file: both run on the same call at the same time. `released` holds the
+    findings when `hook` let this call through as a release; `started` is when this run of `hook` began,
+    which identifies the call when the payload carries no tool_use_id. Returns when `hook`'s run on the
+    previous call began, 0 if there was none."""
     path = _handback_file(config, cwd, hook, hook_input.get("agent_id", ""))
     state = read_json(path)
+    previous = state.get("last") if isinstance(state.get("last"), dict) else {}
+    state["last"] = {"call": hook_input.get("tool_use_id") or "", "started": started, "released": released}
     # Without an id every call would look like the same one and the release would never come.
     tool_use = hook_input.get("tool_use_id") or f"no-id-{uuid.uuid4().hex}"
     if denied:
@@ -345,6 +354,50 @@ def note_handback(config: dict, cwd: Path, hook: str, hook_input: dict, denied: 
     else:
         state["checked"] = tool_use
     write_json(path, state)
+    return _number(previous.get("started"))
+
+
+def _number(value: object) -> float:
+    """A time read back from a hook's state file; 0 when it is missing or not a number."""
+    return float(value) if isinstance(value, (int, float)) else 0.0
+
+
+def released_by(config: dict, cwd: Path, hook: str, hook_input: dict, started: float, previous: float,
+                wait: float = RELEASE_WAIT) -> str | None:
+    """The findings `hook` released this SubagentHandback call with ("" when it did not release it), or
+    None when `hook` noted nothing for this call within `wait` seconds.
+
+    Claude Code does not document how it combines updatedInput from several hooks on one call, so only
+    done-check rewrites the report, and it reads slop-stop's verdict on the same call from here.
+    `started` and `previous` are when the caller's runs on this call and the previous one began. Without
+    a tool_use_id the call is told apart by start time: both hooks start on a call together, so a note
+    that began nearer `started` than `previous` is this call's. When `hook` has noted no hand-back of this
+    agent yet it is not waited for: it cannot have released a first call, and may not be installed."""
+    path = _handback_file(config, cwd, hook, hook_input.get("agent_id", ""))
+    if not path.exists():
+        return None
+    call = hook_input.get("tool_use_id") or ""
+    deadline = time.monotonic() + wait
+    while True:
+        last = read_json(path).get("last")
+        if isinstance(last, dict) and last.get("call", "") == call and (
+                call or _number(last.get("started")) > (started + previous) / 2):
+            return str(last.get("released") or "")
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(0.1)
+
+
+def with_findings(tool_input: dict, findings: list[str]) -> dict:
+    """`tool_input` of a released hand-back with the open findings appended to its report, so they reach the
+    coordinator with it. Past RELEASE_LINES lines the rest is cut and counted."""
+    lines = [line for line in findings if line.strip()]
+    if len(lines) > RELEASE_LINES:
+        cut = len(lines) - RELEASE_LINES
+        lines = [*lines[:RELEASE_LINES], f"... {cut} more line{'s' if cut != 1 else ''} cut"]
+    message = str(tool_input.get("message") or "").rstrip()
+    block = "nonslop: released with open finish-check findings:\n" + "\n".join(lines)
+    return {**tool_input, "message": f"{message}\n\n{block}" if message else block}
 
 
 def handback_checked(config: dict, cwd: Path, hook: str, agent: str, tool_use: str) -> bool:

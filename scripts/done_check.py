@@ -30,7 +30,9 @@ withholds the report and shows the failures to the builder. The report is read
 from the tool input. Only nonslop:builder hand-backs are checked, as on
 SubagentStop. After [nonslop_config.HANDBACK_DENIALS] denied hand-backs the
 next one is let through as a release, because Claude Code drops the report of
-a subagent whose hand-back keeps being denied. The SubagentStop that follows a
+a subagent whose hand-back keeps being denied. A released hand-back carries its
+open findings, done-check's and slop-stop's, appended to the report through the
+hook's updatedInput, so they reach the coordinator. The SubagentStop that follows a
 checked hand-back does not check again; one that follows an unchecked hand-back
 logs its failures as `undelivered` and does not block.
 """
@@ -50,7 +52,8 @@ from gates import run_gates  # noqa: E402
 from log_event import append  # noqa: E402
 from nonslop_config import (BUILDER, HANDBACK_DENIALS, branch_pulls_path, default_branch, git_out,  # noqa: E402
                             handback_checked, handback_denials, handback_report, last_handback, load_config,
-                            note_handback, pull_from_rest, read_hook_input, scratch_dir, start_dir, state_dir, unchanged_since_start, write_json)
+                            note_handback, pull_from_rest, read_hook_input, released_by, scratch_dir, start_dir,
+                            state_dir, unchanged_since_start, with_findings, write_json)
 
 DEFAULT_REQUIRE = ["clean_tree", "pushed", "pr"]
 
@@ -210,11 +213,13 @@ def note_blocked(config: dict, cwd: Path) -> None:
 
 
 def main() -> int:
+    started = time.time()
     hook_input = read_hook_input()
     report = handback_report(hook_input)
     if hook_input.get("hook_event_name") == "PreToolUse" and (report is None or hook_input.get("agent_type") != BUILDER):
         return 0
-    code = check(hook_input, report)
+    released: list[str] = []
+    code = check(hook_input, report, released)
     if report is not None:
         cwd = start_dir(hook_input)
         try:
@@ -222,12 +227,44 @@ def main() -> int:
         except (OSError, ValueError):
             loaded = None
         if loaded is not None:
-            note_handback(loaded[0], cwd, "done-check", hook_input, denied=code == 2)
+            previous = note_handback(loaded[0], cwd, "done-check", hook_input, denied=code == 2, started=started,
+                                     released="\n".join(released))
+            if code == 0 and not report.lstrip().startswith("BLOCKED"):
+                attach_findings(loaded[0], cwd, hook_input, (started, previous), released)
     return code
 
 
-def check(hook_input: dict, report: str | None) -> int:
-    """`report`: the SubagentHandback report this PreToolUse run is about; None on Stop and SubagentStop."""
+def release_note(failures: list[str]) -> str:
+    return (f"nonslop: this slice was let go with its finish checks still failing ({len(failures)}); "
+            "it is recorded as released, not done.")
+
+
+def attach_findings(config: dict, cwd: Path, hook_input: dict, runs: tuple[float, float],
+                    failures: list[str]) -> None:
+    """Append the findings a released hand-back still has, this check's and slop-stop's, to its report.
+    `runs`: when this run and done-check's run on the previous hand-back began.
+
+    A systemMessage reaches the user, not the coordinator waiting on the report. The hooks docs do not
+    say how several hooks' updatedInput on one call combine, so done-check alone rewrites the report."""
+    slop = released_by(config, cwd, "slop-stop", hook_input, *runs)
+    findings = [f"- done-check: {failure}" for failure in failures]
+    if slop and slop.strip():
+        first, *rest = slop.strip().splitlines()
+        findings += [f"- slop-stop: {first}", *rest]
+    if not findings:
+        return
+    output: dict = {"hookSpecificOutput": {
+        "hookEventName": "PreToolUse", "permissionDecision": "allow",
+        "permissionDecisionReason": "nonslop: released with open finish-check findings",
+        "updatedInput": with_findings(hook_input.get("tool_input") or {}, findings)}}
+    if failures:
+        output["systemMessage"] = release_note(failures)
+    print(json.dumps(output))
+
+
+def check(hook_input: dict, report: str | None, let_go: list[str] | None = None) -> int:
+    """`report`: the SubagentHandback report this PreToolUse run is about; None on Stop and SubagentStop.
+    `let_go` receives the failures of a hand-back this run lets through as a release; main reports them."""
     start = time.monotonic()
     session = hook_input.get("session_id", "")
     agent = hook_input.get("agent_id", "")
@@ -310,8 +347,10 @@ def check(hook_input: dict, report: str | None) -> int:
             slices.touch(config, cwd, branch, status="released",
                          done_check={"sha": sha, "ok": False, "failures": failures})
         log("released", branch=branch, failures=failures)
-        print(json.dumps({"systemMessage": "nonslop: this slice was let go with its finish checks still failing "
-                                           f"({len(failures)}); it is recorded as released, not done."}))
+        if report is not None and let_go is not None:
+            let_go.extend(failures)
+        else:
+            print(json.dumps({"systemMessage": release_note(failures)}))
         return 0
     log("fail", branch=branch, failures=failures)
 

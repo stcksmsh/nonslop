@@ -14,7 +14,8 @@ shows the findings to the builder. slopstop counts a repeat only when
 `stop_hook_active` is set, which a PreToolUse payload lacks, so it is set here
 once this agent has had a hand-back denied by this check. After
 [nonslop_config.HANDBACK_DENIALS] denied hand-backs the next one is let through
-as a release. The SubagentStop after a checked hand-back does not check again;
+as a release; the findings it was released with are noted for done-check, which
+appends them to the report. The SubagentStop after a checked hand-back does not check again;
 one after an unchecked, delivered hand-back logs a block as `undelivered` and exits 0.
 """
 
@@ -35,6 +36,7 @@ SLOP = Path(__file__).resolve().parent.parent / "tools" / "slopstop" / "slop.py"
 
 
 def main() -> int:
+    started = time.time()
     hook_input = read_hook_input()
     report = handback_report(hook_input)
     if hook_input.get("hook_event_name") == "PreToolUse" and (report is None or hook_input.get("agent_type") != BUILDER):
@@ -43,13 +45,16 @@ def main() -> int:
     loaded = load_config(cwd)
     if loaded is None:
         return 0
-    code = check(hook_input, report is not None, *loaded)
+    released: list[str] = []
+    code = check(hook_input, report is not None, *loaded, released)
     if report is not None:
-        note_handback(loaded[0], cwd, "slop-stop", hook_input, denied=code == 2)
+        note_handback(loaded[0], cwd, "slop-stop", hook_input, denied=code == 2, started=started,
+                      released="\n".join(released))
     return code
 
 
-def check(hook_input: dict, on_handback: bool, config: dict, root: Path) -> int:
+def check(hook_input: dict, on_handback: bool, config: dict, root: Path, released: list[str]) -> int:
+    """`released` receives the findings of a hand-back this run lets through as a release."""
     start = time.monotonic()
     cwd = start_dir(hook_input)
     session = hook_input.get("session_id", "")
@@ -88,14 +93,26 @@ def check(hook_input: dict, on_handback: bool, config: dict, root: Path) -> int:
                      slop_released={"ts": round(time.time()), "session": session,
                                     "sha": git_out(["rev-parse", "HEAD"], cwd)[1], "output": result.stderr})
         log("released", branch=branch, code=result.returncode)
+        released.append(result.stderr)
         print(json.dumps({"systemMessage": "nonslop: slopstop findings were still open when the builder handed "
                                            "back; the slice is recorded as released, not done."}))
         return 0
+    if on_handback and result.returncode == 0:
+        released.append(slop_release(result.stdout))
     sys.stdout.write(result.stdout)
     sys.stderr.write(result.stderr)
     log("block" if result.returncode == 2 else "pass", branch=branch, code=result.returncode)
     note_release(config, cwd, branch)
     return result.returncode
+
+
+def slop_release(stdout: str) -> str:
+    """The findings slopstop printed when it let the agent go after repeated identical findings, or ""."""
+    try:
+        shown = json.loads(stdout)
+    except ValueError:
+        return ""
+    return str(shown.get("systemMessage") or "") if isinstance(shown, dict) else ""
 
 
 def note_release(config: dict, cwd: Path, branch: str) -> None:
