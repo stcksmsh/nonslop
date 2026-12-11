@@ -122,7 +122,7 @@ Anything else counts as `"ask"`, with a warning at session start. This is an ins
 - `review`: the last recorded review is at that sha and is not `must-fix`;
 - `ci`: `gh pr checks` passes. Running checks are refused; a pull request with no checks at all is refused unless `[merge] allow_no_ci = true`.
 
-If any fails, the merge is denied with the list of reasons. `[merge] guard = false` turns the check off. A pull request whose branch is not a slice branch is not checked. A merge in another repository is judged by that repository's own `.nonslop.toml`.
+If any fails, the merge is denied with the list of reasons. `[merge] guard = false` turns the check off. A pull request whose branch is not a slice branch is not checked. A merge in another repository takes its `[merge]` and `[done]` settings from that repository's own `.nonslop.toml`; its slice records are not loaded, so with the default `require` a slice-branch merge there is refused for missing verify and review.
 
 ## Gate files
 
@@ -181,7 +181,7 @@ They run only on branches that start with `[done].branch_prefix` (default `claud
 1. `slop_stop.py`: the full slop check on the branch. Only blocking findings keep the agent working; advisories are logged, not shown.
 2. `done_check.py`: changes stay inside the slice's `Scope In`; then each item of `[done].require` (default `clean_tree`, `pushed`, `pr`); then, only when those pass, the `[done].run` gates; then `[done].min_free_gb` free disk. When all pass and `[done].auto_clean` is set, it runs `[commands].clean`. A builder that ends off its slice branch fails.
 
-A report that starts with `BLOCKED` is a question, not a claim of done: it is let through and the record is marked `blocked`. When the same failures have come back more than `[done].stop_retries` times (default 2), in a row or not, the agent is let go so it cannot loop forever. That is recorded as `released`, not done; `status` and the next session show it, and only a passing `slice verify` at its head clears it.
+A report that starts with `BLOCKED` is a question, not a claim of done: it is let through and the record is marked `blocked`. The agent is let go so it cannot loop forever: the finish check after the same failures come back more than `[done].stop_retries` times (default 2), in a row or not; the slop check after its blocking findings come back unchanged or fewer `[slop].stop_retries` times in a row; a builder's hand-back after 2 denials, whatever either setting says. That is recorded as `released`, not done; `status` and the next session show it, and only a passing `slice verify` at its head clears it.
 
 ## Heavy jobs: `gate` and `dispatch`
 
