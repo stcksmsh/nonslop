@@ -71,13 +71,18 @@ def check(name: str, condition: bool, detail: object = "") -> None:
 
 
 def call(*args: str) -> tuple[int | str, str]:
-    out = io.StringIO()
-    with contextlib.redirect_stdout(out):
+    code, out, _ = call_err(*args)
+    return code, out
+
+
+def call_err(*args: str) -> tuple[int | str, str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         try:
             code = dispatch.cmd_dispatch(list(args))
         except SystemExit as stop:
             code = stop.code
-    return code, out.getvalue()
+    return code, out.getvalue(), err.getvalue()
 
 
 def dead_pid() -> int:
@@ -102,9 +107,9 @@ def cases(work: Path) -> None:
     state_file = work / "queue.state.json"
     live, other_live = str(os.getpid()), str(os.getppid())
 
-    code, out = call("next", str(queue), "--owner", "w1")
-    check("next without --pid is refused and claims nothing", isinstance(code, str) and "--pid PID" in code
-          and out == "" and not state_file.exists(), (code, out))
+    code, out, err = call_err("next", str(queue), "--owner", "w1")
+    check("next without --pid is a usage error (2) and claims nothing", code == 2 and "--pid PID" in err
+          and out == "" and not state_file.exists(), (code, out, err))
 
     code, out = call("next", str(queue), "--owner", "w1", "--pid", live)
     check("next claims the first job in file order", code == 0 and out.startswith(f"job 1: {work / 'kabl'} claude/a heavy"), out)
@@ -174,10 +179,12 @@ def cases(work: Path) -> None:
     code, out = call("next", str(fresh), "--owner", "w1", "--pid", live)
     check("a state that no longer matches the queue is refused", "does not match the queue" in str(code), code)
 
-    for args in (["done", str(queue), "9"], ["done", str(queue), "0"], ["next", str(queue)],
+    code, _ = call("done", str(queue), "9")
+    check("refused: done 9", isinstance(code, str), code)
+    for args in (["done", str(queue), "0"], ["next", str(queue)],
                  ["next", str(queue), "--owner", "w", "--pid", "x"], ["label", str(work), "7", "other"]):
         code, _ = call(*args)
-        check(f"refused: {' '.join(args[:1] + args[2:])}", isinstance(code, str), code)
+        check(f"usage error: {' '.join(args[:1] + args[2:])}", code == 2, code)
     bad = work / "bad.toml"
     bad.write_text('[[job]]\nrepo = "r"\nbranch = "b"\nheavy = "yes"\n', encoding="utf-8")
     code, _ = call("show", str(bad))

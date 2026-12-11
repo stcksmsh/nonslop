@@ -9,8 +9,29 @@ import sys
 import tomllib
 import uuid
 from pathlib import Path
+from typing import NoReturn
 
 CONFIG_NAME = ".nonslop.toml"
+
+
+class ConfigError(ValueError):
+    """.nonslop.toml is not valid TOML. A ValueError, so the hooks that fail safe on one still do."""
+
+
+def _excepthook(kind, error, trace) -> None:
+    if issubclass(kind, ConfigError):
+        print(f"nonslop: {error}", file=sys.stderr)  # one line instead of a traceback; the exit code stays 1
+    else:
+        sys.__excepthook__(kind, error, trace)
+
+
+sys.excepthook = _excepthook
+
+
+def usage_error(usage: str, code: int = 2) -> NoReturn:
+    """A mistyped call exits 2, not 1, so a script can tell it from a failure."""
+    print(usage, file=sys.stderr)
+    raise SystemExit(code)
 
 
 def read_hook_input() -> dict:
@@ -53,8 +74,15 @@ def load_config(start: Path) -> tuple[dict, Path] | None:
     path = find_config(start)
     if path is None:
         return None
-    with path.open("rb") as handle:
-        return apply_profile(tomllib.load(handle)), path.parent
+    return parse_config(path), path.parent
+
+
+def parse_config(path: Path) -> dict:
+    try:
+        with path.open("rb") as handle:
+            return apply_profile(tomllib.load(handle))
+    except tomllib.TOMLDecodeError as error:
+        raise ConfigError(f"{CONFIG_NAME}: {error}") from None
 
 
 SIDES = ("laptop", "cloud")

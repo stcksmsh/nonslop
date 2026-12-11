@@ -29,7 +29,7 @@ from pathlib import Path
 
 import slices
 from gates import run_gates
-from nonslop_config import default_branch, git_out, load_config, main_root, read_json, state_dir
+from nonslop_config import default_branch, git_out, load_config, main_root, read_json, state_dir, usage_error
 
 SLOP = Path(__file__).resolve().parent.parent / "tools" / "slopstop" / "slop.py"
 VERDICTS = ("clean", "minor", "must-fix")
@@ -73,8 +73,8 @@ def max_in_flight(config: dict) -> int:
 def cmd_new(args: list[str]) -> int:
     force = "--force" in args
     paths = [a for a in args if not a.startswith("--")]
-    if len(paths) != 1:
-        sys.exit("usage: nonslop slice new <brief.md> [--force]")
+    if len(paths) != 1 or any(a.startswith("--") and a != "--force" for a in args):
+        usage_error("usage: nonslop slice new <brief.md> [--force]")
     config, root = project()
     try:
         text = Path(paths[0]).read_text(encoding="utf-8")
@@ -150,7 +150,7 @@ def slop_failures_with_approved_gates(tree: Path, base: str, record: dict, notes
 
 def cmd_verify(args: list[str]) -> int:
     if len(args) != 1:
-        sys.exit("usage: nonslop slice verify <branch>")
+        usage_error("usage: nonslop slice verify <branch>")
     config, root = project()
     branch = args[0]
     main = main_root(root) or root
@@ -217,10 +217,10 @@ def cmd_review(args: list[str]) -> int:
     sha = None
     if "--sha" in args:
         at = args.index("--sha")
-        sha = args[at + 1] if at + 1 < len(args) else None
+        sha = args[at + 1] if at + 1 < len(args) else ""
         args = args[:at] + args[at + 2:]
-    if len(args) != 2 or args[1] not in VERDICTS:
-        sys.exit("usage: nonslop slice review <branch> <clean|minor|must-fix> [--sha <sha>]")
+    if len(args) != 2 or args[1] not in VERDICTS or (sha is not None and sha[:1] in ("", "-")):
+        usage_error("usage: nonslop slice review <branch> <clean|minor|must-fix> [--sha <sha>]")
     config, root = project()
     branch, verdict = args
     main = main_root(root) or root
@@ -246,7 +246,7 @@ def cmd_review(args: list[str]) -> int:
 
 def cmd_close(args: list[str]) -> int:
     if len(args) != 2 or args[1] not in ("merged", "closed"):
-        sys.exit("usage: nonslop slice close <branch> <merged|closed>")
+        usage_error("usage: nonslop slice close <branch> <merged|closed>")
     config, root = project()
     branch = args[0]
     if not slices.load(config, root, branch):
@@ -269,7 +269,7 @@ def cmd_close(args: list[str]) -> int:
 
 def cmd_show(args: list[str]) -> int:
     if len(args) != 1:
-        sys.exit("usage: nonslop slice show <branch>")
+        usage_error("usage: nonslop slice show <branch>")
     config, root = project()
     record = slices.load(config, root, args[0])
     if not record:
@@ -404,6 +404,8 @@ def branch_exists(branch: str, root: Path) -> bool:
 
 
 def cmd_status(args: list[str]) -> int:
+    if any(arg != "--no-remote" for arg in args):
+        usage_error("usage: nonslop status [--no-remote]")
     config, root = project()
     lines = slice_lines(config, root, remote="--no-remote" not in args)
     print("\n".join(lines) if lines else "no slices in flight")
@@ -523,7 +525,7 @@ def clean_reason(entry: dict, pr: dict | None) -> str:
 
 def cmd_clean(args: list[str]) -> int:
     if any(arg != "--apply" for arg in args):
-        sys.exit("usage: nonslop clean [--apply]")
+        usage_error("usage: nonslop clean [--apply]")
     apply = bool(args)
     config, root = project()
     main = main_root(root) or root

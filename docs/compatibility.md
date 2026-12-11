@@ -1,6 +1,6 @@
 # Compatibility
 
-This page lists what nonslop keeps stable for scripts, CI and wired projects, and how version numbers say when that changes. It is read off the code on `main` at 0.2.33. Each exit code names the file and function it comes from.
+This page lists what nonslop keeps stable for scripts, CI and wired projects, and how version numbers say when that changes. It is read off the code on `main` at 0.2.34. Each exit code names the file and function it comes from.
 
 ## Versioning policy
 
@@ -17,30 +17,32 @@ The version is `version` in [.claude-plugin/plugin.json](../.claude-plugin/plugi
 
 `nonslop --help`, `-h` or `help` prints the usage and exits 0. No command, or an unknown one, prints the same usage and exits 2 ([bin/nonslop](../bin/nonslop) `main`).
 
-Every command below that reads `.nonslop.toml` exits 1 with a message when the current directory is not in a git repository or the project has no `.nonslop.toml` (`bin/nonslop` `project_root`, `load_project`; [scripts/slice_cli.py](../scripts/slice_cli.py) `project`; [scripts/stats.py](../scripts/stats.py) `cmd_stats`). A usage error exits 1, except where the table says otherwise; it is printed by `sys.exit` with the usage line.
+Every command below that reads `.nonslop.toml`, except `rules`, exits 1 with a message when the current directory is not in a git repository or the project has no `.nonslop.toml` (`bin/nonslop` `project_root`, `load_project`; [scripts/slice_cli.py](../scripts/slice_cli.py) `project`; [scripts/stats.py](../scripts/stats.py) `cmd_stats`). `rules` exits 0 silently there (see [Known gaps](#known-gaps-before-10)). When `.nonslop.toml` is not valid TOML, every command that reads it, `rules` included, prints one line `nonslop: .nonslop.toml: <error>` on stderr and exits 1 ([scripts/nonslop_config.py](../scripts/nonslop_config.py) `parse_config`, `ConfigError`).
+
+A usage error, which includes an argument the table does not list, prints the command's usage line on stderr and exits 2, except `nonslop gate`, where 2 means park and a usage error exits 64 (`nonslop_config.py` `usage_error`). It runs nothing.
 
 | Command | Exit codes | Read from |
 |---|---|---|
-| `nonslop init [--from <file.toml>]` | 0 wired; 1 usage error, unreadable or invalid `--from` file, `.claude/settings.json` that is not valid JSON, or not in a git repository | `bin/nonslop` `cmd_init`, `merge_settings` |
-| `nonslop doctor` | the exit code of `slop doctor`, which is 0 ([tools/slopstop/slop.py](../tools/slopstop/slop.py) `cmd_doctor`); 1 when not wired. No other code | `bin/nonslop` `cmd_doctor` |
-| `nonslop check [--all \| --staged \| --base <ref>] [--fast] [--json]` | 0 no blocking slop finding and every `[done].run` gate passed; 1 otherwise. The arguments go to `slop check` | `bin/nonslop` `cmd_check`; `slop.py` `cmd_check` |
-| `nonslop gates` | 0 every gate in `[verify].run` (else `[done].run`) passed; 1 a gate failed, timed out or could not start, or no gates are configured | `bin/nonslop` `cmd_gates`; [scripts/gates.py](../scripts/gates.py) `run_gates` |
-| `nonslop rules` | 0, also outside a wired project | `bin/nonslop` `cmd_rules`; [scripts/session_start.py](../scripts/session_start.py) `main` |
-| `nonslop slice new <brief.md> [--force]` | 0 record written; 1 brief not ready, a record for the branch already open (without `--force`), `[slice] max_in_flight` reached (`--force` does not pass it), scope overlaps an open slice or covers more than 12 files (without `--force`), unreadable brief, usage error | `slice_cli.py` `cmd_new` |
-| `nonslop slice verify <branch>` | 0 verified; 1 a check failed. Also 1, with no verdict line, when the branch is not on origin, is missing, or its worktree cannot be created, and on a usage error | `slice_cli.py` `cmd_verify` |
-| `nonslop slice review <branch> <clean\|minor\|must-fix> [--sha <sha>]` | 0 verdict recorded; 1 `--sha` does not match the branch head (stale verdict), branch missing, usage error | `slice_cli.py` `cmd_review` |
-| `nonslop slice close <branch> <merged\|closed>` | 0 record closed, whether or not the worktree could be removed; 1 no record for the branch, usage error | `slice_cli.py` `cmd_close` |
-| `nonslop slice show <branch>` | 0 record printed; 1 no record, usage error | `slice_cli.py` `cmd_show` |
+| `nonslop init [--from <file.toml>]` | 0 wired; 1 unreadable or invalid `--from` file, `.claude/settings.json` that is not valid JSON, or not in a git repository; 2 usage error | `bin/nonslop` `cmd_init`, `merge_settings` |
+| `nonslop doctor` | the exit code of `slop doctor`, which is 0 ([tools/slopstop/slop.py](../tools/slopstop/slop.py) `cmd_doctor`); 1 when not wired; 2 any argument | `bin/nonslop` `cmd_doctor` |
+| `nonslop check [--all \| --staged \| --base <ref>] [--fast] [--json]` | 0 no blocking slop finding and every `[done].run` gate passed; 1 otherwise; 2 usage error, also `--base` without a ref. The arguments go to `slop check` | `bin/nonslop` `cmd_check`; `slop.py` `cmd_check` |
+| `nonslop gates` | 0 every gate in `[verify].run` (else `[done].run`) passed; 1 a gate failed, timed out or could not start, or no gates are configured; 2 any argument | `bin/nonslop` `cmd_gates`; [scripts/gates.py](../scripts/gates.py) `run_gates` |
+| `nonslop rules` | 0, also outside a wired project; 1 invalid `.nonslop.toml`; 2 any argument | `bin/nonslop` `cmd_rules`; [scripts/session_start.py](../scripts/session_start.py) `main` |
+| `nonslop slice new <brief.md> [--force]` | 0 record written; 1 brief not ready, a record for the branch already open (without `--force`), `[slice] max_in_flight` reached (`--force` does not pass it), scope overlaps an open slice or covers more than 12 files (without `--force`), unreadable brief; 2 usage error, also an option other than `--force` | `slice_cli.py` `cmd_new` |
+| `nonslop slice verify <branch>` | 0 verified; 1 a check failed. Also 1, with no verdict line, when the branch is not on origin, is missing, or its worktree cannot be created; 2 usage error | `slice_cli.py` `cmd_verify` |
+| `nonslop slice review <branch> <clean\|minor\|must-fix> [--sha <sha>]` | 0 verdict recorded; 1 `--sha` does not match the branch head (stale verdict), branch missing; 2 usage error, also `--sha` without a value | `slice_cli.py` `cmd_review` |
+| `nonslop slice close <branch> <merged\|closed>` | 0 record closed, whether or not the worktree could be removed; 1 no record for the branch; 2 usage error | `slice_cli.py` `cmd_close` |
+| `nonslop slice show <branch>` | 0 record printed; 1 no record; 2 usage error | `slice_cli.py` `cmd_show` |
 | `nonslop slice` (no or unknown subcommand) | 2, with the subcommand usage | `slice_cli.py` `cmd_slice` |
-| `nonslop status [--no-remote]` | 0 | `slice_cli.py` `cmd_status` |
-| `nonslop clean [--apply]` | 0; 1 `gh pr list` failed or gh is missing (nothing removed), usage error | `slice_cli.py` `cmd_clean` |
-| `nonslop stats [--json] [--since <days>]` | 0; 1 `--since` without a number after it | `stats.py` `cmd_stats` |
+| `nonslop status [--no-remote]` | 0; 2 any other argument. `--no-remote` skips fetching and GitHub | `slice_cli.py` `cmd_status` |
+| `nonslop clean [--apply]` | 0; 1 `gh pr list` failed or gh is missing (nothing removed); 2 usage error | `slice_cli.py` `cmd_clean` |
+| `nonslop stats [--json] [--since <days>]` | 0; 2 usage error, also `--since` without a number after it | `stats.py` `cmd_stats` |
 | `nonslop slop <args>` | the exit code of `tools/slopstop/slop.py <args>`, passed through | `bin/nonslop` `cmd_slop`; `slop.py` `main` |
-| `nonslop gate [--wait] [--interval <s>] [--path <dir>]` | 0 every check passed; 1 a check failed, or usage error; 2 park (on battery below 20%). `--wait` repeats on 1 only | [scripts/gate.py](../scripts/gate.py) `cmd_gate`, `evaluate` |
-| `nonslop dispatch next <queue.toml> --owner <id> --pid <pid>` | 0 a job claimed; 1 nothing can be claimed now, the gate failed, invalid queue or state file, usage error; 2 park | [scripts/dispatch.py](../scripts/dispatch.py) `cmd_next`, `cmd_dispatch` |
-| `nonslop dispatch done <queue.toml> <n>` | 0 marked done; 1 no job `n`, invalid queue or state file, usage error | `dispatch.py` `cmd_done` |
-| `nonslop dispatch show <queue.toml>` | 0; 1 invalid queue or state file, usage error | `dispatch.py` `cmd_show` |
-| `nonslop dispatch label <repo-dir> <pr> needs-device\|cloud-ok` | 0 label set and the other removed; 1 a GitHub call failed, gh is missing, not a directory, usage error | `dispatch.py` `cmd_label` |
+| `nonslop gate [--wait] [--interval <s>] [--path <dir>]` | 0 every check passed; 1 a check failed; 2 park (on battery below 20%); 64 usage error. `--wait` repeats on 1 only | [scripts/gate.py](../scripts/gate.py) `cmd_gate`, `evaluate` |
+| `nonslop dispatch next <queue.toml> --owner <id> --pid <pid>` | 0 a job claimed; 1 nothing can be claimed now, the gate failed, invalid queue or state file; 2 park or usage error | [scripts/dispatch.py](../scripts/dispatch.py) `cmd_next`, `cmd_dispatch` |
+| `nonslop dispatch done <queue.toml> <n>` | 0 marked done; 1 no job `n`, invalid queue or state file; 2 usage error | `dispatch.py` `cmd_done` |
+| `nonslop dispatch show <queue.toml>` | 0; 1 invalid queue or state file; 2 usage error | `dispatch.py` `cmd_show` |
+| `nonslop dispatch label <repo-dir> <pr> needs-device\|cloud-ok` | 0 label set and the other removed; 1 a GitHub call failed, gh is missing, not a directory; 2 usage error | `dispatch.py` `cmd_label` |
 
 A command name, an argument listed here, or the meaning of one of these exit codes does not change within a major version.
 
@@ -53,7 +55,7 @@ These are printed on stdout. Other lines around them are for people and may chan
 - `ESCALATE: <text>`: `slice review` recorded the third must-fix round or more.
 - The last line of `slice verify` when it reached a verdict: one JSON object, `{"type": "verdict", "slice": <branch>, "sha": <full sha>, "ok": <bool>, "failures": <int>}` (`slice_cli.py` `cmd_verify`).
 - `slice show`: the slice record as one JSON object (see [Slice records](#slice-records)).
-- `nonslop check --json`: slopstop's findings as a JSON array of objects with `rule`, `file`, `line`, `msg`, `sev` (`block` or `warn`), `tool` and `hint` (`slop.py` `cmd_check`). See the gap below about the lines that follow it.
+- `nonslop check --json`: slopstop's findings as a JSON array of objects with `rule`, `file`, `line`, `msg`, `sev` (`block` or `warn`), `tool` and `hint` (`slop.py` `cmd_check`). With `--json`, stdout holds only that array; the gate lines go to stderr (`bin/nonslop` `cmd_check`).
 - `stats --json`: one JSON object with `gates`, `hook_logs`, `tokens_by_branch` and `slices`. `slices` maps each slice branch to `{status, dispatches, review_rounds, must_fix_rounds, verify}`, where `verify` is `true`, `false` or `null` (`stats.py` `collect`, `slice_stats`). The keys inside `gates`, `hook_logs` and `tokens_by_branch` follow slopstop's rules and the hook logs, and are not covered.
 - `dispatch next`: a claim prints `job <n>: <repo> <branch> ...`; `<n>` is the number `dispatch done` takes (`dispatch.py` `describe`).
 
@@ -99,12 +101,6 @@ The hooks come from the plugin itself, [hooks/hooks.json](../hooks/hooks.json), 
 
 ## Known gaps before 1.0
 
-Behaviour the code has today that a script may trip on. They are listed here, not fixed in this change.
+Behaviour the code has today that a script may trip on, to be settled before 1.0.0.
 
-- The commands that check their arguments (`init`, `slice new`, `slice verify`, `slice review`, `slice close`, `slice show`, `clean`, `stats --since`, `gate` and `dispatch`) exit 1 with a usage line on a bad call, the same code as a failure. Only an unknown top-level command and `nonslop slice` without a subcommand exit 2. So for `gate` and `slice verify` a script cannot tell a mistyped call from a failed check by the exit code. `dispatch` documents this; the others do not.
-- Some commands ignore arguments they do not know and run as if they were absent, with no usage error: `doctor`, `gates` and `rules` ignore all arguments (`bin/nonslop` `cmd_doctor`, `cmd_gates`, `cmd_rules`); `check` ignores unknown flags and stray words (`slop.py` `cmd_check`), so `nonslop check --bogus` runs and can exit 0; `stats` ignores everything but `--json` and `--since`, so `nonslop stats --jsn` prints text and exits 0 (`stats.py` `cmd_stats`); `status` ignores everything but `--no-remote` (`slice_cli.py` `cmd_status`); `slice new` ignores any argument starting with `--` other than `--force` (`slice_cli.py` `cmd_new`). `--no-remote` is not in `nonslop --help`.
-- `nonslop check --base` with no ref after it makes the slopstop step end with a Python traceback; the gates still run and the command exits 1 (`slop.py` `cmd_check`, `bin/nonslop` `cmd_check`).
-- A `.nonslop.toml` that is not valid TOML ends every command that reads it with a Python traceback and exit 1 (`bin/nonslop` `load_project`, `nonslop_config.py` `load_config` do not catch `tomllib.TOMLDecodeError`).
-- `nonslop check --json` prints the JSON array, then `nonslop: gates passed` or the gate failures on the same stdout when `[done].run` is set, so stdout is not one JSON document (`bin/nonslop` `cmd_check`).
-- `nonslop slice review <branch> <verdict> --sha` with no value after `--sha` records the verdict against the current head without the stale check (`slice_cli.py` `cmd_review`).
 - `nonslop rules` outside a wired project prints nothing and exits 0, where the other commands exit 1 with a message (`session_start.py` `main`).

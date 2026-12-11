@@ -9,6 +9,21 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/compatibility.md](docs/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.34
+
+- **Usage errors exit 2.** Every command that rejects a call now prints its usage line on stderr and exits 2
+  instead of 1, so a script can tell a mistyped call from a failure. `nonslop gate` exits 64, because 2
+  already means park; `nonslop dispatch` exits 2, which `dispatch next` also uses for park.
+- **Unknown arguments are refused.** `doctor`, `gates` and `rules` take none; `check`, `stats`, `status` and
+  `slice new` accept only the arguments they document. `check --base` without a ref and `slice review ... --sha`
+  without a value are usage errors. `nonslop --help` lists `status --no-remote`.
+- **An invalid `.nonslop.toml` is one line.** Commands print `nonslop: .nonslop.toml: <error>` and exit 1
+  instead of a traceback. Hooks still exit and deny exactly as before; only the traceback is gone.
+- **`nonslop check --json` prints one JSON document on stdout.** The gate lines go to stderr with `--json`.
+
+Upgrade: scripts that read exit 1 as a usage error must read 2 (64 for `nonslop gate`). Scripts that passed
+arguments these commands ignored must drop them.
+
 ## 0.2.33
 
 - **A slopstop release is copied into the slice record once.** slopstop keeps its release in

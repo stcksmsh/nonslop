@@ -146,11 +146,14 @@ def cases(work: Path) -> None:
     check("without --wait a failure exits 1 at once", code == 1 and len(sleeps) == 1, out)
 
     for bad in (["--interval"], ["--interval", "0"], ["--bogus"]):
+        err = io.StringIO()
         try:
-            waiting.gate(*bad)
+            with contextlib.redirect_stderr(err):
+                waiting.gate(*bad)
             check(f"usage error {bad}", False, "no exit")
         except SystemExit as stop:
-            check(f"usage error {bad}", "usage" in str(stop.code), stop.code)
+            # 64, not 2: 2 already means park.
+            check(f"usage error {bad}", stop.code == 64 and "usage" in err.getvalue(), (stop.code, err.getvalue()))
 
 
 def totals() -> tuple[int, int]:

@@ -11,7 +11,9 @@
   nonslop rules           print the rules and project wiring agents receive
   nonslop slice <cmd>     slice records: new <brief.md>, verify <branch>, review <branch> <verdict>,
                           close <branch> <merged|closed>, show <branch>   (`nonslop slice` for details)
-  nonslop status          every slice branch and worktree: PR, CI, record, stale or unsaved work
+  nonslop status [--no-remote]
+                          every slice branch and worktree: PR, CI, record, stale or unsaved work;
+                          --no-remote skips fetching and the GitHub calls
   nonslop clean [--apply] list (with --apply, remove) worktrees of merged or closed PRs that hold no
                           unsaved work, and their local branches
   nonslop stats           gate hits, hook cost, tokens per branch, review rounds (--json, --since <days>)
@@ -41,7 +43,7 @@ sys.path.insert(0, str(PLUGIN_ROOT / "scripts"))
 from dispatch import cmd_dispatch  # noqa: E402
 from gate import cmd_gate  # noqa: E402
 from gates import run_gates  # noqa: E402
-from nonslop_config import apply_profile, scratch_dir, side  # noqa: E402
+from nonslop_config import parse_config, scratch_dir, side, usage_error  # noqa: E402
 from slice_cli import cmd_clean, cmd_slice, cmd_status  # noqa: E402
 from stats import cmd_stats  # noqa: E402
 
@@ -57,8 +59,7 @@ def load_project(root: Path) -> dict:
     path = root / ".nonslop.toml"
     if not path.exists():
         sys.exit(f"nonslop: {path} missing (run `nonslop init`)")
-    with path.open("rb") as handle:
-        return apply_profile(tomllib.load(handle))
+    return parse_config(path)
 
 
 # Allowed by earlier templates. Each can run any command, which defeats the deny list
@@ -114,7 +115,7 @@ def cmd_init(args: list[str]) -> int:
         except (OSError, tomllib.TOMLDecodeError) as error:
             sys.exit(f"nonslop: --from {source}: {error}")
     elif args:
-        sys.exit("usage: nonslop init [--from <file.toml>]")
+        usage_error("usage: nonslop init [--from <file.toml>]")
     root = project_root()
     config = root / ".nonslop.toml"
     if config.exists():
@@ -150,7 +151,9 @@ def plugin_status() -> str:
     return f"NOT installed (see README 'Install'); {here}"
 
 
-def cmd_doctor(_args: list[str]) -> int:
+def cmd_doctor(args: list[str]) -> int:
+    if args:
+        usage_error("usage: nonslop doctor")
     root = project_root()
     config = load_project(root)
     print(f"project   {root}")
@@ -179,19 +182,33 @@ def cmd_doctor(_args: list[str]) -> int:
     return subprocess.run([sys.executable, str(SLOP), "doctor"], cwd=root, check=False).returncode
 
 
+CHECK_USAGE = "usage: nonslop check [--all | --staged | --base <ref>] [--fast] [--json]"
+
+
 def cmd_check(args: list[str]) -> int:
+    rest = list(args)
+    while rest:
+        arg = rest.pop(0)
+        if arg == "--base" and (not rest or rest.pop(0).startswith("-")):
+            usage_error(CHECK_USAGE)
+        if arg not in ("--all", "--staged", "--base", "--fast", "--json"):
+            usage_error(CHECK_USAGE)
     root = project_root()
     config = load_project(root)
     slop_failed = subprocess.run([sys.executable, str(SLOP), "check", *args], cwd=root, check=False).returncode != 0
     failures = run_gates(config, root, scratch_dir(config, root))
+    # With --json, stdout is slopstop's JSON alone.
+    out = sys.stderr if "--json" in args else sys.stdout
     for failure in failures:
-        print(f"nonslop: {failure}")
+        print(f"nonslop: {failure}", file=out)
     if not failures and config.get("done", {}).get("run"):
-        print("nonslop: gates passed")
+        print("nonslop: gates passed", file=out)
     return 1 if slop_failed or failures else 0
 
 
-def cmd_gates(_args: list[str]) -> int:
+def cmd_gates(args: list[str]) -> int:
+    if args:
+        usage_error("usage: nonslop gates")
     root = project_root()
     config = load_project(root)
     names = config.get("verify", {}).get("run") or config.get("done", {}).get("run", [])
@@ -210,7 +227,9 @@ def cmd_gates(_args: list[str]) -> int:
     return 0
 
 
-def cmd_rules(_args: list[str]) -> int:
+def cmd_rules(args: list[str]) -> int:
+    if args:
+        usage_error("usage: nonslop rules")
     script = PLUGIN_ROOT / "scripts" / "session_start.py"
     return subprocess.run([sys.executable, str(script), "--print"], check=False).returncode
 
