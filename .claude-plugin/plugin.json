@@ -1,7 +1,7 @@
 {
   "name": "nonslop",
   "displayName": "nonslop",
-  "version": "0.2.44",
+  "version": "0.2.45",
   "description": "Hands-free AI coding workflow that does not ship slop: coordinator, builder and reviewer agents, static no-token quality gates, per-project wiring.",
   "author": {
     "name": "Kosta Vukicevic",
@@ -9,5 +9,7 @@
   },
   "repository": "https://github.com/stcksmsh/nonslop",
   "license": "MIT OR Apache-2.0",
-  "keywords": ["workflow", "agents", "code-quality", "hooks"]
+  "keywords": ["workflow", "agents", "code-quality", "hooks"],
+  "engines": { "claude-code": ">=2.1.328" },
+  "network": { "hosts": ["api.github.com"] }
 }
