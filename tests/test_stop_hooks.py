@@ -1,0 +1,208 @@
+"""Stop-time slice checks (done_check.py, slop_stop.py) judge the right session and the right round.
+
+A Stop payload without agent_id comes from the main session: it is not a builder, so a cloud session's own
+`claude/...` branch and a builder's worktree it cd'd into are not its slice. Retry counts start over after a
+release and for a new agent on the branch. Run: python3 tests/test_stop_hooks.py
+"""
+import importlib
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from harness import ROOT, run
+sys.path.insert(0, str(ROOT / "scripts"))
+nonslop_config = importlib.import_module("nonslop_config")
+slices = importlib.import_module("slices")
+done_check = importlib.import_module("done_check")
+slop_stop = importlib.import_module("slop_stop")
+
+CONFIG = """\
+[commands]
+test = "python3 check.py"
+
+[done]
+branch_prefix = "claude/"
+require = ["clean_tree", "pushed"]
+run = ["test"]
+stop_retries = 1
+
+[env]
+scratch = ".claude/tmp"
+"""
+passed = failed = 0
+
+
+def check(name: str, condition: bool, detail: object = "") -> None:
+    global passed, failed
+    if condition:
+        passed += 1
+        print(f"ok   {name}")
+    else:
+        failed += 1
+        print(f"FAIL {name} {str(detail)[:400]}")
+
+
+def git(cwd: Path, *args: str) -> str:
+    result = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=False)
+    assert result.returncode == 0, f"git {' '.join(args)}: {result.stderr}"
+    return result.stdout.strip()
+
+
+def make_repo(work: Path) -> Path:
+    origin, repo = work / "origin.git", work / "repo"
+    git(work, "init", "-q", "--bare", "-b", "main", str(origin))
+    git(work, "clone", "-q", str(origin), str(repo))
+    git(repo, "config", "user.email", "t@example.invalid")
+    git(repo, "config", "user.name", "t")
+    (repo / ".nonslop.toml").write_text(CONFIG, encoding="utf-8")
+    (repo / ".gitignore").write_text(".claude/tmp/\n.claude/worktrees/\n", encoding="utf-8")
+    (repo / "check.py").write_text("print('3 passed')\n", encoding="utf-8")
+    git(repo, "add", ".nonslop.toml", ".gitignore", "check.py")
+    git(repo, "commit", "-qm", "base")
+    git(repo, "push", "-q", "-u", "origin", "main")
+    git(repo, "remote", "set-head", "origin", "main")
+    return repo
+
+
+def stop(script: str, cwd: Path, session: str, agent: str = "") -> tuple[int, str]:
+    payload = {"cwd": str(cwd), "session_id": session, "hook_event_name": "Stop" if not agent else "SubagentStop",
+               "stop_hook_active": False, "last_assistant_message": "DONE 1 abc"}
+    if agent:
+        payload["agent_id"] = agent
+    result = subprocess.run([sys.executable, str(ROOT / "scripts" / script)], input=json.dumps(payload),
+                            capture_output=True, text=True, check=False, env={**os.environ, "SLOP_ALL": "0"})
+    return result.returncode, result.stderr
+
+
+def last_log(state: Path, event: str) -> dict:
+    return json.loads((state / f"{event}.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+
+
+def read(path: Path) -> str:
+    return path.read_text(encoding="utf-8") if path.exists() else ""
+
+
+def worktree(repo: Path, name: str) -> Path:
+    """A builder's worktree on claude/<name> with a slice record and an uncommitted file, so every check fails."""
+    tree = repo / ".claude" / "worktrees" / name
+    git(repo, "worktree", "add", "-q", "-b", f"claude/{name}", str(tree), "origin/main")
+    slices.touch({}, tree, f"claude/{name}", status="open")
+    (tree / "open.txt").write_text("unsaved\n", encoding="utf-8")
+    return tree
+
+
+def test_session_branch(repo: Path, state: Path) -> None:
+    """H2: a cloud session's own `claude/...` branch, which no slice record names."""
+    git(repo, "checkout", "-q", "-b", "claude/session-x")
+    (repo / "notes.txt").write_text("coordinator notes\n", encoding="utf-8")
+    codes = [stop("done_check.py", repo, f"c{n}")[0] for n in range(3)]
+    check("done-check skips the main session's Stop on a claude/ branch with no slice record",
+          codes == [0, 0, 0] and last_log(state, "done-check").get("reason") == "no slice record for this branch",
+          (codes, last_log(state, "done-check")))
+    check("done-check writes no slice record for that branch",
+          not slices.record_path({}, repo, "claude/session-x").exists() and "claude/session-x" not in read(state / "done-check.json"),
+          slices.load({}, repo, "claude/session-x"))
+    code, err = stop("slop_stop.py", repo, "c9")
+    check("slop-stop skips it too, and writes no record",
+          code == 0 and last_log(state, "slop-stop").get("reason") == "no slice record for this branch"
+          and not slices.record_path({}, repo, "claude/session-x").exists(), (code, err, last_log(state, "slop-stop")))
+
+    # Kept as it was: the main session on a slice branch it built by hand, in the main checkout, is checked.
+    slices.touch({}, repo, "claude/session-x", status="open")
+    code, err = stop("done_check.py", repo, "c10")
+    check("done-check still checks the main session on a claude/ branch that has a slice record",
+          code == 2 and "uncommitted" in err, (code, err))
+    slices.record_path({}, repo, "claude/session-x").unlink()
+    (state / "done-check.json").unlink(missing_ok=True)
+    (repo / "notes.txt").unlink()
+    git(repo, "checkout", "-q", "main")
+
+
+def test_coordinator_in_worktree(repo: Path, state: Path) -> None:
+    """H3: a coordinator whose cwd is a builder's worktree."""
+    tree = worktree(repo, "w")
+    code, err = stop("done_check.py", tree, "b", agent="b1")
+    check("the builder's own Stop in its worktree is still checked", code == 2 and "uncommitted" in err, (code, err))
+    counts, record = read(state / "done-check.json"), read(slices.record_path({}, tree, "claude/w"))
+    for n in range(3):
+        code, err = stop("done_check.py", tree, f"coord{n}")
+        check(f"done-check skips the main session's Stop in a builder's worktree ({n + 1})",
+              code == 0 and last_log(state, "done-check").get("reason") == "a builder's worktree", (code, err))
+    check("the builder's retry count and slice record are unchanged",
+          read(state / "done-check.json") == counts and read(slices.record_path({}, tree, "claude/w")) == record,
+          (read(state / "done-check.json"), read(slices.record_path({}, tree, "claude/w"))))
+    code, err = stop("slop_stop.py", tree, "coord9")
+    check("slop-stop skips the main session's Stop in a builder's worktree",
+          code == 0 and last_log(state, "slop-stop").get("reason") == "a builder's worktree", (code, err))
+    check("the slice record is still unchanged after slop-stop", read(slices.record_path({}, tree, "claude/w")) == record)
+    code, _ = stop("done_check.py", tree, "b", agent="b1")
+    check("the builder's next failing Stop is its release, as before", code == 0
+          and slices.load({}, tree, "claude/w").get("status") == "released", code)
+
+
+def test_retries_after_release(repo: Path) -> None:
+    """H4: a fix-round builder on a released branch starts at retry 0."""
+    tree = worktree(repo, "r")
+    first, _ = stop("done_check.py", tree, "r", agent="b1")
+    second, _ = stop("done_check.py", tree, "r", agent="b1")
+    check("a failing builder is released at the retry limit", (first, second) == (2, 0)
+          and slices.load({}, tree, "claude/r").get("status") == "released", (first, second))
+    code, err = stop("done_check.py", tree, "r", agent="b1")
+    check("after a release the next failing Stop on the branch is retry 1, not a release", code == 2, (code, err))
+
+    tree = worktree(repo, "n")
+    first, _ = stop("done_check.py", tree, "n", agent="b1")
+    code, err = stop("done_check.py", tree, "n", agent="b2")
+    check("a new builder on the branch starts its own count", (first, code) == (2, 2), (first, code, err))
+    code, _ = stop("done_check.py", tree, "n", agent="b2")
+    check("and is released at its own retry limit", code == 0, code)
+
+
+def test_no_tree_state(repo: Path) -> None:
+    """H11: a main-session Stop that is skipped on the branch does not fingerprint the tree first."""
+    config, root = nonslop_config.load_config(repo)
+    calls = []
+    real = nonslop_config.tree_state
+
+    def counting(cwd: Path) -> str:
+        calls.append(cwd)
+        return real(cwd)
+
+    for branch in ("main", "claude/session-y"):
+        if branch != "main":
+            git(repo, "checkout", "-q", "-b", branch)
+        session = f"ts-{branch.replace('/', '-')}"
+        nonslop_config.record_session_start(config, root, repo, session)
+        payload = {"cwd": str(repo), "session_id": session, "last_assistant_message": "DONE 1 abc"}
+        nonslop_config.tree_state = counting
+        try:
+            calls.clear()
+            code = done_check.check(payload, None)
+            check(f"done-check skips the main session on {branch} without calling tree_state",
+                  code == 0 and calls == [], (code, calls))
+            calls.clear()
+            code = slop_stop.check(payload, False, config, root, [])
+            check(f"slop-stop skips the main session on {branch} without calling tree_state",
+                  code == 0 and calls == [], (code, calls))
+        finally:
+            nonslop_config.tree_state = real
+    git(repo, "checkout", "-q", "main")
+
+
+def run_tests(work: Path) -> None:
+    repo = make_repo(work)
+    state = nonslop_config.state_dir({}, repo)
+    test_session_branch(repo, state)
+    test_coordinator_in_worktree(repo, state)
+    test_retries_after_release(repo)
+    test_no_tree_state(repo)
+
+
+def main() -> int:
+    return run("test-stop-hooks-", run_tests, lambda: (passed, failed))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
