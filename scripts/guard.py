@@ -64,8 +64,11 @@ SUBAGENT_WRITES = (("POST", re.compile(r"repos/[^/]+/[^/]+/pulls")), ("PATCH", r
 PUSH_CONFIG = ("remote.", "push.", "branch.")
 ALIAS_CONFIG = ("alias.", "include.", "includeif.")
 ALIAS_DEPTH = 4
-# setting a GIT_CONFIG_* variable: an assignment (prefix, export, env, declare) or fish's `set`
-GIT_CONFIG_SET = re.compile(r"\bGIT_CONFIG\w*=|\bset\b[^;&|\n]*\bGIT_CONFIG")
+# bash spells a GIT_CONFIG_* assignment many ways (quotes, `read`, `printf -v`), so it is matched coarsely:
+# GIT_CONFIG in the text with its quotes removed, beside a word that can set a variable
+SETS_VARIABLE = re.compile(r"\b(export|read|declare|env)\b|\bprintf\s+-v\b")
+# read-only filters a `gh api graphql` with an @file query may be piped into (see graphql_query)
+READ_FILTERS = frozenset({"jq", "head", "tail", "cat", "grep"})
 # Secret file names, written as globs so a glob in a command can be matched against them (glob_secret).
 SECRET_GLOBS = (".env", ".env.?*", ".secrets", ".netrc", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "?*.pem", "?*.key")
 SECRET_NAME = re.compile("|".join(fnmatch.translate(g) for g in SECRET_GLOBS), re.IGNORECASE)
@@ -1470,7 +1473,8 @@ class Guard:
         body, decoded. None when a part comes from stdin, from a file that cannot be read or is not JSON
         (--input), or from a file while the command does anything else (it may write that file first)."""
         parts = []
-        alone = all(other is simple or not other.argv for other in self.simples)
+        alone = all(other is simple or not other.argv or (other.prog in READ_FILTERS and not other.writes)
+                    for other in self.simples)
         for raw in [*fields, *([f"=@{given}"] if given is not None else [])]:
             value = raw.partition("=")[2]
             if not value.startswith("@"):
@@ -1624,8 +1628,7 @@ class Guard:
                                    "`python3 cli/nonslop slice verify claude/x`) with literal words: not through "
                                    "xargs, a shell, `eval`, a substitution, a variable or another program, and not "
                                    "named in its words except to search for it (`grep -rn nonslop scripts/`).")
-        if (any("GIT_CONFIG" in text and GIT_CONFIG_SET.search(text) for text in [command, *scripts])
-                and (self.subagent or any(s.prog == "git" for s in everything))):
+        if self.git_config_env([command, *scripts], everything):
             return "destructive-git", ("GIT_CONFIG_* variables can make git push to the default branch or run an alias. Run the git "
                                        "command with no GIT_CONFIG_* set; put lasting settings in the repo's config in a call of their own.")
         if (not self.subagent and self.config.get("merge", {}).get("guard", True) is not False
@@ -1648,6 +1651,20 @@ class Guard:
         if places is None or chained is None:
             return self.timeout_verdict()
         return self.judge_all(simples, places, chained)
+
+    def git_config_env(self, texts: list[str], everything: list) -> bool:
+        """A command that may set GIT_CONFIG_* and runs a git call those variables could turn into a push to
+        the default branch: a push, or a name that is not a git builtin (an alias). For a subagent, any git
+        call beside a word that sets a variable."""
+        bare = [re.sub(r"['\"\\]", "", text) for text in texts]
+        if not any("GIT_CONFIG" in text for text in bare):
+            return False
+        calls = [call for s in everything if (call := SH.git_call(s)) is not None]
+        builtins = git_builtins()
+        if any(call.sub in ("push", "send-pack", "http-push") or call.sub not in builtins
+               or (call.sub == "subtree" and "push" in call.args) for call in calls):
+            return True
+        return self.subagent and bool(calls) and any(SETS_VARIABLE.search(text) for text in bare)
 
     def heredoc_secret(self, docs: list[tuple[str, bool]], text_only: bool) -> tuple[str, str] | None:
         """A heredoc body that names a secret file, in a command where something may read it: an

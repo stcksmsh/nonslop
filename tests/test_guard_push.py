@@ -105,14 +105,23 @@ def test_push(repo: Path) -> None:
                     "export GIT_CONFIG_PARAMETERS=\"'alias.p=push'\"; git p origin HEAD:main",
                     "env GIT_CONFIG_PARAMETERS=\"'alias.p=push'\" git p origin HEAD:main",
                     "declare -x GIT_CONFIG_COUNT=1; git push", "GIT_CONFIG_COUNT=0 git status",
-                    "git subtree push --prefix=src origin claude/x"]:
+                    "git subtree push --prefix=src origin claude/x",
+                    "export GIT_CONFIG\"_PARAMETERS\"=\"'alias.p=push'\"; git p origin HEAD:main",
+                    "read GIT_CONFIG_PARAMETERS <<< \"'alias.p=push'\"; export GIT_CONFIG_PARAMETERS; git p origin HEAD:main",
+                    "printf -v GIT_CONFIG_PARAMETERS %s \"'alias.l=log'\"; export GIT_CONFIG_PARAMETERS; git status",
+                    "export GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; git status"]:
         denied(tree, command)
     for command in ["export GIT_CONFIG_PARAMETERS=\"'alias.p=push'\"; git p origin HEAD:main",
+                    "export GIT_CONFIG\"_PARAMETERS\"=\"'alias.p=push'\"; git p origin HEAD:main",
+                    "export GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; "
+                    "read GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 <<< \"1 remote.origin.push HEAD:main\"; git push",
                     "git config push.default matching; git push", "git subtree push --prefix=src origin main"]:
         denied(tree, command, agent="")
     for command in ["git checkout -b claude/y && git push -u origin claude/y", "git config --get remote.origin.url && git push",
-                    "grep -rn GIT_CONFIG scripts/"]:
+                    "grep -rn GIT_CONFIG scripts/", "grep -rn 'GIT_CONFIG_COUNT=' scripts/",
+                    "git commit --allow-empty -m \"guard: set GIT_CONFIG checks\""]:
         allowed(tree, command)
+        allowed(tree, command, agent="")
     git(repo, "config", "remote.origin.push", "HEAD:main")
     try:
         denied(tree, "git push")
@@ -159,6 +168,10 @@ def test_gh_api(repo: Path) -> None:
         denied(repo, command)
         denied(repo, command, agent="")
     allowed(repo, "gh api graphql -F query=@ok.gql")
+    for command in ["gh api graphql -F query=@ok.gql | jq .", "gh api graphql -F query=@ok.gql | head -n 5"]:
+        allowed(repo, command, agent="")
+    for command in ["gh api graphql -F query=@q.gql | tee q.gql", "gh api graphql -F query=@q.gql | jq . > q.gql"]:
+        denied(repo, command, agent="")
     allowed(repo, "gh alias list")
     for command in ["gh api repos/o/r/pulls/5", "gh api -X GET search/issues -f q=x", "gh api repos/o/r/pulls/5 -q .head.sha",
                     "gh api -X PATCH repos/o/r/pulls/5 -F body=@b.md",
