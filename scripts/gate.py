@@ -102,6 +102,9 @@ def check_disk(path: Path) -> tuple[bool, str]:
 
 def evaluate(path: Path) -> int:
     """Prints one line per check; returns the exit code (0 pass, 1 fail, 2 park)."""
+    if not sys.platform.startswith("linux"):
+        print("gate: Linux only, not limiting")  # exit 1 here would make --wait spin forever and dispatch never claim
+        return 0
     on_ac, battery, error = power_state()
     results = [check_mem(), check_load(), check_power(on_ac, battery, error), check_disk(path)]
     for _, line in results:
@@ -130,9 +133,6 @@ def cmd_gate(args: list[str]) -> int:
                 raise ValueError
     except (IndexError, ValueError):
         usage_error(USAGE, 64)  # 2 already means park
-    if not sys.platform.startswith("linux"):
-        print("gate: Linux only, not limiting")  # exit 1 here would make --wait spin forever
-        return 0
     while True:
         code = evaluate(path)
         if code != 1 or not wait:

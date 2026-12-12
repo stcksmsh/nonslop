@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 nonslop_config = importlib.import_module("nonslop_config")
 
 SETUP = ROOT / "tools" / "cloud" / "setup.sh"
-KABL_CI = """\
+RUST_CI_A = """\
 env:
   APT_DEPS: libfake-alsa-dev libfake-xkb-dev
 jobs:
@@ -28,7 +28,7 @@ jobs:
           targets: wasm32-unknown-unknown
       - run: sudo apt-get update && sudo apt-get install -y $APT_DEPS
 """
-AEGIS_CI = """\
+RUST_CI_B = """\
 jobs:
   app:
     steps:
@@ -190,8 +190,8 @@ def body(work: Path) -> None:
     profile_cases(work)
     cli_profile_cases(work)
     root = work / "projects"
-    proj_a = repo(root, "project-a", KABL_CI, {".nonslop.toml": '[env]\nscratch = "scratch-x"\n'})
-    proj_b = repo(root, "project-b", AEGIS_CI, {"scripts/fetch-restic.sh": "exit 1\n", "scripts/fetch-restore-kit.sh": "exit 0\n",
+    proj_a = repo(root, "project-a", RUST_CI_A, {".nonslop.toml": '[env]\nscratch = "scratch-x"\n'})
+    proj_b = repo(root, "project-b", RUST_CI_B, {"scripts/fetch-restic.sh": "exit 1\n", "scripts/fetch-restore-kit.sh": "exit 0\n",
                                          ".nonslop.toml": FETCHES})
     repo(root, "project-c")
     (root / "nonslop" / ".git").mkdir(parents=True)
@@ -217,7 +217,7 @@ def body(work: Path) -> None:
     check("run from inside one repo uses its parent", code == 0 and inside == out, inside)
 
     (root / "rust-only").mkdir()
-    only = repo(root / "rust-only", "project-b", AEGIS_CI)
+    only = repo(root / "rust-only", "project-b", RUST_CI_B)
     (only / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.88.8"\n', encoding="utf-8")
     code, out_only, _ = setup(work, "--dry-run", str(root / "rust-only"))
     check("subset: missing repos skipped by name", "skipped project-a: no checkout" in out_only

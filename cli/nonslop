@@ -151,8 +151,9 @@ def cmd_init(args: list[str]) -> int:
     merge_settings(root / ".claude" / "settings.json")
     ensure_ignored(root, ".claude/tmp/")
     if subprocess.run(["git", "check-ignore", "-q", ".claude/settings.json"], cwd=root, check=False).returncode == 0:
-        print("  hint    .gitignore ignores .claude/settings.json, so `git add` fails: add `!.claude/settings.json` "
-              "below the line that ignores .claude/ (init leaves .gitignore as it is)")
+        print("  hint    .gitignore ignores .claude/settings.json, so `git add` fails: git cannot re-include a file in an "
+              "ignored directory, so replace `.claude/` with `.claude/*` and add `!.claude/settings.json` below it "
+              "(init leaves .gitignore as it is)")
     print("\nNext: fill in [commands] in .nonslop.toml, review .claude/settings.json,")
     print("then open a pull request with both so every worktree sees them once it is merged.")
     return 0
@@ -242,6 +243,9 @@ def cmd_gates(args: list[str]) -> int:
         usage_error("usage: nonslop gates")
     root = project_root()
     config = load_project(root)
+    if error := config_error(config):
+        print(f"nonslop: {error}")
+        return 1
     names = config.get("verify", {}).get("run") or config.get("done", {}).get("run", [])
     if not names:
         print("nonslop: no gates configured in [verify].run or [done].run")

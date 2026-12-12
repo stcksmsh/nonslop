@@ -134,6 +134,10 @@ def main() -> None:
             for result in (gates(repo), nonslop(repo, "doctor"), nonslop(repo, "check")):
                 output = result.stdout + result.stderr
                 assert result.returncode != 0 and error in output and "Traceback" not in output, (name, output)
+        repo = make_repo(work, "verify-int", f"verify = 5\n[commands]\n{ok}[done]\nrun = ['ok']\n")
+        result = gates(repo)
+        output = result.stdout + result.stderr
+        assert result.returncode == 1 and "[verify] must be a table" in output and "Traceback" not in output, output
         repo = make_repo(work, "missing", f"[commands]\n{ok}[verify]\nrun = ['nope']\n")
         result = gates(repo)
         assert "listed in [verify].run but [commands].nope is empty" in result.stdout, result.stdout

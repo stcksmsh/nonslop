@@ -165,6 +165,10 @@ def cases(work: Path) -> None:
             code, out = waiting.gate("--wait")
             check(f"{other}: Linux-only line, exit 0, nothing checked", code == 0
                   and out == "gate: Linux only, not limiting\n", (code, out))
+            direct = io.StringIO()
+            with contextlib.redirect_stdout(direct):
+                code = gate.evaluate(work)  # what dispatch calls
+            check(f"{other}: evaluate passes", code == 0 and "Linux only" in direct.getvalue(), (code, direct.getvalue()))
     finally:
         sys.platform = real_platform
 

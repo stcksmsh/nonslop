@@ -85,7 +85,12 @@ def main() -> None:
         subprocess.run(["git", "init", "-q", str(ignored)], check=True)
         (ignored / ".gitignore").write_text(".claude/\n", encoding="utf-8")
         result = init(ignored, first)
-        assert result.returncode == 0 and hint in result.stdout, result.stdout
+        assert result.returncode == 0 and hint in result.stdout and "`.claude/*`" in result.stdout, result.stdout
+        reincluded = work / "reincluded"
+        subprocess.run(["git", "init", "-q", str(reincluded)], check=True)
+        (reincluded / ".gitignore").write_text(".claude/*\n!.claude/settings.json\n", encoding="utf-8")
+        result = init(reincluded, first)
+        assert result.returncode == 0 and "hint" not in result.stdout, "the advised .gitignore must silence the hint: " + result.stdout
         assert (ignored / ".gitignore").read_text(encoding="utf-8").splitlines()[0] == ".claude/", "no .gitignore edit"
 
         warning = "warn    no gates in [verify].run or [done].run"
