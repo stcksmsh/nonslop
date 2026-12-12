@@ -713,7 +713,7 @@ def test_merge_other_repo(repo: Path, work: Path) -> None:
         check("another repo's guard = false lets its merge through", out.strip() == "", out)
         check("the merge log names the repo whose guard is off", last_log().get("repo") == "other/repo"
               and last_log().get("note") == "[merge] guard = false in other/repo", last_log())
-        out = merge('[merge]\nrequire = ["ci"]\n[done]\nbranch_prefix = "feat/"\n', deny)
+        out = merge('[merge]\nrequire = ["ci"]\nallow_no_ci = true\n[done]\nbranch_prefix = "feat/"\n', deny)
         check("another repo's [done] branch_prefix decides what is a slice branch",
               out.strip() == "" and last_log().get("note") == "not a slice branch", out or last_log())
         for bad, other in [("merge", 'merge = 1\n'), ("done", 'done = "x"\n[merge]\nguard = false\n')]:

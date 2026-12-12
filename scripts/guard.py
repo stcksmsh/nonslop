@@ -30,6 +30,7 @@ import subprocess
 import sys
 import time
 import tomllib
+import urllib.parse
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -50,6 +51,24 @@ slop = importlib.import_module("slop")
 INTERNAL_ERRORS = slop.INTERNAL_ERRORS
 
 MERGE_API = re.compile(r"/pulls/(\d+)/merge\b")
+# gh api options that take a value; the rest are switches (--paginate, --silent, -i ...)
+GH_API_VALUED = {"-X", "--method", "-f", "--raw-field", "-F", "--field", "-H", "--header", "--input", "-q", "--jq",
+                 "-t", "--template", "--cache", "--hostname", "-p", "--preview"}
+GH_API_FIELDS = {"-f", "--raw-field", "-F", "--field"}
+# GraphQL mutations that merge outside the merge guard, refused for everyone
+GRAPHQL_MERGES = re.compile(r"\b(mergePullRequest|enablePullRequestAutoMerge|mergeBranch)\b")
+# the GitHub writes a subagent's slice flow makes: open its pull request, edit it, comment on it
+SUBAGENT_WRITES = (("POST", re.compile(r"repos/[^/]+/[^/]+/pulls")), ("PATCH", re.compile(r"repos/[^/]+/[^/]+/pulls/\d+")),
+                   ("POST", re.compile(r"repos/[^/]+/[^/]+/issues/\d+/comments")))
+# -c keys that change where a push goes, or what a git subcommand runs
+PUSH_CONFIG = ("remote.", "push.", "branch.")
+ALIAS_CONFIG = ("alias.", "include.", "includeif.")
+ALIAS_DEPTH = 4
+# bash spells a GIT_CONFIG_* assignment many ways (quotes, `read`, `printf -v`), so it is matched coarsely:
+# GIT_CONFIG in the text with its quotes removed, beside a word that can set a variable
+SETS_VARIABLE = re.compile(r"\b(export|read|declare|env)\b|\bprintf\s+-v\b")
+# read-only filters a `gh api graphql` with an @file query may be piped into (see graphql_query)
+READ_FILTERS = frozenset({"jq", "head", "tail", "cat", "grep"})
 # Secret file names, written as globs so a glob in a command can be matched against them (glob_secret).
 SECRET_GLOBS = (".env", ".env.?*", ".secrets", ".netrc", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "?*.pem", "?*.key")
 SECRET_NAME = re.compile("|".join(fnmatch.translate(g) for g in SECRET_GLOBS), re.IGNORECASE)
@@ -869,6 +888,71 @@ def redirected(simple) -> bool:
     return bool(simple.env) or any(a.startswith("-") and a != "-C" for a in own)
 
 
+def config_keys(simple, call) -> list[str]:
+    """The config keys (lowercased) a git call sets for itself: `-c key=value`, `--config-env=key=VAR`,
+    and GIT_CONFIG_* variables, which may set any key (named "GIT_CONFIG_*")."""
+    keys = [c.partition("=")[0] for c in call.config]
+    own = simple.argv[1:len(simple.argv) - len(call.args) - 1]
+    for i, arg in enumerate(own):
+        if arg.startswith("--config-env"):
+            value = arg.partition("=")[2] if "=" in arg else (own[i + 1] if i + 1 < len(own) else "")
+            keys.append(value.partition("=")[0].lower())
+    return keys + ["GIT_CONFIG_*" for name in simple.env if name.startswith("GIT_CONFIG")]
+
+
+def config_write(simple) -> bool:
+    """Whether a part of a command may change git config: `git config` with a value or an edit option,
+    `git branch`/`switch`/`checkout` setting an upstream, `git remote` other than listing, or a
+    redirect into a file named like a git config."""
+    if any("config" in target for target in simple.writes):
+        return True
+    call = SH.git_call(simple)
+    if call is None:
+        return False
+    shorts, longs, positional = SH.options(call.args)
+    if call.sub == "config":
+        return len(positional) > 1 or any(n.startswith(("--add", "--unset", "--replace", "--edit", "--rename", "--remove"))
+                                          for n in longs) or "e" in shorts
+    if call.sub in ("branch", "switch", "checkout"):
+        return "u" in shorts or "t" in shorts or any(n.startswith(("--set-upstream", "--track")) for n in longs)
+    return call.sub == "remote" and positional[:1] not in ([], ["show"], ["get-url"], ["-v"])
+
+
+@functools.cache
+def git_builtins() -> frozenset:
+    """git's builtin subcommands: an alias of the same name never runs."""
+    code, out = git_out(["--list-cmds=builtins"], Path.cwd())
+    return frozenset(out.split()) if code == 0 else frozenset()
+
+
+def gh_api_parts(argv: list[str]) -> tuple[str, str, list[str], str | None]:
+    """(endpoint, method, field values, --input value) of a `gh api` call. gh sends a POST when fields
+    or --input are given without a method."""
+    endpoint, method, fields, given = "", "", [], None
+    i = 2
+    while i < len(argv):
+        arg = argv[i]
+        name, value = arg, None
+        if arg.startswith("--") and "=" in arg:
+            name, value = arg.split("=", 1)
+        elif arg[:2] in GH_API_VALUED and len(arg) > 2 and not arg.startswith("--"):
+            name, value = arg[:2], arg[2:]
+        if name in GH_API_VALUED:
+            if value is None:
+                value = argv[i + 1] if i + 1 < len(argv) else ""
+                i += 1
+            if name in ("-X", "--method"):
+                method = value.upper()
+            elif name in GH_API_FIELDS:
+                fields.append(value)
+            elif name == "--input":
+                given = value
+        elif not arg.startswith("-") and not endpoint:
+            endpoint = arg
+        i += 1
+    return endpoint, method or ("POST" if fields or given is not None else "GET"), fields, given
+
+
 class Guard:
     def __init__(self, hook_input: dict, config: dict, root: Path):
         self.input = hook_input
@@ -880,11 +964,13 @@ class Guard:
         self.cwd = self.start
         self.switched: dict[str, str] = {}
         self.simples: list = []               # every part of the command being judged (see scratch_repo)
+        self.config_writes: list = []         # the parts of it that change git config (see push_reason)
         # past this, refuse rather than check on: a long chain of git calls must not reach the hook's
         # 120 s timeout, where Claude Code would let the call through unchecked
         self.deadline = time.monotonic() + CHECK_BUDGET
         self.literal: frozenset = frozenset()  # quoted glob words in a Bash command (quoted_globs)
         self.subagent = bool(hook_input.get("agent_id"))
+        self.alias_depth = 0                   # git aliases being expanded (alias_reason)
         self.merges: dict[tuple[str, str], dict] = {}  # merges let through, for the merge log; repo "" is the session's
         self.top = worktree_root(self.cwd) or root
         self.main = main_root(self.cwd)
@@ -923,6 +1009,21 @@ class Guard:
         sub, args = call.sub, call.args
         shorts, longs, positional = SH.options(args, slop.HOOKED.get(sub, ""), slop.COMMIT_LONG_VALUE)
         isolated = self.subagent or self.linked
+        if sub in ("send-pack", "http-push"):
+            return f"`git {sub}` pushes past the push checks. Push your slice branch with `git push -u origin <branch>`."
+        if sub == "subtree" and positional[:1] == ["push"] and (
+                self.subagent or positional[-1:] and positional[-1].removeprefix("refs/heads/") == default_branch(
+                    self.cwd / call.directory if call.directory else self.cwd)):
+            return "`git subtree push` writes to a branch past the push checks. Push your slice branch with `git push -u origin <branch>`."
+        if key := next((k for k in config_keys(simple, call) if k == "GIT_CONFIG_*" or k.startswith(ALIAS_CONFIG)), None):
+            return (f"`{key}` set on the command line can make a git subcommand run something else (an alias), such as a push to the default branch. "
+                    "Run the git command you mean directly, without `-c alias.*`, `--config-env` or GIT_CONFIG_* variables.")
+        if sub not in git_builtins() and (reason := self.alias_reason(call, simple)):
+            return reason
+        if self.subagent and ((sub == "remote" and positional[:1] == ["set-head"])
+                              or (sub == "symbolic-ref" and len(positional) > 1 and positional[0].startswith("refs/remotes/"))):
+            return ("the remote's HEAD tells the hooks which branch is the default; it is not yours to move. "
+                    "Report BLOCKED if it is wrong.")
         if sub == "push" and (reason := self.push_reason(call, simple, shorts, longs, positional)):
             return reason
         if sub == "add" and ("f" in shorts or "--force" in longs):
@@ -935,6 +1036,40 @@ class Guard:
         if sub == "worktree" and positional[:1] == ["remove"]:
             return self.worktree_removal_reason(positional[1:])
         return self.isolated_reason(sub, shorts, longs, positional) if isolated else None
+
+    def alias_reason(self, call, simple) -> str | None:
+        """Why a git subcommand that is not a builtin is refused: it is an alias whose expansion is
+        refused, or its alias cannot be read (no such directory, a config another part of this command
+        may change, aliases within aliases past ALIAS_DEPTH)."""
+        where = self.cwd / call.directory if call.directory else self.cwd
+        unsure = (self.alias_depth >= ALIAS_DEPTH or not where.is_dir()
+                  or any(o is not simple and (c := SH.git_call(o)) is not None and c.sub == "config" for o in self.simples))
+        code, value = (128, "") if unsure else git_out(["config", "--get", f"alias.{call.sub}"], where)
+        if code == 1:
+            return None  # no such alias: git runs `git-<sub>` or fails
+        unreadable = (f"could not read what `git {call.sub}` runs (it may be an alias, and git's config here cannot be "
+                      "read or is changed in this command). Run the git command it stands for directly, as its own call.")
+        if code != 0 or not value:
+            return unreadable
+        try:
+            if value.startswith("!"):
+                # a shell alias runs at the top of the worktree with the call's arguments after it
+                expansion = SH.parse(" ".join([value[1:], *map(shlex.quote, call.args)]))
+                here = worktree_root(where) or where
+            else:
+                own = simple.argv[1:len(simple.argv) - len(call.args) - 1]
+                expansion = [SH.Simple(argv=["git", *own, *shlex.split(value), *call.args], env=dict(simple.env))]
+                here = self.cwd
+        except ValueError:
+            return unreadable
+        saved = self.cwd
+        self.alias_depth += 1
+        try:
+            self.cwd = here
+            hit = next((h for s in expansion if (h := self.judge(s))), None)
+        finally:
+            self.cwd, self.alias_depth = saved, self.alias_depth - 1
+        return f"`git {call.sub}` is an alias for `{value}`: {hit[1]}" if hit else None
 
     @staticmethod
     def isolated_reason(sub: str, shorts: set[str], longs: list[str], positional: list[str]) -> str | None:
@@ -952,16 +1087,72 @@ class Guard:
     def push_reason(self, call, simple, shorts: set[str], longs: list[str], positional: list[str]) -> str | None:
         if "f" in shorts or any(name.startswith("--force") for name in longs) or any(p.startswith("+") for p in positional):
             return "force push rewrites a pushed branch. Add a new commit instead; never force-push."
-        default, reason = default_branch(self.cwd), None
-        for refspec in positional[1:]:
-            if refspec.rpartition(":")[2].removeprefix("refs/heads/") == default:
-                reason = (f"`{refspec}` writes to the default branch `{default}`. "
-                          "Push your slice branch and open a pull request.")
-                break
-        if (reason is None and len(positional) <= 1 and "--tags" not in longs
-                and self.branch(call.directory) == default):
-            reason = f"you are on the default branch `{default}`; nothing is pushed to it directly. Branch first."
+        directory = call.directory
+        default = default_branch(self.cwd / directory if directory else self.cwd)
+        keys = [k for k in config_keys(simple, call) if k.startswith(PUSH_CONFIG)]
+        if any(other is not simple for other in self.config_writes):
+            reason = ("this command changes git config (a remote, an upstream, push settings) and pushes; the push "
+                      f"would be judged on the config before the change and could reach the default branch `{default}`. "
+                      "Run the config change as its own call.")
+        elif any(SH.has_long(longs, full, 4) for full in ("--all", "--mirror", "--branches")):
+            reason = (f"`--all`/`--mirror` push every branch, the default branch `{default}` too. "
+                      "Push your slice branch by name: `git push -u origin <branch>`.")
+        elif keys:
+            reason = (f"`{keys[0]}` set on the command line changes where a push goes, possibly to the default branch `{default}`. "
+                      "Push your slice branch by name: `git push -u origin <branch>`.")
+        else:
+            reason = self.refspec_reason(directory, default, positional, longs)
         return reason if reason and not self.scratch_repo(call, simple, positional, longs) else None
+
+    def refspec_reason(self, directory: str | None, default: str, positional: list[str], longs: list[str]) -> str | None:
+        """Why a push's refspecs, named or implied by the repo's config, reach the default branch.
+        Destinations are read as git reads them: HEAD and @ are the current branch, a short source
+        is its full ref name, `heads/x` and `refs/heads/x` are branch x."""
+        current = self.branch(directory)
+        refspecs = positional[1:]
+        if not refspecs:
+            if "--tags" in longs:
+                return None
+            code, out = self.git(["config", "--get-regexp", r"^remote\..*\.push$"], directory)
+            refspecs = [line.split(" ", 1)[1] for line in out.splitlines() if " " in line] if code == 0 else []
+        if not refspecs:
+            return self.implied_reason(directory, default, current)
+        for refspec in refspecs:
+            if "*" in refspec:
+                return f"`{refspec}` is a pattern that can push the default branch `{default}`. Push your slice branch by name."
+            src, _, dst = refspec.lstrip("+").partition(":")
+            name = self.destination(src, dst, current, directory)
+            if name in (None, "HEAD", "@"):
+                return (f"`{refspec}` does not name a branch to push to (HEAD is detached, or the remote's HEAD is named). "
+                        "Name the destination: `git push origin HEAD:<your branch>`.")
+            if name == default:
+                return f"`{refspec}` writes to the default branch `{default}`. Push your slice branch and open a pull request."
+        return None
+
+    def implied_reason(self, directory: str | None, default: str, current: str) -> str | None:
+        """Why a push with no refspec anywhere reaches the default branch, by push.default."""
+        mode = self.git(["config", "push.default"], directory)[1] or "simple"
+        if mode == "matching":
+            return ("push.default is `matching`: a bare `git push` pushes every branch with a match, the default "
+                    "branch too. Push your slice branch by name: `git push -u origin <branch>`.")
+        if mode == "nothing":
+            return None
+        merge = self.git(["config", f"branch.{current}.merge"], directory)[1] if mode in ("upstream", "tracking") else ""
+        if self.destination("HEAD", merge, current, directory) == default:
+            return f"you are on the default branch `{default}`; nothing is pushed to it directly. Branch first."
+        return None
+
+    def destination(self, src: str, dst: str, current: str, directory: str | None) -> str | None:
+        """The branch name a push of `src` to `dst` writes on the remote (dst empty: src's own name);
+        None for a detached HEAD pushed to no named destination."""
+        if not dst:
+            if src in ("HEAD", "@"):
+                return None if current == "HEAD" else current
+            code, full = self.git(["rev-parse", "--symbolic-full-name", src], directory)
+            dst = full if code == 0 and full.startswith("refs/heads/") else src
+        if dst.startswith("refs/heads/"):
+            return dst.removeprefix("refs/heads/")
+        return dst.removeprefix("heads/")
 
     def scratch_repo(self, call, simple, positional: list[str], longs: list[str]) -> bool:
         """True when a push runs in a throwaway repo under the scratch dir (a test fixture made with
@@ -1221,8 +1412,12 @@ class Guard:
         prefix = (self.config.get("done", {}) if done is None else done).get("branch_prefix", "claude/")
         allowed = {"repo": repo, "pr": str(info["number"]), "branch": branch, "head": head}
         if not branch.startswith(prefix):
-            self.merges[(allowed["pr"], head)] = {**allowed, "passed": [], "note": "not a slice branch"}
-            return None  # not a slice: the owner's own pull request
+            # not a slice: no verify or review to prove, but its CI must still pass
+            if problem := self.ci_problem(head, merge, base):
+                return (f"pull request #{info['number']} ({branch} at {head[:9]}) is not proven ready to merge:\n- "
+                        f"{problem}\nWait for CI to pass and retry the merge.")
+            self.merges[(allowed["pr"], head)] = {**allowed, "passed": ["ci"], "note": "not a slice branch"}
+            return None
         if info.get("state") != "OPEN":
             return f"pull request #{info['number']} is {info.get('state')}, not open."
         need = merge.get("require", ["verify", "review", "ci"])
@@ -1239,6 +1434,65 @@ class Guard:
         return (f"pull request #{info['number']} ({branch} at {head[:9]}) is not proven ready to merge:\n- "
                 + "\n- ".join(problems)
                 + "\nFix these (re-run `slice verify`, record the review at the new head, wait for CI) and retry the merge.")
+
+    def gh_api_reason(self, simple) -> str | None:
+        """Why a `gh api` call is refused: for everyone, a merge or a write to the default branch that
+        the merge guard does not see; for a subagent, any write but those its slice flow makes."""
+        endpoint, method, fields, given = gh_api_parts(simple.argv)
+        path = urllib.parse.unquote(endpoint.split("?", 1)[0])
+        if URL_SCHEME.match(path):
+            path = URL_SCHEME.sub("", path, count=1).partition("/")[2]  # drop the host of a full URL
+        path = path.strip("/")
+        if path == "graphql":
+            query = self.graphql_query(simple, fields, given)
+            if query is None:
+                return ("could not read this GraphQL query: it comes from stdin, from a file that is not readable "
+                        "JSON (--input), or from a file in a command that does something else. Pass it inline "
+                        "(`-f query='...'`), or read the file in a call of its own.")
+            if hit := GRAPHQL_MERGES.search(query):
+                return f"`{hit[1]}` merges past the merge guard. Merge with `gh pr merge`, which the guard checks."
+            if self.subagent and re.search(r"\bmutation\b", query):
+                return "subagents do not change GitHub through GraphQL. Report what you need to the coordinator."
+            return None
+        if re.fullmatch(r"repos/[^/]+/[^/]+/merges", path):
+            return "the merges API merges a branch past the merge guard. Open a pull request; the coordinator merges it."
+        ref = re.fullmatch(r"repos/[^/]+/[^/]+/git/refs/heads/(.+)", path)
+        prefix = self.config.get("done", {}).get("branch_prefix", "claude/")
+        if ref and (method == "PATCH" or (method == "DELETE" and not ref[1].startswith(prefix))):
+            return (f"this moves or deletes branch `{ref[1]}` past the merge guard (only slice branches, `{prefix}...`, "
+                    "may be deleted over the API). Open a pull request instead.")
+        if not self.subagent or method in ("GET", "HEAD"):
+            return None
+        if any(method == verb and pattern.fullmatch(path) for verb, pattern in SUBAGENT_WRITES):
+            return None
+        return (f"subagents write to GitHub only to open, edit or comment on their pull request; this is a {method} "
+                f"of `{endpoint}`. Read with GET, and report anything else you need to the coordinator.")
+
+    def graphql_query(self, simple, fields: list[str], given: str | None) -> str | None:
+        """Every GraphQL text a `gh api graphql` call sends: its fields, and the `query` of an --input JSON
+        body, decoded. None when a part comes from stdin, from a file that cannot be read or is not JSON
+        (--input), or from a file while the command does anything else (it may write that file first)."""
+        parts = []
+        alone = all(other is simple or not other.argv or (other.prog in READ_FILTERS and not other.writes)
+                    for other in self.simples)
+        for raw in [*fields, *([f"=@{given}"] if given is not None else [])]:
+            value = raw.partition("=")[2]
+            if not value.startswith("@"):
+                parts.append(value)
+                continue
+            if value == "@-" or not alone:
+                return None
+            try:
+                text = (self.cwd / value[1:]).read_text(encoding="utf-8")
+                if raw.startswith("=@"):  # the --input body: JSON, whose \u escapes can spell any name
+                    body = json.loads(text)
+                    text = body.get("query") if isinstance(body, dict) else None
+                    if not isinstance(text, str):
+                        return None
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                return None
+            parts.append(text)
+        return "\n".join(parts)
 
     def api(self, path: str) -> dict | list | None:
         """A GET over the GitHub REST API (`gh api`): GraphQL, which `gh pr` uses, is refused in cloud sessions."""
@@ -1374,6 +1628,9 @@ class Guard:
                                    "`python3 cli/nonslop slice verify claude/x`) with literal words: not through "
                                    "xargs, a shell, `eval`, a substitution, a variable or another program, and not "
                                    "named in its words except to search for it (`grep -rn nonslop scripts/`).")
+        if self.git_config_env([command, *scripts], everything):
+            return "destructive-git", ("GIT_CONFIG_* variables can make git push to the default branch or run an alias. Run the git "
+                                       "command with no GIT_CONFIG_* set; put lasting settings in the repo's config in a call of their own.")
         if (not self.subagent and self.config.get("merge", {}).get("guard", True) is not False
                 and any(self.merged_pr(s) is not None for s in everything)
                 and any(records_slice(s) for s in everything)):
@@ -1394,6 +1651,20 @@ class Guard:
         if places is None or chained is None:
             return self.timeout_verdict()
         return self.judge_all(simples, places, chained)
+
+    def git_config_env(self, texts: list[str], everything: list) -> bool:
+        """A command that may set GIT_CONFIG_* and runs a git call those variables could turn into a push to
+        the default branch: a push, or a name that is not a git builtin (an alias). For a subagent, any git
+        call beside a word that sets a variable."""
+        bare = [re.sub(r"['\"\\]", "", text) for text in texts]
+        if not any("GIT_CONFIG" in text for text in bare):
+            return False
+        calls = [call for s in everything if (call := SH.git_call(s)) is not None]
+        builtins = git_builtins()
+        if any(call.sub in ("push", "send-pack", "http-push") or call.sub not in builtins
+               or (call.sub == "subtree" and "push" in call.args) for call in calls):
+            return True
+        return self.subagent and bool(calls) and any(SETS_VARIABLE.search(text) for text in bare)
 
     def heredoc_secret(self, docs: list[tuple[str, bool]], text_only: bool) -> tuple[str, str] | None:
         """A heredoc body that names a secret file, in a command where something may read it: an
@@ -1492,6 +1763,7 @@ class Guard:
     def judge_all(self, simples: list, places: list[Place],
                   chained: dict[str, Place | None] | None = None) -> tuple[str, str] | None:
         self.simples = simples
+        self.config_writes = [simple for simple in simples if config_write(simple)]
         counts = Counter(repr(simple) for simple in simples)
         for simple in simples:
             key = repr(simple)
@@ -1533,6 +1805,11 @@ class Guard:
         secrets = self.config.get("guard", {}).get("secret_read", True)
         if reason := self.merge_reason(simple):
             return "merge-guard", reason
+        if self.subagent and simple.prog == "gh" and simple.argv[1:2] == ["alias"] and simple.argv[2:3] != ["list"]:
+            return "github-write", ("a gh alias can hide a merge or a write behind another name; subagents do not "
+                                    "change gh aliases. Run the gh command itself.")
+        if simple.prog == "gh" and simple.argv[1:2] == ["api"] and (reason := self.gh_api_reason(simple)):
+            return "github-write", reason
         # a builder that wrote its own slice record could list any gate file, or record its own review
         if self.subagent and slice_subcommand(simple) not in (None, "", "verify", "show"):
             return "slice-guard", ("`nonslop slice new`, `review` and `close` are the coordinator's. Subagents "
