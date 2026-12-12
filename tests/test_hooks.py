@@ -538,7 +538,7 @@ def test_slices(repo: Path, tree: Path) -> None:
         (tree / "src" / "widget.py").write_text(f"def widget():\n    return {_ + 5}\n", encoding="utf-8")
         git(tree, "commit", "-qam", "fix round")
         git(tree, "push", "-q")
-        result = nonslop(repo, "slice", "review", "claude/widget", "must-fix")
+        result = nonslop(repo, "slice", "review", "claude/widget", "must-fix", "--sha", git(tree, "rev-parse", "HEAD"))
     esc = [l for l in result.stdout.splitlines() if l.startswith("ESCALATE:")]
     check("the third must-fix round escalates instead of looping", bool(esc), result.stdout)
     check("the escalation does not hand the problem to the owner",
