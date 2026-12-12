@@ -101,6 +101,25 @@ def texts_setup_problems() -> list[str]:
     return problems
 
 
+def deep_pass_text_problems() -> list[str]:
+    """Texts the 2026-12-12 deep pass found contradicting the code or the rules."""
+    problems = []
+    skill = (ROOT / "skills/coordinator/SKILL.md").read_text()
+    if "wait for the answer" in skill or "under Owner only in the state file" not in skill:
+        problems.append("skills/coordinator/SKILL.md: a decision for the owner must be recorded under Owner only, not waited for")
+    if re.search(r"fifteen files|over 8 files", skill):
+        problems.append("skills/coordinator/SKILL.md: states a file limit other than the enforced one")
+    if "one at a time" not in (ROOT / "agents/builder.md").read_text():
+        problems.append("agents/builder.md: haiku delegates must run one at a time")
+    if "owner merges the wiring PR" not in (ROOT / "skills/wire/SKILL.md").read_text():
+        problems.append("skills/wire/SKILL.md: the owner merges the wiring PR")
+    if "commit both to the default branch" in (ROOT / "cli" / "nonslop").read_text():
+        problems.append("cli init: tells the owner to commit to the default branch")
+    if "over 8 files" in (ROOT / "scripts/slice_cli.py").read_text():
+        problems.append("scripts/slice_cli.py: refusal text hardcodes a file limit")
+    return problems
+
+
 def main() -> int:
     files = [p for d in ("agents", "skills", "rules") for p in sorted((ROOT / d).rglob("*.md"))] + [ROOT / "docs/workflow.md"]
     hits = [
@@ -108,7 +127,7 @@ def main() -> int:
         for p in files
         for n, line in enumerate(p.read_text().splitlines(), 1)
         if BAD.search(line) or DRAFT.search(line)
-    ] + frontmatter_problems() + merge_text_problems() + no_stop_text_problems() + defaults_text_problems() + lows_text_problems() + texts_setup_problems()
+    ] + frontmatter_problems() + merge_text_problems() + no_stop_text_problems() + defaults_text_problems() + lows_text_problems() + texts_setup_problems() + deep_pass_text_problems()
     print("\n".join(hits) or "test_agent_text: ok")
     return 1 if hits else 0
 
