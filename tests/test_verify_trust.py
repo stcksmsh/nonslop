@@ -151,6 +151,45 @@ def undecodable(work: Path) -> None:
         code = slop_stop.check({"cwd": str(tree), "session_id": ""}, False, {}, repo, [])
     check("slop-stop blocks when slopstop crashes, and names the crash",
           code == 2 and "slopstop crashed (exit 1): RuntimeError: boom" in err.getvalue(), (code, err.getvalue()))
+    out = io.StringIO()
+    with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(out):
+        code = slop_stop.check({"cwd": str(tree), "session_id": "", "stop_hook_active": True}, False, {}, repo, [])
+    check("slop-stop releases a crash that recurs after a block, and names it",
+          code == 0 and "systemMessage" in out.getvalue() and "RuntimeError: boom" in out.getvalue(),
+          (code, out.getvalue()))
+
+
+def crash_in_stop(work: Path) -> None:
+    """A base ref that does not exist makes the checks fail inside `slop hook stop`."""
+    repo = make_repo(work, "nobase", CONFIG + "[slop]\nbase = 'origin/develop'\n")
+    tree = branch(repo, "nobase", "src/", lambda t: (t / "src" / "app.py").write_text("def app():\n    return 4\n",
+                                                                                      encoding="utf-8"))
+    codes, outputs = [], []
+    for active in (False, True, True, True, True):
+        result = subprocess.run([PY, str(ROOT / "tools" / "slopstop" / "slop.py"), "hook", "stop"], cwd=tree,
+                                input=f'{{"cwd": "{tree}", "session_id": "s1", "stop_hook_active": {str(active).lower()}}}',
+                                capture_output=True, text=True, check=False)
+        codes.append(result.returncode)
+        outputs.append(result.stdout + result.stderr)
+        if result.returncode != 2:
+            break
+    check("slop hook stop blocks on its own crash first",
+          codes[0] == 2 and "slop-crashed" in outputs[0] and "origin/develop" in outputs[0], (codes, outputs))
+    check("a crash that recurs is released with a message naming it within stop_retries",
+          codes[-1] == 0 and 2 <= len(codes) <= 4 and "systemMessage" in outputs[-1] and "slop-crashed" in outputs[-1],
+          (codes, outputs))
+
+
+def head_config_invalid(work: Path) -> None:
+    """The head's .nonslop.toml is not read when the default branch has one."""
+    repo = make_repo(work, "badtoml", CONFIG)
+    branch(repo, "badtoml", "src/, .nonslop.toml",
+           lambda t: (t / ".nonslop.toml").write_text("[slice\nnot toml\n", encoding="utf-8"))
+    result = nonslop(repo, "slice", "verify", "claude/badtoml")
+    out = result.stdout + result.stderr
+    check("verify ignores an unparsable head config when the default branch has one",
+          "Traceback" not in out and '"failures": 1' in out and ".nonslop.toml:1  [gate-tampered]" in out,
+          out)
 
 
 def no_record(work: Path) -> None:
@@ -167,6 +206,8 @@ def body(work: Path) -> None:
     hidden_deletes(work)
     review_sha(work)
     undecodable(work)
+    crash_in_stop(work)
+    head_config_invalid(work)
     no_record(work)
 
 

@@ -1524,7 +1524,15 @@ def hook_stop(inp: dict) -> int:
 
 def stop_verdict(inp: dict, root: Path, cfg: dict) -> tuple[int, list[Finding]]:
     """Exit code for the Stop hook and the findings it showed (none when it stayed silent)."""
-    fs = run_checks(root, collect_diff(root, "base", resolve_base(root, cfg)), cfg, fast=False)
+    try:
+        fs = run_checks(root, collect_diff(root, "base", resolve_base(root, cfg)), cfg, fast=False)
+    except (Exception, SystemExit) as e:
+        if isinstance(e, SystemExit) and not isinstance(e.code, str):
+            raise
+        # Nothing was checked, so this must not read as a pass; as a finding it blocks, and repeats
+        # count toward the same release as any finding, so a crash that recurs cannot block forever.
+        fs = [Finding("slop-crashed", "slopstop", 1, f"crashed, so this change was not checked: "
+                      f"{type(e).__name__}: {e}"[:500], hint="fix the cause or tell the user")]
     sf = state_file(root)
     try:
         st = json.loads(sf.read_text())

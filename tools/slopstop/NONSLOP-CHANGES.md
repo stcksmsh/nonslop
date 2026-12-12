@@ -214,6 +214,9 @@ reads as nonslop's README, which has no such section. It now names `tools/slopst
 - `collect_diff()` runs `git diff --no-renames` instead of `-M`: a pure rename has no `---`/`+++` lines, so
   `git mv tests/test_m.py tests/m_disabled.txt` was not `test-deleted`.
 - `sh()` decodes output with `errors="replace"`: one non-UTF-8 byte in a diff raised `UnicodeDecodeError`.
+- `stop_verdict()` turns an error while collecting or checking the diff (a `base` ref that does not exist,
+  a decode error) into a blocking `slop-crashed` finding instead of a silent pass through `hook_crashed()`.
+  It counts toward `stop_retries` like any finding, so a crash that recurs is released with a message.
 
 `selftest.py`: a case's `new=None` deletes the file; new case "gate: CI workflow deleted", which fails on
 the previous `slop.py`.

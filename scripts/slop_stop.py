@@ -84,10 +84,15 @@ def check(hook_input: dict, on_handback: bool, config: dict, root: Path, release
     result = subprocess.run([sys.executable, str(SLOP), "hook", "stop"], input=json.dumps(slop_input), text=True,
                             capture_output=True, check=False)
     if result.returncode not in (0, 2):  # a crash ran no checks, so it must not read as a pass
-        crash = (result.stderr.strip().splitlines() or ["no output"])[-1]
-        result = subprocess.CompletedProcess(result.args, 2, result.stdout,
-                                             f"nonslop: slopstop crashed (exit {result.returncode}): {crash}\n"
-                                             f"{result.stderr[-1500:]}")
+        crash = f"nonslop: slopstop crashed (exit {result.returncode}): " + \
+                (result.stderr.strip().splitlines() or ["no output"])[-1]
+        if slop_input.get("stop_hook_active"):  # blocked once already: a crash that recurs must not trap the agent
+            log("crash-released", branch=branch, code=result.returncode)
+            if on_handback:
+                released.append(crash)
+            print(json.dumps({"systemMessage": f"{crash}. This change was not slop-checked; check it by hand."}))
+            return 0
+        result = subprocess.CompletedProcess(result.args, 2, result.stdout, f"{crash}\n{result.stderr[-1500:]}")
     if result.returncode == 2 and handback:
         # The report went out before this SubagentStop: a block would reach nobody.
         log("undelivered", branch=branch, code=result.returncode)

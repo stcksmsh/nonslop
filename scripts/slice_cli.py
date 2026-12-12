@@ -189,8 +189,10 @@ def cmd_verify(args: list[str]) -> int:
     if code != 0:
         sys.exit(f"nonslop: could not create a worktree for {head[:9]} at {tree}")
     try:
-        loaded = load_config(tree)
-        tree_config = default_config if default_config is not None else (loaded[0] if loaded else config)
+        tree_config = default_config
+        if tree_config is None:  # the head's config is read only when the default branch has none
+            loaded = load_config(tree)
+            tree_config = loaded[0] if loaded else config
         if base:
             changed = git_out(["diff", "--name-only", "--no-renames", f"{base}..{head}"], main)[1].splitlines()
             if stray := slices.outside_scope(record, changed):

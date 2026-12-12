@@ -479,7 +479,7 @@ CASES = [
 ]
 # Rules that need an optional tool or a huge fixture to fire; every other rule id slop.py can emit
 # must be wanted by a case above, so a rule can never ship without a test that shows it going red.
-NOT_SEEDED = {"duplicate-code", "go-vet", "file-too-large", "test-deleted"}
+NOT_SEEDED = {"duplicate-code", "go-vet", "file-too-large", "test-deleted", "slop-crashed"}
 
 DUP_BASE = D("""\
     def compute_stats(values):
