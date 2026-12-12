@@ -95,6 +95,17 @@ def main() -> None:
             result = init(target, gated)
             assert result.returncode == 0 and warning not in result.stdout, f"a [{name}] gate: no warning"
 
+        for name, text in (("badtoml", "x = = 1\n"), ("scalar", "done = 1\nverify = 'x'\n")):
+            kept = work / f"kept-{name}"
+            subprocess.run(["git", "init", "-q", str(kept)], check=True)
+            (kept / ".nonslop.toml").write_text(text, encoding="utf-8")
+            result = init(kept, first)
+            assert result.returncode == 0 and "Traceback" not in result.stderr, result.stderr
+            assert (kept / ".nonslop.toml").read_text(encoding="utf-8") == text, "a kept file is untouched"
+            assert (kept / ".claude" / "settings.json").is_file(), "init still merges settings"
+            assert ".claude/tmp/" in (kept / ".gitignore").read_text(encoding="utf-8"), "init still ignores scratch"
+            assert ("warn" in result.stdout) == (name == "scalar"), f"{name}: {result.stdout}"
+
         broken = work / "broken"
         subprocess.run(["git", "init", "-q", str(broken)], check=True)
         (broken / ".claude").mkdir()
