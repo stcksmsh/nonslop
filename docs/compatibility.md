@@ -96,7 +96,7 @@ Every table and key the code reads. This is the reference; [docs/workflow.md, Co
 | `[merge]` | `guard` | `true` | Check a slice is verified, reviewed and green before the coordinator's `gh pr merge` | stable |
 | `[merge]` | `require` | `["verify", "review", "ci"]` | What the merge guard checks | stable |
 | `[merge]` | `allow_no_ci` | `false` | Let the guard pass a pull request with no CI checks | stable |
-| `[merge]` | `coordinator` | `"ask"` | `auto`: the coordinator merges once the guard passes; anything else: only on the owner's word | stable |
+| `[merge]` | `coordinator` | `"auto"` | `auto`: the coordinator merges once the guard passes; `ask` (or anything else): only on the owner's word | stable |
 | `[guard]` | `secret_read` | `true` | Deny reading secret files into the conversation | stable |
 | `[context]` | `budget_tokens` | three quarters of the context window, at most 200000; 200000 when Claude Code sends no window | Main-session token budget; `0` turns it off | stable |
 | `[state]` | `file` | none (template: `docs/STATE.md`) | The coordinator's handover file, printed at session start | stable |

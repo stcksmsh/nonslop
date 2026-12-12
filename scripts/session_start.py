@@ -69,10 +69,10 @@ def render_commands(config: dict) -> str:
 
 
 def merge_policy_line(config: dict) -> str:
-    value = config.get("merge", {}).get("coordinator", "ask")
+    value = config.get("merge", {}).get("coordinator", "auto")
     if value == "auto":
-        return ("- Merge policy: the coordinator may merge a slice once verify, review and CI pass "
-                "(the merge guard checks). Subagents never merge.")
+        return ("- Merge policy: the coordinator merges after verify passes, the separate review is clean or minor "
+                "at the head, and CI is green. Subagents never merge.")
     line = '- Merge policy: merges wait for the owner\'s "merge <n>". Subagents never merge.'
     if value != "ask":
         line += f' WARNING: [merge] coordinator = {value!r} is not "ask" or "auto"; treated as "ask".'

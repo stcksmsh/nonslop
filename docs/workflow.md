@@ -4,8 +4,8 @@ How the parts of nonslop fit together: who does what, how one slice goes from a 
 
 ## Roles
 
-- **Owner**: you. You give the goal, answer decisions, provide secrets, and merge (or let the coordinator merge, see [Merge policy](#merge-policy)). Only you change `.nonslop.toml`, lint, test and CI configuration. "Merged", "engineering-complete" and "owner-accepted" are three separate statuses, and only you give the last one.
-- **Coordinator**: the main Claude Code session, started with `/nonslop:coordinator` ([skills/coordinator/SKILL.md](../skills/coordinator/SKILL.md)). It turns the goal into slices, writes each brief, dispatches builders, runs `slice verify`, dispatches reviewers, watches CI and keeps the state file. It does not implement, except for truly minimal edits (at most three small edits in one file). It sends you one line when you have something to do: `ACTION: merge #n`, `ACTION: check <what>`, `ACTION: decide <question>`.
+- **Owner**: you. You give the goal, answer decisions and provide secrets; the coordinator merges (see [Merge policy](#merge-policy)), and you merge only under `ask` or by hand. Only you change `.nonslop.toml`, lint, test and CI configuration. "Merged", "engineering-complete" and "owner-accepted" are three separate statuses, and only you give the last one.
+- **Coordinator**: the main Claude Code session, started with `/nonslop:coordinator` ([skills/coordinator/SKILL.md](../skills/coordinator/SKILL.md)). It turns the goal into slices, writes each brief, dispatches builders, runs `slice verify`, dispatches reviewers, watches CI and keeps the state file. It does not implement, except for truly minimal edits (at most three small edits in one file). It sends you one line when you have something to do: `ACTION: check <what>` or `ACTION: decide <question>`, and for tags, releases and anything public.
 - **Builder**: a subagent, `nonslop:builder` ([agents/builder.md](../agents/builder.md)). It implements exactly one slice on its own branch in its own worktree, opens a pull request, reports `DONE` or `BLOCKED`, and stops. It cannot ask you anything directly; a `BLOCKED` report with one answerable question is how it asks.
 - **Reviewer**: a read-only subagent, `nonslop:reviewer` ([agents/reviewer.md](../agents/reviewer.md)). It reads one diff with fresh context, judges it against the brief's numbered items, and returns a verdict. It never edits, and it does not run the tests: the coordinator's verify result is its evidence.
 
@@ -18,7 +18,7 @@ Every agent in a wired project receives the same rules ([rules/core.md](../rules
 3. **Verify.** `nonslop slice verify <branch>` repeats the checks on the pushed commit in a fresh worktree. See [Verify](#verify-independent-of-the-builder).
 4. **Review.** A reviewer judges the diff; `nonslop slice review` records its verdict against the commit it judged. See [Review](#review-verdicts-and-rounds).
 5. **CI.** The coordinator waits for every check on the pull request.
-6. **Merge.** The coordinator merges, or asks you to, per `[merge] coordinator`. A hook refuses its merge until the slice is verified and reviewed at the pull request's current head and CI is green.
+6. **Merge.** The coordinator merges per `[merge] coordinator` (under `ask`, once you say so). A hook refuses its merge until the slice is verified and reviewed at the pull request's current head and CI is green.
 7. **Close.** `nonslop slice close <branch> merged` marks the record and removes the slice's worktree and local branch when nothing in them is unsaved.
 
 A push after step 3 or 4 makes that result stale: it is pinned to the commit it was true for, and the merge guard, `nonslop status` and the next session all see that.
@@ -111,8 +111,8 @@ Two separate things decide a merge: who may start it, and whether the pull reque
 
 **Who.** `[merge] coordinator` in `.nonslop.toml`:
 
-- `"ask"` (default): the coordinator merges only when you say "merge <n>" in the conversation.
-- `"auto"`: the coordinator merges a slice itself once verify passed, the review is `clean` or `minor` at the current head, and CI is green.
+- `"auto"` (default): the coordinator merges a slice itself once verify passed, the review is `clean` or `minor` at the current head, and CI is green.
+- `"ask"`: the coordinator merges only when you say "merge <n>" in the conversation.
 
 Anything else counts as `"ask"`, with a warning at session start. This is an instruction the coordinator receives at session start; the hook below checks readiness, not who asked. You can always merge by hand. Subagents never merge: the guard denies the merge API inside any subagent.
 

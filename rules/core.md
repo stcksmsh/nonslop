@@ -6,13 +6,13 @@
 - A reviewer reads one diff with fresh context and reports findings. It never edits.
 
 **Git**
-- Never merge a pull request. Never force-push. Never rebase or amend pushed commits: update with `git merge origin/<default>` and add new commits. Never push to the default branch.
+- Subagents never merge; the coordinator merges only as the merge policy says. Never force-push. Never rebase or amend pushed commits: update with `git merge origin/<default>` and add new commits. Never push to the default branch.
 - Never stack pull requests. Every slice branches from the default branch on the remote, after `git fetch`. A local default branch may be stale; do not read or branch from it.
 - One writer per worktree. Stay in yours: use paths inside it, never the main checkout's.
 - Never `git add -A` or `git add -f`. Add the files you changed by name.
 - In a worktree, never `git stash`, `git clean`, `git reset --hard` or `git checkout -- .`: the stash is shared between worktrees and the others delete work that may not be yours.
 - Never remove a worktree that has uncommitted changes or unpushed commits.
-- "Merged", "engineering-complete" and "owner-accepted" are three separate statuses. Only the owner gives the last one.
+- "Merged", "engineering-complete" and "owner-accepted" are three separate statuses. Only the owner gives the last one: owner-accepted is the owner's decision to accept a slop finding or a result, and merging never implies it.
 
 **Gates**
 - Hooks check your work as you go and when you finish. Fix what they report in the code.
