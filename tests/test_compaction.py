@@ -284,6 +284,20 @@ def test_state_subheadings(work: Path, repo: Path) -> None:
           and "An old decision." not in out, out)
 
 
+def test_owner_only_heading(work: Path, repo: Path) -> None:
+    state = repo / "docs" / "STATE.md"
+    paths = coordinator_transcripts(work)
+    new = "## Owner only (tags, releases, public)\nTag 0.2.55.\n"
+    old = "## Waiting on owner\nNothing.\n"
+    for name, text, want in (("new heading", STATE.replace(old, new), (new,)),
+                             ("old heading", STATE, (old,)),
+                             ("both headings", STATE + new, (old, new))):
+        state.write_text(text, encoding="utf-8")
+        out = start(repo, paths["typed"])
+        check(f"coordinator compact: {name} injected", all(w in out for w in want), out[-500:])
+    state.write_text(STATE, encoding="utf-8")
+
+
 def test_other_starts_unchanged(repo: Path) -> None:
     head = git(repo, "rev-parse", "origin/claude/widget")[:9]
     expected = "# nonslop\n" + CORE + "\n" + MAIN_TAIL.format(head=head)
@@ -352,6 +366,7 @@ def run_tests(work: Path) -> None:
     test_pre_compact(repo)
     test_other_starts_unchanged(repo)
     test_session_start_compact(work, repo)
+    test_owner_only_heading(work, repo)
     test_compact_budget(work, repo)
     test_compact_robust(work, repo)
     test_compact_git_cost(work, repo)

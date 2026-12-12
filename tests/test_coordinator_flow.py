@@ -32,7 +32,7 @@ PRESENT = [
     (SKILL, "the owner runs `/autocompact 250k` once"),
 ]
 ABSENT = [
-    (SKILL, 'whenever "In flight" or "Waiting on owner" changes'),
+    (SKILL, 'whenever "In flight" or "Owner only" changes'),
     (SKILL, "run these Start steps again"),
     (SKILL, "Update the state file after every finished slice"),
     (SKILL, "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"),

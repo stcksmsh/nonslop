@@ -14,10 +14,10 @@ Every agent in a wired project receives the same rules ([rules/core.md](../rules
 ## A slice, start to merge
 
 1. **Brief.** The coordinator writes the builder prompt to a file under the scratch directory and runs `nonslop slice new <brief.md>`. It refuses a brief without the required sections, without a "Done means" list of checkable items (numbered, or bulleted with `-` or `*`) or without `Scope In` paths; a branch that does not start with `[done].branch_prefix`; a scope that overlaps another open slice (`--force` passes an intended overlap); a scope over 12 files (`--force` passes it with a note; the coordinator aims for about eight); and a new slice once `[slice] max_in_flight` slices (default 1) are open, which `--force` does not pass. On success it writes the slice record.
-2. **Build.** A builder implements it in its own worktree, from the remote default branch, and opens a pull request. When it tries to finish, the [finish checks](#finish-checks) run: slop checks, scope, clean tree, pushed, open pull request, the `[done].run` gates.
+2. **Build.** A builder implements it in its own worktree, from the remote default branch, and opens a pull request. When it tries to finish, the [finish checks](#finish-checks) run: slop checks, scope, clean tree, pushed, open pull request, the `[done].run` gates. Gates belong in `slice verify` and CI; `[done].run` stays empty by default and is only for projects without CI, because anything listed there also runs at every finish check.
 3. **Verify.** `nonslop slice verify <branch>` repeats the checks on the pushed commit in a fresh worktree. See [Verify](#verify-independent-of-the-builder).
 4. **Review.** A reviewer judges the diff; `nonslop slice review` records its verdict against the commit it judged. See [Review](#review-verdicts-and-rounds).
-5. **CI.** The coordinator waits for every check on the pull request.
+5. **CI.** The coordinator waits once for every check on the pull request: one background `gh api .../commits/<sha>/check-runs` wait, as in the coordinator skill's CI step. Polling loops in the coordinator's own turns are not allowed.
 6. **Merge.** The coordinator merges per `[merge] coordinator` (under `ask`, once you say so). A hook refuses its merge until the slice is verified and reviewed at the pull request's current head and CI is green.
 7. **Close.** `nonslop slice close <branch> merged` marks the record and removes the slice's worktree and local branch when nothing in them is unsaved.
 
@@ -149,12 +149,16 @@ The full list is `PROTECTED_DEFAULT` in [tools/slopstop/slop.py](../tools/slopst
 ## Done            (slice, PR, commit)
 ## In flight       (slice, branch, who; from `nonslop status`)
 ## Next            (ordered)
-## Waiting on owner
+## Owner only (tags, releases, public)
 ## Decisions       (what was decided, and why)
 ## Hard-won facts
 ```
 
-The coordinator edits it locally as things change, writes each of your decisions to Decisions in the same turn, and commits it once per session through one state pull request. A new coordinator reads only this file, then runs `nonslop status`.
+The coordinator edits it locally as things change, writes each of your decisions to Decisions in the same turn, and commits it through a state pull request after each merged slice; it merges through the same auto path. A new coordinator reads only this file, then runs `nonslop status`.
+
+### State file behind origin
+
+A WARNING about the state file is not a prompt to commit it: its local edits may be the only copy. If the main checkout is behind, run the command the WARNING names, then trust the local file. Commits not on origin: `git -C <root> merge origin/<default>` (on a state file conflict keep both sides' content). Uncommitted edits only: `git -C <root> checkout --merge --detach origin/<default>` (resolve conflict markers keeping both sides). No edits: `git -C <root> checkout --detach origin/<default>`. Never `git checkout origin/<default> -- <state file>`.
 
 ## Hooks
 

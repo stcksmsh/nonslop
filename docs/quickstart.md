@@ -99,7 +99,7 @@ file = "STATE.md"
 Commands run without a shell, so no pipes or `&&`; wrap anything complex in a script. Create the state file with the headings the coordinator uses, then commit the wiring to the default branch:
 
 ```sh
-printf '# State\n## Goal\n## Done\n## In flight\n## Next\n## Waiting on owner\n## Decisions\n## Hard-won facts\n' > STATE.md
+printf '# State\n## Goal\n## Done\n## In flight\n## Next\n## Owner only (tags, releases, public)\n## Decisions\n## Hard-won facts\n' > STATE.md
 git add .nonslop.toml .claude/settings.json .gitignore STATE.md
 git commit -qm "Wire nonslop"
 git push -q origin main

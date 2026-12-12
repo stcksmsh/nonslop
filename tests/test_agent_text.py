@@ -59,6 +59,10 @@ def defaults_text_problems() -> list[str]:
         problems.append("skills/coordinator/SKILL.md: Choosing the model does not default to sonnet")
     if not re.search(r"came back partial.*SendMessage", skill):
         problems.append("skills/coordinator/SKILL.md: step 6 lacks continuing a partial subagent with SendMessage")
+    if "before the owner clears your context or ends the session" in skill:
+        problems.append("skills/coordinator/SKILL.md: still commits the state file once per session")
+    if "Waiting on owner" in skill:
+        problems.append("skills/coordinator/SKILL.md: still names the state section Waiting on owner")
     return problems
 
 
