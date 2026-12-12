@@ -9,6 +9,17 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/compatibility.md](docs/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.61
+
+- Only slices with status `open` count toward `[slice] max_in_flight`: a blocked or released slice no longer
+  holds the only slot. It still holds its scope, so an overlapping slice is refused as before.
+- `init` no longer removes `Bash(gh api:*)` from an existing project's allow list.
+- `init` adds a newline before `.claude/tmp/` when `.gitignore` does not end in one.
+- The CLI no longer crashes on Windows for want of `fcntl`: `dispatch` skips the queue lock there, with one note.
+- Agent texts and script messages ask for a ready pull request, not a draft, and no longer advise `gh pr` `ready`.
+  The coordinator runs `status` at Start instead of stopping when the context is missing (cloud sessions get it
+  late), and commits and pushes a dead builder's leftovers before sending a new builder to that branch.
+
 ## 0.2.60
 
 - The guard reads a push's destination as git does: `HEAD` and `@` are the current branch (refused on the default

@@ -96,12 +96,12 @@ def check_pr(cwd: Path, branch: str) -> tuple[str | None, bool]:
         return None, False
     pr = pull_from_rest(listed)
     if pr is None:
-        return ("no pull request for this branch: open a draft PR" if code == 0 and listed == []
+        return ("no pull request for this branch: open the pull request (ready, not draft): `gh api repos/{owner}/{repo}/pulls -f draft=false`" if code == 0 and listed == []
                 else "could not look the pull request up over the GitHub REST API (`gh api`)"), False
     state = pr.get("state")
     if state == "MERGED" and merged_already(cwd, pr.get("headRefOid") or ""):
         return None, True
-    return (None if state == "OPEN" else f"the pull request for this branch is {state}: open a new draft PR"), False
+    return (None if state == "OPEN" else f"the pull request for this branch is {state}: open a new pull request (ready, not draft)"), False
 
 
 def merged_already(cwd: Path, head: str) -> bool:

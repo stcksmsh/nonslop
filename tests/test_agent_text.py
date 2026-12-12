@@ -85,6 +85,22 @@ def lows_text_problems() -> list[str]:
     return problems
 
 
+def texts_setup_problems() -> list[str]:
+    problems = []
+    skill = (ROOT / "skills/coordinator/SKILL.md").read_text()
+    if "run `NONSLOP status`; stop only if the project has no `.nonslop.toml`" not in skill:
+        problems.append("skills/coordinator/SKILL.md: Start stops when # nonslop is missing instead of running `NONSLOP status`")
+    if "`git -C <dead worktree> push`. Then send a builder" not in skill:
+        problems.append("skills/coordinator/SKILL.md: DIRTY/UNPUSHED does not commit and push the leftovers before dispatching")
+    if "continue from the pushed commits" not in (ROOT / "agents/builder.md").read_text():
+        problems.append("agents/builder.md: does not continue from the pushed branch")
+    for path in sorted((ROOT / "scripts").glob("*.py")):
+        for n, line in enumerate(path.read_text().splitlines(), 1):
+            if DRAFT.search(line) or "gh pr ready" in line:
+                problems.append(f"{path.relative_to(ROOT)}:{n}: {line.strip()[:100]}")
+    return problems
+
+
 def main() -> int:
     files = [p for d in ("agents", "skills", "rules") for p in sorted((ROOT / d).rglob("*.md"))] + [ROOT / "docs/workflow.md"]
     hits = [
@@ -92,7 +108,7 @@ def main() -> int:
         for p in files
         for n, line in enumerate(p.read_text().splitlines(), 1)
         if BAD.search(line) or DRAFT.search(line)
-    ] + frontmatter_problems() + merge_text_problems() + no_stop_text_problems() + defaults_text_problems() + lows_text_problems()
+    ] + frontmatter_problems() + merge_text_problems() + no_stop_text_problems() + defaults_text_problems() + lows_text_problems() + texts_setup_problems()
     print("\n".join(hits) or "test_agent_text: ok")
     return 1 if hits else 0
 

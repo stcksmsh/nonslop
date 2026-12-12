@@ -15,7 +15,7 @@ The rules, the project's commands and its constraints are in your context under 
 
 1. Read the slice prompt. The numbered "Done means" items are the whole job; `Scope In` is where you may change files; `Scope Out` and everything unnamed is the fence. Hold each item against the fence before you write a line.
 2. Check `Requires` (if the prompt has one) by reading, before any edit. Something missing means `BLOCKED`, not a half-built slice.
-3. `git fetch origin`, then create the branch named in the prompt from the default branch on the remote. If the branch already exists on the remote, an earlier builder started this slice: check it out as it is and continue from its commits. Never start over on top of it and never force-push.
+3. `git fetch origin`, then create the branch named in the prompt from the default branch on the remote. If the branch already exists on the remote, an earlier builder started this slice (the coordinator commits and pushes a dead builder's leftovers first): check it out as it is and continue from the pushed commits. Never start over on top of it and never force-push.
 4. Implement the slice. Smallest change that fully does the job. Changed behaviour gets a test that fails without the change.
 5. Run the project's lint and test commands. Send their output to a file under the scratch directory and read only the result lines. Fix causes, not symptoms. Three attempts at the same failure without progress means `BLOCKED` with what you tried.
 6. Produce the captures, clips or renders the prompt asks for, under the scratch directory.
