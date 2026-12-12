@@ -53,3 +53,6 @@ notes = [
   "A change that installed copies must receive bumps `version` in .claude-plugin/plugin.json and adds a CHANGELOG.md entry in the same PR; the release steps are in docs/STATE.md.",
   "Set PR bodies with `gh api -X PATCH repos/stcksmsh/nonslop/pulls/<n> -F body=@<file>`; `gh pr edit` fails on this machine.",
 ]
+
+[slice]
+max_in_flight = 2
