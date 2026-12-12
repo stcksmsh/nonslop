@@ -120,6 +120,14 @@ def deep_pass_text_problems() -> list[str]:
     return problems
 
 
+def ci_wait_text_problems() -> list[str]:
+    """CI is waited on with `nonslop ci`, not hand-written polling or `gh pr checks --watch` (which exits 1 before checks exist)."""
+    step10 = next((line for line in (ROOT / "skills/coordinator/SKILL.md").read_text().splitlines() if line.startswith("10. ")), "")
+    problems = [] if "`NONSLOP ci <n>`" in step10 else ["skills/coordinator/SKILL.md: step 10 does not wait with `NONSLOP ci <n>`"]
+    return problems + [f"{p.relative_to(ROOT)}: names `checks --watch`" for d in ("skills", "agents")
+                       for p in sorted((ROOT / d).rglob("*")) if p.is_file() and "checks --watch" in p.read_text()]
+
+
 def main() -> int:
     files = [p for d in ("agents", "skills", "rules") for p in sorted((ROOT / d).rglob("*.md"))] + [ROOT / "docs/workflow.md"]
     hits = [
@@ -127,7 +135,7 @@ def main() -> int:
         for p in files
         for n, line in enumerate(p.read_text().splitlines(), 1)
         if BAD.search(line) or DRAFT.search(line)
-    ] + frontmatter_problems() + merge_text_problems() + no_stop_text_problems() + defaults_text_problems() + lows_text_problems() + texts_setup_problems() + deep_pass_text_problems()
+    ] + frontmatter_problems() + merge_text_problems() + no_stop_text_problems() + defaults_text_problems() + lows_text_problems() + texts_setup_problems() + deep_pass_text_problems() + ci_wait_text_problems()
     print("\n".join(hits) or "test_agent_text: ok")
     return 1 if hits else 0
 

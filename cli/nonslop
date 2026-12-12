@@ -21,6 +21,9 @@
   nonslop gate [--wait] [--interval S] [--path DIR]
                           can this machine take a heavy job: memory, load, power, disk; exit 0 pass,
                           1 fail, 2 park (on battery below 20%); --wait rechecks until it passes
+  nonslop ci <pr> [--timeout S] [--interval S]
+                          wait until every check on the pull request's head finished; exit 0 passed or
+                          merged, 1 failed, 2 timeout, 3 no checks, 4 GitHub unreadable, 5 closed
   nonslop dispatch <cmd>  job queue, one heavy job at a time: next <queue.toml> --owner ID --pid PID,
                           done <queue.toml> <n>, show <queue.toml>, label <repo-dir> <pr> needs-device|cloud-ok
 
@@ -40,6 +43,7 @@ TEMPLATES = PLUGIN_ROOT / "templates"
 SLOP = PLUGIN_ROOT / "tools" / "slopstop" / "slop.py"
 sys.path.insert(0, str(PLUGIN_ROOT / "scripts"))
 
+from ci_wait import cmd_ci  # noqa: E402
 from dispatch import cmd_dispatch  # noqa: E402
 from gate import cmd_gate  # noqa: E402
 from gates import config_error, run_gates  # noqa: E402
@@ -277,7 +281,7 @@ def cmd_slop(args: list[str]) -> int:
 def main() -> int:
     commands = {"init": cmd_init, "doctor": cmd_doctor, "check": cmd_check, "gates": cmd_gates, "rules": cmd_rules, "slop": cmd_slop,
                 "slice": cmd_slice, "status": cmd_status, "stats": cmd_stats,
-                "clean": cmd_clean, "gate": cmd_gate, "dispatch": cmd_dispatch}
+                "clean": cmd_clean, "gate": cmd_gate, "dispatch": cmd_dispatch, "ci": cmd_ci}
     if len(sys.argv) == 2 and sys.argv[1] in ("--help", "-h", "help"):
         print(__doc__.strip())
         return 0

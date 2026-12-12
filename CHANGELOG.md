@@ -9,6 +9,10 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/compatibility.md](docs/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.65
+
+New command `nonslop ci <pr> [--timeout S] [--interval S]`: waits over the GitHub REST API until every check run and commit status on a pull request's head has finished, follows the head when it moves, prints one line per state change, and exits 0 passed or merged, 1 failed (names and URLs), 2 timeout, 3 no checks within 120 s, 4 GitHub unreadable, 5 closed unmerged, 64 usage error. The coordinator's CI step now runs it as one background command instead of a hand-written polling loop.
+
 ## 0.2.64
 
 Config and portability fixes: a wrong type in `[commands]`, `[done].run` or `[verify].run` is one error naming the table and key (gates, check and doctor no longer crash or iterate characters), and a missing `[verify].run` gate is reported under `[verify].run`; `nonslop gate` on a non-Linux machine prints "Linux only, not limiting" and exits 0 so `--wait` returns, and `--interval nan` or `inf` is a usage error; `init` hints at `!.claude/settings.json` when `.claude/` is ignored; the cloud setup example and README quickstart no longer use private names or commit on the default branch.
