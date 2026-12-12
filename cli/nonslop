@@ -135,6 +135,16 @@ def cmd_init(args: list[str]) -> int:
     else:
         shutil.copyfile(source, config)
         print(f"  create  {config}")
+    try:
+        with config.open("rb") as handle:
+            written = tomllib.load(handle)
+    except (OSError, tomllib.TOMLDecodeError):
+        written = None  # an unreadable file is kept as it is; the warning is only for a file we can read
+    if written is not None and not any(
+            isinstance(table := written.get(name), dict) and table.get("run") and isinstance(table["run"], list)
+            for name in ("done", "verify")):
+        print("  warn    no gates in [verify].run or [done].run: slice verify proves only the slop checks; "
+              "a project without CI also sets [merge] allow_no_ci = true")
     merge_settings(root / ".claude" / "settings.json")
     ensure_ignored(root, ".claude/tmp/")
     print("\nNext: fill in [commands] in .nonslop.toml, review .claude/settings.json,")

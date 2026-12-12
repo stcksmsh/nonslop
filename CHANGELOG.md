@@ -9,6 +9,15 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/compatibility.md](docs/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.58
+
+- `nonslop gate` PARK line says to start no heavy job until on AC. `nonslop init` warns when `[verify].run` and
+  `[done].run` are both empty; the quickstart says what a project without CI sets. SessionStart on compact or clear
+  also clears the context-budget `.sent` marker, so a resumed session gets the message at its next crossing. Cloud
+  README example trimmed. Audit findings C4, C6, C7.
+
+Upgrade: none.
+
 ## 0.2.57
 
 - Owner-facing text only: the coordinator sends captures to the owner only for a taste or listening judgement; the

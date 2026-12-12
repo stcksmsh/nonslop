@@ -25,8 +25,8 @@ the turn or hide the prompt, and a session never stops for context (auto-compact
 SessionStart brings the state back). PostToolBatch (what hooks/hooks.json registers), UserPromptSubmit and
 PostToolUse, the fallback for a Claude Code without PostToolBatch, all use `hookSpecificOutput.additionalContext`.
 The message is sent once per crossing: scratch (`.sent`, per session) remembers it, and a call under the
-budget (after a compaction) clears that, so the next crossing sends it again. If scratch is unwritable it
-is sent every time.
+budget (after a compaction), or SessionStart on compact or clear, clears that, so the next crossing sends
+it again. If scratch is unwritable it is sent every time.
 
 A cloud session has no transcript on disk (`transcript_path` is empty), so there the hook estimates:
 a fixed allowance for the system prompt and tools, plus the characters of every prompt, tool input and

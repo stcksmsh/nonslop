@@ -54,12 +54,9 @@ test = "cargo +1.100.0 test --workspace"
 [profile.cloud.done]
 min_free_gb = 25     # a cold `cargo test --workspace` peaked at 23 GB of target dir
 
-[profile.cloud.merge]
-coordinator = "ask"
-
 [profile.cloud.rules]
 notes = [
-  "Stay under 50% context; at 50% follow the checkpoint protocol in CLAUDE.md and report to the coordinator session.",
+  "Stay under 50% context; at the context budget, checkpoint the state file and keep working.",
   "Cloud session: no audio server and no display. Never launch kabl-ui except under `xvfb-run`. Listening and KeyLab checks are the laptop's: hand the PR over with the needs-device label.",
   "Every commit is signed off (`git commit -s`), per CONTRIBUTING.md.",
   "`gh pr ...` fails in cloud sessions (GraphQL): use `gh api` REST, e.g. `gh api -X PATCH repos/stcksmsh/kabl/pulls/<n> -F body=@<file>`.",
