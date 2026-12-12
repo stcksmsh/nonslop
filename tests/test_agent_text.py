@@ -66,6 +66,25 @@ def defaults_text_problems() -> list[str]:
     return problems
 
 
+def lows_text_problems() -> list[str]:
+    problems = []
+    skill = (ROOT / "skills/coordinator/SKILL.md").read_text()
+    wire = (ROOT / "skills/wire/SKILL.md").read_text()
+    if "/autocompact 250k" in skill:
+        problems.append("skills/coordinator/SKILL.md: still tells the owner to run /autocompact")
+    if "/autocompact 250k" not in (ROOT / "README.md").read_text():
+        problems.append("README.md: lacks the optional /autocompact line")
+    if "only when it needs a taste or listening judgement" not in skill:
+        problems.append("skills/coordinator/SKILL.md: step 9 sends every capture to the owner")
+    if "what you need from them" in skill:
+        problems.append("skills/coordinator/SKILL.md: Start asks the owner what is needed from them")
+    if "Infer whether the project has a user interface" not in wire:
+        problems.append("skills/wire/SKILL.md: step 4.4 does not infer the user interface")
+    if "report `BLOCKED`" not in (ROOT / "rules/core.md").read_text():
+        problems.append("rules/core.md: no longer tells builders to report BLOCKED")
+    return problems
+
+
 def main() -> int:
     files = [p for d in ("agents", "skills", "rules") for p in sorted((ROOT / d).rglob("*.md"))] + [ROOT / "docs/workflow.md"]
     hits = [
@@ -73,7 +92,7 @@ def main() -> int:
         for p in files
         for n, line in enumerate(p.read_text().splitlines(), 1)
         if BAD.search(line) or DRAFT.search(line)
-    ] + frontmatter_problems() + merge_text_problems() + no_stop_text_problems() + defaults_text_problems()
+    ] + frontmatter_problems() + merge_text_problems() + no_stop_text_problems() + defaults_text_problems() + lows_text_problems()
     print("\n".join(hits) or "test_agent_text: ok")
     return 1 if hits else 0
 
