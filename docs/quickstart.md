@@ -338,7 +338,7 @@ Any new push makes both the verify and the review stale, and `status` says so.
 
 - You run `/nonslop:coordinator` in Claude Code and describe the goal. The coordinator splits it into slices, writes each brief and runs `slice new`.
 - It spawns `nonslop:builder` per slice. The builder works in its own worktree, opens a draft pull request and reports `DONE` or `BLOCKED`. Before its report is delivered, hooks run the slop checks and then check scope, a clean pushed tree, an open pull request and the `[done].run` gates.
-- The coordinator runs `slice verify`, spawns `nonslop:reviewer`, records the verdict, waits for CI, and sends you one line when you have something to do, such as `ACTION: merge #12`.
-- With `[merge] coordinator = "auto"` it merges by itself once verify, review and CI pass; the default `"ask"` waits for you to say "merge 12". Either way a hook checks the pull request first, and subagents never merge.
+- The coordinator runs `slice verify`, spawns `nonslop:reviewer`, records the verdict, waits for CI, and merges the pull request itself once all three pass, and sends you one line only when you have something to do, such as a tag, a release or a decision.
+- With `[merge] coordinator = "ask"` it waits for you to say "merge 12" instead; `"auto"` is the default. Either way a hook checks the pull request first, and subagents never merge.
 
 The roles, the brief format, the merge policy and every hook are described in [workflow.md](workflow.md).

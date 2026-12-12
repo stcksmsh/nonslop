@@ -1153,17 +1153,17 @@ class Guard:
         if pr is None:
             return None
         if self.subagent:
-            return "subagents never merge. Report DONE; the owner or the coordinator merges."
+            return "subagents never merge. Report DONE; the coordinator merges."
         repo = self.merged_repo(command)
         if repo is None:
             return ("could not tell which repository this merge acts on (a -R/--repo value or an API path that is not "
                     "OWNER/REPO, or a pull request URL that disagrees with -R), so its readiness is unknown. "
-                    "Name the repository one way; if the owner said to merge anyway, they merge it.")
+                    "Name the repository one way (-R OWNER/REPO) and retry.")
         if repo and repo.lower() != self.session_repo():
             config, note = self.other_merge_config(repo)
             if (bad := next((key for key in ("merge", "done") if not isinstance(config.get(key, {}), dict)), None)):
                 return (f"{repo}'s .nonslop.toml sets `{bad}` to something other than a [{bad}] table, so its merge "
-                        f"settings cannot be read. Fix that file in {repo}; if the owner said to merge anyway, they merge it.")
+                        f"settings cannot be read. Fix that file in {repo} and retry.")
             merge, done = config.get("merge", {}), config.get("done", {})
             return self.unready_reason(pr, merge, repo, done, note)
         merge = self.config.get("merge", {})
@@ -1180,7 +1180,7 @@ class Guard:
         info = self.pull_request(pr, repo, base)
         if not info:
             return ("could not look this pull request up over the GitHub REST API (`gh api`), so its readiness is "
-                    "unknown. Check `gh auth status`; if the owner said to merge anyway, they merge it.")
+                    "unknown. Check `gh auth status`, fix it and retry.")
         branch, head = info["headRefName"], info["headRefOid"]
         prefix = (self.config.get("done", {}) if done is None else done).get("branch_prefix", "claude/")
         allowed = {"repo": repo, "pr": str(info["number"]), "branch": branch, "head": head}
@@ -1202,7 +1202,7 @@ class Guard:
             return None
         return (f"pull request #{info['number']} ({branch} at {head[:9]}) is not proven ready to merge:\n- "
                 + "\n- ".join(problems)
-                + "\nFix these and merge then. If the owner wants it merged as it is, the owner merges it.")
+                + "\nFix these (re-run `slice verify`, record the review at the new head, wait for CI) and retry the merge.")
 
     def api(self, path: str) -> dict | list | None:
         """A GET over the GitHub REST API (`gh api`): GraphQL, which `gh pr` uses, is refused in cloud sessions."""

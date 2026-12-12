@@ -5,7 +5,7 @@ description: Wire the current repository to nonslop - draft .nonslop.toml from t
 
 # Wire
 
-Wire this repo to nonslop. You propose; the owner merges. Never commit to the default branch. Never merge. Never install anything without asking. Never add permission allow rules beyond what `init` merges. One plain command per shell call (no `&&`, `;`, pipes, `$(...)`). No `rm -rf`.
+Wire this repo to nonslop. You propose; the coordinator merges per the project's merge policy. Never commit to the default branch. Never merge. Never install anything without asking. Never add permission allow rules beyond what `init` merges. One plain command per shell call (no `&&`, `;`, pipes, `$(...)`). No `rm -rf`.
 
 Once `init` has run, the repo is opted in and hooks deny edits to `.nonslop.toml` and `.claude/settings.json`. After init, never touch either file. Any later change goes to the owner as a proposed diff. If a hook still blocks you or reports `gate-tampered` on them, stop and report; never revert or work around it.
 

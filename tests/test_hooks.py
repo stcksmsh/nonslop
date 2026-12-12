@@ -1159,11 +1159,13 @@ def test_merge_policy(work: Path) -> None:
         return nonslop(project, "rules").stdout
 
     auto, absent, ask, bad = rules("auto"), rules(None), rules("ask"), rules("yes")
-    check("auto: session start says the coordinator may merge", "coordinator may merge" in auto and "WARNING" not in auto, auto[-400:])
-    check("absent or ask: merges wait for the owner",
-          all('wait for the owner\'s "merge <n>"' in text and "WARNING" not in text for text in (absent, ask)))
+    merges = "the coordinator merges after verify passes, the separate review is clean or minor at the head, and CI is green"
+    check("auto or absent: session start says the coordinator merges after verify, review and CI",
+          all(merges in text and "WARNING" not in text for text in (auto, absent)), absent[-400:])
+    check("ask: merges wait for the owner",
+          'wait for the owner\'s "merge <n>"' in ask and "WARNING" not in ask and merges not in ask)
     check("unknown value: one warning, treated as ask",
-          bad.count("WARNING") == 1 and "'yes'" in bad and "wait for the owner" in bad and "coordinator may merge" not in bad, bad[-400:])
+          bad.count("WARNING") == 1 and "'yes'" in bad and "wait for the owner" in bad and "coordinator merges after" not in bad, bad[-400:])
 
 
 def test_chain_limits(repo: Path, tree: Path) -> None:
