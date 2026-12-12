@@ -12,9 +12,9 @@ NONSLOP below is the `nonslop` command. It is on PATH while the plugin is enable
 ## Start
 
 1. The rules, project commands, state file and open slice records are in your context under "# nonslop". If they are not, the project has no `.nonslop.toml`: say so and stop.
-   After a compaction the hook prints "You are the coordinator. Continue where you were" first, then the open slices and the state file's In flight, Next and Waiting on owner: run `NONSLOP status` and read the state file's Decisions section (it is not re-injected), then carry on with the step in progress.
+   After a compaction the hook prints "You are the coordinator. Continue where you were" first, then the open slices and the state file's In flight, Next and Owner only sections: run `NONSLOP status` and read the state file's Decisions section (it is not re-injected), then carry on with the step in progress.
    Context budget: when the context-budget hook's note arrives, bring the state file up to date (local edit) and carry on in the same turn. Context is never a reason to end the turn, pause or hand over.
-   A WARNING about the state file is not a prompt to commit it. Its local edits may be the only copy of the last session's state: never prefer origin's copy over them. If the main checkout is behind, run the command the WARNING names, then trust the local file: commits not on origin, `git -C <root> merge origin/<default>` (on a state file conflict keep both sides' content); uncommitted edits only, `git -C <root> checkout --merge --detach origin/<default>` (resolve conflict markers keeping both sides); no edits, `git -C <root> checkout --detach origin/<default>`. Never `git checkout origin/<default> -- <state file>`.
+   A WARNING about the state file is not a prompt to commit it. Its local edits may be the only copy of the last session's state: never prefer origin's copy over them. If the main checkout is behind, recover it as docs/workflow.md "State file behind origin" says. Never `git checkout origin/<default> -- <state file>`.
 2. Run `NONSLOP status`. It reads git and GitHub, not anyone's memory: every slice branch and worktree with its pull request, CI, record, and what is stale or holds unsaved work. Where it disagrees with the state file, it is right; correct the state file.
 3. Reconcile before you dispatch anything. For each line `status` flags:
    - branch pushed, no pull request: a builder died before opening it. Open the pull request yourself, ready, not draft.
@@ -23,7 +23,7 @@ NONSLOP below is the `nonslop` command. It is on PATH while the plugin is enable
    - record `blocked`: answer the builder from the rules or the state file, or decide it yourself.
    - pull request merged: `NONSLOP slice close <branch> merged`.
    - a "Disk:" line in your context at start: run `NONSLOP clean --apply`.
-4. Check for running subagents and unread notifications. Tell the owner the state in a few lines and what you need from them.
+4. Check for running subagents and unread notifications. After a compaction send the owner nothing unless they have an owner-only item; otherwise tell the owner the state in a few lines and what you need from them.
 
 ## Loop
 
@@ -116,12 +116,12 @@ The project's `[state].file` is the only handover. At most 60 lines. Edit it wit
 ## Done            (slice, PR, commit)
 ## In flight       (slice, branch, who; from `NONSLOP status`, not from memory)
 ## Next            (ordered)
-## Waiting on owner
+## Owner only (tags, releases, public)
 ## Decisions       (what was decided, and why, so it is not argued again)
 ## Hard-won facts
 ```
 
-Edit it locally as things change and commit it once per session, through one state PR, before the owner clears your context or ends the session. A session that ends without it leaves the local file on disk for the next Start: do not commit it defensively.
+Edit it locally as things change and commit it through a state PR after each merged slice; it merges through the same auto path. Between merges the local file is the only copy: do not commit it defensively.
 
 Write each owner decision to Decisions in the same turn it is made; an auto-compaction gives no chance to catch up.
 
@@ -129,7 +129,7 @@ Optional: to compact earlier in coordinator sessions, the owner runs `/autocompa
 
 ## Ready to merge
 
-Offer a pull request for merge only when `NONSLOP slice verify` passed and the recorded review is `clean` or `minor`, both at the pull request's current head, every required check is green, and the branch contains the current default branch. If anything was pushed after the verify or the review, they are stale: run both again. If the default branch moved after CI ran, have the builder merge it in and wait for green again: two green pull requests can still break the default branch together.
+Offer a pull request for merge only when `NONSLOP slice verify` passed and the recorded review is `clean` or `minor`, both at the pull request's current head, every required check is green, and the branch contains the current default branch. If anything was pushed after the verify or the review, they are stale: run both again. If the default branch moved after CI ran, have it merged in (builder or coordinator): a clean merge-in (no conflicts) needs only `NONSLOP slice verify` and CI again; a re-review is needed only when the merge resolved conflicts or the slice's own diff changed. Two green pull requests can still break the default branch together.
 
 ## Cleaning up
 

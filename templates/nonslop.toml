@@ -35,7 +35,8 @@ clean = ""
 branch_prefix = "claude/"
 require = ["clean_tree", "pushed", "pr"]
 # Keys of [commands] to run as gates before a slice may end. Leave empty when CI already
-# runs them on every pull request; fill in for projects without CI.
+# runs them on every pull request; fill in only for projects without CI. Gates belong in
+# `slice verify` ([verify] run) and CI; here they would run a third time.
 run = []
 gate_timeout_s = 1800
 # Run [commands].clean automatically once a slice passes.

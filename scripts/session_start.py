@@ -53,7 +53,7 @@ COORDINATOR_INVOKED = re.compile(r"<command-name>/?nonslop:coordinator</command-
 COMPACT_MAX_BYTES = 8000
 GIT_TIMEOUT_S = 2
 DISK_SIZE_S = 1
-HANDOVER_SECTIONS = ("in flight", "next", "waiting on owner")
+HANDOVER_SECTIONS = ("in flight", "next", "waiting on owner", "owner only")
 
 
 def section(title: str, body: str) -> str:

@@ -9,6 +9,10 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/compatibility.md](docs/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.55
+
+Cheaper coordinator loop (audit B4, B5, B6, B7, B9). A clean merge-in of the default branch needs only verify and CI again, not a re-review. After a compaction the coordinator messages the owner only for owner-only items; the state-file recovery recipe moved to docs/workflow.md. The state file is committed through a state PR after each merged slice. The state section "Waiting on owner" is now "Owner only (tags, releases, public)"; the compaction handover accepts both. docs/workflow.md documents the single background CI wait and that `[done] run` is only for projects without CI. Upgrade: rename the state file's "## Waiting on owner" to "## Owner only (tags, releases, public)"; the old name still works.
+
 ## 0.2.54
 
 `[slice] max_in_flight` now defaults to 1 (also the fallback for an invalid value). `nonslop:builder` defaults to the `sonnet` model; the coordinator skill names `opus` only for design, core or engine code and UI judgement, and tells the coordinator to continue a builder or reviewer that came back partial with SendMessage. Upgrade: projects without `[slice] max_in_flight` now get 1; set `max_in_flight = 2` to keep two slices open.

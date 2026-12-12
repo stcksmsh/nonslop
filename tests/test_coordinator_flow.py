@@ -6,17 +6,20 @@ import sys
 from harness import ROOT
 
 SKILL = "skills/coordinator/SKILL.md"
+WORKFLOW = "docs/workflow.md"
 PRESENT = [
-    (SKILL, "commit it once per session, through one state PR, before the owner clears your context or ends the session"),
-    (SKILL, "leaves the local file on disk for the next Start: do not commit it defensively"),
+    (SKILL, "commit it through a state PR after each merged slice; it merges through the same auto path"),
+    (SKILL, "do not commit it defensively"),
     (SKILL, "Write each owner decision to Decisions in the same turn it is made"),
     (SKILL, "run `NONSLOP status` and read the state file's Decisions section (it is not re-injected)"),
     (SKILL, "A WARNING about the state file is not a prompt to commit it."),
     (SKILL, "never prefer origin's copy over them"),
-    (SKILL, "commits not on origin, `git -C <root> merge origin/<default>` (on a state file conflict keep both sides' content)"),
-    (SKILL, "uncommitted edits only, `git -C <root> checkout --merge --detach origin/<default>`"),
-    (SKILL, "no edits, `git -C <root> checkout --detach origin/<default>`"),
     (SKILL, "Never `git checkout origin/<default> -- <state file>`"),
+    (SKILL, "State file behind origin"),
+    (WORKFLOW, "Commits not on origin: `git -C <root> merge origin/<default>` (on a state file conflict keep both sides' content)"),
+    (WORKFLOW, "Uncommitted edits only: `git -C <root> checkout --merge --detach origin/<default>`"),
+    (WORKFLOW, "No edits: `git -C <root> checkout --detach origin/<default>`"),
+    (WORKFLOW, "Never `git checkout origin/<default> -- <state file>`"),
     (SKILL, "While a slice waits on review or CI, dispatch the next ready slice instead of waiting"),
     (SKILL, "if `slice new` refuses it as overlapping or past `max_in_flight`, wait; do not raise the limit"),
     (SKILL, "Send every open minor you want fixed with the must-fix findings in the same round"),
@@ -33,6 +36,7 @@ PRESENT = [
 ]
 ABSENT = [
     (SKILL, 'whenever "In flight" or "Waiting on owner" changes'),
+    (SKILL, "commit it once per session, through one state PR"),
     (SKILL, "run these Start steps again"),
     (SKILL, "Update the state file after every finished slice"),
     (SKILL, "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"),
