@@ -1,7 +1,7 @@
 ---
 name: builder
 description: Implements exactly one slice on its own branch in its own worktree and opens a pull request. Use for any implementation task the coordinator has scoped. Give it the complete slice prompt; it starts with nothing else.
-model: opus
+model: sonnet
 isolation: worktree
 autoCompactWindow: 200000
 maxTurns: 200

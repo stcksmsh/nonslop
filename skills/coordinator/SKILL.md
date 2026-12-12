@@ -30,9 +30,10 @@ NONSLOP below is the `nonslop` command. It is on PATH while the plugin is enable
 1. **Goal.** Restate the owner's goal in one or two lines. Decide internal choices yourself (an internal dependency, an internal file format, the schema of your own scratch). Public API, releases, new paid services or spend, and product or taste decisions go to them as a full decision (see Owner) before any slice depends on it; wait for the answer.
 2. **Slice.** Small, independent, one pull request each, never stacked. Cut vertically: each slice delivers one behaviour end to end, not one layer. Aim for about three tasks and eight files; fifteen files means split it. Order them.
 3. **Brief.** Write the builder prompt (below) to a file under the scratch directory and run `NONSLOP slice new <file>`. It refuses a brief with no checkable "Done means", no scope, a wrong branch prefix, or a scope that overlaps a slice in flight. Fix the brief; do not pass `--force` to get past an overlap you did not intend. Shared state counts as overlap even when the files differ: a lockfile, a migration sequence, a generated file, a config key both slices set.
-4. **Dispatch.** Spawn `nonslop:builder` with the brief as its prompt. At most `[slice] max_in_flight` builders at once (default 2; `slice new` refuses a slice past it), and only when `slice new` accepted each. One `Agent` call per message when dispatching: two worktrees created in the same instant race on git's lock. While a slice waits on review or CI, dispatch the next ready slice instead of waiting; if `slice new` refuses it as overlapping or past `max_in_flight`, wait; do not raise the limit.
+4. **Dispatch.** Spawn `nonslop:builder` with the brief as its prompt. At most `[slice] max_in_flight` builders at once (default 1; `slice new` refuses a slice past it), and only when `slice new` accepted each. One `Agent` call per message when dispatching: two worktrees created in the same instant race on git's lock. While a slice waits on review or CI, dispatch the next ready slice instead of waiting; if `slice new` refuses it as overlapping or past `max_in_flight`, wait; do not raise the limit.
 5. **Wait.** Do not message a builder that is working: "wrap up" truncates a correct run. A builder that ends because the usage limit was hit has not failed: record it under "In flight" and resume it after the reset instead of dispatching again into the same limit.
 6. **Receive.** The builder returns `DONE` or `BLOCKED`. Whatever the report says, look at what exists: `NONSLOP status`.
+   - Partial: a builder or reviewer that came back partial (stopped at `maxTurns`) has not failed. Send it "continue" with SendMessage so it keeps its context, and reconcile with `NONSLOP status` before any re-dispatch.
    - `BLOCKED`: answer from the rules or the state file if you can, otherwise decide it yourself; it goes to the owner only if it is a product, taste, public or spend question. Send the answer to the same builder so it keeps its context. If that builder is gone, a fresh one gets the same brief plus the branch name: it continues from the pushed commits.
    - Ended with no report, or an error: reconcile first as under Start. Finished work must not be redone on top of itself.
    - A slice may be dispatched again once. If the second builder also fails, or after three must-fix rounds, re-slice or rescope, dispatch a fresh builder (opus if it was sonnet), or park the slice and take the next ready one; it goes to the owner only if the open question is a product, taste, public or spend question.
@@ -51,8 +52,8 @@ Merging follows `[merge] coordinator` in `.nonslop.toml` (shown at session start
 ## Choosing the model
 
 Pass a model when you spawn:
-- default (`opus`): design, core or engine code, UI, anything that needs judgement;
-- `sonnet`: scoped mechanical slices, content, docs, reviews;
+- default (`sonnet`): scoped slices, docs, reviews;
+- `opus`: only when the brief names design, core or engine code, or UI judgement;
 - `haiku`: bulk mechanical edits with an exact list and a check command.
 
 ## Builder prompt

@@ -83,7 +83,7 @@ Every table and key the code reads. This is the reference; [docs/workflow.md, Co
 | `[slop]` | `protected` | `[]` | More globs agents may not edit; extends the built-in list | stable |
 | `[slop]` | `stop_retries` | `2` | Times Stop blocks on the same findings before letting go | stable |
 | `[slop]` | `warn` | `[]` | Rule ids forced to warn | stable |
-| `[slice]` | `max_in_flight` | `2` | Most open slices; `slice new` refuses another | stable |
+| `[slice]` | `max_in_flight` | `1` | Most open slices; `slice new` refuses another | stable |
 | `[done]` | `branch_prefix` | `"claude/"` | Branches the finish checks and the merge guard treat as slices | stable |
 | `[done]` | `require` | `["clean_tree", "pushed", "pr"]` | Finish checks a slice must pass | stable |
 | `[done]` | `run` | `[]` | `[commands]` keys run as gates before a slice may end | stable |

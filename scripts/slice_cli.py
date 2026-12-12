@@ -59,7 +59,7 @@ def remote_head(root: Path, branch: str, fetch: bool = True, local: bool = True)
 
 # ---------------------------------------------------------------- new
 
-DEFAULT_MAX_IN_FLIGHT = 2
+DEFAULT_MAX_IN_FLIGHT = 1
 
 
 def max_in_flight(config: dict) -> int:

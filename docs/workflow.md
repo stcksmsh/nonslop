@@ -13,7 +13,7 @@ Every agent in a wired project receives the same rules ([rules/core.md](../rules
 
 ## A slice, start to merge
 
-1. **Brief.** The coordinator writes the builder prompt to a file under the scratch directory and runs `nonslop slice new <brief.md>`. It refuses a brief without the required sections, without a "Done means" list of checkable items (numbered, or bulleted with `-` or `*`) or without `Scope In` paths; a branch that does not start with `[done].branch_prefix`; a scope that overlaps another open slice (`--force` passes an intended overlap); a scope over 12 files (`--force` passes it with a note; the coordinator aims for about eight); and a new slice once `[slice] max_in_flight` slices (default 2) are open, which `--force` does not pass. On success it writes the slice record.
+1. **Brief.** The coordinator writes the builder prompt to a file under the scratch directory and runs `nonslop slice new <brief.md>`. It refuses a brief without the required sections, without a "Done means" list of checkable items (numbered, or bulleted with `-` or `*`) or without `Scope In` paths; a branch that does not start with `[done].branch_prefix`; a scope that overlaps another open slice (`--force` passes an intended overlap); a scope over 12 files (`--force` passes it with a note; the coordinator aims for about eight); and a new slice once `[slice] max_in_flight` slices (default 1) are open, which `--force` does not pass. On success it writes the slice record.
 2. **Build.** A builder implements it in its own worktree, from the remote default branch, and opens a pull request. When it tries to finish, the [finish checks](#finish-checks) run: slop checks, scope, clean tree, pushed, open pull request, the `[done].run` gates.
 3. **Verify.** `nonslop slice verify <branch>` repeats the checks on the pushed commit in a fresh worktree. See [Verify](#verify-independent-of-the-builder).
 4. **Review.** A reviewer judges the diff; `nonslop slice review` records its verdict against the commit it judged. See [Review](#review-verdicts-and-rounds).
@@ -234,7 +234,7 @@ A list such as `[rules].notes` in a profile replaces the whole list. nonslop's o
 |---|---|
 | `[commands]` | The exact commands agents must use; every non-empty one is shown to them. Run without a shell |
 | `[slop]` | slopstop tuning; the template shows `exclude`, `warn`, `block`, `disable`, `protected`, `allow_suppress`, `stop_retries` |
-| `[slice]` | `max_in_flight`, the most open slices (default 2) |
+| `[slice]` | `max_in_flight`, the most open slices (default 1) |
 | `[done]` | Finish checks: `branch_prefix`, `require`, `run`, `gate_timeout_s`, `auto_clean`, `min_free_gb`, `stop_retries` |
 | `[done.expect]` | A pattern a gate's output must contain, so a command that exits 0 having run nothing fails |
 | `[verify]` | `run`: the gates `nonslop gates` and `slice verify` run (empty: `[done].run`) |

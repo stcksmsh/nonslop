@@ -9,6 +9,10 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/compatibility.md](docs/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.54
+
+`[slice] max_in_flight` now defaults to 1 (also the fallback for an invalid value). `nonslop:builder` defaults to the `sonnet` model; the coordinator skill names `opus` only for design, core or engine code and UI judgement, and tells the coordinator to continue a builder or reviewer that came back partial with SendMessage. Upgrade: projects without `[slice] max_in_flight` now get 1; set `max_in_flight = 2` to keep two slices open.
+
 ## 0.2.53
 
 - The coordinator no longer stops on routine problems: after repeated must-fix rounds or failed builders it re-slices, dispatches a fresh builder or parks the slice; only product, taste, public and spend questions go to the owner. Text only.
