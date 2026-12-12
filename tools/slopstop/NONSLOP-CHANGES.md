@@ -222,3 +222,26 @@ reads as nonslop's README, which has no such section. It now names `tools/slopst
 the previous `slop.py`.
 
 Selftest after these: 111 passed, 0 failed, 3 skipped (detekt, biome, cppcheck missing).
+
+## 2026-12-12: shell writes resolved from the call's directory, opaque writers named
+
+`slop.py`:
+
+- `bash_verdict()` takes the hook's `cwd` and resolves each write target from it and from every `cd`/`pushd`
+  target in the call (`normpath`, so `.github/../.github/...` and `src/../...` are caught); `git -C` joins its
+  directory to `checkout`/`restore`/`rm`/`mv` paths.
+- `write_targets()` reads `-t`/`--target-directory` of `cp`, `mv`, `ln` and `install`.
+- Variables assigned in the call are substituted into write targets; a target left with an unresolved `$` is
+  denied when the call names a gate path.
+- New `opaque_text()`: the text of awk programs that write, `find` with `-delete`/`-exec`, `xargs` feeding a
+  mutating program, `git apply`/`am`, and interpreters or shells fed by stdin (heredoc, pipe) or a script is
+  denied when a word in it names a gate path or a directory holding one (`named_gate()`, which also drops the
+  `a/`/`b/` diff prefixes). Code interpreters on stdin must also show a write (`CODE_WRITES`, which now also
+  matches perl's and ruby's `">file"` open modes).
+
+`selftest.py`: twelve new pre denies (python/bash/perl heredocs, `| bash`, awk, `cp -t`, `..`, a variable
+target, `find -delete`, `xargs rm`, `git apply`, `cd` then a relative write) and six new allows (writes into
+`src/` and `tests/`, a heredoc into `tests/`, `rm -rf build/`, `cd src`, `~` and `$HOME` in a commit message).
+Each new deny is allowed by the previous `slop.py`.
+
+Selftest after these: 129 passed, 0 failed, 3 skipped (detekt, biome, cppcheck missing).

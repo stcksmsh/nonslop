@@ -9,6 +9,22 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/compatibility.md](docs/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.61
+
+- The guard fails closed: a `.nonslop.toml` that does not parse is refused with the parse error (the coordinator
+  may still read and edit that file in the main checkout), and a subagent in a worktree whose `.nonslop.toml` is
+  gone, while the main checkout or `origin/<default>` has one, is refused instead of left unchecked.
+- Shell writes to protected gate files are seen in more forms: relative targets are resolved from the call's
+  working directory, `cd`/`pushd` within the call and `git -C`; `cp`/`mv`/`ln`/`install -t`; `..` in a path;
+  variable targets (assigned in the call, or unresolved while the call names a gate); and interpreters and shells
+  fed by a heredoc, a pipe or a script, awk, `find -delete`/`-exec`, `xargs rm` and `git apply` whose text names a
+  gate path or a directory holding one.
+- Writes into the installed plugin are judged after `~` and `$HOME` are expanded and symlinks resolved.
+- A worktree that holds uncommitted changes or unpushed commits is not removed by `git -C <dir> worktree remove`,
+  nor by `rm`, `mv` or `find -delete` on it or a directory above it, in any flag spelling.
+- On Python older than 3.11 the hooks stay silent in an unwired project; in a wired one the guard refuses every
+  call with "nonslop needs Python 3.11+, found X.Y" and session start prints that line instead of a traceback.
+
 ## 0.2.60
 
 - The guard reads a push's destination as git does: `HEAD` and `@` are the current branch (refused on the default

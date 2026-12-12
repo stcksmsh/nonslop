@@ -29,7 +29,6 @@ import shlex
 import subprocess
 import sys
 import time
-import tomllib
 import urllib.parse
 from collections import Counter
 from dataclasses import dataclass
@@ -42,8 +41,9 @@ sys.path.insert(0, str(PLUGIN_ROOT / "tools" / "slopstop"))
 
 import slices  # noqa: E402
 from log_event import append  # noqa: E402
-from nonslop_config import (branch_pulls_path, default_branch, git_out, load_config, main_root,  # noqa: E402
-                            pull_from_rest, read_hook_input, start_dir, worktree_root)
+import guard_fs  # noqa: E402
+from nonslop_config import (TOO_OLD, ConfigError, branch_pulls_path, default_branch, git_out, load_config,  # noqa: E402
+                            main_root, pull_from_rest, read_hook_input, start_dir, worktree_root)
 
 # slopstop lives outside this directory and stays self-contained; load its two modules by name.
 SH = importlib.import_module("shellcmd")
@@ -981,18 +981,18 @@ class Guard:
 
     def path_reason(self, raw: str) -> str | None:
         """Why an edit or shell write to `raw` is refused."""
-        path = Path(raw) if os.path.isabs(raw) else self.cwd / raw
-        path = Path(os.path.normpath(path))
-        roots = [r for r in (self.top, self.main) if r is not None and inside(path, r)]
+        # the shell expands `~` and $HOME, and a write follows symlinks: judge the file really written
+        path = Path(os.path.realpath(self.cwd / guard_fs.expand_home(raw)))
+        top, main = (r.resolve() if r is not None else None for r in (self.top, self.main))
+        roots = [r for r in (top, main) if r is not None and inside(path, r)]
         if any((path.relative_to(r).as_posix() + "/").startswith(f"{self.scratch}/nonslop/") for r in roots):
             return (f"`{raw}` is nonslop's own state (logs, slice records, retry counters). "
                     "It is written by the hooks and by `nonslop slice ...`, never by hand.")
         installed = PLUGIN_ROOT.resolve()
-        develops_plugin = inside(installed, self.top) or inside(installed, self.main) or inside(self.top, installed)
+        develops_plugin = inside(installed, top) or inside(installed, main) or inside(top, installed)
         if inside(path, installed) and not develops_plugin:
             return f"`{raw}` is inside the installed nonslop plugin; the gates are not yours to edit."
-        main = self.main
-        if main is not None and self.linked and inside(path, main) and not inside(path, self.top):
+        if main is not None and self.linked and inside(path, main) and not inside(path, top):
             within = path.relative_to(main).as_posix() + "/"
             if within.startswith((".claude/worktrees/", f"{self.scratch}/")):
                 return None  # another worktree is not the main checkout; scratch is shared on purpose
@@ -1034,7 +1034,7 @@ class Guard:
             if not any(name in ("--abort", "--continue", "--skip", "--quit") for name in longs) and self.pushed(call.directory):
                 return "rebasing rewrites pushed commits. Update with `git merge origin/<default>` instead."
         if sub == "worktree" and positional[:1] == ["remove"]:
-            return self.worktree_removal_reason(positional[1:])
+            return self.worktree_removal_reason(positional[1:], self.cwd / call.directory if call.directory else self.cwd)
         return self.isolated_reason(sub, shorts, longs, positional) if isolated else None
 
     def alias_reason(self, call, simple) -> str | None:
@@ -1245,9 +1245,9 @@ class Guard:
             return "HEAD"
         return None  # a path: files are restored, HEAD stays
 
-    def worktree_removal_reason(self, paths: list[str]) -> str | None:
+    def worktree_removal_reason(self, paths: list[str], base: Path) -> str | None:
         for raw in paths:
-            path = Path(raw) if os.path.isabs(raw) else self.cwd / raw
+            path = base / raw
             if not path.is_dir():
                 continue
             if time.monotonic() > self.deadline:
@@ -1365,6 +1365,7 @@ class Guard:
     def other_merge_config(self, repo: str) -> tuple[dict, str]:
         """(config, note) from the other repository's .nonslop.toml on its default branch.
         Unreadable means the strictest defaults, and the note says which file."""
+        import tomllib  # here, not at the top: on Python < 3.11 main() must still run to say so
         code, out = self.run(["gh", "api", f"repos/{repo}/contents/.nonslop.toml"])
         try:
             if code != 0:
@@ -1817,6 +1818,9 @@ class Guard:
         call = SH.git_call(simple)
         if call and (reason := self.git_reason(call, simple)):
             return "destructive-git", reason
+        for raw in guard_fs.removed_paths(simple):
+            if reason := self.worktree_removal_reason([str(t) for t in guard_fs.worktrees_under(raw, self.cwd)], self.cwd):
+                return "destructive-git", reason
         for target in slop.write_targets(simple, SH) + target_dirs(simple):
             if reason := self.path_reason(target):
                 return "path-guard", reason
@@ -1833,10 +1837,10 @@ class Guard:
                 "Read the `.example` file for the variable names, or, if you are a subagent, report BLOCKED to the coordinator; the coordinator notes it under its open items and continues with other work.")
 
 
-def deny(reason: str) -> None:
+def deny(reason: str, prefix: str = "nonslop: ") -> None:
     print(json.dumps({"hookSpecificOutput": {
         "hookEventName": "PreToolUse", "permissionDecision": "deny",
-        "permissionDecisionReason": f"nonslop: {reason}",
+        "permissionDecisionReason": f"{prefix}{reason}",
     }}))
 
 
@@ -1844,8 +1848,18 @@ def main() -> int:
     hook_input = read_hook_input()
     loaded = None
     try:
-        loaded = load_config(start_dir(hook_input))
+        start = start_dir(hook_input)
+        try:
+            loaded = load_config(start)
+        except ConfigError as error:
+            if str(error) == TOO_OLD:
+                deny(f"{TOO_OLD}. Install Python 3.11 or newer as `python3`; until then every call here is refused.", prefix="")
+            elif reason := guard_fs.unchecked_reason(hook_input, start, error, EDIT_TOOLS):
+                deny(reason)
+            return 0
         if loaded is None:
+            if reason := guard_fs.unchecked_reason(hook_input, start, None, EDIT_TOOLS):
+                deny(reason)
             return 0
         guard = Guard(hook_input, *loaded)
         hit = guard.verdict()

@@ -1293,7 +1293,12 @@ COMMIT_LONG_VALUE = ("--message", "--file", "--author", "--date", "--cleanup", "
 MUTATE_ALL = {"tee", "mv", "rm", "truncate", "touch", "chmod", "chown", "unlink", "shred", "patch", "rmdir"}
 MUTATE_LAST = {"cp", "ln", "install", "rsync", "scp"}
 INLINE_CODE = {"python", "python3", "node", "perl", "ruby", "php", "deno", "bun"}
-CODE_WRITES = re.compile(r"open\([^)]*,\s*['\"][wax+]|\bwrite|unlink|\bremove|\brename|\breplace\(|shutil|truncate|rmSync|\bos\.")
+# the last alternative is perl's and ruby's write mode: open(F, ">file"), open($f, '>', ...)
+CODE_WRITES = re.compile(r"open\([^)]*,\s*['\"][wax+]|\bwrite|unlink|\bremove|\brename|\breplace\(|shutil|truncate|rmSync|\bos\.|['\"]\+?>")
+AWKS = {"awk", "gawk", "mawk", "nawk"}
+FIND_ACTIONS = {"-delete", "-exec", "-execdir", "-ok", "-okdir"}
+XARGS = re.compile(r"(?:^|[\s|;&(])(?:\S*/)?xargs\b")
+VARIABLE = re.compile(r"\$(?:\{(\w+)\}|(\w+))")
 
 def bypass_reason(c, SH) -> str | None:
     """Why this simple command would switch a git hook or gate off, if it would."""
@@ -1321,13 +1326,29 @@ def bypass_reason(c, SH) -> str | None:
             return "`git commit -n` skips the git hooks"
     return None
 
+def target_directory(c) -> str | None:
+    """The `-t DIR` / `--target-directory=DIR` of cp, mv, ln or install: every source lands in DIR."""
+    if c.prog not in ("cp", "mv", "ln", "install"):
+        return None
+    for i, a in enumerate(c.argv[1:], start=1):
+        if a.startswith("--target-directory="):
+            return a.partition("=")[2]
+        if a == "--target-directory" or re.fullmatch(r"-[A-Za-z]*t", a):
+            return c.argv[i + 1] if i + 1 < len(c.argv) else None
+        if m := re.fullmatch(r"-[A-Za-z]*t(.+)", a):
+            return m[1]
+    return None
+
 def write_targets(c, SH) -> list[str]:
     """Paths this simple command writes, moves or deletes, as far as its arguments show."""
     args = [a for a in c.argv[1:] if not a.startswith("-")]
     out = list(c.writes)
+    directory = target_directory(c)
+    if directory is not None:
+        out += [directory] + [os.path.join(directory, os.path.basename(a.rstrip("/"))) for a in args if a != directory]
     if c.prog in MUTATE_ALL:
         out += args
-    elif c.prog in MUTATE_LAST:
+    elif c.prog in MUTATE_LAST and directory is None:
         out += args[-1:]
     elif c.prog == "sed" and any(a.startswith("--in-place") or re.fullmatch(r"-[A-Za-z]*i.*", a) for a in c.argv[1:]):
         out += args
@@ -1341,18 +1362,85 @@ def write_targets(c, SH) -> list[str]:
                 out += re.findall(r"[\w./@-]+", c.argv[i + 1])
     g = SH.git_call(c)
     if g and g.sub in ("checkout", "restore", "rm", "mv"):
-        out += [a for a in g.args if not a.startswith("-")]
+        # git takes its paths from its -C directory
+        out += [os.path.join(g.directory or "", a) for a in g.args if not a.startswith("-")]
     return out
 
-def bash_verdict(cmd: str, root: Path, cfg: dict) -> tuple[str, str, str] | None:
+def gate_path(tok: str, root: Path, cfg: dict, bases: list[Path]) -> str | None:
+    """The protected path `tok` names, resolved from each directory the command may run in, or None.
+    A directory that holds protected files (`.github`, `.github/workflows`) counts: deleting it deletes them."""
+    for base in bases:
+        t = rel(root, os.path.normpath(base / os.path.expanduser(tok)))
+        if t and ("/" in t or "." in t) and (is_protected(t, cfg) or is_protected(t + "/_", cfg)
+                                             or any(g.startswith(t + "/") for g in PROTECTED_DEFAULT + list(cfg.get("protected", [])))):
+            return t
+    return None
+
+def named_gate(text: str, root: Path, cfg: dict, bases: list[Path]) -> str | None:
+    """The first protected path a word of `text` names; a diff's `a/` and `b/` prefixes are dropped."""
+    for word in dict.fromkeys(re.findall(r"[\w./@~+-]+", text)):
+        for tok in (word, word[2:] if word.startswith(("a/", "b/")) else ""):
+            if tok and (t := gate_path(tok, root, cfg, bases)):
+                return t
+    return None
+
+def opaque_text(c, cmd: str, SH) -> str | None:
+    """For a command whose writes its arguments do not show, the text that may name what it writes:
+    code fed to an interpreter or shell (a heredoc, a pipe), a script's arguments, an awk program that
+    writes, a `find` that deletes or runs something, an `xargs` that feeds a mutating command, a patch
+    given to `git apply`. None when nothing it does is hidden."""
+    args = c.argv[1:]
+    if c.prog in AWKS:
+        program = " ".join(args)
+        return program if re.search(r">|\|\s*\"|\bsystem\s*\(|\binplace\b", program) else None
+    if c.prog == "find":
+        return " ".join(args) if FIND_ACTIONS & set(args) else None
+    g = SH.git_call(c)
+    if g and g.sub in ("apply", "am"):
+        return cmd
+    if XARGS.search(cmd) and c.prog in MUTATE_ALL | MUTATE_LAST | {"sed", "perl", "dd"}:
+        return cmd
+    code = c.prog in INLINE_CODE or re.fullmatch(r"python3(\.\d+)?", c.prog)
+    if not code and c.prog not in SH.SHELLS | {"fish"}:
+        return None
+    for i, a in enumerate(args):
+        if a == "-":
+            break  # the program comes from stdin
+        inline = a in ("-c", "-e", "--eval", "-p", "-E") if code else re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", a)
+        if inline:
+            return None  # inline code: parsed as a command (shells) or read by write_targets
+        if a == "-m" and code:
+            return " ".join(args[i + 2:])
+        if not a.startswith("-"):
+            return " ".join(args[i + 1:])  # a script file: what it writes is named in its arguments, if anywhere
+    # the program comes from stdin: a heredoc or a pipe, both somewhere in the command's text
+    return cmd if not code or CODE_WRITES.search(cmd) else None
+
+def bash_verdict(cmd: str, root: Path, cfg: dict, cwd: Path | None = None) -> tuple[str, str, str] | None:
     import shellcmd as SH
-    for c in SH.parse(cmd):
+    simples = SH.parse(cmd)
+    # every directory a `cd` in the command may lead to; whether it ran first is not known, so each counts
+    bases = [cwd or root]
+    for c in simples:
+        if c.prog in ("cd", "pushd") and len(c.argv) > 1 and not c.argv[1].startswith("-"):
+            bases.append(Path(os.path.normpath(bases[-1] / os.path.expanduser(c.argv[1]))))
+    values = {k: v for c in simples if not c.argv for k, v in c.env.items()}  # `f=path; ... > $f`
+    for c in simples:
         if why := bypass_reason(c, SH):
             return "gate-bypass", "", f"{why}; bypassing git hooks/gates is not allowed, fix the findings instead"
         for tok in write_targets(c, SH):
-            t = rel(root, tok) if os.path.isabs(tok) else tok.removeprefix("./")
-            if t and ("/" in t or "." in t) and is_protected(t, cfg):
+            tok = VARIABLE.sub(lambda m: values.get(m[1] or m[2], m[0]), tok)
+            if "$" in tok:
+                if t := named_gate(cmd, root, cfg, bases):
+                    return "gate-tampered", t, (f"a write to `{tok}`, a variable this hook cannot resolve, in a command "
+                                                f"that names the protected gate file `{t}`; write to literal paths, "
+                                                "or ask the user")
+                continue
+            if t := gate_path(tok, root, cfg, bases):
                 return "gate-tampered", t, f"shell write touching protected gate file `{t}`; ask the user"
+        if (text := opaque_text(c, cmd, SH)) is not None and (t := named_gate(text, root, cfg, bases)):
+            return "gate-tampered", t, (f"`{c.prog}` here runs code or deletes files that this hook cannot follow, in a "
+                                        f"command that names the protected gate file `{t}`; ask the user")
     return None
 
 def opted_in(root: Path) -> bool:
@@ -1394,7 +1482,7 @@ def pre_verdict(inp: dict, root: Path, cfg: dict) -> tuple[str, str, str] | None
         cmd = (inp.get("tool_input") or {}).get("command", "")
         if not isinstance(cmd, str):
             raise TypeError("tool_input.command is not a string")
-        return bash_verdict(cmd, root, cfg)
+        return bash_verdict(cmd, root, cfg, Path(inp.get("cwd") or root))
     fp, old, new = proposed_texts(inp)
     if not fp:
         return None

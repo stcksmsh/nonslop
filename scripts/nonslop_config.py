@@ -8,11 +8,16 @@ import re
 import subprocess
 import sys
 import time
-import tomllib
 import uuid
 from pathlib import Path
 from urllib.parse import quote
 from typing import NoReturn
+
+try:
+    import tomllib
+except ImportError:  # Python < 3.11: hooks stay silent in an unwired project and say this line in a wired one
+    tomllib = None
+TOO_OLD = None if tomllib else f"nonslop needs Python 3.11+, found {sys.version_info[0]}.{sys.version_info[1]}"
 
 CONFIG_NAME = ".nonslop.toml"
 
@@ -84,6 +89,22 @@ def find_config(start: Path) -> Path | None:
     return None
 
 
+def wired_elsewhere(start: Path) -> str | None:
+    """Where a linked worktree without .nonslop.toml is wired from: its main checkout or origin's default
+    branch, whichever has the file. Deleting the worktree's copy must not switch the hooks off there.
+    None outside a linked worktree, so an unwired repository costs no git call."""
+    top = next((d for d in (start, *start.parents) if (d / ".git").exists()), None)
+    if top is None or not (top / ".git").is_file():  # a directory in a main checkout, a file in a linked worktree
+        return None
+    main = main_root(start)
+    if main is not None and (main / CONFIG_NAME).is_file():
+        return f"the main checkout `{main}`"
+    branch = default_branch(start)
+    if git_out(["cat-file", "-e", f"origin/{branch}:{CONFIG_NAME}"], start)[0] == 0:
+        return f"`origin/{branch}`"
+    return None
+
+
 def load_config(start: Path) -> tuple[dict, Path] | None:
     """Return (config, project_root), or None when the project is not wired.
 
@@ -97,6 +118,8 @@ def load_config(start: Path) -> tuple[dict, Path] | None:
 
 
 def parse_config(path: Path) -> dict:
+    if tomllib is None:
+        raise ConfigError(TOO_OLD)
     try:
         with path.open("rb") as handle:
             return apply_profile(tomllib.load(handle))

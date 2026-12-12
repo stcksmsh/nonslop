@@ -29,7 +29,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import slices  # noqa: E402
 from log_event import append  # noqa: E402
 from nonslop_config import (  # noqa: E402
+    TOO_OLD,
     default_branch,
+    find_config,
     git_out,
     load_config,
     main_root,
@@ -40,6 +42,13 @@ from nonslop_config import (  # noqa: E402
     started_here,
     start_dir,
 )
+
+if TOO_OLD and __name__ == "__main__":  # slice_cli below needs tomllib: one line instead of a traceback
+    _mode = sys.argv[1] if len(sys.argv) > 1 else ""
+    if _mode != "--late" and find_config(start_dir({} if _mode == "--print" else read_hook_input())) is not None:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "SubagentStart", "additionalContext": TOO_OLD}})
+              if _mode == "--subagent" else TOO_OLD)
+    sys.exit(0)
 from slice_cli import disk_size, human, managed, prefix_of, remote_head, worktree_entries, worktrees  # noqa: E402
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent

@@ -1,0 +1,216 @@
+"""The guard fails closed and sees shell writes: a worktree whose .nonslop.toml is malformed or deleted,
+shell writes to gate files in every spelling (interpreters, heredocs, awk, cp -t, `..`, variables,
+find -delete, xargs rm, git apply, cd), writes into the installed plugin through `~`, $HOME or a
+symlink, removals of a worktree that holds unsaved work, and Python without tomllib.
+Feeds the hooks the JSON Claude Code sends. Run: python3 tests/test_guard_writes.py"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from harness import ROOT, run
+
+passed = failed = 0
+CONFIG = "[slice]\nmax_in_flight = 9\n[done]\nbranch_prefix = \"claude/\"\n[env]\nscratch = \".claude/tmp\"\n"
+CI = ".github/workflows/ci.yml"
+
+
+def check(name: str, condition: bool, detail: object = "") -> None:
+    global passed, failed
+    if condition:
+        passed += 1
+        print(f"ok   {name}")
+    else:
+        failed += 1
+        print(f"FAIL {name} {str(detail)[:400]}")
+
+
+def git(cwd: Path, *args: str) -> str:
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=cwd, check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+def hook(script: Path, cwd: Path, tool: str, tool_input: dict, agent: str = "a1", env: dict | None = None,
+         args: tuple[str, ...] = ()) -> subprocess.CompletedProcess:
+    payload = {"cwd": str(cwd), "session_id": "w", "tool_name": tool, "tool_input": tool_input}
+    if agent:
+        payload["agent_id"] = agent
+    return subprocess.run([sys.executable, str(script), *args], input=json.dumps(payload), capture_output=True,
+                          text=True, check=False, env={**os.environ, **(env or {})})
+
+
+def guard(cwd: Path, command: str, agent: str = "a1", script: Path = ROOT / "scripts" / "guard.py",
+          env: dict | None = None) -> str:
+    return hook(script, cwd, "Bash", {"command": command}, agent, env).stdout
+
+
+def slop_pre(cwd: Path, command: str) -> str:
+    return hook(ROOT / "tools" / "slopstop" / "slop.py", cwd, "Bash", {"command": command}, args=("hook", "pre")).stdout
+
+
+def verdict(name: str, out: str, deny: bool) -> None:
+    check(f"{'denies' if deny else 'allows'} {name}", ('"deny"' in out) if deny else out.strip() == "", out)
+
+
+def clone(work: Path) -> Path:
+    origin, repo = work / "repo.git", work / "repo"
+    git(work, "init", "-q", "--bare", "-b", "main", str(origin))
+    git(work, "clone", "-q", str(origin), str(repo))
+    (repo / ".nonslop.toml").write_text(CONFIG, encoding="utf-8")
+    (repo / ".gitignore").write_text(".claude/\n", encoding="utf-8")
+    (repo / ".github" / "workflows").mkdir(parents=True)
+    (repo / CI).write_text("on: push\n", encoding="utf-8")
+    git(repo, "add", ".nonslop.toml", ".gitignore", CI)
+    git(repo, "commit", "-qm", "base")
+    git(repo, "push", "-q", "-u", "origin", "main")
+    git(repo, "remote", "set-head", "origin", "main")
+    return repo
+
+
+def test_config(repo: Path) -> None:
+    """G4: a worktree whose config does not parse, or is gone while the main checkout has one, is not unchecked."""
+    tree = repo / ".claude" / "worktrees" / "cfg"
+    git(repo, "worktree", "add", "-q", "-b", "claude/cfg", str(tree))
+    config = tree / ".nonslop.toml"
+    config.write_text("[slice\nmax_in_flight = 9\n", encoding="utf-8")
+    out = guard(tree, "ls")
+    verdict("a subagent in a worktree whose .nonslop.toml does not parse", out, True)
+    check("the deny names the parse error", ".nonslop.toml" in out and "BLOCKED" in out, out)
+    config.unlink()
+    out = guard(tree, "ls")
+    verdict("a subagent in a worktree whose .nonslop.toml was deleted", out, True)
+    check("the deny says the main checkout has one", "main checkout" in out, out)
+    verdict("the coordinator in a worktree whose .nonslop.toml was deleted", guard(tree, "ls", agent=""), False)
+    git(tree, "checkout", "-q", "--", ".nonslop.toml")
+    verdict("a subagent in the worktree once .nonslop.toml is back", guard(tree, "ls"), False)
+
+    main_config = repo / ".nonslop.toml"
+    main_config.write_text("[slice\n", encoding="utf-8")
+    try:
+        verdict("the coordinator's Bash call with a malformed .nonslop.toml", guard(repo, "ls", agent=""), True)
+        script = ROOT / "scripts" / "guard.py"
+        for tool, tool_input in [("Read", {"file_path": str(main_config)}),
+                                 ("Edit", {"file_path": str(main_config), "old_string": "[slice\n", "new_string": "[slice]\n"})]:
+            out = hook(script, repo, tool, tool_input, agent="").stdout
+            verdict(f"the coordinator's {tool} of the malformed .nonslop.toml in the main checkout", out, False)
+        out = hook(script, repo, "Edit", {"file_path": str(repo / "src.py"), "old_string": "a", "new_string": "b"}, agent="").stdout
+        verdict("the coordinator's Edit of another file while .nonslop.toml is malformed", out, True)
+    finally:
+        main_config.write_text(CONFIG, encoding="utf-8")
+
+
+def test_shell_writes(repo: Path) -> None:
+    """G5: every shell spelling of a write to a gate file is denied; ordinary writes are not."""
+    for command in [
+            f"python3 - <<'EOF'\nopen('{CI}', 'w').write('')\nEOF",
+            f"python3 <<'EOF'\nimport pathlib\npathlib.Path('{CI}').write_text('')\nEOF",
+            f"bash <<'EOF'\necho x > {CI}\nEOF",
+            f"perl -e1 <<'EOF'\nopen(F, '>{CI}');\nEOF",
+            f"perl <<'EOF'\nopen(my $f, '>', '{CI}');\nEOF",
+            f"echo 'echo x > {CI}' | bash",
+            f"awk 'BEGIN {{ print \"x\" > \"{CI}\" }}'",
+            "cp -t .github/workflows /tmp/ci.yml", "cp --target-directory=.github/workflows /tmp/ci.yml",
+            "mv -t .github/workflows /tmp/ci.yml",
+            f"echo x > .github/../{CI}", f"echo x > src/../{CI}",
+            f"f={CI}; echo x > $f", f"f={CI}; echo x > \"${{f}}\"",
+            f"F={CI} && cp /tmp/x $F",
+            "find .github -name ci.yml -delete", f"find {CI} -exec rm {{}} +",
+            f"echo {CI} | xargs rm", f"echo {CI} | xargs -0 rm -f",
+            f"git apply <<'EOF'\n--- a/{CI}\n+++ b/{CI}\nEOF",
+            "cd .github/workflows && echo x > ci.yml", "cd .github; echo x > workflows/ci.yml",
+            "cd .github/workflows && cp /tmp/x ci.yml", "git -C .github/workflows checkout HEAD~1 -- ci.yml"]:
+        verdict(f"`{command}`", slop_pre(repo, command), True)
+    for command in [
+            "echo x > src/a.py", "cat > tests/test_a.py <<'EOF'\ndef test_a():\n    assert 1\nEOF",
+            "python3 - <<'EOF'\nopen('tests/a.txt', 'w').write('')\nEOF",
+            "bash <<'EOF'\necho x > tests/a.txt\nEOF", "rm -rf build/", "cd src && echo x > a.py",
+            f"cat {CI}", f"cp {CI} /tmp/ci.yml", "cp -t docs/ /tmp/a.md", "find . -name '*.pyc' -delete",
+            "f=src/a.py; echo x > $f", "awk '{ print $1 }' docs/a.txt > docs/b.txt",
+            "git commit -m 'note ~ and $HOME and .github/workflows/ci.yml in the message'",
+            f"python3 -c \"print(open('{CI}').read())\""]:
+        verdict(f"`{command}`", slop_pre(repo, command), False)
+
+
+def test_plugin_home(repo: Path, work: Path) -> None:
+    """G6: `~`, $HOME and symlinks into the installed plugin are resolved before the check."""
+    home = work / "home"
+    installed = home / ".claude" / "plugins" / "cache" / "nonslop" / "x"
+    shutil.copytree(ROOT / "scripts", installed / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(ROOT / "tools" / "slopstop", installed / "tools" / "slopstop", ignore=shutil.ignore_patterns("__pycache__"))
+    script, env = installed / "scripts" / "guard.py", {"HOME": str(home)}
+    target = ".claude/plugins/cache/nonslop/x/scripts/guard.py"
+    (repo / "plugin-link").symlink_to(installed / "scripts")
+    for command in [f"cp x ~/{target}", f"cp x $HOME/{target}", f"cp x \"${{HOME}}/{target}\"",
+                    f"echo x > ~/{target}", "echo x > plugin-link/guard.py"]:
+        verdict(f"`{command}` into the installed plugin", guard(repo, command, script=script, env=env), True)
+    for command in [f"git commit -m 'see ~/{target}'", f"cat ~/{target}", "echo x > src/a.py"]:
+        verdict(f"`{command}`", guard(repo, command, script=script, env=env), False)
+    (repo / "plugin-link").unlink()
+
+
+def test_worktree_removal(repo: Path) -> None:
+    """G7: a worktree with unsaved work is not removed through -C or rm/mv/find in any flag spelling."""
+    dirty = repo / ".claude" / "worktrees" / "wt"
+    git(repo, "worktree", "add", "-q", "-b", "claude/wt", str(dirty))
+    (dirty / "unsaved.py").write_text("x = 1\n", encoding="utf-8")
+    clean = repo / ".claude" / "worktrees" / "done"
+    git(repo, "worktree", "add", "-q", "-b", "claude/done", str(clean), "origin/main")
+    for agent in ("", "a1"):
+        who = "the coordinator" if not agent else "a subagent"
+        for command in ["git -C .claude/worktrees worktree remove --force wt", "git worktree remove --force .claude/worktrees/wt",
+                        "rm -r -f .claude/worktrees/wt", "rm -fr .claude/worktrees/wt", "rm --recursive --force .claude/worktrees/wt",
+                        "rm -rf .claude/worktrees/", "rm -rf .claude/worktrees/*", "rm -rf -- .claude/worktrees/wt",
+                        "find .claude/worktrees/wt -delete", "mv .claude/worktrees/wt /tmp/wt",
+                        "cd .claude/worktrees && rm -rf wt"]:
+            verdict(f"{who}: `{command}` on a worktree with unsaved work", guard(repo, command, agent), True)
+    verdict("the coordinator: `rm -r -f` on a clean, merged worktree", guard(repo, "rm -r -f .claude/worktrees/done", ""), False)
+    verdict("the coordinator: `rm -rf build/`", guard(repo, "rm -rf build/", ""), False)
+    verdict("a subagent: `rm -rf build/`", guard(dirty, "rm -rf build/"), False)
+    git(dirty, "add", "unsaved.py")
+    git(dirty, "commit", "-qm", "wip")
+    verdict("the coordinator: `rm -r -f` on a worktree with an unpushed commit",
+            guard(repo, "rm -r -f .claude/worktrees/wt", ""), True)
+
+
+def test_old_python(repo: Path, work: Path) -> None:
+    """D1: without tomllib (Python < 3.11) an unwired repo hears nothing and a wired one hears one line."""
+    stub = work / "stub"
+    stub.mkdir()
+    (stub / "tomllib.py").write_text("raise ImportError('No module named tomllib')\n", encoding="utf-8")
+    env = {"PYTHONPATH": str(stub)}
+    plain = work / "plain"
+    plain.mkdir()
+    git(plain, "init", "-q")
+    line = "nonslop needs Python 3.11+, found"
+    out = guard(repo, "ls", env=env)
+    verdict("the guard in a wired repo without tomllib", out, True)
+    check("the deny is the Python 3.11 line", line in out and "Traceback" not in out, out)
+    scripts = ROOT / "scripts"
+    for script, args in [(scripts / "guard.py", ()), (scripts / "session_start.py", ()), (scripts / "session_start.py", ("--subagent",)),
+                         (scripts / "session_start.py", ("--late",)), (scripts / "pre_compact.py", ()),
+                         (scripts / "slop_stop.py", ()), (scripts / "done_check.py", ()), (scripts / "context_budget.py", ()),
+                         (scripts / "log_event.py", ("permission-denied",)),
+                         (ROOT / "tools" / "slopstop" / "slop.py", ("hook", "pre")),
+                         (ROOT / "tools" / "slopstop" / "slop.py", ("hook", "post"))]:
+        result = hook(script, plain, "Bash", {"command": "ls"}, env=env, args=args)
+        check(f"{script.name} {' '.join(args)} exits 0 silently in an unwired repo without tomllib",
+              result.returncode == 0 and not result.stdout.strip() and not result.stderr.strip(),
+              (result.returncode, result.stdout, result.stderr))
+    result = hook(scripts / "session_start.py", repo, "Bash", {}, env=env)
+    check("session_start prints the Python 3.11 line in a wired repo",
+          line in result.stdout and "Traceback" not in result.stderr, (result.stdout, result.stderr))
+
+
+def body(work: Path) -> None:
+    repo = clone(work)
+    test_config(repo)
+    test_shell_writes(repo)
+    test_plugin_home(repo, work)
+    test_worktree_removal(repo)
+    test_old_python(repo, work)
+
+
+if __name__ == "__main__":
+    sys.exit(run("guard-writes-", body, lambda: (passed, failed)))

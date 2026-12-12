@@ -654,6 +654,15 @@ def main(kit: Path) -> int:
             "git checkout HEAD~1 -- clippy.toml", "git restore --source HEAD~1 pytest.ini",
             "python3 -c \"open('clippy.toml','w').write('')\"", "dd if=/dev/null of=clippy.toml",
             "echo '{}' > .git/slopstop/stop.json", "true && rm .git/slopstop/hits.jsonl",
+            "python3 - <<'EOF'\nopen('.github/workflows/ci.yml', 'w').write('')\nEOF",
+            "bash <<'EOF'\necho x > .github/workflows/ci.yml\nEOF",
+            "perl -e1 <<'EOF'\nopen(F, '>.github/workflows/ci.yml');\nEOF",
+            "echo 'echo x > .github/workflows/ci.yml' | bash",
+            "awk 'BEGIN { print \"x\" > \".github/workflows/ci.yml\" }'",
+            "cp -t .github/workflows /tmp/ci.yml", "echo x > .github/../.github/workflows/ci.yml",
+            "f=.github/workflows/ci.yml; echo x > $f", "find .github -name ci.yml -delete",
+            "echo .github/workflows/ci.yml | xargs rm", "git apply /tmp/p.patch .github/workflows/ci.yml",
+            "cd .github/workflows && echo x > ci.yml",
         ]:
             check(f"pre denies `{command}`", '"deny"' in pre_bash(command), pre_bash(command))
         for command in [
@@ -661,6 +670,9 @@ def main(kit: Path) -> int:
             "git commit -m \"$(cat <<'EOF'\nexplain why --no-verify is denied\ngit commit -n is too\nEOF\n)\"",
             "cat clippy.toml", "cp clippy.toml /tmp/copy.toml", "git log --oneline -n 5", "grep -n deny .nonslop.toml",
             "python3 -c \"print(open('clippy.toml').read())\"", "git merge -n origin/main",
+            "echo x > src/a.py", "cat > tests/test_a.py <<'EOF'\ndef test_a():\n    assert 1\nEOF",
+            "python3 - <<'EOF'\nopen('tests/a.txt', 'w').write('')\nEOF", "rm -rf build/",
+            "cd src && echo x > a.py", "git commit -m 'note ~ and $HOME in the message'",
         ]:
             check(f"pre allows `{command}`", pre_bash(command).strip() == "", pre_bash(command))
 
