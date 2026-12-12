@@ -33,7 +33,7 @@ MAIN_TAIL = """\
 ## This project
 - Slice branches are named `claude/<slice>`; only those are checked as finished slices at Stop.
 - All scratch (scripts, renders, logs, repo copies) goes under `.claude/tmp/<job-id>/`. Never write to the home directory, `/tmp` or `~/.cache`. Delete your scratch before you stop.
-- Merge policy: merges wait for the owner's "merge <n>". Subagents never merge.
+- Merge policy: the coordinator merges after verify passes, the separate review is clean or minor at the head, and CI is green. Subagents never merge.
 
 ## Current state (docs/STATE.md)
 # State 2026-12-02
