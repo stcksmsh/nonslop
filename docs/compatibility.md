@@ -20,7 +20,7 @@ The version is `version` in [.claude-plugin/plugin.json](../.claude-plugin/plugi
 
 `nonslop --help`, `-h` or `help` prints the usage and exits 0. No command, or an unknown one, prints the same usage and exits 2 ([cli/nonslop](../cli/nonslop) `main`).
 
-Every command below that reads `.nonslop.toml`, except `rules`, exits 1 with a message when the current directory is not in a git repository or the project has no `.nonslop.toml` (`cli/nonslop` `project_root`, `load_project`; [scripts/slice_cli.py](../scripts/slice_cli.py) `project`; [scripts/stats.py](../scripts/stats.py) `cmd_stats`). `rules` exits 0 silently there (see [Known gaps](#known-gaps-before-10)). When `.nonslop.toml` is not valid TOML, every command that reads it, `rules` included, prints one line `nonslop: .nonslop.toml: <error>` on stderr and exits 1 ([scripts/nonslop_config.py](../scripts/nonslop_config.py) `parse_config`, `ConfigError`).
+Every command below that reads `.nonslop.toml` exits 1 with a message when the current directory is not in a git repository or the project has no `.nonslop.toml` (`cli/nonslop` `project_root`, `load_project`; [scripts/slice_cli.py](../scripts/slice_cli.py) `project`; [scripts/stats.py](../scripts/stats.py) `cmd_stats`). When `.nonslop.toml` is not valid TOML, every command that reads it, `rules` included, prints one line `nonslop: .nonslop.toml: <error>` on stderr and exits 1 ([scripts/nonslop_config.py](../scripts/nonslop_config.py) `parse_config`, `ConfigError`).
 
 A usage error, which includes an argument the table does not list, prints the command's usage line on stderr and exits 2, except `nonslop gate`, where 2 means park and a usage error exits 64 (`nonslop_config.py` `usage_error`). It runs nothing.
 
@@ -30,7 +30,7 @@ A usage error, which includes an argument the table does not list, prints the co
 | `nonslop doctor` | the exit code of `slop doctor`, which is 0 ([tools/slopstop/slop.py](../tools/slopstop/slop.py) `cmd_doctor`); 1 when not wired; 2 any argument | `cli/nonslop` `cmd_doctor` | stable |
 | `nonslop check [--all \| --staged \| --base <ref>] [--fast] [--json]` | 0 no blocking slop finding and every `[done].run` gate passed; 1 otherwise; 2 usage error, also `--base` without a ref. The arguments go to `slop check` | `cli/nonslop` `cmd_check`; `slop.py` `cmd_check` | stable |
 | `nonslop gates` | 0 every gate in `[verify].run` (else `[done].run`) passed; 1 a gate failed, timed out or could not start, or no gates are configured; 2 any argument | `cli/nonslop` `cmd_gates`; [scripts/gates.py](../scripts/gates.py) `run_gates` | stable |
-| `nonslop rules` | 0, also outside a wired project; 1 invalid `.nonslop.toml`; 2 any argument | `cli/nonslop` `cmd_rules`; [scripts/session_start.py](../scripts/session_start.py) `main` | stable |
+| `nonslop rules` | 0; 1 not in a git repository, no `.nonslop.toml` or invalid `.nonslop.toml`; 2 any argument | `cli/nonslop` `cmd_rules`; [scripts/session_start.py](../scripts/session_start.py) `main` | stable |
 | `nonslop slice new <brief.md> [--force]` | 0 record written; 1 brief not ready, a record for the branch already open (without `--force`), `[slice] max_in_flight` reached (`--force` does not pass it), scope overlaps an open slice or covers more than 12 files (without `--force`), unreadable brief; 2 usage error, also an option other than `--force` | `slice_cli.py` `cmd_new` | stable |
 | `nonslop slice verify <branch>` | 0 verified; 1 a check failed. Also 1, with no verdict line, when the branch is not on origin, is missing, or its worktree cannot be created; 2 usage error | `slice_cli.py` `cmd_verify` | stable |
 | `nonslop slice review <branch> <clean\|minor\|must-fix> [--sha <sha>]` | 0 verdict recorded; 1 `--sha` does not match the branch head (stale verdict), branch missing; 2 usage error, also `--sha` without a value | `slice_cli.py` `cmd_review` | stable |
@@ -215,9 +215,3 @@ The names are stable; their prompts are not (see [Not covered](#not-covered)).
 - The rules text agents receive (`rules/core.md`), the agent and skill prompts, and the guard's list of denied commands.
 - The `permissions` allow and deny lists in [templates/settings.json](../templates/settings.json) and `RETIRED_ALLOW` in `cli/nonslop`, which `nonslop init` merges into a project.
 - Environment variables nonslop reads but does not own: `CLAUDE_CODE_REMOTE`, `CLAUDE_ENV_FILE` and `CLAUDE_CONFIG_DIR`, which Claude Code sets or reads itself, `CDPATH`, which the guard reads to judge `cd`, and `GH_REPO` and `GH_HOST`, which are `gh`'s own: the guard treats either one being set (in the environment, in an assignment or after `env`) as "cannot tell which repo a merge targets" and refuses the merge. `SLOP_ONLY_TOOLS` is set by slopstop's selftest only, to keep its verdict independent of the machine.
-
-## Known gaps before 1.0
-
-Behaviour the code has today that a script may trip on, to be settled before 1.0.0. Each has a proposal for the owner: `fix` before 1.0.0, or `accept` as documented behaviour.
-
-- `nonslop rules` outside a wired project prints nothing and exits 0, where the other commands exit 1 with a message (`session_start.py` `main`). Proposal: fix. The command is meant for a person checking the wiring, and a silent 0 reads as "wired, no rules"; `cmd_rules` can check for `.nonslop.toml` the way `load_project` does, and the hook, which must stay silent in unwired projects, is not changed.

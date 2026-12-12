@@ -242,6 +242,7 @@ def cmd_gates(args: list[str]) -> int:
 def cmd_rules(args: list[str]) -> int:
     if args:
         usage_error("usage: nonslop rules")
+    load_project(project_root())
     script = PLUGIN_ROOT / "scripts" / "session_start.py"
     return subprocess.run([sys.executable, str(script), "--print"], check=False).returncode
 
