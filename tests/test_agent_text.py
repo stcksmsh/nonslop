@@ -44,6 +44,12 @@ def merge_text_problems() -> list[str]:
             if stale.search((ROOT / rel).read_text())]
 
 
+def no_stop_text_problems() -> list[str]:
+    stale = re.compile(r"give the owner `ACTION: decide` with the open findings|stop and give the owner|ACTION: mark|stop and report Blocked|or ask the owner|escalate to the owner", re.I)
+    return [f"{rel}: stops on a problem the coordinator should handle" for rel in
+            ("rules/core.md", "skills/coordinator/SKILL.md", "docs/cloud-coordinator.md") if stale.search((ROOT / rel).read_text())]
+
+
 def main() -> int:
     files = [p for d in ("agents", "skills", "rules") for p in sorted((ROOT / d).rglob("*.md"))] + [ROOT / "docs/workflow.md"]
     hits = [
@@ -51,7 +57,7 @@ def main() -> int:
         for p in files
         for n, line in enumerate(p.read_text().splitlines(), 1)
         if BAD.search(line) or DRAFT.search(line)
-    ] + frontmatter_problems() + merge_text_problems()
+    ] + frontmatter_problems() + merge_text_problems() + no_stop_text_problems()
     print("\n".join(hits) or "test_agent_text: ok")
     return 1 if hits else 0
 

@@ -240,7 +240,7 @@ def cmd_review(args: list[str]) -> int:
     print(f"ok  {branch} at {head[:9]}: {verdict} (must-fix rounds so far: {rounds})")
     if verdict == "must-fix" and rounds >= slices.REVIEW_CAP:
         print(f"ESCALATE: {rounds} review rounds have not converged. Stop sending it back; "
-              "give the owner `ACTION: decide` with the open findings.")
+              "re-slice or rescope it, send a fresh builder (opus if it was sonnet), or park it and take the next ready slice.")
     return 0
 
 
@@ -375,13 +375,13 @@ def slice_lines(config: dict, root: Path, remote: bool) -> list[str]:
             if record.get("status") == "released":
                 actions.append("released with finish checks failing: do not treat as DONE; `nonslop slice verify` or re-dispatch")
             if record.get("status") == "blocked":
-                actions.append("builder is BLOCKED: answer it, or ask the owner")
+                actions.append("builder is BLOCKED: answer it from the rules or state, or decide it yourself")
             verify, review = record.get("verify") or {}, slices.last_review(record)
             parts.append("verify " + ("none" if not verify else ("stale" if verify.get("sha") != head else
                                                                  "ok" if verify.get("ok") else "FAILED")))
             parts.append("review " + ("none" if not review else ("stale" if review.get("sha") != head else review["verdict"])))
             if slices.must_fix_rounds(record) >= slices.REVIEW_CAP:
-                actions.append(f"{slices.must_fix_rounds(record)} must-fix rounds: escalate to the owner")
+                actions.append(f"{slices.must_fix_rounds(record)} must-fix rounds: re-slice or rescope, fresh builder, or park and take the next slice")
         if tree := trees.get(branch):
             unsaved = slices.unsaved(tree, (prs or {}).get(branch))
             parts.append(f"worktree {tree}" + "".join(f" {word}" for word in unsaved))

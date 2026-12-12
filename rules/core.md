@@ -26,7 +26,7 @@
 - A slice is its numbered "Done means" items and its `Scope In` paths, nothing more. No drive-by refactors, no bonus fixes.
 - Never deliver less than an item says and call it done: no "for now", "simplified", "static version", "will be wired later". If an item cannot be met, report `BLOCKED`.
 - A failure that was there before your change is not yours to fix: name it under `open:`.
-- Decisions that are hard to undo go to the owner before the work, not after: a new dependency, a public API or schema, an on-disk or wire format.
+- Decisions that are hard to undo go to the coordinator before the work, not after: a new dependency, a public API or schema, an on-disk or wire format. The coordinator decides internal ones (internal dependency, internal file format, schema of its own scratch) itself; only public API, releases, new paid services or spend, and product or taste go to the owner.
 - If installing a package fails, stop. Never substitute a similarly named package.
 
 **Context**
@@ -47,5 +47,5 @@
 - Comments explain why, not what. No narration of the code, no notes addressed to whoever asked for the change.
 
 **When unsure**
-- If a question is ambiguous and the answer changes what you would build, or a product or taste decision is needed, stop and report with `BLOCKED` instead of guessing. Ask one answerable question: the decision, the options, and which "Done means" item it holds up.
+- If a question is ambiguous and the answer changes what you would build, or a product or taste decision is needed, a builder stops and reports `BLOCKED` instead of guessing; the coordinator records the question and goes on with independent work, and decides what it can itself. Ask one answerable question: the decision, the options, and which "Done means" item it holds up.
 - Taste is never argued in text. It is judged on real captures and clips.

@@ -1028,7 +1028,7 @@ class Guard:
             code, dirty = git_out(["status", "--porcelain"], path)
             if code == 0 and dirty:
                 return (f"worktree `{raw}` has uncommitted changes; removing it deletes them. "
-                        "Commit and push them from that worktree, or ask the owner.")
+                        "Commit and push them from that worktree.")
             code, ahead = git_out(["log", "--oneline", "HEAD", "--not", "--remotes", "-n", "1"], path)
             if code == 0 and ahead and not self.tree_on_default(path):
                 return (f"worktree `{raw}` has commits that are on no remote; removing it can strand them. "
@@ -1517,7 +1517,7 @@ class Guard:
     @staticmethod
     def secret_message(name: str) -> str:
         return (f"`{name}` holds secrets; its contents must not enter the conversation. "
-                "Read the `.example` file for the variable names, or ask the owner for what you need.")
+                "Read the `.example` file for the variable names, or report BLOCKED to the coordinator (a coordinator records it and goes on).")
 
 
 def deny(reason: str) -> None:
@@ -1544,7 +1544,7 @@ def main() -> int:
                                   "error": f"{type(error).__name__}: {error}"[:300]})
         if os.environ.get("SLOP_FAIL_OPEN") != "1":
             deny(f"internal error, so this call was not checked ({type(error).__name__}: {error}). "
-                 "Do not retry it in another form; report it to the owner.")
+                 "Do not retry it in another form; a subagent reports BLOCKED to the coordinator; the coordinator records it and goes on.")
         return 0
     if hit is None:
         for merge in guard.merges.values():  # each merge let through: what it was checked for at which head
