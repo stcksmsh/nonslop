@@ -17,7 +17,6 @@ and the heavy lock live in `<queue>.state.json` beside the queue, so they can be
 Exit 1 when nothing can be claimed now; 2 on a usage error, and from `next` also on park.
 """
 
-import fcntl
 import json
 import os
 import subprocess
@@ -75,12 +74,28 @@ def state_path(queue: Path) -> Path:
     return queue.with_suffix(".state.json")
 
 
+LOCK_NOTED = []
+
+
+def lock(handle) -> None:
+    """flock the queue file. Windows has no fcntl: there the lock is skipped, with one note per command."""
+    try:
+        import fcntl
+    except ImportError:
+        if not LOCK_NOTED:
+            LOCK_NOTED.append(True)
+            print("note: no fcntl on this platform, so the queue is not locked; run one dispatch command at a time",
+                  file=sys.stderr)
+        return
+    fcntl.flock(handle, fcntl.LOCK_EX)
+
+
 @contextmanager
 def locked_state(queue: Path, jobs: list[dict]):
     """Yields the state under an exclusive lock on the queue file, so two `next` calls cannot both
     claim; writes it back atomically if the body returns."""
     with queue.open("rb") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
+        lock(handle)
         path = state_path(queue)
         try:
             state = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}

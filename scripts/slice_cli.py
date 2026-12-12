@@ -98,7 +98,7 @@ def cmd_new(args: list[str]) -> int:
               "Use another branch name, close it with `nonslop slice close`, or pass --force to replace it.")
         return 1
     others = [r["branch"] for r in slices.all_records(config, root)
-              if r.get("status") in slices.OPEN and r["branch"] != fields["branch"]]
+              if r.get("status") == "open" and r["branch"] != fields["branch"]]
     limit = max_in_flight(config)
     if len(others) >= limit:
         print(f"nonslop: {len(others)} slice(s) already open, the limit is {limit}: {', '.join(others)}")
@@ -379,7 +379,7 @@ def slice_lines(config: dict, root: Path, remote: bool) -> list[str]:
             pr = prs.get(branch)
             if pr is None:
                 parts.append("no PR")
-                actions.append("open the draft PR (or the builder died before it): reconcile before re-dispatching")
+                actions.append("open the pull request, ready, not draft (or the builder died before it): reconcile before re-dispatching")
             else:
                 parts.append(f"PR #{pr['number']} {pr['state'].lower()}{' draft' if pr.get('isDraft') else ''} {ci_word(pr)}")
                 if pr["state"] == "MERGED" and record.get("status") != "merged":

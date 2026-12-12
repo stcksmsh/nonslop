@@ -7,6 +7,7 @@ from pathlib import Path
 from harness import ROOT, run
 
 sys.path.insert(0, str(ROOT / "scripts"))
+import slices
 from nonslop_config import load_config, state_dir
 
 BIN = ROOT / "cli" / "nonslop"
@@ -91,7 +92,32 @@ def body(work: Path) -> None:
     check("max_in_flight = \"two\": one error line, slice accepted",
           result.returncode == 0 and result.stdout.count("max_in_flight must be") == 1, result.stdout)
 
+    parked(work)
     prose_scope(work)
+
+
+def parked(work: Path) -> None:
+    """Blocked and released slices free their max_in_flight slot but still hold their scope."""
+    repo = make_repo(work, "parked", "[slice]\nmax_in_flight = 1\n")
+    config, root = load_config(repo)
+    for status in ("released", "blocked"):
+        slug = f"x{status}"
+        check(f"{status}: first slice accepted", new(repo, slug).returncode == 0)
+        slices.touch(config, root, f"claude/{slug}", status=status)
+    result = new(repo, "fresh")
+    check("released and blocked slices: a non-overlapping slice is accepted under limit 1",
+          result.returncode == 0, result.stdout + result.stderr)
+    result = new(repo, "other")
+    check("then one open slice: the next is refused", result.returncode != 0 and "limit is 1: claude/fresh" in result.stdout,
+          result.stdout + result.stderr)
+    nonslop(repo, "slice", "close", "claude/fresh", "closed")
+    path = repo / "overlap.md"
+    path.write_text("# o\n\n## Task\nt\n\n## Branch\nclaude/overlap\n\n## Scope\nIn: src/xreleased.py\n\n"
+                    "## Done means\n1. src/xreleased.py prints o when run with python3\n", encoding="utf-8")
+    result = nonslop(repo, "slice", "new", path)
+    check("a released slice still refuses an overlapping scope",
+          result.returncode != 0 and "overlaps" in result.stdout and "claude/xreleased" in result.stdout,
+          result.stdout + result.stderr)
 
 
 def prose_brief(repo: Path, slug: str, scope: str, extra: str = "") -> subprocess.CompletedProcess:

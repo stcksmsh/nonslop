@@ -113,6 +113,32 @@ def main() -> None:
         result = init(broken, first)
         assert result.returncode == 1 and "enabledPlugins must be an object" in result.stderr, result.stderr
         assert "Traceback" not in result.stderr, result.stderr
+
+        gh_api = work / "gh-api"
+        subprocess.run(["git", "init", "-q", str(gh_api)], check=True)
+        (gh_api / ".claude").mkdir()
+        (gh_api / ".claude" / "settings.json").write_text(
+            json.dumps({"permissions": {"allow": ["Bash(gh api:*)", "Bash(find:*)"]}}), encoding="utf-8")
+        result = init(gh_api, first)
+        allow = json.loads((gh_api / ".claude" / "settings.json").read_text(encoding="utf-8"))["permissions"]["allow"]
+        assert result.returncode == 0 and "Bash(gh api:*)" in allow and "Bash(find:*)" not in allow, allow
+        assert "remove  allow Bash(gh api:*)" not in result.stdout, result.stdout
+
+        for name, before, after in (("unterminated", "node_modules", "node_modules\n.claude/tmp/\n"),
+                                    ("empty", "", ".claude/tmp/\n"),
+                                    ("present", "a\n.claude/tmp/", "a\n.claude/tmp/")):
+            ignored = work / f"ignore-{name}"
+            subprocess.run(["git", "init", "-q", str(ignored)], check=True)
+            (ignored / ".gitignore").write_text(before, encoding="utf-8")
+            assert init(ignored, first).returncode == 0
+            text = (ignored / ".gitignore").read_text(encoding="utf-8")
+            assert text == after, f".gitignore {name}: {text!r}"
+
+        script = ("import sys; sys.modules['fcntl'] = None; sys.path.insert(0, sys.argv[1]); import dispatch\n"
+                  "with open(sys.argv[2], 'rb') as h:\n    dispatch.lock(h); dispatch.lock(h)\n")
+        result = subprocess.run([sys.executable, "-c", script, str(ROOT / "scripts"), str(work / "a.toml")],
+                                capture_output=True, text=True, check=False)
+        assert result.returncode == 0 and result.stderr.count("no fcntl") == 1, result.stderr
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
