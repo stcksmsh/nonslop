@@ -99,16 +99,34 @@ def run_gate(name: str, command: str, cwd: Path, log_dir: Path, timeout: int, ex
     return None
 
 
+def config_error(config: dict) -> str | None:
+    """The first wrong type among [commands], [done].run and [verify].run, naming the table and key."""
+    for table in ("commands", "done", "verify"):
+        if not isinstance(config.get(table, {}), dict):
+            return f"[{table}] must be a table"
+    for name, command in config.get("commands", {}).items():
+        if not isinstance(command, str):
+            return f"[commands].{name} must be a command string"
+    for table in ("done", "verify"):
+        run = config.get(table, {}).get("run", [])
+        if not isinstance(run, list) or not all(isinstance(item, str) for item in run):
+            return f"[{table}].run must be a list of command names"
+    return None
+
+
 def run_gates(config: dict, cwd: Path, log_dir: Path, names: list[str] | None = None) -> list[str]:
     """Run every gate in [done].run (or `names`), in order, stopping at the first failure."""
+    if error := config_error(config):
+        return [error]
     done = config.get("done", {})
     commands = config.get("commands", {})
     expect = done.get("expect", {})
     timeout = done.get("gate_timeout_s", 1800)
+    label = "[verify].run" if names is not None and names == config.get("verify", {}).get("run") else "[done].run"
     for name in done.get("run", []) if names is None else names:
         command = commands.get(name)
         if not command:
-            return [f"gate '{name}' is listed in [done].run but [commands].{name} is empty"]
+            return [f"gate '{name}' is listed in {label} but [commands].{name} is empty"]
         if failure := run_gate(name, command, cwd, log_dir, timeout, expect.get(name)):
             return [failure]
     return []

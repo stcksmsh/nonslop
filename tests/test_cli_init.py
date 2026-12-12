@@ -79,6 +79,20 @@ def main() -> None:
         init(legacy, first)
         assert (legacy / ".claude" / "settings.json").read_text(encoding="utf-8") == after, "init must be idempotent"
 
+        hint = "!.claude/settings.json"
+        assert hint not in result_first.stdout, "settings.json not ignored: no hint"
+        ignored = work / "ignored"
+        subprocess.run(["git", "init", "-q", str(ignored)], check=True)
+        (ignored / ".gitignore").write_text(".claude/\n", encoding="utf-8")
+        result = init(ignored, first)
+        assert result.returncode == 0 and hint in result.stdout and "`.claude/*`" in result.stdout, result.stdout
+        reincluded = work / "reincluded"
+        subprocess.run(["git", "init", "-q", str(reincluded)], check=True)
+        (reincluded / ".gitignore").write_text(".claude/*\n!.claude/settings.json\n", encoding="utf-8")
+        result = init(reincluded, first)
+        assert result.returncode == 0 and "hint" not in result.stdout, "the advised .gitignore must silence the hint: " + result.stdout
+        assert (ignored / ".gitignore").read_text(encoding="utf-8").splitlines()[0] == ".claude/", "no .gitignore edit"
+
         warning = "warn    no gates in [verify].run or [done].run"
         assert warning in result_first.stdout, "no gates: warned"
         assert warning in init(repo, second).stdout, "an existing file without gates warns too"

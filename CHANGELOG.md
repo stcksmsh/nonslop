@@ -9,6 +9,12 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/compatibility.md](docs/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.64
+
+Config and portability fixes: a wrong type in `[commands]`, `[done].run` or `[verify].run` is one error naming the table and key (gates, check and doctor no longer crash or iterate characters), and a missing `[verify].run` gate is reported under `[verify].run`; `nonslop gate` on a non-Linux machine prints "Linux only, not limiting" and exits 0 so `--wait` returns, and `--interval nan` or `inf` is a usage error; `init` hints at `!.claude/settings.json` when `.claude/` is ignored; the cloud setup example and README quickstart no longer use private names or commit on the default branch.
+
+Upgrade: none.
+
 ## 0.2.63
 
 Text fixes: the coordinator records owner decisions under Owner only instead of waiting; builder delegates run one at a time; `init` and wire say to open a pull request; file limits in texts match the enforced 12; README names the real minimum Claude Code version and has a neutral example config; private names removed from public docs.

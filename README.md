@@ -65,8 +65,9 @@ In a git repository that has an `origin`:
 ```sh
 nonslop init                    # writes .nonslop.toml and .claude/settings.json, ignores .claude/tmp/
 $EDITOR .nonslop.toml           # [commands] test = "<your test command>", [verify] run = ["test"]
+git switch -c wire-nonslop
 git add .nonslop.toml .claude/settings.json .gitignore
-git commit -m "Wire nonslop" && git push   # then open a pull request with the wiring
+git commit -m "Wire nonslop" && git push -u origin wire-nonslop   # then open a pull request with the wiring
 nonslop doctor                  # what is wired, which checkers are present
 nonslop gates                   # your gates pass on the clean tree
 nonslop check                   # what an agent would be told about the current diff
