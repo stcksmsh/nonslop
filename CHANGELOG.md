@@ -9,6 +9,21 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/compatibility.md](docs/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.60
+
+- The guard reads a push's destination as git does: `HEAD` and `@` are the current branch (refused on the default
+  branch or detached), short sources are expanded, `heads/x` and `refs/heads/x` are branch x, and a bare `git push`
+  is judged by the repo's `remote.*.push` and `push.default`. Refspec patterns, `--all`, `--mirror`, `-c remote.*`,
+  `-c push.*` and `-c branch.*` on a push are refused. `-c alias.*`, `-c include.*`, `--config-env` and
+  GIT_CONFIG_* variables are refused on any git call; a configured alias is judged as its expansion, and refused
+  when it cannot be read. `git send-pack` and `git http-push` are refused. A push in another repository (`git -C`)
+  is judged by that repository's default branch, and subagents may not move the remote's HEAD (`git remote
+  set-head`, `git symbolic-ref refs/remotes/...`). `gh api` merges (GraphQL `mergePullRequest`,
+  `enablePullRequestAutoMerge`, `mergeBranch`, `repos/.../merges`) and PATCH/DELETE of the default branch's ref are
+  refused for everyone; subagents may write over `gh api` only to open, edit or comment on a pull request. A merge
+  of a pull request outside the slice branches needs passing CI. `.nonslop.toml` allows two slices in flight.
+  Deep pass findings G1, G2, G3, G8, G9.
+
 ## 0.2.59
 
 - Verify judges a branch by the default branch's `.nonslop.toml` (`[slop]`, gates, `[done.expect]`), not the
