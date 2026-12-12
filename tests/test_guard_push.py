@@ -113,8 +113,8 @@ def test_push(repo: Path) -> None:
         denied(tree, command)
     for command in ["export GIT_CONFIG_PARAMETERS=\"'alias.p=push'\"; git p origin HEAD:main",
                     "export GIT_CONFIG\"_PARAMETERS\"=\"'alias.p=push'\"; git p origin HEAD:main",
-                    "export GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; "
-                    "read GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 <<< \"1 remote.origin.push HEAD:main\"; git push",
+                    ("export GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; "
+                     "read GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 <<< \"1 remote.origin.push HEAD:main\"; git push"),
                     "git config push.default matching; git push", "git subtree push --prefix=src origin main"]:
         denied(tree, command, agent="")
     for command in ["git checkout -b claude/y && git push -u origin claude/y", "git config --get remote.origin.url && git push",
