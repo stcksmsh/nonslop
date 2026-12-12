@@ -50,6 +50,18 @@ def no_stop_text_problems() -> list[str]:
             ("rules/core.md", "skills/coordinator/SKILL.md", "docs/cloud-coordinator.md") if stale.search((ROOT / rel).read_text())]
 
 
+def defaults_text_problems() -> list[str]:
+    problems = []
+    if not re.search(r"^model: sonnet$", (ROOT / "agents/builder.md").read_text(), re.M):
+        problems.append("agents/builder.md: model is not sonnet")
+    skill = (ROOT / "skills/coordinator/SKILL.md").read_text()
+    if "- default (`sonnet`)" not in skill:
+        problems.append("skills/coordinator/SKILL.md: Choosing the model does not default to sonnet")
+    if not re.search(r"came back partial.*SendMessage", skill):
+        problems.append("skills/coordinator/SKILL.md: step 6 lacks continuing a partial subagent with SendMessage")
+    return problems
+
+
 def main() -> int:
     files = [p for d in ("agents", "skills", "rules") for p in sorted((ROOT / d).rglob("*.md"))] + [ROOT / "docs/workflow.md"]
     hits = [
@@ -57,7 +69,7 @@ def main() -> int:
         for p in files
         for n, line in enumerate(p.read_text().splitlines(), 1)
         if BAD.search(line) or DRAFT.search(line)
-    ] + frontmatter_problems() + merge_text_problems() + no_stop_text_problems()
+    ] + frontmatter_problems() + merge_text_problems() + no_stop_text_problems() + defaults_text_problems()
     print("\n".join(hits) or "test_agent_text: ok")
     return 1 if hits else 0
 

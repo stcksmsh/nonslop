@@ -71,14 +71,14 @@ def body(work: Path) -> None:
 
     none = make_repo(work, "none", "")
     results = [new(none, slug) for slug in ("a", "b", "c")]
-    check("no [slice] section: two accepted, third refused",
-          [r.returncode == 0 for r in results] == [True, True, False], "\n".join(r.stdout for r in results))
+    check("no [slice] section: default limit 1, second refused naming max_in_flight",
+          [r.returncode == 0 for r in results] == [True, False, False] and "max_in_flight" in results[1].stdout, "\n".join(r.stdout for r in results))
 
     zero = make_repo(work, "zero", "[slice]\nmax_in_flight = 0\n")
     results = [new(zero, slug) for slug in ("a", "b", "c")]
     errors = sum(r.stdout.count("max_in_flight must be") for r in results[2:])
-    check("max_in_flight = 0: limit 2, one config error on the refusing call",
-          [r.returncode == 0 for r in results] == [True, True, False] and errors == 1,
+    check("max_in_flight = 0: limit 1, one config error on the refusing call",
+          [r.returncode == 0 for r in results] == [True, False, False] and errors == 1,
           "\n".join(r.stdout for r in results))
 
     scalar = make_repo(work, "scalar", "slice = 3\n")

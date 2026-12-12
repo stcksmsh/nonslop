@@ -192,7 +192,7 @@ nonslop slice new .claude/tmp/brief.md
 ok  claude/subtract: 1 done item(s), scope src/calc.py, tests/test_calc.py
 ```
 
-`slice new` refuses a brief whose "Done means" is missing, is not a list of checkable items (numbered, or bulleted with `-` or `*`), or has an item that is just "works" or "tests pass", a branch without the `claude/` prefix, a scope that overlaps another open slice, and a new slice once `[slice] max_in_flight` slices (default 2) are open. It writes the slice record that verify and review add to.
+`slice new` refuses a brief whose "Done means" is missing, is not a list of checkable items (numbered, or bulleted with `-` or `*`), or has an item that is just "works" or "tests pass", a branch without the `claude/` prefix, a scope that overlaps another open slice, and a new slice once `[slice] max_in_flight` slices (default 1) are open. It writes the slice record that verify and review add to.
 
 ## 6. A sloppy builder commit
 
