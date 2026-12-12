@@ -27,7 +27,7 @@ clean = ""
 
 [slice]
 # Most slices open at once; `nonslop slice new` refuses another. Lower it where builds are heavy
-# (two builds at once can exhaust memory). Default 2.
+# (two builds at once can exhaust memory). Default 1.
 # max_in_flight = 1
 
 [done]
