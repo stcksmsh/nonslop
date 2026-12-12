@@ -147,7 +147,7 @@ def cases(work: Path) -> None:
     code, out = waiting.gate()
     check("without --wait a failure exits 1 at once", code == 1 and len(sleeps) == 1, out)
 
-    for bad in (["--interval"], ["--interval", "0"], ["--bogus"]):
+    for bad in (["--interval"], ["--interval", "0"], ["--interval", "nan"], ["--interval", "inf"], ["--bogus"]):
         err = io.StringIO()
         try:
             with contextlib.redirect_stderr(err):
@@ -156,6 +156,17 @@ def cases(work: Path) -> None:
         except SystemExit as stop:
             # 64, not 2: 2 already means park.
             check(f"usage error {bad}", stop.code == 64 and "usage" in err.getvalue(), (stop.code, err.getvalue()))
+
+    real_platform = sys.platform
+    try:
+        for other in ("darwin", "win32"):
+            sys.platform = other
+            waiting.load = 99.0  # would fail every threshold on Linux
+            code, out = waiting.gate("--wait")
+            check(f"{other}: Linux-only line, exit 0, nothing checked", code == 0
+                  and out == "gate: Linux only, not limiting\n", (code, out))
+    finally:
+        sys.platform = real_platform
 
 
 def totals() -> tuple[int, int]:

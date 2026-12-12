@@ -1,5 +1,5 @@
 # Example wiring for a Rust audio project, assembled from its CLAUDE.md, the builder prompts and a slopstop evaluation.
-# Copy to .nonslop.toml, check each value, and commit it to the default branch.
+# Copy to .nonslop.toml, check each value, and open a pull request with it.
 
 [commands]
 fmt = "cargo fmt --all"
@@ -8,7 +8,7 @@ test = "cargo test --workspace"
 clean = "cargo clean"
 
 [slop]
-# From the evaluation 11 findings over nine PRs with this config.
+# From an evaluation of this config: 11 findings over nine PRs.
 allow_suppress = ["clippy::too_many_arguments"]   # house pattern in preset builders and egui helpers
 exclude = ["docs/**"]                             # probe scripts and design mockups, not product code
 warn = ["file-too-large", "single-impl-trait"]

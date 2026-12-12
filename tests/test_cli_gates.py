@@ -125,6 +125,19 @@ def main() -> None:
         repo = make_repo(work, "done", f"[commands]\n{ok}{bad}[done]\nrun = ['bad']\n")
         assert gates(repo).returncode == 1, "[done].run must be the fallback"
 
+        # Wrong types are one error naming the table and key, never a traceback or a gate run per character.
+        for name, toml, error in (
+                ("verify-str", f"[commands]\n{ok}[verify]\nrun = 'ok'\n", "[verify].run must be a list of command names"),
+                ("done-str", f"[commands]\n{ok}[done]\nrun = 'ok'\n", "[done].run must be a list of command names"),
+                ("cmd-int", "[commands]\ntest = 5\n[done]\nrun = ['test']\n", "[commands].test must be a command string")):
+            repo = make_repo(work, name, toml)
+            for result in (gates(repo), nonslop(repo, "doctor"), nonslop(repo, "check")):
+                output = result.stdout + result.stderr
+                assert result.returncode != 0 and error in output and "Traceback" not in output, (name, output)
+        repo = make_repo(work, "missing", f"[commands]\n{ok}[verify]\nrun = ['nope']\n")
+        result = gates(repo)
+        assert "listed in [verify].run but [commands].nope is empty" in result.stdout, result.stdout
+
         # A gate that passed once on this commit still runs again.
         counter = work / "count"
         counter.write_text("", encoding="utf-8")

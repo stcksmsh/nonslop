@@ -9,8 +9,10 @@ fails, 2 to park: on battery below PARK_BATTERY_PCT, where no heavy job should s
 Linux only: a missing /proc or sysfs entry fails its check instead of passing it.
 """
 
+import math
 import os
 import shutil
+import sys
 import time
 from pathlib import Path
 
@@ -120,7 +122,7 @@ def cmd_gate(args: list[str]) -> int:
                 wait = True
             elif arg == "--interval":
                 interval = float(rest.pop(0))
-                if interval <= 0:
+                if not math.isfinite(interval) or interval <= 0:
                     raise ValueError
             elif arg == "--path":
                 path = Path(rest.pop(0))
@@ -128,6 +130,9 @@ def cmd_gate(args: list[str]) -> int:
                 raise ValueError
     except (IndexError, ValueError):
         usage_error(USAGE, 64)  # 2 already means park
+    if not sys.platform.startswith("linux"):
+        print("gate: Linux only, not limiting")  # exit 1 here would make --wait spin forever
+        return 0
     while True:
         code = evaluate(path)
         if code != 1 or not wait:

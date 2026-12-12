@@ -42,7 +42,7 @@ sys.path.insert(0, str(PLUGIN_ROOT / "scripts"))
 
 from dispatch import cmd_dispatch  # noqa: E402
 from gate import cmd_gate  # noqa: E402
-from gates import run_gates  # noqa: E402
+from gates import config_error, run_gates  # noqa: E402
 from nonslop_config import parse_config, scratch_dir, side, usage_error  # noqa: E402
 from slice_cli import cmd_clean, cmd_slice, cmd_status  # noqa: E402
 from stats import cmd_stats  # noqa: E402
@@ -150,6 +150,9 @@ def cmd_init(args: list[str]) -> int:
               "a project without CI also sets [merge] allow_no_ci = true")
     merge_settings(root / ".claude" / "settings.json")
     ensure_ignored(root, ".claude/tmp/")
+    if subprocess.run(["git", "check-ignore", "-q", ".claude/settings.json"], cwd=root, check=False).returncode == 0:
+        print("  hint    .gitignore ignores .claude/settings.json, so `git add` fails: add `!.claude/settings.json` "
+              "below the line that ignores .claude/ (init leaves .gitignore as it is)")
     print("\nNext: fill in [commands] in .nonslop.toml, review .claude/settings.json,")
     print("then open a pull request with both so every worktree sees them once it is merged.")
     return 0
@@ -182,6 +185,9 @@ def cmd_doctor(args: list[str]) -> int:
     root = project_root()
     config = load_project(root)
     print(f"project   {root}")
+    if error := config_error(config):
+        print(f"nonslop: {error}", file=sys.stderr)
+        return 1
     profiles = config.get("profile", {})
     applied = "applied" if isinstance(profiles, dict) and isinstance(profiles.get(side()), dict) else "none in .nonslop.toml"
     print(f"side      {side()} (profile.{side()}: {applied})")
