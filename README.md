@@ -7,7 +7,7 @@ It is for people who already let Claude Code agents write most of their code and
 ## What it does
 
 1. **Static gates, no model.** `tools/slopstop` checks the diff on every edit and when an agent tries to finish. A guard denies what the rules forbid outright: force pushes, pushes to the default branch, rewriting pushed commits, a subagent merging, an edit from a worktree into the main checkout, edits to nonslop's own state or to the installed plugin, reading secret files. Each project adds its own lint and test commands as gates.
-2. **Workflow.** A coordinator plans and dispatches. Each slice has a written brief with a list of checkable "Done means" items and a scope. A builder implements it and opens a draft pull request, `nonslop slice verify` re-checks the pushed commit on its own, a reviewer judges the diff, and a hook refuses the coordinator's merge until all of that holds at the pull request's current head.
+2. **Workflow.** A coordinator plans and dispatches. Each slice has a written brief with a list of checkable "Done means" items and a scope. A builder implements it and opens a pull request (ready, not draft), `nonslop slice verify` re-checks the pushed commit on its own, a reviewer judges the diff, and a hook refuses the coordinator's merge until all of that holds at the pull request's current head.
 3. **Wiring.** One tracked file per project, `.nonslop.toml`, names its commands, which gates run, rule tuning and merge policy. A project without the file is untouched, so the plugin can be enabled for your whole user. The one exception is slopstop's edit hooks, which also act in a project that has a standalone `.slop.toml`, or anywhere when `SLOP_ALL=1` is set.
 
 How the pieces fit: [docs/workflow.md](docs/workflow.md). A full example on a toy project, with real output: [docs/quickstart.md](docs/quickstart.md).
@@ -87,7 +87,7 @@ Instead of filling in `.nonslop.toml` by hand, run this in Claude Code inside th
 /nonslop:wire
 ```
 
-Claude reads your CI files, manifests and agent docs, drafts `.nonslop.toml` with the real commands, dry-runs the slop checks on your last merged pull requests, asks you about noisy rules, then runs `nonslop init --from <draft>` and opens a draft pull request with the wiring. Merge it, then restart Claude Code in that repository. `examples/kabl.nonslop.toml` is a real project's wiring.
+Claude reads your CI files, manifests and agent docs, drafts `.nonslop.toml` with the real commands, dry-runs the slop checks on your last merged pull requests, asks you about noisy rules, then runs `nonslop init --from <draft>` and opens a pull request with the wiring. Merge it, then restart Claude Code in that repository. `examples/kabl.nonslop.toml` is a real project's wiring.
 
 ## Only the static checks
 

@@ -332,14 +332,14 @@ nonslop status
 - claude/subtract @f4851f6cb | record open | verify ok | review clean | worktree /tmp/qs/demo
 ```
 
-`status` reads git and GitHub, not anyone's memory. With `gh` and a GitHub `origin` each line also shows the pull request and its CI, and a `->` line under it says what to do next (open the draft PR, close a merged slice, escalate, resume a dead builder's worktree). Here there is no pull request and no CI, so this slice is verified and reviewed but would not pass the merge guard: by default it also wants CI green on the pull request.
+`status` reads git and GitHub, not anyone's memory. With `gh` and a GitHub `origin` each line also shows the pull request and its CI, and a `->` line under it says what to do next (open the PR, close a merged slice, escalate, resume a dead builder's worktree). Here there is no pull request and no CI, so this slice is verified and reviewed but would not pass the merge guard: by default it also wants CI green on the pull request.
 
 Any new push makes both the verify and the review stale, and `status` says so.
 
 ## What happens in real use
 
 - You run `/nonslop:coordinator` in Claude Code and describe the goal. The coordinator splits it into slices, writes each brief and runs `slice new`.
-- It spawns `nonslop:builder` per slice. The builder works in its own worktree, opens a draft pull request and reports `DONE` or `BLOCKED`. Before its report is delivered, hooks run the slop checks and then check scope, a clean pushed tree, an open pull request and the `[done].run` gates.
+- It spawns `nonslop:builder` per slice. The builder works in its own worktree, opens a pull request (ready, not draft) and reports `DONE` or `BLOCKED`. Before its report is delivered, hooks run the slop checks and then check scope, a clean pushed tree, an open pull request and the `[done].run` gates.
 - The coordinator runs `slice verify`, spawns `nonslop:reviewer`, records the verdict, waits for CI, and merges the pull request itself once all three pass, and sends you one line only when you have something to do, such as a tag, a release or a decision.
 - With `[merge] coordinator = "ask"` it waits for you to say "merge 12" instead; `"auto"` is the default. Either way a hook checks the pull request first, and subagents never merge.
 
