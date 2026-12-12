@@ -25,13 +25,22 @@ From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:"
 - On Python older than 3.11 the hooks stay silent in an unwired project; in a wired one the guard refuses every
   call with "nonslop needs Python 3.11+, found X.Y" and session start prints that line instead of a traceback.
   The hook entry points exit before importing anything newer, and their modules parse on Python 3.8.
-- Fewer false refusals and fewer gaps: `find` counts as removing a worktree only with `-delete` or `-exec`
-  of `rm`/`rmdir`/`mv`, and not when started inside that worktree; `python3 -m pytest -c pytest.ini` and other
-  module runs that only name a gate file are allowed; value flags (`python3 -W ignore -`, `bash -o pipefail`) no
-  longer hide heredoc code; `git apply`/`am` patch files are read and refused when they change a gate (an
-  unreadable patch is refused for subagents); `cd` expands `~`, `$HOME` and `${HOME}`, and after a `cd` to an
-  unknown `$` directory, relative writes that would land on the plugin's own files are refused; `xargs rm`,
-  `rm $W` and `mv -t<dir>` naming `.claude/worktrees` are refused while a worktree there holds unsaved work.
+- Fewer false refusals and fewer gaps:
+  - `find` with `-delete`, or with `-exec`/`-execdir`/`-ok`/`-okdir` of anything but a plain reader (`grep`, `ls`,
+    `cat` and the like), counts as removing the worktrees its start paths hold. `sh -c`, `env rm` and
+    `git worktree remove` are included. A `find` started inside a worktree does not count.
+  - Module runs (`python3 -m ...`) are judged by their arguments, without the config file they are told to read.
+    `python3 -m pytest -c pytest.ini` is allowed, and `python3 -m json.tool in.json <gate>` is refused.
+  - Value-taking flags are read per interpreter. `python3 -W ignore -` and `bash -o pipefail` heredocs are
+    judged as stdin code, and `perl -W script <gate>` is judged as a script run.
+  - Patches given to `git apply`, `git am` and `patch` are read, whether named as a file, given with `-i` or
+    redirected with `<`. A patch that changes a gate is refused.
+  - A subagent is refused a patch whose content is not visible: a patch that is piped in, missing, or larger
+    than 1 MiB.
+  - `cd` expands `~`, `$HOME` and `${HOME}`. After a `cd` to any other variable or substitution, a relative write
+    whose path ends one of the installed plugin's files (`guard.py`, `scripts/guard.py`) is refused.
+  - `xargs rm`, `rm $W` and `mv -t<dir>` naming `.claude/worktrees` are refused while a worktree there holds
+    unsaved work. The exception is the worktree the command has moved into, when that is its only mention.
 
 ## 0.2.61
 

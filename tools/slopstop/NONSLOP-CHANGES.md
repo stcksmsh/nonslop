@@ -263,3 +263,25 @@ new allows (`-m pytest -c`, `-m mypy --config-file`, `--cov-config=`, a patch of
 previous `slop.py`.
 
 Selftest after these: 136 passed, 0 failed, 3 skipped (detekt, biome, cppcheck missing).
+
+## 2026-12-12: per-interpreter value flags, module arguments, every patch input read
+
+`slop.py`:
+
+- `VALUED_FLAGS` gives each interpreter its own value-taking options: python's `-W`/`-X`, the shells'
+  `-o`/`+O`/`--rcfile`/`--init-file`. perl's and ruby's `-W`/`-X` take no value, so `perl -W fix.pl <gate>`
+  is denied again. The interpreter part of `opaque_text()` moved to `interpreter_text()`.
+- `-m` returns the module's arguments (`module_text()`) for `named_gate()`, without the value of a config-reading
+  option (`CONFIG_FLAG`: `-c`, `--config`, `--config-file`, `--rcfile`, `--settings`, any `--*config*`, attached
+  `=value` or next word). `python3 -m json.tool in.json <gate>` is denied; `python3 -m pytest -c pytest.ini`
+  still passes.
+- `patch_files()` and `patch_reason()` read every patch input of `git apply`, `git am` and `patch`: file
+  arguments, `< file`, and `patch -i`/`--input`/the second positional. A patch that may come from a pipe (no
+  file, no `<`, no heredoc, and not a `git am --continue`-style step) is denied for subagents. A patch larger
+  than `PATCH_MAX` counts as unreadable (denied for subagents), not as clean.
+
+`selftest.py`: five new pre denies (`perl -W` script, `-m json.tool` naming a gate, `git apply < fix.patch`,
+`patch -p1 < fix.patch`, `patch -i fix.patch`) and one new allow (`patch -p1 < src.patch`). Each new deny fails
+on the previous `slop.py`.
+
+Selftest after these: 142 passed, 0 failed, 3 skipped (detekt, biome, cppcheck missing).

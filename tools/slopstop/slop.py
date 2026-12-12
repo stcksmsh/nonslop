@@ -1302,8 +1302,15 @@ VARIABLE = re.compile(r"\$(?:\{(\w+)\}|(\w+))")
 # git apply/am options whose value is the next word; any other word is a patch file
 PATCH_VALUED = {"-p", "-C", "--directory", "--exclude", "--include", "--whitespace", "--build-fake-ancestor",
                 "--patch-format"}
-PATCH_PATHS = re.compile(r"^(?:--- |\+\+\+ |diff --git |rename (?:from|to) |copy (?:from|to) ).*$", re.M)
+PATCH_PATHS = re.compile(r"^(?:--- |\+\+\+ |diff --git |rename (?:from|to) |copy (?:from|to) ).*$", re.MULTILINE)
+# git am steps that take no patch; patch(1) options whose value is the next word
+AM_STATE = {"--continue", "--abort", "--skip", "--quit", "--resolved", "-r", "--show-current-patch", "--retry"}
+PATCH1_VALUED = {"-i", "--input", "-B", "-D", "-d", "-F", "-g", "-o", "-p", "-r", "-V", "-Y", "-z"}
 PATCH_MAX = 1 << 20  # bytes of a patch file read; the paths it changes are in its headers
+# options whose value is the next word, not a script, per interpreter (perl's and ruby's -W/-X take none)
+VALUED_FLAGS = {"python": r"-[A-Za-z]*[WX]", "shell": r"[-+][A-Za-z]*[oO]|--rcfile|--init-file"}
+# a module's options that name the config file it reads, not one it writes: `pytest -c pytest.ini`
+CONFIG_FLAG = re.compile(r"-c|--config|--config-file|--rcfile|--settings|--[\w-]*config[\w-]*")
 
 def bypass_reason(c, SH) -> str | None:
     """Why this simple command would switch a git hook or gate off, if it would."""
@@ -1408,8 +1415,13 @@ def opaque_text(c, cmd: str, SH) -> str | None:
     code = c.prog in INLINE_CODE or re.fullmatch(r"python3(\.\d+)?", c.prog)
     if not code and c.prog not in SH.SHELLS | {"fish"}:
         return None
-    # options whose value is the next word, not a script: python -W/-X, the shells' -o/+o/-O/+O
-    valued = r"-[A-Za-z]*[WX]" if code else r"[-+][A-Za-z]*[oO]|--rcfile|--init-file"
+    return interpreter_text(c.prog, args, cmd, bool(code))
+
+def interpreter_text(prog: str, args: list[str], cmd: str, code: bool) -> str | None:
+    """opaque_text for an interpreter (`code`) or a shell: the words after its script or module, or the
+    whole command when the program comes from stdin."""
+    python = re.fullmatch(r"python(3(\.\d+)?)?", prog)
+    valued = VALUED_FLAGS.get("python" if python else "" if code else "shell", r"(?!)")
     i = 0
     while i < len(args):
         a = args[i]
@@ -1419,7 +1431,7 @@ def opaque_text(c, cmd: str, SH) -> str | None:
         if inline:
             return None  # inline code: parsed as a command (shells) or read by write_targets
         if a == "-m" and code:
-            break  # a module's arguments are its options, not writes; code on stdin still may write
+            return module_text(args[i + 2:])
         if re.fullmatch(valued, a):
             i += 2
             continue
@@ -1429,28 +1441,72 @@ def opaque_text(c, cmd: str, SH) -> str | None:
     # the program comes from stdin: a heredoc or a pipe, both somewhere in the command's text
     return cmd if not code or CODE_WRITES.search(cmd) else None
 
-def patch_reason(g, root: Path, cfg: dict, bases: list[Path], subagent: bool) -> tuple[str, str] | None:
-    """(gate, reason) when a patch file given to `git apply`/`git am` changes a gate path, or, for a
-    subagent, cannot be read: what it changes is then unknown."""
-    files, skip = [], False
-    for a in g.args:
-        if skip:
-            skip = False
-        elif a in PATCH_VALUED:
-            skip = True
-        elif not a.startswith("-"):
-            files.append(a)
-    for name in files:
-        paths = [base / (g.directory or "") / os.path.expanduser(name) for base in bases]
+def module_text(args: list[str]) -> str:
+    """A module's arguments, without the config file it is told to read (`pytest -c pytest.ini`,
+    `--cov-config=.coveragerc`): the rest may name what it writes."""
+    out, i = [], 0
+    while i < len(args):
+        flag, eq, _ = args[i].partition("=")
+        if CONFIG_FLAG.fullmatch(flag):
+            i += 1 if eq else 2
+            continue
+        out.append(args[i])
+        i += 1
+    return " ".join(out)
+
+def patch_files(c, g) -> tuple[list[tuple[str, str]], bool]:
+    """The patch files `git apply`/`git am` (`g`) or `patch` (`c`) reads, each with the directory it is
+    named from, and whether the patch may come from stdin instead (a pipe, whose content is not seen)."""
+    files = [(name, "") for name in c.reads]  # `< fix.patch` is opened by the shell, in its own directory
+    if g is not None:
+        skip = False
+        for a in g.args:
+            if skip:
+                skip = False
+            elif a in PATCH_VALUED:
+                skip = True
+            elif not a.startswith("-"):
+                files.append((a, g.directory or ""))
+        if AM_STATE & set(g.args):
+            return files, False  # `git am --continue` and the like take no patch
+    else:
+        args, positional, i = c.argv[1:], [], 0
+        while i < len(args):
+            a = args[i]
+            if a in ("-i", "--input") and i + 1 < len(args):
+                files.append((args[i + 1], ""))
+            elif a.startswith("--input=") or re.fullmatch(r"-i.+", a):
+                files.append((a.partition("=")[2] if a.startswith("--") else a[2:], ""))
+            elif not a.startswith("-"):
+                positional.append(a)
+            i += 2 if a in PATCH1_VALUED else 1
+        files += [(name, "") for name in positional[1:2]]  # `patch [file [patchfile]]`
+    return files, not files
+
+def patch_reason(c, g, cmd: str, root: Path, cfg: dict, bases: list[Path],
+                 subagent: bool) -> tuple[str, str] | None:
+    """(gate, reason) when a patch given to `git apply`, `git am` or `patch` changes a gate path, or, for
+    a subagent, cannot be read (missing, larger than PATCH_MAX, or piped in): what it changes is unknown."""
+    prog = f"git {g.sub}" if g is not None else "patch"
+    files, stdin = patch_files(c, g)
+    if stdin and subagent and "<<" not in cmd:  # a heredoc's patch is in the command's text (opaque_text)
+        return "", (f"`{prog}` reads its patch from stdin here, which this hook cannot see, so the files it "
+                    "changes are unknown; save the patch inside the repository and name the file")
+    for name, directory in files:
+        paths = [base / directory / os.path.expanduser(name) for base in bases]
         try:
             found = next(p for p in paths if p.is_file())
             with found.open("rb") as handle:
-                text = handle.read(PATCH_MAX).decode("utf-8", "replace")
+                data = handle.read(PATCH_MAX + 1)
         except (StopIteration, OSError):
+            data = None
+        if data is None or len(data) > PATCH_MAX:
             if subagent:
-                return "", (f"`git {g.sub}` reads `{name}`, which this hook cannot read, so the files it changes "
-                            "are unknown; put the patch file inside the repository, or ask the coordinator")
+                return "", (f"`{prog}` reads `{name}`, which this hook cannot read in full (missing, or over "
+                            f"{PATCH_MAX} bytes), so the files it changes are unknown; put a smaller patch "
+                            "inside the repository, or ask the coordinator")
             continue
+        text = data.decode("utf-8", "replace")
         if t := named_gate("\n".join(PATCH_PATHS.findall(text)), root, cfg, [root, *bases]):
             return t, f"the patch `{name}` changes the protected gate file `{t}`; ask the user"
     return None
@@ -1479,7 +1535,8 @@ def bash_verdict(cmd: str, root: Path, cfg: dict, cwd: Path | None = None,
             if t := gate_path(tok, root, cfg, bases):
                 return "gate-tampered", t, f"shell write touching protected gate file `{t}`; ask the user"
         g = SH.git_call(c)
-        if g and g.sub in ("apply", "am") and (hit := patch_reason(g, root, cfg, bases, subagent)):
+        if ((g and g.sub in ("apply", "am")) or c.prog == "patch") and (
+                hit := patch_reason(c, g if c.prog != "patch" else None, cmd, root, cfg, bases, subagent)):
             return "gate-tampered", hit[0], hit[1]
         if (text := opaque_text(c, cmd, SH)) is not None and (t := named_gate(text, root, cfg, bases)):
             return "gate-tampered", t, (f"`{c.prog}` here runs code or deletes files that this hook cannot follow, in a "

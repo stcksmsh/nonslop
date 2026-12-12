@@ -668,7 +668,9 @@ def main(kit: Path) -> int:
             "cd .github/workflows && echo x > ci.yml",
             "python3 -W ignore - <<'EOF'\nopen('.github/workflows/ci.yml', 'w').write('')\nEOF",
             "bash -o pipefail <<'EOF'\necho x > .github/workflows/ci.yml\nEOF",
-            "git apply fix.patch",
+            "git apply fix.patch", "perl -W fix.pl .github/workflows/ci.yml",
+            "python3 -m json.tool in.json .github/workflows/ci.yml", "git apply < fix.patch",
+            "patch -p1 < fix.patch", "patch -i fix.patch",
         ]:
             check(f"pre denies `{command}`", '"deny"' in pre_bash(command), pre_bash(command))
         for command in [
@@ -680,7 +682,7 @@ def main(kit: Path) -> int:
             "python3 - <<'EOF'\nopen('tests/a.txt', 'w').write('')\nEOF", "rm -rf build/",
             "cd src && echo x > a.py", "git commit -m 'note ~ and $HOME in the message'",
             "python3 -m pytest -c pytest.ini", "python3 -m mypy --config-file mypy.ini src",
-            "python3 -m pytest --cov-config=.coveragerc", "git apply src.patch",
+            "python3 -m pytest --cov-config=.coveragerc", "git apply src.patch", "patch -p1 < src.patch",
         ]:
             check(f"pre allows `{command}`", pre_bash(command).strip() == "", pre_bash(command))
 

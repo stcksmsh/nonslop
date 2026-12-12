@@ -853,12 +853,15 @@ def expand_home(raw: str) -> str:
 
 
 REMOVERS = ("rm", "rmdir", "unlink", "mv")
+# programs a find -exec may run without removing what it is given; any other (sh -c, env, git) may
+FIND_READERS = {"grep", "egrep", "fgrep", "rg", "ls", "cat", "head", "tail", "wc", "file", "stat", "du",
+                "md5sum", "sha1sum", "sha256sum", "basename", "dirname", "realpath", "readlink", "echo", "printf"}
 
 
 def removed_paths(simple) -> list[str]:
     """Paths `rm`, `rmdir`, `unlink`, `mv` (its sources) or `find` with a deleting action (`-delete`, or
-    `-exec` of rm, rmdir, unlink or mv) takes away, in whatever flag spelling. A flag's value
-    (`mv -t dir`, `mv -tdir`) is left out."""
+    an `-exec`/`-execdir`/`-ok`/`-okdir` of anything but a reader in FIND_READERS) takes away, in whatever
+    flag spelling. A flag's value (`mv -t dir`, `mv -tdir`) is left out."""
     argv = simple.argv
     if simple.prog in REMOVERS:
         words, target, i = [], None, 1
@@ -876,8 +879,8 @@ def removed_paths(simple) -> list[str]:
                 words.append(arg)
             i += 1
         return words[:-1] if simple.prog == "mv" and target is None else words
-    deletes = any(arg == "-delete" or (arg in ("-exec", "-execdir", "-ok", "-okdir") and i + 1 < len(argv)
-                                        and argv[i + 1].rsplit("/", 1)[-1] in REMOVERS)
+    deletes = any(arg == "-delete" or (arg in ("-exec", "-execdir", "-ok", "-okdir")
+                                        and i + 1 < len(argv) and argv[i + 1].rsplit("/", 1)[-1] not in FIND_READERS)
                   for i, arg in enumerate(argv))
     if simple.prog == "find" and deletes:
         starts = []
@@ -970,11 +973,32 @@ def remote_key(url: str, base: Path) -> str:
     return str(Path(os.path.normpath(base / os.path.expanduser(url))).resolve())
 
 
+PLUGIN_WALK_MAX = 5000  # files; the plugin holds a few hundred
+
+
+@functools.lru_cache(maxsize=1)
+def plugin_suffixes(root: str) -> frozenset[tuple[str, ...]] | None:
+    """Every trailing part of every file path in the installed plugin (`guard.py`, `scripts/guard.py`);
+    None when it holds more than PLUGIN_WALK_MAX files, so the caller refuses rather than guess."""
+    out, count = set(), 0
+    for top, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in (".git", "__pycache__")]
+        for name in files:
+            count += 1
+            if count > PLUGIN_WALK_MAX:
+                return None
+            parts = Path(os.path.relpath(os.path.join(top, name), root)).parts
+            out.update(parts[i:] for i in range(len(parts)))
+    return frozenset(out)
+
+
 def change_dir(own, place: Place) -> Place | None:
     """Where a cd/pushd to one directory leads from `place`; None when its target cannot be told. A target
     with a variable other than $HOME leads to `place` marked unknown: it may be anywhere."""
     operands = [a for a in own.argv[1:] if a == "-" or not a.startswith("-")]
-    if len(operands) != 1 or not operands[0] or operands[0] == "-" or re.search(r"^\+|[*?\[]", operands[0]):
+    if operands == [""]:
+        return Place(place.cwd, place.switched, True)  # a command substitution (`cd "$(...)"`) is parsed empty
+    if len(operands) != 1 or operands[0] == "-" or re.search(r"^\+|[*?\[]", operands[0]):
         return None
     target = expand_home(operands[0])
     if "$" in target:
@@ -1077,6 +1101,7 @@ class Guard:
         self.fed: dict = {}                    # commands xargs runs in it (xargs_fed)
         self.texts: list[str] = []             # its text and the scripts it runs
         self.unknown = False                   # a `cd` in it went where this hook cannot tell (change_dir)
+        self.final = self.start                # where its last cd leads (places)
         self.subagent = bool(hook_input.get("agent_id"))
         self.alias_depth = 0                   # git aliases being expanded (alias_reason)
         self.merges: dict[tuple[str, str], dict] = {}  # merges let through, for the merge log; repo "" is the session's
@@ -1101,12 +1126,14 @@ class Guard:
         develops_plugin = inside(installed, top) or inside(installed, main) or inside(top, installed)
         if inside(path, installed) and not develops_plugin:
             return f"`{raw}` is inside the installed nonslop plugin; the gates are not yours to edit."
-        # after a cd to a variable the directory may be the plugin's: a relative path it has is refused
-        beside = Path(os.path.normpath(installed / expanded))
-        if (self.unknown and not os.path.isabs(expanded) and not develops_plugin and inside(beside.parent, installed)
-                and (beside.exists() or beside.parent != installed and beside.parent.is_dir())):
-            return (f"`{raw}` is written after a `cd` to a variable this hook cannot resolve, and the installed "
-                    "nonslop plugin has that path; the gates are not yours to edit. cd to a literal path.")
+        # after a cd to a variable the directory may be anywhere in the plugin: a relative path that ends
+        # one of its files (`guard.py`, `scripts/guard.py`) is refused
+        if self.unknown and not os.path.isabs(expanded) and not develops_plugin:
+            suffixes = plugin_suffixes(str(installed))
+            if suffixes is None or Path(os.path.normpath(expanded)).parts in suffixes:
+                return (f"`{raw}` is written after a `cd` to a variable this hook cannot resolve, and a file in the "
+                        "installed nonslop plugin ends with that path; the gates are not yours to edit. "
+                        "cd to a literal path.")
         if main is not None and self.linked and inside(path, main) and not inside(path, top):
             within = path.relative_to(main).as_posix() + "/"
             if within.startswith((".claude/worktrees/", f"{self.scratch}/")):
@@ -1385,6 +1412,13 @@ class Guard:
         if tuple(simple.argv) not in self.fed and not any("$" in raw for raw in removed_paths(simple)):
             return None
         trees = worktrees_under(str((self.main or self.top) / ".claude" / "worktrees"), self.cwd)
+        # `cd .../.claude/worktrees/wt && find . | xargs rm`: the only mention is the cd into the worktree
+        # the command ends up in, so that worktree's own files are what it removes. In a path that nests
+        # worktrees, the last mention names the worktree.
+        mention = r"\.claude/worktrees(?:/([^/\s'\";&|)]+))?(?![^\s'\";&|)]*\.claude/worktrees)"
+        named = {m for text in self.texts for m in re.findall(mention, text)}
+        final = Path(os.path.realpath(self.final))
+        trees = [t for t in trees if not (named == {t.name} and (t == final or t in final.parents))]
         if reason := self.worktree_removal_reason([str(t) for t in trees], self.cwd):
             return (f"`{simple.prog}` here takes its paths from xargs or a variable, in a command that names "
                     f".claude/worktrees, and {reason[0].lower()}{reason[1:]} Name the paths literally.")
@@ -1893,6 +1927,7 @@ class Guard:
     def judge_all(self, simples: list, places: list[Place],
                   chained: dict[str, Place | None] | None = None) -> tuple[str, str] | None:
         self.simples = simples
+        self.final = places[-1].cwd if places else self.start
         self.config_writes = [simple for simple in simples if config_write(simple)]
         counts = Counter(repr(simple) for simple in simples)
         for simple in simples:

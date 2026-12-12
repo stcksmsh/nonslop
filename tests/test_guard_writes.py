@@ -137,7 +137,9 @@ def test_shell_flags(repo: Path) -> None:
     """Options that take a value do not hide stdin code; a module run is not a write by itself."""
     for command in [f"python3 -W ignore - <<'EOF'\nopen('{CI}', 'w').write('')\nEOF",
                     f"python3 -X utf8 <<'EOF'\nopen('{CI}', 'w').write('')\nEOF",
-                    f"bash -o pipefail <<'EOF'\necho x > {CI}\nEOF", f"bash +O extglob <<'EOF'\necho x > {CI}\nEOF"]:
+                    f"bash -o pipefail <<'EOF'\necho x > {CI}\nEOF", f"bash +O extglob <<'EOF'\necho x > {CI}\nEOF",
+                    f"perl -W fix.pl {CI}", f"ruby -W fix.rb {CI}", f"python3 -m json.tool in.json {CI}",
+                    "python3 -m zipfile -e x.zip .github/workflows"]:
         verdict(f"`{command}`", slop_pre(repo, command), True)
     for command in ["python3 -m pytest -c pytest.ini", "python3 -m mypy --config-file mypy.ini src",
                     "python3 -m pytest --cov-config=.coveragerc tests"]:
@@ -160,8 +162,20 @@ def test_patch_files(repo: Path) -> None:
     out = hook(script, repo, "Bash", {"command": "git apply missing.patch"}, agent="", args=("hook", "pre")).stdout
     verdict("the coordinator: `git apply missing.patch`", out, False)
     verdict("a subagent: `git apply src.patch`", slop_pre(repo, "git apply src.patch"), False)
-    gate.unlink()
-    plain.unlink()
+    big = repo / "big.patch"
+    big.write_text("--- a/src/a.py\n+++ b/src/a.py\n" + "+x\n" * (1 << 19), encoding="utf-8")
+    for command in ["git apply < fix.patch", "cat fix.patch | git apply", "cat fix.patch | git am",
+                    "cat fix.patch | patch -p1", "patch -p1 < fix.patch", "patch -i fix.patch", "patch -ifix.patch",
+                    "patch src/a.py fix.patch", "git apply big.patch"]:
+        verdict(f"a subagent: `{command}`", slop_pre(repo, command), True)
+    for command in ["git apply < src.patch", "patch -p1 < src.patch", "patch -i src.patch", "git am --continue"]:
+        verdict(f"a subagent: `{command}`", slop_pre(repo, command), False)
+    for command, deny in [("git apply < fix.patch", True), ("patch -p1 < fix.patch", True), ("patch -i fix.patch", True),
+                          ("cat fix.patch | git apply", False), ("git apply big.patch", False)]:
+        out = hook(script, repo, "Bash", {"command": command}, agent="", args=("hook", "pre")).stdout
+        verdict(f"the coordinator: `{command}`", out, deny)
+    for path in (gate, plain, big):
+        path.unlink()
 
 
 def test_plugin_home(repo: Path, work: Path) -> None:
@@ -179,11 +193,15 @@ def test_plugin_home(repo: Path, work: Path) -> None:
     plugin = ".claude/plugins/cache/nonslop/x"
     for command in [f"cd \"$HOME/{plugin}\" && cp x scripts/guard.py", f"cd \"${{HOME}}/{plugin}\" && echo x > scripts/guard.py",
                     "cd \"$D\" && cp x scripts/guard.py", "cd $D; echo x > tools/slopstop/slop.py",
+                    "cd \"$V/scripts\" && cp x guard.py", "cd \"$D\" && cd scripts && cp x guard.py",
+                    "cd \"$(echo $D)\" && cp x scripts/guard.py",
                     f"python3 - <<'EOF'\nimport os\nopen(os.path.expandvars('$HOME/{target}'), 'w').write('')\nEOF"]:
         verdict(f"`{command}` into the installed plugin", guard(repo, command, script=script, env=env), True)
     for command in [f"git commit -m 'see ~/{target}'", f"cat ~/{target}", "echo x > src/a.py",
-                    "cd \"$D\" && echo x > a.txt", "cd \"$D\" && cat scripts/guard.py"]:
+                    "cd \"$D\" && echo x > a.txt", "cd \"$D\" && cat scripts/guard.py",
+                    "cd \"$(git rev-parse --show-toplevel)\" && echo x > scripts/build.sh", "cd \"$D\" && echo x > tests/x"]:
         verdict(f"`{command}`", guard(repo, command, script=script, env=env), False)
+    verdict(f"`cd \"$D\" && echo x > {CI}`", slop_pre(repo, f"cd \"$D\" && echo x > {CI}"), True)
     (repo / "plugin-link").unlink()
 
 
@@ -202,13 +220,18 @@ def test_worktree_removal(repo: Path) -> None:
                         "find .claude/worktrees/wt -delete", "mv .claude/worktrees/wt /tmp/wt",
                         "cd .claude/worktrees && rm -rf wt", "find .claude/worktrees -maxdepth 1 -exec rm -rf {} +",
                         "echo .claude/worktrees/wt | xargs rm -rf", "W=.claude/worktrees/wt; rm -rf $W",
-                        "mv -t.claude/x .claude/worktrees/wt", "mv -ft .claude/x .claude/worktrees/wt"]:
+                        "mv -t.claude/x .claude/worktrees/wt", "mv -ft .claude/x .claude/worktrees/wt",
+                        "find .claude/worktrees -mindepth 1 -maxdepth 1 -exec sh -c 'rm -rf \"$0\"' {} \\;",
+                        "find .claude/worktrees/wt -exec env rm -rf {} +",
+                        "find .claude/worktrees -mindepth 1 -maxdepth 1 -exec git worktree remove --force {} \\;"]:
             verdict(f"{who}: `{command}` on a worktree with unsaved work", guard(repo, command, agent), True)
     for command in ["find . -name '*.py' -exec grep -l foo {} +", "find -name x -exec ls {} +",
                     "find . -name '*.pyc' -delete"]:
         verdict(f"a subagent at the top of a worktree with unsaved work: `{command}`", guard(dirty, command), False)
     verdict("the coordinator: `find . -name '*.py' -exec grep -l foo {} +` beside a worktree with unsaved work",
             guard(repo, "find . -name '*.py' -exec grep -l foo {} +", ""), False)
+    command = f"cd {dirty} && find . -name '*.pyc' | xargs rm -f"
+    verdict(f"the coordinator: `{command}` cleaning the worktree it moved into", guard(repo, command, ""), False)
     verdict("the coordinator: `echo build | xargs rm -rf` beside a worktree with unsaved work",
             guard(repo, "echo build | xargs rm -rf", ""), False)
     verdict("the coordinator: `rm -r -f` on a clean, merged worktree", guard(repo, "rm -r -f .claude/worktrees/done", ""), False)
