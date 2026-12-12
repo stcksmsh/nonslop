@@ -201,3 +201,24 @@ Selftest after these: 109 passed, 0 failed, 3 skipped (detekt, biome, cppcheck m
 `slop.py` only: `slop doctor` ended with "see README 'Install' for one-liners", which inside nonslop
 reads as nonslop's README, which has no such section. It now names `tools/slopstop/README.md`, whose
 "Install" section has them. No rule changed.
+
+## 2026-12-12: verify cannot be switched off or hidden by the branch under check
+
+`slop.py`:
+
+- `load_config()` takes an optional `ref`; `slop check --config-ref REF` reads `.nonslop.toml` as committed
+  at `REF` (`git show`) instead of the checkout's, and exits with an error when `REF` has none. Verify passes
+  the default branch, so a branch cannot disable the checks that judge it.
+- A deleted protected file (a CI workflow, a lint config) is `gate-tampered`; the deleted-file branch of
+  `lexical_checks()` returned before the protection check.
+- `collect_diff()` runs `git diff --no-renames` instead of `-M`: a pure rename has no `---`/`+++` lines, so
+  `git mv tests/test_m.py tests/m_disabled.txt` was not `test-deleted`.
+- `sh()` decodes output with `errors="replace"`: one non-UTF-8 byte in a diff raised `UnicodeDecodeError`.
+- `stop_verdict()` turns an error while collecting or checking the diff (a `base` ref that does not exist,
+  a decode error) into a blocking `slop-crashed` finding instead of a silent pass through `hook_crashed()`.
+  It counts toward `stop_retries` like any finding, so a crash that recurs is released with a message.
+
+`selftest.py`: a case's `new=None` deletes the file; new case "gate: CI workflow deleted", which fails on
+the previous `slop.py`.
+
+Selftest after these: 111 passed, 0 failed, 3 skipped (detekt, biome, cppcheck missing).

@@ -9,6 +9,19 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/compatibility.md](docs/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.59
+
+- Verify judges a branch by the default branch's `.nonslop.toml` (`[slop]`, gates, `[done.expect]`), not the
+  branch's own; a default branch without one (a wiring branch) falls back to the branch's with a note. Deleting a
+  protected file (a CI workflow) is `gate-tampered`. Diffs no longer detect renames, so a test moved to a non-test
+  name is `test-deleted` and its old path counts for scope. A changed file that is not UTF-8 no longer crashes the
+  slop checks. slop-stop blocks once when slopstop exits with anything but 0 or 2, and on a repeat releases with
+  a message naming the crash; an error inside the Stop checks is a `slop-crashed` finding on the same terms.
+  Verify of a branch with no slice record (or no Scope In) fails instead of skipping the scope check. `slice review` requires `--sha` with at least
+  7 hex characters. Deep pass findings V1, V2, V3, V4, V7, V9.
+
+Upgrade: pass `--sha <reviewed sha>` to every `slice review`; register every slice with `slice new` before verify.
+
 ## 0.2.58
 
 - `nonslop gate` PARK line says to start no heavy job until on AC. `nonslop init` warns when `[verify].run` and

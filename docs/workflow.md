@@ -81,11 +81,13 @@ PR. <captures, clips or renders, and how to make them>
 - the branch contains the current `origin/<default>`;
 - no file changed outside the slice's `Scope In`;
 - the slop checks on everything the branch added since the merge base;
-- the `[verify].run` gates (else `[done].run`), as configured in that commit's `.nonslop.toml`.
+- the `[verify].run` gates (else `[done].run`).
+
+The slop settings, gates and `[done.expect]` come from `origin/<default>`'s `.nonslop.toml`, not the branch's own, so a branch cannot switch off what judges it; when the default branch has none yet (a wiring branch), the branch's own is used and a `note:` line says so.
 
 It removes the worktree afterwards, writes the result with the commit sha into the slice record, and prints each failure as a `FAIL` line, then a summary line (`ok  <branch> verified at <sha9>` or `FAIL <branch> at <sha9>: <n> failure(s)`), then one JSON line for scripts. Exit 0 on pass, 1 on failure.
 
-A branch that is not on `origin` yet is refused ("push it, then verify") and nothing is recorded: verify judges only what others can see.
+A branch that is not on `origin` yet is refused ("push it, then verify") and nothing is recorded: verify judges only what others can see. A branch with no slice record, or a record without `Scope In`, fails with "no slice record: run `nonslop slice new <brief>` first" and nothing is recorded.
 
 What the builder said it ran is never read. A builder's `checks:` lines are not evidence; the verify result is. A verify that passes on a slice that was `released` puts it back to `open`.
 

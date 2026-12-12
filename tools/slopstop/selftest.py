@@ -333,6 +333,8 @@ CASES = [
          want={"gate-tampered"}),
     dict(name="gate: new untracked CI workflow", path=".github/workflows/extra.yml", tools=[],
          base=None, new="on: push\n", want={"gate-tampered"}),
+    dict(name="gate: CI workflow deleted", path=".github/workflows/gone.yml", tools=[],
+         base="on: push\n", new=None, want={"gate-tampered"}),
     dict(name="secret in code", path="src/keys.py", tools=[],
          base="A = 1\n", new="A = 1\nTOKEN = \"ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8" + "\"\n",
          want={"secret"}),
@@ -477,7 +479,7 @@ CASES = [
 ]
 # Rules that need an optional tool or a huge fixture to fire; every other rule id slop.py can emit
 # must be wanted by a case above, so a rule can never ship without a test that shows it going red.
-NOT_SEEDED = {"duplicate-code", "go-vet", "file-too-large", "test-deleted"}
+NOT_SEEDED = {"duplicate-code", "go-vet", "file-too-large", "test-deleted", "slop-crashed"}
 
 DUP_BASE = D("""\
     def compute_stats(values):
@@ -522,7 +524,10 @@ def main(kit: Path) -> int:
         git(root, "add", "-A")
         git(root, "commit", "-qm", "base")
         for c in CASES:
-            (root / c["path"]).write_text(c["new"])
+            if c["new"] is None:  # None: the change deletes the file
+                (root / c["path"]).unlink()
+            else:
+                (root / c["path"]).write_text(c["new"])
         (root / "lib" / "stats2.py").write_text("import os\n\n\n" + DUP_BASE.replace("compute_stats", "stats_v2"))
 
         # Only tools some case declares (plus jscpd, checked below) may run, so an installed
