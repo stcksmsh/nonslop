@@ -90,7 +90,7 @@ def texts_setup_problems() -> list[str]:
     skill = (ROOT / "skills/coordinator/SKILL.md").read_text()
     if "run `NONSLOP status`; stop only if the project has no `.nonslop.toml`" not in skill:
         problems.append("skills/coordinator/SKILL.md: Start stops when # nonslop is missing instead of running `NONSLOP status`")
-    if "`git -C <dead worktree> push`. Then send a builder" not in skill:
+    if "`git -C <dead worktree> push -u origin <branch>`. Then send a builder" not in skill:
         problems.append("skills/coordinator/SKILL.md: DIRTY/UNPUSHED does not commit and push the leftovers before dispatching")
     if "continue from the pushed commits" not in (ROOT / "agents/builder.md").read_text():
         problems.append("agents/builder.md: does not continue from the pushed branch")
