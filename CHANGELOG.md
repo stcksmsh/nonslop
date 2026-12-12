@@ -9,6 +9,10 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/compatibility.md](docs/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.53
+
+- The coordinator no longer stops on routine problems: after repeated must-fix rounds or failed builders it re-slices, dispatches a fresh builder or parks the slice; only product, taste, public and spend questions go to the owner. Text only.
+
 ## 0.2.52
 
 `[merge] coordinator` now defaults to `"auto"`: the coordinator merges a slice itself once `slice verify` passed, the review is clean or minor at the head and CI is green; the owner is handed tags, releases and public items. The template, the SessionStart merge line, the coordinator and wire skills, `rules/core.md` and the docs say so; the merge guard's denial texts no longer suggest the owner merges. `"ask"` keeps the old behaviour; an unknown value still counts as `"ask"` with a warning. Upgrade: projects without `[merge] coordinator` now get auto-merge by the coordinator; set `coordinator = "ask"` to keep the old behaviour.

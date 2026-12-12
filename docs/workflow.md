@@ -103,7 +103,7 @@ done: <item number> <pass | fail | unverified> <where, or what is missing>
 
 - `clean` or `minor`: the slice can go to merge. Open minors are listed with the merge action.
 - `must-fix`: the findings go back to the same builder (or a fresh one with the branch name, if the first one's context is long), together with every minor the coordinator wants fixed. Then verify and review again. A later round reviews only the slice's own changes since the last reviewed sha.
-- After the third must-fix round, `slice review` prints `ESCALATE` and `status` says to escalate: the coordinator stops sending it back and gives you `ACTION: decide` with the open findings.
+- After the third must-fix round, `slice review` prints `ESCALATE` and `status` says to escalate: the coordinator stops sending it back: it re-slices or rescopes, sends a fresh builder, or parks the slice and takes the next one, and asks you only about product, taste, public or spend questions.
 
 ## Merge policy
 

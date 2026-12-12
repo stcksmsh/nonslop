@@ -512,7 +512,10 @@ def test_slices(repo: Path, tree: Path) -> None:
         git(tree, "commit", "-qam", "fix round")
         git(tree, "push", "-q")
         result = nonslop(repo, "slice", "review", "claude/widget", "must-fix")
-    check("the third must-fix round escalates instead of looping", "ESCALATE" in result.stdout, result.stdout)
+    esc = [l for l in result.stdout.splitlines() if l.startswith("ESCALATE:")]
+    check("the third must-fix round escalates instead of looping", bool(esc), result.stdout)
+    check("the escalation does not hand the problem to the owner",
+          bool(esc) and "owner" not in esc[0] and "re-slice" in esc[0] and "park" in esc[0], esc)
 
     git(tree, "checkout", "-q", "-b", "wip-elsewhere")
     (tree / "src" / "widget.py").write_text("def widget():\n    return 9\n", encoding="utf-8")

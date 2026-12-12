@@ -1,6 +1,6 @@
 ---
 name: reviewer
-description: Fresh-context review of one pull request or branch diff, or of the captures a builder produced. Use after a builder reports DONE and before the owner is asked to merge. Read-only; returns findings, never edits.
+description: Fresh-context review of one pull request or branch diff, or of the captures a builder produced. Use after a builder reports DONE and before the pull request is merged. Read-only; returns findings, never edits.
 model: sonnet
 tools: Read, Grep, Glob, Bash
 autoCompactWindow: 200000

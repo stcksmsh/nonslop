@@ -21,7 +21,7 @@ No progress reports, no summaries of merged PRs beyond one line at Done.
 
 ## Merging
 - Merge your own PRs after a clean/minor review at head and green CI, gate files included (Kosta's rule, Dec 11).
-- If the merge guard blocks you, stop and report Blocked. Don't work around it.
+- If the merge guard blocks you, fix the cause it names and retry. Report only a deny you cannot resolve; don't work around it.
 - Tags, releases, Store submissions, repo description/topics and anything public need Kosta's explicit yes.
 
 ## Device work
