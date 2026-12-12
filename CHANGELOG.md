@@ -9,6 +9,10 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/compatibility.md](docs/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.51
+
+The context-budget hook no longer tells a session to stop. At or over `[context] budget_tokens` it adds one note per crossing (again only after usage dropped under the budget, i.e. after a compaction) telling the session to bring the state file up to date and carry on in the same turn; auto-compaction and the SessionStart re-read restore the state. It never prints `decision: "block"` any more, on any event; PostToolUse uses `additionalContext` too. Upgrade: none.
+
 ## 0.2.50
 
 `nonslop rules` now exits 1 with the same message as `nonslop gates` and the other commands that read `.nonslop.toml` when the current directory is not in a git repository or the project has no `.nonslop.toml`; it used to print nothing and exit 0. The SessionStart hook is unchanged and stays silent in unwired projects. docs/compatibility.md drops the `rules` exception and the last known gap before 1.0. Upgrade: a script that relied on `nonslop rules` exiting 0 in an unwired directory now sees 1.

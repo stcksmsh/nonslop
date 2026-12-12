@@ -3,6 +3,7 @@ throwaway transcript. No model, no network. Run: python3 tests/test_context_budg
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -33,6 +34,16 @@ def hook(cwd: Path, transcript: Path, event: str = "PostToolUse", env: dict | No
     return result.stdout.strip()
 
 
+def context_of(out: str) -> str:
+    """The additionalContext of a hook's output; asserts it is not a block and says to carry on."""
+    parsed = json.loads(out)
+    assert "decision" not in parsed and "reason" not in parsed, parsed
+    text = parsed["hookSpecificOutput"]["additionalContext"]
+    assert "state file" in text and "same turn" in text, text
+    assert not re.search(r"\b(end|stop|stopped)\b|fresh session|new work", text), text
+    return text
+
+
 def main() -> None:
     scratch_root = ROOT / ".claude" / "tmp"
     scratch_root.mkdir(parents=True, exist_ok=True)
@@ -51,35 +62,51 @@ def main() -> None:
 
         write_transcript(transcript, assistant(150_000), assistant(200_000), assistant(900_000, sidechain=True))
         out = json.loads(hook(repo, transcript))
-        assert out["decision"] == "block" and "200,000 tokens" in out["reason"], out
-        assert "Checkpoint now" in out["reason"], out
+        assert out["hookSpecificOutput"]["hookEventName"] == "PostToolUse", out
+        assert "200,000 tokens" in context_of(json.dumps(out)), out
 
         out = json.loads(hook(repo, transcript, event="UserPromptSubmit"))
-        context = out["hookSpecificOutput"]
-        assert context["hookEventName"] == "UserPromptSubmit" and "Checkpoint now" in context["additionalContext"]
+        assert out["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit" and context_of(json.dumps(out))
+
+        # Once per crossing: with a session id, a second over-budget call prints nothing until a call under it.
+        for event in ("PostToolBatch", "PostToolUse", "UserPromptSubmit"):
+            sid = f"once-{event}"
+            assert context_of(hook(repo, transcript, event=event, session_id=sid, tool_calls=[]))
+            assert hook(repo, transcript, event=event, session_id=sid, tool_calls=[]) == "", "said once"
+            write_transcript(transcript, assistant(100_000))
+            assert hook(repo, transcript, event=event, session_id=sid, tool_calls=[]) == "", "under the budget"
+            write_transcript(transcript, assistant(150_000), assistant(200_000))
+            assert context_of(hook(repo, transcript, event=event, session_id=sid, tool_calls=[])), "the next crossing says it again"
+        write_transcript(transcript, assistant(150_000), assistant(200_000), assistant(900_000, sidechain=True))
+        sessions = repo / ".claude" / "tmp" / "nonslop" / "sessions"
+        shutil.rmtree(sessions)
+        sessions.parent.mkdir(parents=True, exist_ok=True)
+        sessions.write_text("a file, so scratch cannot be written", encoding="utf-8")
+        for _ in range(2):
+            assert context_of(hook(repo, transcript, session_id="no-scratch")), "unwritable scratch: said every time"
+        sessions.unlink()
 
         assert hook(repo, transcript, agent_id="a1") == "", "subagents are skipped"
-        assert json.loads(hook(repo / "src", transcript))["decision"] == "block", "a subfolder uses its repository's config"
+        assert context_of(hook(repo / "src", transcript)), "a subfolder uses its repository's config"
         assert hook(work, transcript) == "", "a repository root without .nonslop.toml looks no further"
 
         # Claude Code 2.1.345 sends context_window.context_window_size; with no budget_tokens in the file the
         # default is three quarters of it, capped at 200000.
         write_transcript(transcript, assistant(160_000))
         assert hook(repo, transcript) == "", "no window: the default stays 200000"
-        out = json.loads(hook(repo, transcript, context_window={"context_window_size": 200_000}))
-        assert out["decision"] == "block" and "budget of 150,000" in out["reason"], "a 200K window gets 150000"
+        assert "budget of 150,000" in context_of(hook(repo, transcript, context_window={"context_window_size": 200_000})), \
+            "a 200K window gets 150000"
         assert hook(repo, transcript, context_window={"context_window_size": 1_000_000}) == "", \
             "a 1M window is capped at 200000"
         for malformed in ({"context_window_size": 0}, {"context_window_size": "200000"}, {"context_window_size": True},
                           {}, 200_000, None):
             assert hook(repo, transcript, context_window=malformed) == "", f"malformed window {malformed!r} is ignored"
         write_transcript(transcript, assistant(200_000))
-        out = json.loads(hook(repo, transcript, context_window={"context_window_size": 1_000_000}))
-        assert out["decision"] == "block" and "budget of 200,000" in out["reason"], out
+        assert "budget of 200,000" in context_of(hook(repo, transcript, context_window={"context_window_size": 1_000_000}))
         out = json.loads(hook(repo, transcript, event="PostToolBatch", context_window={"context_window_size": 1_000_000},
                               tool_calls=[]))
         context = out["hookSpecificOutput"]
-        assert context["hookEventName"] == "PostToolBatch" and "Checkpoint now" in context["additionalContext"], \
+        assert context["hookEventName"] == "PostToolBatch" and "state file" in context["additionalContext"], \
             "PostToolBatch adds context instead of ending the turn"
         write_transcript(transcript, assistant(160_000))
         config.write_text("[context]\nbudget_tokens = 170000\n", encoding="utf-8")
@@ -91,7 +118,7 @@ def main() -> None:
 
         config.write_text("[context]\nbudget_tokens = 300000\n", encoding="utf-8")
         assert hook(repo, transcript) == "", "the configured budget replaces the default"
-        assert json.loads(hook(repo, transcript, env={"NONSLOP_BUDGET_TOKENS": "1000"}))["decision"] == "block", \
+        assert context_of(hook(repo, transcript, env={"NONSLOP_BUDGET_TOKENS": "1000"})), \
             "NONSLOP_BUDGET_TOKENS replaces [context] budget_tokens"
         assert hook(repo, transcript, env={"NONSLOP_BUDGET_TOKENS": "0"}) == "", "NONSLOP_BUDGET_TOKENS=0 turns it off"
         assert hook(repo, transcript, env={"NONSLOP_BUDGET_TOKENS": "lots"}) == "", "a non-number falls back to the file"
@@ -106,7 +133,7 @@ def main() -> None:
         assert hook(repo, transcript, event="UserPromptSubmit") == "", "usage from before a compaction is not counted"
         synthetic = {"type": "assistant", "message": {"model": "<synthetic>", "usage": {"input_tokens": 0}}}
         write_transcript(transcript, assistant(300_000), synthetic)
-        assert json.loads(hook(repo, transcript))["decision"] == "block", "a synthetic placeholder hides nothing"
+        assert context_of(hook(repo, transcript)), "a synthetic placeholder hides nothing"
         bad = subprocess.run([sys.executable, str(HOOK)], input="[1, 2]", capture_output=True, text=True, check=False)
         assert bad.returncode == 0 and bad.stdout == "" and bad.stderr == "", "input that is not an object fails open"
         write_transcript(transcript, {"type": "assistant", "message": {"content": []}})
@@ -117,8 +144,8 @@ def main() -> None:
                     transcript_path="") == "", \
             "a small cloud session stays under the budget"
         big = "y" * (4 * 180_000)
-        out = json.loads(hook(repo, transcript, tool_input={}, tool_response=big, session_id="cloud-1", transcript_path=""))
-        assert out["decision"] == "block" and "an estimated" in out["reason"], "the estimate adds up across calls"
+        assert "an estimated" in context_of(hook(repo, transcript, tool_input={}, tool_response=big, session_id="cloud-1",
+                                                 transcript_path="")), "the estimate adds up across calls"
         assert hook(repo, transcript, tool_response="z" * 4000, session_id="cloud-2", transcript_path="") == "", \
             "the estimate is per session"
         estimate = repo / ".claude" / "tmp" / "nonslop" / "sessions" / "cloud-1.context"
@@ -134,9 +161,9 @@ def main() -> None:
         assert "an estimated" in out["hookSpecificOutput"]["additionalContext"], "a batch counts every call"
         # A crash is swallowed (fails open) and prints nothing, so seed the estimate past the budget: a
         # malformed batch that is handled adds nothing and still reports.
-        (estimate.parent / "cloud-4.context").write_text(str(4 * 200_000), encoding="utf-8")
-        for junk in ("junk", [1, None, "x"]):
-            out = json.loads(hook(repo, transcript, event="PostToolBatch", tool_calls=junk, session_id="cloud-4",
+        for index, junk in enumerate(("junk", [1, None, "x"])):
+            (estimate.parent / f"cloud-4{index}.context").write_text(str(4 * 200_000), encoding="utf-8")
+            out = json.loads(hook(repo, transcript, event="PostToolBatch", tool_calls=junk, session_id=f"cloud-4{index}",
                                   transcript_path=""))
             assert "estimated 230,000 tokens" in out["hookSpecificOutput"]["additionalContext"], \
                 f"a malformed batch {junk!r} adds nothing and does not crash"
@@ -148,6 +175,9 @@ def main() -> None:
         out = json.loads(hook(repo, transcript, event="PostToolBatch", session_id="s-win", tool_calls=[],
                               context_window={"context_window_size": 200_000}))
         assert "budget of 150,000" in out["hookSpecificOutput"]["additionalContext"], out
+        write_transcript(transcript, assistant(100_000))
+        hook(repo, transcript, event="UserPromptSubmit", session_id="s-win")  # under the budget: re-arms the message
+        write_transcript(transcript, assistant(160_000))
         out = json.loads(hook(repo, transcript, event="UserPromptSubmit", session_id="s-win"))
         assert "budget of 150,000" in out["hookSpecificOutput"]["additionalContext"], \
             "UserPromptSubmit uses the stored window"

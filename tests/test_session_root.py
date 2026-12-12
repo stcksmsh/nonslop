@@ -61,7 +61,7 @@ def main() -> None:
         budget = subprocess.run([sys.executable, str(BUDGET)], capture_output=True, text=True, check=False,
                                 input=json.dumps({"hook_event_name": "PostToolUse", "cwd": str(home),
                                                   "transcript_path": str(transcript)}))
-        assert json.loads(budget.stdout)["decision"] == "block", "the budget hook uses the repository below"
+        assert "additionalContext" in json.loads(budget.stdout)["hookSpecificOutput"], "the budget hook uses the repository below"
 
         clone = repo(home / "nonslop", wired=True)  # tools/cloud/setup.sh clones nonslop beside the project
         (clone / ".claude-plugin").mkdir()
