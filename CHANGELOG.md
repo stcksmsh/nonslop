@@ -9,6 +9,12 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/compatibility.md](docs/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.56
+
+- The slice guard no longer denies a subagent for a directory path ending in `nonslop` (`cd /x/nonslop`, `git -C`, an existing directory); `nonslop`, `cli/nonslop` and `bin/nonslop` still count. Its deny text names the word that matched.
+- The settings template allows `gh api`; the merge guard still checks `gh api ... /pulls/<n>/merge`.
+- Upgrade: none.
+
 ## 0.2.55
 
 Cheaper coordinator loop (audit B4, B5, B6, B7, B9). A clean merge-in of the default branch needs only verify and CI again, not a re-review. After a compaction the coordinator messages the owner only for owner-only items; the state-file recovery recipe moved to docs/workflow.md. The state file is committed through a state PR after each merged slice. The state section "Waiting on owner" is now "Owner only (tags, releases, public)"; the compaction handover accepts both. docs/workflow.md documents the single background CI wait and that `[done] run` is only for projects without CI. Upgrade: rename the state file's "## Waiting on owner" to "## Owner only (tags, releases, public)"; the old name still works.

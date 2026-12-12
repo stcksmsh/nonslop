@@ -703,11 +703,33 @@ def plain_mentions(argv: list[str], command: str, lone: bool) -> int:
     return 0
 
 
+def without_directories(command: str) -> str:
+    """`command` with its literal words that are a directory path ending in `nonslop` (`cd /x/nonslop`,
+    an existing directory) replaced: a directory is not the program. `nonslop`, `cli/nonslop` and
+    `bin/nonslop` always count."""
+    tokens, _ = SH._lex(command)
+    words = [word for kind, word in tokens if kind == "w"]
+    for i, raw in enumerate(words):
+        word = dequoted(raw)
+        if ("/" in word and NONSLOP.search(word) and not NONSLOP_PROG.fullmatch(word)
+                and not NOT_LITERAL.search(word) and not re.search(r"[$`]", raw)
+                and (os.path.isdir(word) or (i and (words[i - 1] in ("cd", "pushd") or words[i - 2:i] == ["git", "-C"])))):
+            command = re.sub(rf"(?<!\S){re.escape(raw)}(?!\S)", "DIR", command)
+    return command
+
+
+def matched_word(command: str) -> str:
+    """The first word of `command` that names nonslop, for the deny text."""
+    words = (w.strip("\"'`;&|()") for w in without_directories(command).split())
+    return next((w for w in words if NONSLOP.search(w)), "nonslop")
+
+
 def hidden_nonslop(command: str, bodies: list[str]) -> bool:
     """Whether `command` names nonslop anywhere but in plain_mentions: in a substitution, a script, a
     wrapper's or another program's words, a redirection, a comment. `bodies` are heredoc bodies read
     only as text, where it may be named."""
-    named = len(NONSLOP.findall(dequoted(command))) - sum(len(NONSLOP.findall(dequoted(b))) for b in bodies)
+    command = without_directories(command)
+    named =len(NONSLOP.findall(dequoted(command))) - sum(len(NONSLOP.findall(dequoted(b))) for b in bodies)
     if named <= 0:
         return False
     tokens, subs = SH._lex(command)
@@ -1334,7 +1356,7 @@ class Guard:
         if self.config.get("guard", {}).get("secret_read", True) and (hit := assigned_secret([command, *scripts])):
             return "secret-read", self.secret_message(hit)
         if self.subagent and hidden_nonslop(command, bodies):
-            return "slice-guard", ("run nonslop as its own plain command (`nonslop status`, "
+            return "slice-guard", (f"`{matched_word(command)}` is not a plain nonslop call. Run nonslop as its own plain command (`nonslop status`, "
                                    "`python3 cli/nonslop slice verify claude/x`) with literal words: not through "
                                    "xargs, a shell, `eval`, a substitution, a variable or another program, and not "
                                    "named in its words except to search for it (`grep -rn nonslop scripts/`).")

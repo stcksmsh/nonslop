@@ -302,6 +302,19 @@ def test_guard(repo: Path) -> None:
                     "cd /w/tree && nonslop slice verify claude/x && nonslop status"]:
         out = bash(command, agent="a1")
         check(f"guard allows a subagent `{command}`", out.strip() == "", out)
+    # a directory path ending in nonslop is not the program; the deny text names the word that matched
+    checkout = repo / "w" / "nonslop"
+    checkout.mkdir(parents=True)
+    out = bash(f"cd {checkout} && grep -n foo scripts/guard.py", agent="a1")
+    check("guard allows a subagent a cd into a directory named nonslop", out.strip() == "", out)
+    out = bash(f"git -C {checkout} status && nonslop status", agent="a1")
+    check("guard allows a subagent git -C into a directory named nonslop", out.strip() == "", out)
+    out = bash(f"bash -c \"{checkout}/cli/nonslop slice verify b\"", agent="a1")
+    check("guard still denies the nonslop file run through a shell", '"deny"' in out and "cli/nonslop" in out, out)
+    out = bash(f"echo x | xargs {checkout}/cli/nonslop", agent="a1")
+    check("guard still denies the nonslop file run through xargs", '"deny"' in out, out)
+    out = bash('bash -c "nonslop status"', agent="a1")
+    check("guard denies a hidden nonslop and names the word", '"deny"' in out and "`nonslop`" in out, out)
     out = bash("echo slice new | xargs nonslop")
     check("guard leaves the main session's nonslop calls to the other rules", out.strip() == "", out)
     # xargs named in a message, where it runs nothing, leaves a heredoc body text
@@ -591,6 +604,11 @@ def test_merge_log(repo: Path, work: Path) -> None:
     out, last = merge("8")
     check("guard refuses a merge not proven ready", '"deny"' in out, out)
     check("the merge log still records the refusal", last.get("decision") == "deny" and last.get("rule") == "merge-guard", last)
+    payload = {"cwd": str(repo), "session_id": "m", "tool_name": "Bash",
+               "tool_input": {"command": "gh api -X PUT repos/o/r/pulls/8/merge"}}
+    out = subprocess.run([sys.executable, str(ROOT / "scripts" / "guard.py")], input=json.dumps(payload), capture_output=True,
+                         text=True, check=False, env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}).stdout
+    check("guard refuses an unverified merge through gh api, so allowing gh api cannot bypass it", '"deny"' in out, out)
     out, last = merge("claude/ready")
     check("a branch named in the merge is found over REST, its open pull request first",
           out.strip() == "" and last.get("pr") == "7", (out, last))
