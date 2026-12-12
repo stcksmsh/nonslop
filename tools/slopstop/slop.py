@@ -3,7 +3,7 @@
 
 Stdlib only. External tools are optional; each is used when installed.
   slop hook pre|post|stop     Claude Code hooks (JSON on stdin)
-  slop check [--base REF | --staged | --all] [--fast] [--json]
+  slop check [--base REF | --staged | --all] [--fast] [--json] [--config-ref REF]
   slop doctor                 which tools are available for this repo
   slop init                   wire hooks + CLAUDE.md block + .slop.toml into a repo
   slop install-global         install user-wide (upgrade-proof path); see `slop help install-global`
@@ -143,22 +143,31 @@ CONFIG_FILES = (".nonslop.toml", ".slop.toml")
 def config_file(root: Path) -> Path | None:
     return next((root / n for n in CONFIG_FILES if (root / n).exists()), None)
 
-def load_config(root: Path) -> dict:
+def load_config(root: Path, ref: str | None = None) -> dict:
+    """`ref`: read .nonslop.toml as committed at that ref, not the checkout's, so a branch under
+    check cannot switch off the checks that judge it."""
     cfg = dict(DEFAULTS)
-    f = config_file(root)
-    if f and tomllib:
+    if ref:
+        r = sh(["git", "show", f"{ref}:.nonslop.toml"], root)
+        if r.returncode != 0:  # falling back to the checkout's file would hand the branch its own judge
+            sys.exit(f"slopstop: no .nonslop.toml at {ref}: {r.stderr.strip()}")
+        name, text = ".nonslop.toml", r.stdout
+    else:
+        f = config_file(root)
+        name, text = (f.name, f.read_text()) if f else (None, None)
+    if text is not None and tomllib:
         try:
-            data = tomllib.loads(f.read_text())
+            data = tomllib.loads(text)
             # .nonslop.toml holds other tables too, so only its [slop] table is slop config
-            user = data.get("slop", {}) if f.name == ".nonslop.toml" else data.get("slop", data)
+            user = data.get("slop", {}) if name == ".nonslop.toml" else data.get("slop", data)
             for k in ("exclude", "protected"):  # lists extend the defaults
                 if k in user:
                     user[k] = list(DEFAULTS[k]) + list(user[k])
             cfg.update(user)
-            if f.name == ".nonslop.toml":
+            if name == ".nonslop.toml":
                 cfg["protected"] = list(cfg["protected"]) + gate_scripts(data.get("commands", {}), root)
         except Exception as e:  # bad config should not brick the agent
-            print(f"slop: ignoring bad {f.name}: {e}", file=sys.stderr)
+            print(f"slop: ignoring bad {name}: {e}", file=sys.stderr)
     return cfg
 
 def gate_scripts(commands: dict, root: Path) -> list[str]:
@@ -215,7 +224,8 @@ def apply_policy(fs: list[Finding], cfg: dict) -> list[Finding]:
 
 def sh(cmd: list[str], cwd: Path, timeout: int = 300, stdin: str | None = None) -> subprocess.CompletedProcess:
     try:
-        return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout, input=stdin)
+        return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=timeout,
+                              input=stdin)
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(cmd, 124, "", f"timeout after {timeout}s")
     except FileNotFoundError:
@@ -297,7 +307,8 @@ def collect_diff(root: Path, mode: str, base: str | None, only: list[str] | None
         paths = r.stdout.split() if r.returncode == 0 else [
             str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()]
         return {p: _whole_file(root, p) for p in paths if (root / p).is_file()}
-    args = ["git", "diff", "--no-color", "--no-ext-diff", "-U0", "-M"]
+    # --no-renames: a rename would hide that the old path is gone (a test moved to a non-test name)
+    args = ["git", "diff", "--no-color", "--no-ext-diff", "-U0", "--no-renames"]
     args += ["--cached"] if mode == "staged" else [base or "HEAD"]
     if only:
         args += ["--", *only]
@@ -577,6 +588,9 @@ def lexical_checks(fd: FileDiff, root: Path, cfg: dict) -> list[Finding]:
     test = is_test_path(p)
 
     if fd.deleted:
+        if is_protected(p, cfg) and fd.base:
+            out.append(Finding("gate-tampered", p, 1, "lint/CI/hook config deleted",
+                               hint="restore it; only the human edits gates"))
         if test and code_file:
             out.append(Finding("test-deleted", p, 1, "test file deleted", hint="restore it; fix the code, not the test"))
         return out
@@ -1545,7 +1559,7 @@ def stop_verdict(inp: dict, root: Path, cfg: dict) -> tuple[int, list[Finding]]:
 
 def cmd_check(args: list[str]) -> int:
     root = git_root(Path.cwd()) or Path.cwd()
-    cfg = load_config(root)
+    cfg = load_config(root, args[args.index("--config-ref") + 1] if "--config-ref" in args else None)
     fast = "--fast" in args
     if "--all" in args:
         diffs = collect_diff(root, "all", None)

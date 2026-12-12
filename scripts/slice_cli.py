@@ -4,8 +4,9 @@
                                            in flight, write the slice record
   nonslop slice verify <branch>            check the slice at its pushed head in a fresh worktree:
                                            slop checks, the project's gates, scope, default branch
-                                           merged in. The builder's own claims are not consulted.
-  nonslop slice review <branch> <clean|minor|must-fix> [--sha <sha>]
+                                           merged in. The builder's own claims are not consulted, and
+                                           the config is the default branch's, not the branch's own.
+  nonslop slice review <branch> <clean|minor|must-fix> --sha <sha>
                                            record a reviewer verdict against the head it judged
   nonslop slice close <branch> <merged|closed>
                                            also removes the branch's worktree and local branch
@@ -25,11 +26,13 @@ import re
 import subprocess
 import sys
 import time
+import tomllib
 from pathlib import Path
 
 import slices
 from gates import run_gates
-from nonslop_config import default_branch, git_out, load_config, main_root, read_json, state_dir, usage_error
+from nonslop_config import (apply_profile, default_branch, git_out, load_config, main_root, read_json, state_dir,
+                            usage_error)
 
 SLOP = Path(__file__).resolve().parent.parent / "tools" / "slopstop" / "slop.py"
 VERDICTS = ("clean", "minor", "must-fix")
@@ -126,10 +129,11 @@ def cmd_new(args: list[str]) -> int:
 
 # ---------------------------------------------------------------- verify
 
-def slop_failures_with_approved_gates(tree: Path, base: str, record: dict, notes: list[str]) -> list[str]:
+def slop_failures_with_approved_gates(tree: Path, base: str, slop_args: list[str], record: dict,
+                                      notes: list[str]) -> list[str]:
     """The slop checks, with `gate-tampered` passed on the paths the brief's `## Gate files` lists.
     Each one passed becomes a note, so an approved gate change is never silent."""
-    result = subprocess.run([sys.executable, str(SLOP), "check", "--base", base, "--json"], cwd=tree,
+    result = subprocess.run([sys.executable, str(SLOP), "check", "--base", base, "--json", *slop_args], cwd=tree,
                             capture_output=True, text=True, check=False)
     try:
         findings = json.loads(result.stdout)
@@ -160,8 +164,22 @@ def cmd_verify(args: list[str]) -> int:
         if remote_head(main, branch, fetch=False):
             sys.exit(f"nonslop: `{branch}` is not on origin: push it, then verify (verify checks the pushed head)")
         sys.exit(f"nonslop: no branch `{branch}` on origin or locally")
+    record = slices.load(config, main, branch)
+    if not record.get("scope_in"):
+        sys.exit("nonslop: no slice record: run `nonslop slice new <brief>` first")
     failures: list[str] = []
     notes: list[str] = []
+    # The default branch's config judges the branch: the branch's own could switch off what checks it.
+    code, text = git_out(["show", f"origin/{default}:.nonslop.toml"], main)
+    if code == 0:
+        try:
+            default_config: dict | None = apply_profile(tomllib.loads(text))
+        except tomllib.TOMLDecodeError as error:
+            sys.exit(f"nonslop: origin/{default}:.nonslop.toml: {error}")
+        slop_args = ["--config-ref", f"origin/{default}"]
+    else:
+        default_config, slop_args = None, []
+        notes.append(f"origin/{default} has no .nonslop.toml: verified with the branch's own config")
     base = git_out(["merge-base", f"origin/{default}", head], main)[1]
     if git_out(["merge-base", "--is-ancestor", f"origin/{default}", head], main)[0] != 0:
         failures.append(f"`{branch}` does not contain the current `origin/{default}`: merge it in and re-run the checks")
@@ -172,16 +190,15 @@ def cmd_verify(args: list[str]) -> int:
         sys.exit(f"nonslop: could not create a worktree for {head[:9]} at {tree}")
     try:
         loaded = load_config(tree)
-        tree_config = loaded[0] if loaded else config
+        tree_config = default_config if default_config is not None else (loaded[0] if loaded else config)
         if base:
-            changed = git_out(["diff", "--name-only", f"{base}..{head}"], main)[1].splitlines()
-            record = slices.load(config, main, branch)
+            changed = git_out(["diff", "--name-only", "--no-renames", f"{base}..{head}"], main)[1].splitlines()
             if stray := slices.outside_scope(record, changed):
                 failures.append(f"changed outside the slice's scope: {', '.join(stray[:8])}")
             if record.get("gate_files"):
-                failures.extend(slop_failures_with_approved_gates(tree, base, record, notes))
+                failures.extend(slop_failures_with_approved_gates(tree, base, slop_args, record, notes))
             else:
-                result = subprocess.run([sys.executable, str(SLOP), "check", "--base", base], cwd=tree,
+                result = subprocess.run([sys.executable, str(SLOP), "check", "--base", base, *slop_args], cwd=tree,
                                         capture_output=True, text=True, check=False)
                 if result.returncode != 0:
                     failures.append("slop checks: " + (result.stdout.strip() or result.stderr.strip())[:1500])
@@ -219,15 +236,16 @@ def cmd_review(args: list[str]) -> int:
         at = args.index("--sha")
         sha = args[at + 1] if at + 1 < len(args) else ""
         args = args[:at] + args[at + 2:]
-    if len(args) != 2 or args[1] not in VERDICTS or (sha is not None and sha[:1] in ("", "-")):
-        usage_error("usage: nonslop slice review <branch> <clean|minor|must-fix> [--sha <sha>]")
+    # The verdict is for the commit the reviewer judged; a short prefix could name another one.
+    if len(args) != 2 or args[1] not in VERDICTS or not re.fullmatch(r"[0-9a-fA-F]{7,40}", sha or ""):
+        usage_error("usage: nonslop slice review <branch> <clean|minor|must-fix> --sha <sha of 7+ hex characters>")
     config, root = project()
     branch, verdict = args
     main = main_root(root) or root
     head = remote_head(main, branch)
     if head is None:
         sys.exit(f"nonslop: no branch `{branch}` on origin or locally")
-    if sha and not head.startswith(sha):
+    if not head.startswith(sha.lower()):
         print(f"nonslop: the reviewer judged {sha[:9]} but `{branch}` is now at {head[:9]}. "
               "That verdict is stale: review the new head.")
         return 1
