@@ -20,6 +20,7 @@ that could not look must not answer "allowed") unless SLOP_FAIL_OPEN=1; either w
 import base64
 import fnmatch
 import functools
+import glob
 import importlib
 import itertools
 import json
@@ -41,9 +42,9 @@ sys.path.insert(0, str(PLUGIN_ROOT / "tools" / "slopstop"))
 
 import slices  # noqa: E402
 from log_event import append  # noqa: E402
-import guard_fs  # noqa: E402
-from nonslop_config import (TOO_OLD, ConfigError, branch_pulls_path, default_branch, git_out, load_config,  # noqa: E402
-                            main_root, pull_from_rest, read_hook_input, start_dir, worktree_root)
+from nonslop_config import (TOO_OLD, ConfigError, branch_pulls_path, default_branch, find_config, git_out,  # noqa: E402
+                            load_config, main_root, pull_from_rest, read_hook_input, start_dir, wired_elsewhere,
+                            worktree_root)
 
 # slopstop lives outside this directory and stays self-contained; load its two modules by name.
 SH = importlib.import_module("shellcmd")
@@ -831,6 +832,89 @@ def target_dirs(simple) -> list[str]:
     return out
 
 
+HOME_VARIABLE = re.compile(r"\$(?:HOME\b|\{HOME\})")
+
+
+def expand_home(raw: str) -> str:
+    """`raw` with a leading `~` and every $HOME expanded, as the shell does before the write happens."""
+    home = os.path.expanduser("~")  # the same lookup the shell does: the user's home directory
+    return os.path.expanduser(HOME_VARIABLE.sub(lambda _: home, raw))
+
+
+def removed_paths(simple) -> list[str]:
+    """Paths `rm`, `rmdir`, `unlink`, `mv` (its sources) or `find` with a deleting action takes away, in
+    whatever flag spelling. A word that may be a flag value (`mv -t dir`) is left out."""
+    argv = simple.argv
+    if simple.prog in ("rm", "rmdir", "unlink", "mv"):
+        words, target, i = [], None, 1
+        while i < len(argv):
+            arg = argv[i]
+            if arg == "--":
+                words += argv[i + 1:]
+                break
+            if arg in ("-t", "--target-directory") and simple.prog == "mv":
+                target, i = argv[i + 1] if i + 1 < len(argv) else "", i + 2
+                continue
+            if arg.startswith("--target-directory=") and simple.prog == "mv":
+                target = arg.partition("=")[2]
+            elif not arg.startswith("-") or arg == "-":
+                words.append(arg)
+            i += 1
+        return words[:-1] if simple.prog == "mv" and target is None else words
+    if simple.prog == "find" and slop.FIND_ACTIONS & set(argv[1:]):
+        starts = []
+        for arg in argv[1:]:
+            if arg.startswith(("-", "(", "!")):
+                break
+            starts.append(arg)
+        return starts or ["."]
+    return []
+
+
+def worktrees_under(raw: str, cwd: Path) -> list[Path]:
+    """The worktree tops at or below the path `raw` (a glob is expanded): git's list of this repository's
+    worktrees, and `raw` itself when it is the top of any repository's linked worktree."""
+    path = cwd / expand_home(raw)
+    targets = [Path(p) for p in glob.glob(str(path))] if glob.has_magic(str(path)) else [path]
+    targets = [Path(os.path.realpath(t)) for t in targets if t.is_dir()]
+    if not targets:
+        return []
+    found = [t for t in targets if (t / ".git").is_file()]
+    code, listing = git_out(["worktree", "list", "--porcelain"], cwd)
+    if code == 0:
+        for line in listing.splitlines():
+            if line.startswith("worktree "):
+                tree = Path(os.path.realpath(line.removeprefix("worktree ")))
+                if any(tree == t or t in tree.parents for t in targets) and tree not in found:
+                    found.append(tree)
+    return found
+
+
+def unchecked_reason(hook_input: dict, start: Path, error: ConfigError | None, edit_tools: set[str]) -> str | None:
+    """Why a call is refused when the guard has no config to check it with: .nonslop.toml does not parse,
+    or a subagent's linked worktree lost the file that its main checkout or origin still has. A guard that
+    cannot read its config must not answer "allowed"."""
+    if error is None:
+        if not hook_input.get("agent_id") or not (where := wired_elsewhere(start)):
+            return None
+        return (f".nonslop.toml is missing from this worktree, but {where} has one, so this project is wired "
+                "and the guard cannot check this call. Do not delete or move .nonslop.toml; report BLOCKED to "
+                "the coordinator.")
+    tool_input = hook_input.get("tool_input") or {}
+    target = next((tool_input[key] for key in ("file_path", "path") if isinstance(tool_input, dict)
+                   and isinstance(tool_input.get(key), str)), "")
+    config = find_config(start)
+    if (not hook_input.get("agent_id") and config is not None and target
+            and hook_input.get("tool_name") in edit_tools | {"Read", "Grep"}
+            and Path(os.path.realpath(start / target)) == config.resolve()
+            and main_root(start) == config.parent.resolve()):
+        return None  # the coordinator repairing the file in the main checkout
+    if hook_input.get("agent_id"):
+        return f"{error}. The guard cannot check calls until it parses; report BLOCKED to the coordinator."
+    return (f"{error}. The guard cannot check calls until it parses. Fix .nonslop.toml in the main checkout "
+            "(Read and Edit of that file are let through), or ask the owner to.")
+
+
 def records_slice(simple) -> bool:
     """`nonslop slice ...`: records a verify or review."""
     return slice_subcommand(simple) is not None
@@ -982,7 +1066,7 @@ class Guard:
     def path_reason(self, raw: str) -> str | None:
         """Why an edit or shell write to `raw` is refused."""
         # the shell expands `~` and $HOME, and a write follows symlinks: judge the file really written
-        path = Path(os.path.realpath(self.cwd / guard_fs.expand_home(raw)))
+        path = Path(os.path.realpath(self.cwd / expand_home(raw)))
         top, main = (r.resolve() if r is not None else None for r in (self.top, self.main))
         roots = [r for r in (top, main) if r is not None and inside(path, r)]
         if any((path.relative_to(r).as_posix() + "/").startswith(f"{self.scratch}/nonslop/") for r in roots):
@@ -1818,8 +1902,8 @@ class Guard:
         call = SH.git_call(simple)
         if call and (reason := self.git_reason(call, simple)):
             return "destructive-git", reason
-        for raw in guard_fs.removed_paths(simple):
-            if reason := self.worktree_removal_reason([str(t) for t in guard_fs.worktrees_under(raw, self.cwd)], self.cwd):
+        for raw in removed_paths(simple):
+            if reason := self.worktree_removal_reason([str(t) for t in worktrees_under(raw, self.cwd)], self.cwd):
                 return "destructive-git", reason
         for target in slop.write_targets(simple, SH) + target_dirs(simple):
             if reason := self.path_reason(target):
@@ -1854,11 +1938,11 @@ def main() -> int:
         except ConfigError as error:
             if str(error) == TOO_OLD:
                 deny(f"{TOO_OLD}. Install Python 3.11 or newer as `python3`; until then every call here is refused.", prefix="")
-            elif reason := guard_fs.unchecked_reason(hook_input, start, error, EDIT_TOOLS):
+            elif reason := unchecked_reason(hook_input, start, error, EDIT_TOOLS):
                 deny(reason)
             return 0
         if loaded is None:
-            if reason := guard_fs.unchecked_reason(hook_input, start, None, EDIT_TOOLS):
+            if reason := unchecked_reason(hook_input, start, None, EDIT_TOOLS):
                 deny(reason)
             return 0
         guard = Guard(hook_input, *loaded)
