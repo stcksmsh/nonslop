@@ -11,7 +11,7 @@ From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:"
 
 ## 0.2.50
 
-`nonslop rules` now exits 1 with the same message as `nonslop status` when the current directory is not in a git repository or the project has no `.nonslop.toml`; it used to print nothing and exit 0. The SessionStart hook is unchanged and stays silent in unwired projects. docs/compatibility.md drops the `rules` exception and the last known gap before 1.0. Upgrade: a script that relied on `nonslop rules` exiting 0 in an unwired directory now sees 1.
+`nonslop rules` now exits 1 with the same message as `nonslop gates` and the other commands that read `.nonslop.toml` when the current directory is not in a git repository or the project has no `.nonslop.toml`; it used to print nothing and exit 0. The SessionStart hook is unchanged and stays silent in unwired projects. docs/compatibility.md drops the `rules` exception and the last known gap before 1.0. Upgrade: a script that relied on `nonslop rules` exiting 0 in an unwired directory now sees 1.
 
 ## 0.2.49
 
