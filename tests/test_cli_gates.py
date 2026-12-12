@@ -76,6 +76,25 @@ def cli_contract(work: Path, ok: str) -> None:
                             capture_output=True, text=True, check=False)
     assert result.returncode != 2 and "Traceback" not in result.stderr, (result.returncode, result.stderr)
 
+    # `rules` outside a wired project fails like `gates` (project_root, load_project); the SessionStart hook stays silent and exits 0 there.
+    (work / "unwired-git").mkdir()
+    subprocess.run(["git", "init", "-q", str(work / "unwired-git")], check=True)
+    # The non-git directory must sit outside this checkout, or the lookup finds its .nonslop.toml.
+    plain = tempfile.TemporaryDirectory()
+    for ctx in (work / "unwired-git", Path(plain.name)):
+        expected = nonslop(ctx, "gates")
+        result = nonslop(ctx, "rules")
+        assert expected.returncode == 1 and expected.stderr, (ctx, expected.stderr)
+        assert result.returncode == 1 and result.stdout == "" and result.stderr == expected.stderr, (ctx, result.returncode, result.stderr)
+        hook = subprocess.run([PY, str(ROOT / "scripts" / "session_start.py")], input=json.dumps(
+            {"session_id": "s", "cwd": str(ctx), "hook_event_name": "SessionStart", "source": "startup"}),
+            cwd=ctx, capture_output=True, text=True, check=False)
+        assert hook.returncode == 0 and hook.stdout == "", (ctx, hook.returncode, hook.stdout, hook.stderr)
+    plain.cleanup()
+    repo = make_repo(work, "wired-rules",f"[commands]\n{ok}")
+    result = nonslop(repo, "rules")
+    assert result.returncode == 0 and result.stdout.strip(), (result.returncode, result.stderr)
+
 
 def main() -> None:
     scratch_root = ROOT / ".claude" / "tmp"

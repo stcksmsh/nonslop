@@ -9,6 +9,10 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/compatibility.md](docs/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.50
+
+`nonslop rules` now exits 1 with the same message as `nonslop status` when the current directory is not in a git repository or the project has no `.nonslop.toml`; it used to print nothing and exit 0. The SessionStart hook is unchanged and stays silent in unwired projects. docs/compatibility.md drops the `rules` exception and the last known gap before 1.0. Upgrade: a script that relied on `nonslop rules` exiting 0 in an unwired directory now sees 1.
+
 ## 0.2.49
 
 `templates/nonslop.toml` now lists every `[slop]` key (`base`, `max_findings`, `large_file_lines`, `clone_min_lines`, `jscpd_min_tokens`, `allow_suppressions`) and an experimental `[profile.cloud]` example, all as comments. docs/compatibility.md lists `GH_REPO` and `GH_HOST` under "Not covered". `tests/test_surface.py` now finds environment variables read as `k in os.environ` and fails when a `[slop]` default is missing from the template. No behaviour change. Upgrade: none.
