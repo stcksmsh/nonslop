@@ -21,7 +21,12 @@ From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:"
   set-head`, `git symbolic-ref refs/remotes/...`). `gh api` merges (GraphQL `mergePullRequest`,
   `enablePullRequestAutoMerge`, `mergeBranch`, `repos/.../merges`) and PATCH/DELETE of the default branch's ref are
   refused for everyone; subagents may write over `gh api` only to open, edit or comment on a pull request. A merge
-  of a pull request outside the slice branches needs passing CI. `.nonslop.toml` allows two slices in flight.
+  of a pull request outside the slice branches needs passing CI. A command that changes git config (`git config`
+  with a value, `git branch -u`, `git remote set-url`) and also pushes is refused; setting a GIT_CONFIG_* variable
+  is refused for subagents, and for everyone in a command that runs git. A GraphQL query read from a file must be
+  its own call, and an --input body is JSON-decoded before it is checked. Over `gh api`, branch refs are never
+  PATCHed and only slice branches are deleted. `gh alias set`/`import` (subagents) and `git subtree push` to the
+  default branch (any, for subagents) are refused. `.nonslop.toml` allows two slices in flight.
   Deep pass findings G1, G2, G3, G8, G9.
 
 ## 0.2.59

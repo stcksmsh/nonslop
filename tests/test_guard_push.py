@@ -98,6 +98,21 @@ def test_push(repo: Path) -> None:
     finally:
         for name in ("pp", "sp", "p", "lg"):
             git(repo, "config", "--unset", f"alias.{name}")
+    for command in ["git config remote.origin.push HEAD:main && git push", "git config push.default matching; git push",
+                    "git config push.default upstream && git branch -u origin/main && git push",
+                    "git remote set-url --push origin ../repo.git && git push",
+                    "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.push GIT_CONFIG_VALUE_0=HEAD:main; git push",
+                    "export GIT_CONFIG_PARAMETERS=\"'alias.p=push'\"; git p origin HEAD:main",
+                    "env GIT_CONFIG_PARAMETERS=\"'alias.p=push'\" git p origin HEAD:main",
+                    "declare -x GIT_CONFIG_COUNT=1; git push", "GIT_CONFIG_COUNT=0 git status",
+                    "git subtree push --prefix=src origin claude/x"]:
+        denied(tree, command)
+    for command in ["export GIT_CONFIG_PARAMETERS=\"'alias.p=push'\"; git p origin HEAD:main",
+                    "git config push.default matching; git push", "git subtree push --prefix=src origin main"]:
+        denied(tree, command, agent="")
+    for command in ["git checkout -b claude/y && git push -u origin claude/y", "git config --get remote.origin.url && git push",
+                    "grep -rn GIT_CONFIG scripts/"]:
+        allowed(tree, command)
     git(repo, "config", "remote.origin.push", "HEAD:main")
     try:
         denied(tree, "git push")
@@ -128,15 +143,30 @@ def test_gh_api(repo: Path) -> None:
     for command in ["gh api -X PUT repos/o/r/contents/.github/workflows/ci.yml -f message=x -f content=eA==",
                     "gh api -XPUT repos/o/r/contents/README.md --input body.json",
                     "gh api graphql -f query='mutation{addComment(input:{subjectId:\"x\",body:\"y\"}){clientMutationId}}'",
-                    "gh api repos/o/r/git/refs -f ref=refs/heads/x -f sha=abc"]:
+                    "gh api repos/o/r/git/refs -f ref=refs/heads/x -f sha=abc",
+                    "gh api -X DELETE repos/o/r/git/refs/heads/claude/x",
+                    "gh alias set m 'pr merge'", "gh alias import aliases.yml"]:
         denied(repo, command)
+    (repo / "q.json").write_text('{"query": "\\u006dutation{\\u006dergePullRequest(input:{}){clientMutationId}}"}',
+                                 encoding="utf-8")
+    (repo / "bad.json").write_text("mutation{x}", encoding="utf-8")
+    (repo / "ok.gql").write_text("query{viewer{login}}", encoding="utf-8")
+    (repo / "q.gql").write_text("query{viewer{login}}", encoding="utf-8")  # harmless until the command rewrites it
+    for command in ["echo 'mutation{mergePullRequest(input:{}){clientMutationId}}' > q.gql && gh api graphql -F query=@q.gql",
+                    "gh api graphql --input q.json", "gh api graphql --input bad.json",
+                    "gh api -X PATCH repos/o/r/git/refs/heads/develop -f sha=abc",
+                    "gh api -X DELETE repos/o/r/git/refs/heads/develop"]:
+        denied(repo, command)
+        denied(repo, command, agent="")
+    allowed(repo, "gh api graphql -F query=@ok.gql")
+    allowed(repo, "gh alias list")
     for command in ["gh api repos/o/r/pulls/5", "gh api -X GET search/issues -f q=x", "gh api repos/o/r/pulls/5 -q .head.sha",
                     "gh api -X PATCH repos/o/r/pulls/5 -F body=@b.md",
                     "gh api repos/o/r/pulls -f title=t -f head=claude/x -f base=main",
                     "gh api repos/o/r/issues/5/comments -f body=x", "gh api graphql -f query='query{viewer{login}}'"]:
         allowed(repo, command)
     for command in ["gh api -X PUT repos/o/r/contents/README.md -f message=x -f content=eA==",
-                    "gh api -X PATCH repos/o/r/git/refs/heads/claude/x -f sha=abc"]:
+                    "gh api -X DELETE repos/o/r/git/refs/heads/claude/x"]:
         allowed(repo, command, agent="")
 
 
