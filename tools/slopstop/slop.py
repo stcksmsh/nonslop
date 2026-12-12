@@ -1299,6 +1299,11 @@ AWKS = {"awk", "gawk", "mawk", "nawk"}
 FIND_ACTIONS = {"-delete", "-exec", "-execdir", "-ok", "-okdir"}
 XARGS = re.compile(r"(?:^|[\s|;&(])(?:\S*/)?xargs\b")
 VARIABLE = re.compile(r"\$(?:\{(\w+)\}|(\w+))")
+# git apply/am options whose value is the next word; any other word is a patch file
+PATCH_VALUED = {"-p", "-C", "--directory", "--exclude", "--include", "--whitespace", "--build-fake-ancestor",
+                "--patch-format"}
+PATCH_PATHS = re.compile(r"^(?:--- |\+\+\+ |diff --git |rename (?:from|to) |copy (?:from|to) ).*$", re.M)
+PATCH_MAX = 1 << 20  # bytes of a patch file read; the paths it changes are in its headers
 
 def bypass_reason(c, SH) -> str | None:
     """Why this simple command would switch a git hook or gate off, if it would."""
@@ -1397,26 +1402,61 @@ def opaque_text(c, cmd: str, SH) -> str | None:
         return " ".join(args) if FIND_ACTIONS & set(args) else None
     g = SH.git_call(c)
     if g and g.sub in ("apply", "am"):
-        return cmd
+        return cmd  # a patch on stdin is in the text; patch files are read by patch_reason
     if XARGS.search(cmd) and c.prog in MUTATE_ALL | MUTATE_LAST | {"sed", "perl", "dd"}:
         return cmd
     code = c.prog in INLINE_CODE or re.fullmatch(r"python3(\.\d+)?", c.prog)
     if not code and c.prog not in SH.SHELLS | {"fish"}:
         return None
-    for i, a in enumerate(args):
+    # options whose value is the next word, not a script: python -W/-X, the shells' -o/+o/-O/+O
+    valued = r"-[A-Za-z]*[WX]" if code else r"[-+][A-Za-z]*[oO]|--rcfile|--init-file"
+    i = 0
+    while i < len(args):
+        a = args[i]
         if a == "-":
             break  # the program comes from stdin
         inline = a in ("-c", "-e", "--eval", "-p", "-E") if code else re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", a)
         if inline:
             return None  # inline code: parsed as a command (shells) or read by write_targets
         if a == "-m" and code:
-            return " ".join(args[i + 2:])
-        if not a.startswith("-"):
+            break  # a module's arguments are its options, not writes; code on stdin still may write
+        if re.fullmatch(valued, a):
+            i += 2
+            continue
+        if not a.startswith("-") and (code or not a.startswith("+")):
             return " ".join(args[i + 1:])  # a script file: what it writes is named in its arguments, if anywhere
+        i += 1
     # the program comes from stdin: a heredoc or a pipe, both somewhere in the command's text
     return cmd if not code or CODE_WRITES.search(cmd) else None
 
-def bash_verdict(cmd: str, root: Path, cfg: dict, cwd: Path | None = None) -> tuple[str, str, str] | None:
+def patch_reason(g, root: Path, cfg: dict, bases: list[Path], subagent: bool) -> tuple[str, str] | None:
+    """(gate, reason) when a patch file given to `git apply`/`git am` changes a gate path, or, for a
+    subagent, cannot be read: what it changes is then unknown."""
+    files, skip = [], False
+    for a in g.args:
+        if skip:
+            skip = False
+        elif a in PATCH_VALUED:
+            skip = True
+        elif not a.startswith("-"):
+            files.append(a)
+    for name in files:
+        paths = [base / (g.directory or "") / os.path.expanduser(name) for base in bases]
+        try:
+            found = next(p for p in paths if p.is_file())
+            with found.open("rb") as handle:
+                text = handle.read(PATCH_MAX).decode("utf-8", "replace")
+        except (StopIteration, OSError):
+            if subagent:
+                return "", (f"`git {g.sub}` reads `{name}`, which this hook cannot read, so the files it changes "
+                            "are unknown; put the patch file inside the repository, or ask the coordinator")
+            continue
+        if t := named_gate("\n".join(PATCH_PATHS.findall(text)), root, cfg, [root, *bases]):
+            return t, f"the patch `{name}` changes the protected gate file `{t}`; ask the user"
+    return None
+
+def bash_verdict(cmd: str, root: Path, cfg: dict, cwd: Path | None = None,
+                 subagent: bool = False) -> tuple[str, str, str] | None:
     import shellcmd as SH
     simples = SH.parse(cmd)
     # every directory a `cd` in the command may lead to; whether it ran first is not known, so each counts
@@ -1438,6 +1478,9 @@ def bash_verdict(cmd: str, root: Path, cfg: dict, cwd: Path | None = None) -> tu
                 continue
             if t := gate_path(tok, root, cfg, bases):
                 return "gate-tampered", t, f"shell write touching protected gate file `{t}`; ask the user"
+        g = SH.git_call(c)
+        if g and g.sub in ("apply", "am") and (hit := patch_reason(g, root, cfg, bases, subagent)):
+            return "gate-tampered", hit[0], hit[1]
         if (text := opaque_text(c, cmd, SH)) is not None and (t := named_gate(text, root, cfg, bases)):
             return "gate-tampered", t, (f"`{c.prog}` here runs code or deletes files that this hook cannot follow, in a "
                                         f"command that names the protected gate file `{t}`; ask the user")
@@ -1482,7 +1525,7 @@ def pre_verdict(inp: dict, root: Path, cfg: dict) -> tuple[str, str, str] | None
         cmd = (inp.get("tool_input") or {}).get("command", "")
         if not isinstance(cmd, str):
             raise TypeError("tool_input.command is not a string")
-        return bash_verdict(cmd, root, cfg, Path(inp.get("cwd") or root))
+        return bash_verdict(cmd, root, cfg, Path(inp.get("cwd") or root), bool(inp.get("agent_id")))
     fp, old, new = proposed_texts(inp)
     if not fp:
         return None

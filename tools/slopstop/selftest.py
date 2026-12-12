@@ -643,6 +643,9 @@ def main(kit: Path) -> int:
             "command": "sed -i 's/deny/allow/' Cargo.toml clippy.toml"}})
         check("pre denies sed on gate file", '"deny"' in out, out)
 
+        (root / "fix.patch").write_text("--- a/.github/workflows/ci.yml\n+++ b/.github/workflows/ci.yml\n")
+        (root / "src.patch").write_text("--- a/src/a.py\n+++ b/src/a.py\n")
+
         def pre_bash(command):
             return run_hook("pre", {"cwd": str(root), "tool_name": "Bash", "tool_input": {"command": command}})[1]
 
@@ -663,6 +666,9 @@ def main(kit: Path) -> int:
             "f=.github/workflows/ci.yml; echo x > $f", "find .github -name ci.yml -delete",
             "echo .github/workflows/ci.yml | xargs rm", "git apply /tmp/p.patch .github/workflows/ci.yml",
             "cd .github/workflows && echo x > ci.yml",
+            "python3 -W ignore - <<'EOF'\nopen('.github/workflows/ci.yml', 'w').write('')\nEOF",
+            "bash -o pipefail <<'EOF'\necho x > .github/workflows/ci.yml\nEOF",
+            "git apply fix.patch",
         ]:
             check(f"pre denies `{command}`", '"deny"' in pre_bash(command), pre_bash(command))
         for command in [
@@ -673,6 +679,8 @@ def main(kit: Path) -> int:
             "echo x > src/a.py", "cat > tests/test_a.py <<'EOF'\ndef test_a():\n    assert 1\nEOF",
             "python3 - <<'EOF'\nopen('tests/a.txt', 'w').write('')\nEOF", "rm -rf build/",
             "cd src && echo x > a.py", "git commit -m 'note ~ and $HOME in the message'",
+            "python3 -m pytest -c pytest.ini", "python3 -m mypy --config-file mypy.ini src",
+            "python3 -m pytest --cov-config=.coveragerc", "git apply src.patch",
         ]:
             check(f"pre allows `{command}`", pre_bash(command).strip() == "", pre_bash(command))
 

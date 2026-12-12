@@ -133,6 +133,37 @@ def test_shell_writes(repo: Path) -> None:
         verdict(f"`{command}`", slop_pre(repo, command), False)
 
 
+def test_shell_flags(repo: Path) -> None:
+    """Options that take a value do not hide stdin code; a module run is not a write by itself."""
+    for command in [f"python3 -W ignore - <<'EOF'\nopen('{CI}', 'w').write('')\nEOF",
+                    f"python3 -X utf8 <<'EOF'\nopen('{CI}', 'w').write('')\nEOF",
+                    f"bash -o pipefail <<'EOF'\necho x > {CI}\nEOF", f"bash +O extglob <<'EOF'\necho x > {CI}\nEOF"]:
+        verdict(f"`{command}`", slop_pre(repo, command), True)
+    for command in ["python3 -m pytest -c pytest.ini", "python3 -m mypy --config-file mypy.ini src",
+                    "python3 -m pytest --cov-config=.coveragerc tests"]:
+        verdict(f"`{command}`", slop_pre(repo, command), False)
+
+
+def test_patch_files(repo: Path) -> None:
+    """git apply/am read the patch file: a patch that changes a gate is refused; one that cannot be read is
+    refused for a subagent."""
+    gate = repo / "fix.patch"
+    gate.write_text(f"diff --git a/{CI} b/{CI}\n--- a/{CI}\n+++ b/{CI}\n@@ -1 +1 @@\n-on: push\n+on: never\n",
+                    encoding="utf-8")
+    plain = repo / "src.patch"
+    plain.write_text("--- a/src/a.py\n+++ b/src/a.py\n@@ -1 +1 @@\n-a\n+b\n", encoding="utf-8")
+    script = ROOT / "tools" / "slopstop" / "slop.py"
+    for command in ["git apply fix.patch", "git am fix.patch", "git apply -p 1 fix.patch", "git apply missing.patch"]:
+        verdict(f"a subagent: `{command}`", slop_pre(repo, command), True)
+    out = hook(script, repo, "Bash", {"command": "git apply fix.patch"}, agent="", args=("hook", "pre")).stdout
+    verdict("the coordinator: `git apply fix.patch` changing a gate", out, True)
+    out = hook(script, repo, "Bash", {"command": "git apply missing.patch"}, agent="", args=("hook", "pre")).stdout
+    verdict("the coordinator: `git apply missing.patch`", out, False)
+    verdict("a subagent: `git apply src.patch`", slop_pre(repo, "git apply src.patch"), False)
+    gate.unlink()
+    plain.unlink()
+
+
 def test_plugin_home(repo: Path, work: Path) -> None:
     """G6: `~`, $HOME and symlinks into the installed plugin are resolved before the check."""
     home = work / "home"
@@ -145,7 +176,13 @@ def test_plugin_home(repo: Path, work: Path) -> None:
     for command in [f"cp x ~/{target}", f"cp x $HOME/{target}", f"cp x \"${{HOME}}/{target}\"",
                     f"echo x > ~/{target}", "echo x > plugin-link/guard.py"]:
         verdict(f"`{command}` into the installed plugin", guard(repo, command, script=script, env=env), True)
-    for command in [f"git commit -m 'see ~/{target}'", f"cat ~/{target}", "echo x > src/a.py"]:
+    plugin = ".claude/plugins/cache/nonslop/x"
+    for command in [f"cd \"$HOME/{plugin}\" && cp x scripts/guard.py", f"cd \"${{HOME}}/{plugin}\" && echo x > scripts/guard.py",
+                    "cd \"$D\" && cp x scripts/guard.py", "cd $D; echo x > tools/slopstop/slop.py",
+                    f"python3 - <<'EOF'\nimport os\nopen(os.path.expandvars('$HOME/{target}'), 'w').write('')\nEOF"]:
+        verdict(f"`{command}` into the installed plugin", guard(repo, command, script=script, env=env), True)
+    for command in [f"git commit -m 'see ~/{target}'", f"cat ~/{target}", "echo x > src/a.py",
+                    "cd \"$D\" && echo x > a.txt", "cd \"$D\" && cat scripts/guard.py"]:
         verdict(f"`{command}`", guard(repo, command, script=script, env=env), False)
     (repo / "plugin-link").unlink()
 
@@ -163,8 +200,17 @@ def test_worktree_removal(repo: Path) -> None:
                         "rm -r -f .claude/worktrees/wt", "rm -fr .claude/worktrees/wt", "rm --recursive --force .claude/worktrees/wt",
                         "rm -rf .claude/worktrees/", "rm -rf .claude/worktrees/*", "rm -rf -- .claude/worktrees/wt",
                         "find .claude/worktrees/wt -delete", "mv .claude/worktrees/wt /tmp/wt",
-                        "cd .claude/worktrees && rm -rf wt"]:
+                        "cd .claude/worktrees && rm -rf wt", "find .claude/worktrees -maxdepth 1 -exec rm -rf {} +",
+                        "echo .claude/worktrees/wt | xargs rm -rf", "W=.claude/worktrees/wt; rm -rf $W",
+                        "mv -t.claude/x .claude/worktrees/wt", "mv -ft .claude/x .claude/worktrees/wt"]:
             verdict(f"{who}: `{command}` on a worktree with unsaved work", guard(repo, command, agent), True)
+    for command in ["find . -name '*.py' -exec grep -l foo {} +", "find -name x -exec ls {} +",
+                    "find . -name '*.pyc' -delete"]:
+        verdict(f"a subagent at the top of a worktree with unsaved work: `{command}`", guard(dirty, command), False)
+    verdict("the coordinator: `find . -name '*.py' -exec grep -l foo {} +` beside a worktree with unsaved work",
+            guard(repo, "find . -name '*.py' -exec grep -l foo {} +", ""), False)
+    verdict("the coordinator: `echo build | xargs rm -rf` beside a worktree with unsaved work",
+            guard(repo, "echo build | xargs rm -rf", ""), False)
     verdict("the coordinator: `rm -r -f` on a clean, merged worktree", guard(repo, "rm -r -f .claude/worktrees/done", ""), False)
     verdict("the coordinator: `rm -rf build/`", guard(repo, "rm -rf build/", ""), False)
     verdict("a subagent: `rm -rf build/`", guard(dirty, "rm -rf build/"), False)
@@ -201,15 +247,65 @@ def test_old_python(repo: Path, work: Path) -> None:
     result = hook(scripts / "session_start.py", repo, "Bash", {}, env=env)
     check("session_start prints the Python 3.11 line in a wired repo",
           line in result.stdout and "Traceback" not in result.stderr, (result.stdout, result.stderr))
+    # a hook in an unwired repo stops once nonslop_config is loaded, before modules an older Python may not
+    # load: slices.py is imported first by some hooks, so the module each loads after slices is checked
+    for name, later in [("guard.py", "slices"), ("session_start.py", "slices"), ("slop_stop.py", "log_event"),
+                        ("done_check.py", "gates")]:
+        result = hook(scripts / name, plain, "Bash", {"command": "ls"}, env={**env, "PYTHONPROFILEIMPORTTIME": "1"})
+        loaded = [row.rsplit("|", 1)[-1].strip() for row in result.stderr.splitlines()]
+        check(f"{name} in an unwired repo without tomllib exits before it imports {later}",
+              result.returncode == 0 and "nonslop_config" in loaded and later not in loaded, (result.returncode, loaded[-5:]))
+
+
+def test_old_syntax() -> None:
+    """D1 on a real Python older than 3.10: annotations like `X | None` are evaluated when a function is
+    defined unless the module defers them, so every module a hook loads before it can say "too old" does."""
+    import ast
+    modules = [ROOT / "scripts" / name for name in ("guard.py", "nonslop_config.py", "session_start.py")]
+    modules += [ROOT / "tools" / "slopstop" / name for name in ("slop.py", "shellcmd.py", "semantic.py")]
+    for path in modules:
+        tree = ast.parse(path.read_text(encoding="utf-8"), feature_version=(3, 8))
+        deferred = any(isinstance(node, ast.ImportFrom) and node.module == "__future__"
+                       and any(alias.name == "annotations" for alias in node.names) for node in tree.body)
+        check(f"{path.name} parses as Python 3.8 and defers its annotations", deferred)
+
+
+def test_python310(repo: Path, work: Path) -> None:
+    """The hooks under a real Python without tomllib (3.10), when one is installed."""
+    old = shutil.which("python3.10") or shutil.which("python3.9")
+    if old is None:
+        print("skip no python3.10 or python3.9 on PATH")
+        return
+    plain = work / "plain310"
+    plain.mkdir()
+    git(plain, "init", "-q")
+    payload = json.dumps({"cwd": str(plain), "session_id": "w", "tool_name": "Bash", "tool_input": {"command": "ls"}})
+    for script, args in [("scripts/guard.py", ()), ("scripts/session_start.py", ()), ("scripts/session_start.py", ("--subagent",)),
+                         ("scripts/pre_compact.py", ()), ("scripts/slop_stop.py", ()), ("scripts/done_check.py", ()),
+                         ("scripts/context_budget.py", ()), ("scripts/log_event.py", ("permission-denied",)),
+                         ("tools/slopstop/slop.py", ("hook", "pre")), ("tools/slopstop/slop.py", ("hook", "post"))]:
+        result = subprocess.run([old, str(ROOT / script), *args], input=payload, capture_output=True, text=True, check=False)
+        check(f"{Path(old).name} {script} {' '.join(args)} exits 0 silently in an unwired repo",
+              result.returncode == 0 and not result.stdout.strip() and not result.stderr.strip(),
+              (result.returncode, result.stdout, result.stderr[-300:]))
+    payload = json.dumps({"cwd": str(repo), "session_id": "w", "tool_name": "Bash", "tool_input": {"command": "ls"}})
+    result = subprocess.run([old, str(ROOT / "scripts" / "guard.py")], input=payload, capture_output=True, text=True, check=False)
+    check(f"{Path(old).name} guard denies in a wired repo with the Python 3.11 line",
+          '"deny"' in result.stdout and "nonslop needs Python 3.11+, found 3." in result.stdout and not result.stderr,
+          (result.stdout, result.stderr[-300:]))
 
 
 def body(work: Path) -> None:
     repo = clone(work)
     test_config(repo)
     test_shell_writes(repo)
+    test_shell_flags(repo)
+    test_patch_files(repo)
     test_plugin_home(repo, work)
     test_worktree_removal(repo)
     test_old_python(repo, work)
+    test_old_syntax()
+    test_python310(repo, work)
 
 
 if __name__ == "__main__":

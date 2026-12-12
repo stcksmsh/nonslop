@@ -17,6 +17,9 @@
 Silent in projects without .nonslop.toml.
 """
 
+# annotations stay unevaluated, so an older Python loads this far and the hook can say it is too old
+from __future__ import annotations
+
 import json
 import os
 import re
@@ -26,8 +29,6 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import slices  # noqa: E402
-from log_event import append  # noqa: E402
 from nonslop_config import (  # noqa: E402
     TOO_OLD,
     default_branch,
@@ -39,17 +40,27 @@ from nonslop_config import (  # noqa: E402
     record_session_start,
     remote_session,
     session_file,
-    started_here,
     start_dir,
+    started_here,
 )
 
-if TOO_OLD and __name__ == "__main__":  # slice_cli below needs tomllib: one line instead of a traceback
+if TOO_OLD and __name__ == "__main__":  # the modules below may not load on this Python: one line instead of a traceback
     _mode = sys.argv[1] if len(sys.argv) > 1 else ""
     if _mode != "--late" and find_config(start_dir({} if _mode == "--print" else read_hook_input())) is not None:
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "SubagentStart", "additionalContext": TOO_OLD}})
               if _mode == "--subagent" else TOO_OLD)
     sys.exit(0)
-from slice_cli import disk_size, human, managed, prefix_of, remote_head, worktree_entries, worktrees  # noqa: E402
+import slices  # noqa: E402
+from log_event import append  # noqa: E402
+from slice_cli import (  # noqa: E402
+    disk_size,
+    human,
+    managed,
+    prefix_of,
+    remote_head,
+    worktree_entries,
+    worktrees,
+)
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 STATE_MAX_LINES = 80

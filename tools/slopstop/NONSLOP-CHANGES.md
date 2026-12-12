@@ -245,3 +245,21 @@ target, `find -delete`, `xargs rm`, `git apply`, `cd` then a relative write) and
 Each new deny is allowed by the previous `slop.py`.
 
 Selftest after these: 129 passed, 0 failed, 3 skipped (detekt, biome, cppcheck missing).
+
+## 2026-12-12: patch files read, value flags skipped, module runs allowed
+
+`slop.py`:
+
+- New `patch_reason()`: `git apply`/`git am` read each patch file (up to `PATCH_MAX`, 1 MiB) from the call's
+  directories and deny when a `---`, `+++`, `diff --git` or rename/copy header names a gate path. A patch that
+  cannot be read is denied only for a subagent (`bash_verdict(..., subagent=)`, set from the hook's `agent_id`).
+- `opaque_text()` skips the values of `-W`/`-X` for code interpreters and `-o`/`+O`/`--rcfile`/`--init-file` for
+  shells, so `python3 -W ignore -` and `bash -o pipefail` heredocs are read as stdin code.
+- `-m` runs a module: it is judged like stdin code (denied only when it shows a write), not as a script that names
+  the gate, so `python3 -m pytest -c pytest.ini` passes.
+
+`selftest.py`: three new pre denies (`-W` heredoc, `-o pipefail` heredoc, a patch file that rewrites CI) and four
+new allows (`-m pytest -c`, `-m mypy --config-file`, `--cov-config=`, a patch of `src/`). Each fails on the
+previous `slop.py`.
+
+Selftest after these: 136 passed, 0 failed, 3 skipped (detekt, biome, cppcheck missing).

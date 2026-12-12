@@ -1,5 +1,8 @@
 """Shared helpers for nonslop hook scripts. Stdlib only, Python 3.11+."""
 
+# annotations stay unevaluated, so an older Python loads this far and the hooks can say it is too old
+from __future__ import annotations
+
 import hashlib
 import importlib
 import json
@@ -10,8 +13,8 @@ import sys
 import time
 import uuid
 from pathlib import Path
-from urllib.parse import quote
 from typing import NoReturn
+from urllib.parse import quote
 
 try:
     import tomllib
@@ -42,8 +45,13 @@ def usage_error(usage: str, code: int = 2) -> NoReturn:
     raise SystemExit(code)
 
 
+_EARLY_INPUT: list[dict] = []  # the hook input too_old_hook already read from stdin
+
+
 def read_hook_input() -> dict:
     """Parse the hook JSON that Claude Code writes to stdin."""
+    if _EARLY_INPUT:
+        return _EARLY_INPUT.pop()
     if sys.stdin.isatty():
         return {}
     raw = sys.stdin.read()
@@ -453,3 +461,25 @@ def pull_from_rest(found: object) -> dict | None:
         return None
     ok = isinstance(info["headRefName"], str) and isinstance(info["headRefOid"], str)
     return info if ok and re.fullmatch(r"[0-9a-f]{40}", info["headRefOid"]) else None
+
+
+HOOK_SCRIPTS = {"guard.py", "session_start.py", "pre_compact.py", "slop_stop.py", "done_check.py",
+                "context_budget.py", "log_event.py"}
+
+
+def too_old_hook() -> None:
+    """On Python < 3.11 a hook in an unwired project exits 0 here, before it imports modules that may not
+    load on that Python: a failing hook blocks every tool call, in every repository. A wired project's
+    hook goes on, and its input is kept for read_hook_input."""
+    script = Path(sys.argv[0])
+    if script.name not in HOOK_SCRIPTS or script.resolve().parent != Path(__file__).resolve().parent:
+        return
+    hook_input = read_hook_input()
+    start = start_dir(hook_input)
+    if find_config(start) is None and wired_elsewhere(start) is None:
+        sys.exit(0)
+    _EARLY_INPUT.append(hook_input)
+
+
+if TOO_OLD:
+    too_old_hook()

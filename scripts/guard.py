@@ -17,6 +17,9 @@ Every denial names what it matched and what to do instead. An internal error den
 that could not look must not answer "allowed") unless SLOP_FAIL_OPEN=1; either way it is logged.
 """
 
+# annotations stay unevaluated, so an older Python loads this far and the guard can say it is too old
+from __future__ import annotations
+
 import base64
 import fnmatch
 import functools
@@ -40,11 +43,18 @@ PLUGIN_ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(PLUGIN_ROOT / "tools" / "slopstop"))
 
-import slices  # noqa: E402
-from log_event import append  # noqa: E402
 from nonslop_config import (TOO_OLD, ConfigError, branch_pulls_path, default_branch, find_config, git_out,  # noqa: E402
                             load_config, main_root, pull_from_rest, read_hook_input, start_dir, wired_elsewhere,
                             worktree_root)
+
+if TOO_OLD and __name__ == "__main__":  # the modules below may not load on this Python; only a wired project gets here
+    print(json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse", "permissionDecision": "deny",
+        "permissionDecisionReason": f"{TOO_OLD}. Install Python 3.11 or newer as `python3`; until then every call here is refused."}}))
+    sys.exit(0)
+
+import slices  # noqa: E402
+from log_event import append  # noqa: E402
 
 # slopstop lives outside this directory and stays self-contained; load its two modules by name.
 SH = importlib.import_module("shellcmd")
@@ -151,6 +161,7 @@ class Place:
     switched to by a `git switch`/`git checkout` in the command (worktree root -> branch)."""
     cwd: Path
     switched: tuple[tuple[str, str], ...] = ()
+    unknown: bool = False  # a cd to a variable went where this hook cannot tell (change_dir)
 
 
 class OutOfTime(Exception):
@@ -841,27 +852,34 @@ def expand_home(raw: str) -> str:
     return os.path.expanduser(HOME_VARIABLE.sub(lambda _: home, raw))
 
 
+REMOVERS = ("rm", "rmdir", "unlink", "mv")
+
+
 def removed_paths(simple) -> list[str]:
-    """Paths `rm`, `rmdir`, `unlink`, `mv` (its sources) or `find` with a deleting action takes away, in
-    whatever flag spelling. A word that may be a flag value (`mv -t dir`) is left out."""
+    """Paths `rm`, `rmdir`, `unlink`, `mv` (its sources) or `find` with a deleting action (`-delete`, or
+    `-exec` of rm, rmdir, unlink or mv) takes away, in whatever flag spelling. A flag's value
+    (`mv -t dir`, `mv -tdir`) is left out."""
     argv = simple.argv
-    if simple.prog in ("rm", "rmdir", "unlink", "mv"):
+    if simple.prog in REMOVERS:
         words, target, i = [], None, 1
         while i < len(argv):
             arg = argv[i]
             if arg == "--":
                 words += argv[i + 1:]
                 break
-            if arg in ("-t", "--target-directory") and simple.prog == "mv":
+            if simple.prog == "mv" and (arg == "--target-directory" or re.fullmatch(r"-[A-Za-z]*t", arg)):
                 target, i = argv[i + 1] if i + 1 < len(argv) else "", i + 2
                 continue
-            if arg.startswith("--target-directory=") and simple.prog == "mv":
-                target = arg.partition("=")[2]
+            if simple.prog == "mv" and (arg.startswith("--target-directory=") or re.fullmatch(r"-[A-Za-z]*t.+", arg)):
+                target = arg.partition("=")[2] if arg.startswith("--") else arg
             elif not arg.startswith("-") or arg == "-":
                 words.append(arg)
             i += 1
         return words[:-1] if simple.prog == "mv" and target is None else words
-    if simple.prog == "find" and slop.FIND_ACTIONS & set(argv[1:]):
+    deletes = any(arg == "-delete" or (arg in ("-exec", "-execdir", "-ok", "-okdir") and i + 1 < len(argv)
+                                        and argv[i + 1].rsplit("/", 1)[-1] in REMOVERS)
+                  for i, arg in enumerate(argv))
+    if simple.prog == "find" and deletes:
         starts = []
         for arg in argv[1:]:
             if arg.startswith(("-", "(", "!")):
@@ -953,14 +971,17 @@ def remote_key(url: str, base: Path) -> str:
 
 
 def change_dir(own, place: Place) -> Place | None:
-    """Where a cd/pushd to one directory leads from `place`; None when its target cannot be told."""
+    """Where a cd/pushd to one directory leads from `place`; None when its target cannot be told. A target
+    with a variable other than $HOME leads to `place` marked unknown: it may be anywhere."""
     operands = [a for a in own.argv[1:] if a == "-" or not a.startswith("-")]
-    if len(operands) != 1 or not operands[0] or operands[0] == "-" or re.search(r"^\+|[$*?\[]", operands[0]):
+    if len(operands) != 1 or not operands[0] or operands[0] == "-" or re.search(r"^\+|[*?\[]", operands[0]):
         return None
-    target = os.path.expanduser(operands[0])
+    target = expand_home(operands[0])
+    if "$" in target:
+        return Place(place.cwd, place.switched, True)
     if target.startswith("~"):
         return None  # `~-`, `~+`, `~user`: the shell's directory stack or a home we cannot name
-    return Place(Path(os.path.normpath(place.cwd / target)), place.switched)
+    return Place(Path(os.path.normpath(place.cwd / target)), place.switched, place.unknown and not os.path.isabs(target))
 
 
 def redirected(simple) -> bool:
@@ -1053,6 +1074,9 @@ class Guard:
         # 120 s timeout, where Claude Code would let the call through unchecked
         self.deadline = time.monotonic() + CHECK_BUDGET
         self.literal: frozenset = frozenset()  # quoted glob words in a Bash command (quoted_globs)
+        self.fed: dict = {}                    # commands xargs runs in it (xargs_fed)
+        self.texts: list[str] = []             # its text and the scripts it runs
+        self.unknown = False                   # a `cd` in it went where this hook cannot tell (change_dir)
         self.subagent = bool(hook_input.get("agent_id"))
         self.alias_depth = 0                   # git aliases being expanded (alias_reason)
         self.merges: dict[tuple[str, str], dict] = {}  # merges let through, for the merge log; repo "" is the session's
@@ -1066,7 +1090,8 @@ class Guard:
     def path_reason(self, raw: str) -> str | None:
         """Why an edit or shell write to `raw` is refused."""
         # the shell expands `~` and $HOME, and a write follows symlinks: judge the file really written
-        path = Path(os.path.realpath(self.cwd / expand_home(raw)))
+        expanded = expand_home(raw)
+        path = Path(os.path.realpath(self.cwd / expanded))
         top, main = (r.resolve() if r is not None else None for r in (self.top, self.main))
         roots = [r for r in (top, main) if r is not None and inside(path, r)]
         if any((path.relative_to(r).as_posix() + "/").startswith(f"{self.scratch}/nonslop/") for r in roots):
@@ -1076,6 +1101,12 @@ class Guard:
         develops_plugin = inside(installed, top) or inside(installed, main) or inside(top, installed)
         if inside(path, installed) and not develops_plugin:
             return f"`{raw}` is inside the installed nonslop plugin; the gates are not yours to edit."
+        # after a cd to a variable the directory may be the plugin's: a relative path it has is refused
+        beside = Path(os.path.normpath(installed / expanded))
+        if (self.unknown and not os.path.isabs(expanded) and not develops_plugin and inside(beside.parent, installed)
+                and (beside.exists() or beside.parent != installed and beside.parent.is_dir())):
+            return (f"`{raw}` is written after a `cd` to a variable this hook cannot resolve, and the installed "
+                    "nonslop plugin has that path; the gates are not yours to edit. cd to a literal path.")
         if main is not None and self.linked and inside(path, main) and not inside(path, top):
             within = path.relative_to(main).as_posix() + "/"
             if within.startswith((".claude/worktrees/", f"{self.scratch}/")):
@@ -1344,6 +1375,19 @@ class Guard:
             if code == 0 and ahead and not self.tree_on_default(path):
                 return (f"worktree `{raw}` has commits that are on no remote; removing it can strand them. "
                         "Push its branch first.")
+        return None
+
+    def hidden_removal_reason(self, simple) -> str | None:
+        """A removal whose operands this hook cannot see (fed by xargs, or a variable), in a command that
+        names .claude/worktrees: refused while any worktree there holds unsaved work."""
+        if simple.prog not in REMOVERS or not any(".claude/worktrees" in text for text in self.texts):
+            return None
+        if tuple(simple.argv) not in self.fed and not any("$" in raw for raw in removed_paths(simple)):
+            return None
+        trees = worktrees_under(str((self.main or self.top) / ".claude" / "worktrees"), self.cwd)
+        if reason := self.worktree_removal_reason([str(t) for t in trees], self.cwd):
+            return (f"`{simple.prog}` here takes its paths from xargs or a variable, in a command that names "
+                    f".claude/worktrees, and {reason[0].lower()}{reason[1:]} Name the paths literally.")
         return None
 
     def tree_on_default(self, path: Path) -> bool:
@@ -1696,6 +1740,7 @@ class Guard:
             fed = xargs_fed(command, self.deadline, {})
             for script in scripts:
                 xargs_fed(script, self.deadline, fed)
+            self.fed, self.texts = fed, [command, *scripts]
             # a simple with no words at all is the parser's, from text around a substitution
             text_only = not fed and all(s.prog in TEXT_ONLY or not any(s.argv) for s in everything)
             # a body read only as text runs nothing; a line continuation could move where a body starts
@@ -1767,7 +1812,7 @@ class Guard:
         """A heredoc body with code that writes, naming a path no edit may touch (nonslop's state)."""
         for body, _ in docs:
             if slop.CODE_WRITES.search(body):
-                for name in re.findall(r"[\w./@~-]+", body):
+                for name in re.findall(r"[\w./@~${}-]+", body):
                     if "/" in name and (reason := self.path_reason(name)):
                         return "path-guard", reason
         return None
@@ -1832,12 +1877,12 @@ class Guard:
             if any(a.startswith("-") for a in simple.argv[1:]):
                 return None  # `-P`, `-n`, `--`, `-`: options the walk does not follow
             moved = change_dir(simple, here)
-            if moved is None or not moved.cwd.is_dir():
+            if moved is None or moved.unknown or not moved.cwd.is_dir():
                 return None
             target = simple.argv[1]
             if os.environ.get("CDPATH") and not os.path.isabs(target) and target.split("/")[0] not in (".", ".."):
                 return None  # an inherited CDPATH may send a relative cd elsewhere
-            if os.path.realpath(here.cwd / os.path.expanduser(target)) != str(moved.cwd):
+            if os.path.realpath(here.cwd / expand_home(target)) != str(moved.cwd):
                 return None  # through a symlink: git runs in the physical directory, not this one
             return moved
         if first in SHELL_STATE:
@@ -1861,7 +1906,7 @@ class Guard:
         return None
 
     def judge_at(self, simple, place: Place) -> tuple[str, str] | None:
-        self.cwd, self.switched = place.cwd, dict(place.switched)
+        self.cwd, self.switched, self.unknown = place.cwd, dict(place.switched), place.unknown
         return self.judge(simple)
 
     def hint(self, simple, places: list[Place]) -> str:
@@ -1903,8 +1948,13 @@ class Guard:
         if call and (reason := self.git_reason(call, simple)):
             return "destructive-git", reason
         for raw in removed_paths(simple):
-            if reason := self.worktree_removal_reason([str(t) for t in worktrees_under(raw, self.cwd)], self.cwd):
+            trees = worktrees_under(raw, self.cwd)
+            if simple.prog == "find":  # deleting files in the worktree it runs in does not remove that worktree
+                trees = [t for t in trees if not inside(self.cwd.resolve(), t)]
+            if reason := self.worktree_removal_reason([str(t) for t in trees], self.cwd):
                 return "destructive-git", reason
+        if reason := self.hidden_removal_reason(simple):
+            return "destructive-git", reason
         for target in slop.write_targets(simple, SH) + target_dirs(simple):
             if reason := self.path_reason(target):
                 return "path-guard", reason
@@ -1921,10 +1971,10 @@ class Guard:
                 "Read the `.example` file for the variable names, or, if you are a subagent, report BLOCKED to the coordinator; the coordinator notes it under its open items and continues with other work.")
 
 
-def deny(reason: str, prefix: str = "nonslop: ") -> None:
+def deny(reason: str) -> None:
     print(json.dumps({"hookSpecificOutput": {
         "hookEventName": "PreToolUse", "permissionDecision": "deny",
-        "permissionDecisionReason": f"{prefix}{reason}",
+        "permissionDecisionReason": f"nonslop: {reason}",
     }}))
 
 
@@ -1936,9 +1986,7 @@ def main() -> int:
         try:
             loaded = load_config(start)
         except ConfigError as error:
-            if str(error) == TOO_OLD:
-                deny(f"{TOO_OLD}. Install Python 3.11 or newer as `python3`; until then every call here is refused.", prefix="")
-            elif reason := unchecked_reason(hook_input, start, error, EDIT_TOOLS):
+            if reason := unchecked_reason(hook_input, start, error, EDIT_TOOLS):
                 deny(reason)
             return 0
         if loaded is None:
