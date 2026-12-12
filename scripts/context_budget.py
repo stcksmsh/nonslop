@@ -81,8 +81,11 @@ def session_window(hook_input: dict, start: Path) -> int | None:
         return window
     path = session_file(*loaded, session_id, ".window")
     if window:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(str(window), encoding="utf-8")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(str(window), encoding="utf-8")
+        except OSError:
+            pass  # unwritable scratch: this call still has its window
         return window
     try:
         stored = int(path.read_text(encoding="utf-8"))
@@ -162,8 +165,11 @@ def estimated_tokens(hook_input: dict, start: Path) -> int | None:
     except (OSError, ValueError):
         chars = 0
     chars += added
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(str(chars), encoding="utf-8")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(str(chars), encoding="utf-8")
+    except OSError:
+        pass  # unwritable scratch: the estimate covers this call only
     return ESTIMATE_BASE_TOKENS + chars // CHARS_PER_TOKEN
 
 

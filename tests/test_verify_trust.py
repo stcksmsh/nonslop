@@ -148,12 +148,12 @@ def undecodable(work: Path) -> None:
     slop_stop.SLOP = crash
     err = io.StringIO()
     with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
-        code = slop_stop.check({"cwd": str(tree), "session_id": ""}, False, {}, repo, [])
+        code = slop_stop.check({"cwd": str(tree), "session_id": "", "agent_id": "b1"}, False, {}, repo, [])
     check("slop-stop blocks when slopstop crashes, and names the crash",
           code == 2 and "slopstop crashed (exit 1): RuntimeError: boom" in err.getvalue(), (code, err.getvalue()))
     out = io.StringIO()
     with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(out):
-        code = slop_stop.check({"cwd": str(tree), "session_id": "", "stop_hook_active": True}, False, {}, repo, [])
+        code = slop_stop.check({"cwd": str(tree), "session_id": "", "agent_id": "b1", "stop_hook_active": True}, False, {}, repo, [])
     check("slop-stop releases a crash that recurs after a block, and names it",
           code == 0 and "systemMessage" in out.getvalue() and "RuntimeError: boom" in out.getvalue(),
           (code, out.getvalue()))

@@ -27,6 +27,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import slices  # noqa: E402
+from done_check import not_the_main_sessions_slice  # noqa: E402
 from log_event import append  # noqa: E402
 from nonslop_config import (BUILDER, HANDBACK_DENIALS, git_out, handback_checked, handback_denials,  # noqa: E402
                             handback_report, last_handback, load_config, note_handback, read_hook_input,
@@ -68,15 +69,19 @@ def check(hook_input: dict, on_handback: bool, config: dict, root: Path, release
     if not on_handback and agent and handback_checked(config, cwd, "slop-stop", agent, handback):
         log("skip", reason="hand-back already checked")
         return 0
-    if unchanged_since_start(config, root, cwd, session):
-        log("skip", reason="unchanged")
-        return 0
     prefix = config.get("done", {}).get("branch_prefix", "claude/")
     branch = subprocess.run(
         ["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=cwd, capture_output=True, text=True, check=False
     ).stdout.strip()
+    # Cheap checks before unchanged_since_start, which fingerprints the whole tree.
     if not branch.startswith(prefix):
         log("skip", reason="not a slice branch", branch=branch)
+        return 0
+    if not agent and (reason := not_the_main_sessions_slice(config, cwd, branch)):
+        log("skip", reason=reason, branch=branch)
+        return 0
+    if unchanged_since_start(config, root, cwd, session):
+        log("skip", reason="unchanged")
         return 0
     slop_input = hook_input
     if on_handback:
