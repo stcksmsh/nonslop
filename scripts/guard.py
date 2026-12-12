@@ -705,9 +705,9 @@ def plain_mentions(argv: list[str], command: str, lone: bool) -> int:
 
 def without_directories(command: str) -> str:
     """`command` with its literal words that are a directory path ending in `nonslop` replaced one by
-    one at their own place: the argument of `cd`, `pushd` or `git -C` unless it is an existing
-    non-directory, or an existing directory. A directory is not the program, but the same word in
-    command position is. `nonslop`, `cli/nonslop` and `bin/nonslop` always count."""
+    one at their own place, only as the argument of `cd`, `pushd` or `git -C` and not when it is an
+    existing non-directory. Any other word stays: a directory can be swapped for a script before it
+    runs. `nonslop`, `cli/nonslop` and `bin/nonslop` always count."""
     tokens, _ = SH._lex(command)
     spans, pos, prev = [], 0, []
     for kind, raw in tokens:
@@ -722,7 +722,7 @@ def without_directories(command: str) -> str:
                      and not NOT_LITERAL.search(word) and not re.search(r"[$`]", raw))
             cd_arg = before[-1:] in (["cd"], ["pushd"]) and prev[-1][0] == "w" or before == ["git", "-C"]
             # a relative path is read from this process's directory, not the call's, so only absolute ones are neutralised
-            if named and (os.path.isdir(word) or (cd_arg and not os.path.exists(word))):
+            if named and cd_arg and (os.path.isdir(word) or not os.path.exists(word)):
                 spans.append((at, pos))
         prev.append((kind, raw))
     for at, end in reversed(spans):

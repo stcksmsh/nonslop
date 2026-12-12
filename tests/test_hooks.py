@@ -323,6 +323,10 @@ def test_guard(repo: Path) -> None:
                         f"cd {target}; {target} status", f"pushd {target} && {target} status"):
             out = bash(command, agent="a1")
             check(f"guard denies a subagent `{command}`", '"deny"' in out, out)
+    # a directory is not neutralised in command position, even if a script is moved onto it first
+    for command in (f"{checkout} status", f"mv {checkout} {checkout}.old && mv {program} {checkout} && {checkout} status"):
+        out = bash(command, agent="a1")
+        check(f"guard denies a subagent `{command}`", '"deny"' in out, out)
     out = bash('bash -c "nonslop status"', agent="a1")
     check("guard denies a hidden nonslop and names the word", '"deny"' in out and "`nonslop`" in out, out)
     out = bash("echo slice new | xargs nonslop")
