@@ -47,12 +47,12 @@ def main() -> None:
         home.mkdir()
         repo(home / "plain", wired=False)
         (home / "notes").mkdir()
-        kabl = repo(home / "kabl", wired=True)
+        project_a = repo(home / "project_a", wired=True)
 
-        assert start_dir({"cwd": str(home)}) == kabl, "the one wired repository below is picked"
-        assert hook_root({"cwd": str(home)}) == kabl, "slopstop picks the same repository"
-        assert start_dir({"cwd": str(kabl / "src")}) == kabl / "src", "inside a repository nothing changes"
-        assert start_dir({"cwd": str(kabl.parent / "plain")}) == kabl.parent / "plain", \
+        assert start_dir({"cwd": str(home)}) == project_a, "the one wired repository below is picked"
+        assert hook_root({"cwd": str(home)}) == project_a, "slopstop picks the same repository"
+        assert start_dir({"cwd": str(project_a / "src")}) == project_a / "src", "inside a repository nothing changes"
+        assert start_dir({"cwd": str(project_a.parent / "plain")}) == project_a.parent / "plain", \
             "a repository never looks below itself"
 
         transcript = work / "t.jsonl"
@@ -66,8 +66,8 @@ def main() -> None:
         clone = repo(home / "nonslop", wired=True)  # tools/cloud/setup.sh clones nonslop beside the project
         (clone / ".claude-plugin").mkdir()
         (clone / ".claude-plugin" / "plugin.json").write_text('{"name": "nonslop"}', encoding="utf-8")
-        assert start_dir({"cwd": str(home)}) == kabl, "a nonslop checkout beside the project does not count"
-        assert hook_root({"cwd": str(home)}) == kabl, "slopstop: the nonslop checkout does not count either"
+        assert start_dir({"cwd": str(home)}) == project_a, "a nonslop checkout beside the project does not count"
+        assert hook_root({"cwd": str(home)}) == project_a, "slopstop: the nonslop checkout does not count either"
 
         # SessionStart ran while the repository was still cloning: the first prompt or tool call after it
         # appears adds the start context, once per session.
@@ -80,12 +80,12 @@ def main() -> None:
         assert run_late({**late, "session_id": ""}) == "", "no session id, no late start"
 
         # a normal start: SessionStart wrote the record, so --late adds nothing
-        start = {"hook_event_name": "SessionStart", "source": "startup", "cwd": str(kabl), "session_id": "s-normal"}
+        start = {"hook_event_name": "SessionStart", "source": "startup", "cwd": str(project_a), "session_id": "s-normal"}
         subprocess.run([sys.executable, str(ROOT / "scripts" / "session_start.py")], input=json.dumps(start),
                        capture_output=True, text=True, check=True)
-        assert run_late({**late, "cwd": str(kabl), "session_id": "s-normal"}) == "", "SessionStart already ran"
+        assert run_late({**late, "cwd": str(project_a), "session_id": "s-normal"}) == "", "SessionStart already ran"
         # a cloud session drops SessionStart's context: its first tool call carries the rules once more
-        cloud = {**late, "cwd": str(kabl), "session_id": "s-normal"}
+        cloud = {**late, "cwd": str(project_a), "session_id": "s-normal"}
         assert run_late({**cloud, "hook_event_name": "UserPromptSubmit"}, remote=True) == "", "only a tool call redoes it"
         assert "# nonslop" in run_late(cloud, remote=True), "the first cloud tool call carries the rules"
         assert run_late(cloud, remote=True) == "", "once"
@@ -95,14 +95,14 @@ def main() -> None:
         assert "# nonslop" in run_late(cloud, remote=True), "after a compaction the first cloud tool call carries them again"
 
         # a session that moved into a linked worktree has its start record in the main checkout
-        subprocess.run(["git", "-C", str(kabl), "add", ".nonslop.toml"], check=True)
-        subprocess.run(["git", "-C", str(kabl), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "wire"],
+        subprocess.run(["git", "-C", str(project_a), "add", ".nonslop.toml"], check=True)
+        subprocess.run(["git", "-C", str(project_a), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "wire"],
                        check=True)
         tree = work / "tree"
-        subprocess.run(["git", "-C", str(kabl), "worktree", "add", "-q", str(tree)], check=True)
+        subprocess.run(["git", "-C", str(project_a), "worktree", "add", "-q", str(tree)], check=True)
         assert run_late({**late, "cwd": str(tree), "session_id": "s-normal"}) == "", "a worktree is not a missed start"
 
-        repo(home / "aegis", wired=True)
+        repo(home / "project_b", wired=True)
         assert start_dir({"cwd": str(home)}) == home, "two wired repositories: none is picked"
         assert hook_root({"cwd": str(home)}) == home, "slopstop: none is picked either"
 

@@ -190,63 +190,63 @@ def body(work: Path) -> None:
     profile_cases(work)
     cli_profile_cases(work)
     root = work / "projects"
-    kabl = repo(root, "kabl", KABL_CI, {".nonslop.toml": '[env]\nscratch = "scratch-x"\n'})
-    aegis = repo(root, "aegis", AEGIS_CI, {"scripts/fetch-restic.sh": "exit 1\n", "scripts/fetch-restore-kit.sh": "exit 0\n",
+    proj_a = repo(root, "project-a", KABL_CI, {".nonslop.toml": '[env]\nscratch = "scratch-x"\n'})
+    proj_b = repo(root, "project-b", AEGIS_CI, {"scripts/fetch-restic.sh": "exit 1\n", "scripts/fetch-restore-kit.sh": "exit 0\n",
                                          ".nonslop.toml": FETCHES})
-    repo(root, "overgrown")
+    repo(root, "project-c")
     (root / "nonslop" / ".git").mkdir(parents=True)
 
     code, out, stubbed = setup(work, "--dry-run", str(root))
     check("dry run exits 0", code == 0, out)
     check("dry run changes nothing (only reads the plugin list)",
-          set(stubbed.splitlines()) <= {"claude plugin list"} and not (kabl / ".cargo").exists(), stubbed)
-    check("kabl toolchain and target come from its CI file",
+          set(stubbed.splitlines()) <= {"claude plugin list"} and not (proj_a / ".cargo").exists(), stubbed)
+    check("proj_a toolchain and target come from its CI file",
           "run rustup toolchain install 1.123.4 --profile minimal -c rustfmt -c clippy -t wasm32-unknown-unknown" in out, out)
-    check("aegis toolchain stable, no target", "run rustup toolchain install stable --profile minimal -c rustfmt -c clippy\n" in out, out)
+    check("proj_b toolchain stable, no target", "run rustup toolchain install stable --profile minimal -c rustfmt -c clippy\n" in out, out)
     check("apt packages from APT_DEPS and a continued install line, once each",
           "install -y -qq libfake-alsa-dev libfake-webkit-dev libfake-xkb-dev patchelf\n" in out, out)
-    check("cargo config planned for kabl and aegis", f"write {kabl}/.cargo/config.toml" in out
-          and f"write {aegis}/.cargo/config.toml" in out, out)
+    check("cargo config planned for proj_a and proj_b", f"write {proj_a}/.cargo/config.toml" in out
+          and f"write {proj_b}/.cargo/config.toml" in out, out)
     check("plugin install planned at user scope", "run claude plugin install nonslop@nonslop --scope user" in out, out)
-    check("overgrown: submodule tried, Android SDK skipped with the host named",
-          "submodule update --init overgrown-data" in out and "skipped overgrown Android SDK" in out
+    check("project-c: submodule tried, Android SDK skipped with the host named",
+          "submodule update --init data-repo" in out and "skipped project-c Android SDK" in out
           and "dl.google.com" in out, out)
     check("existing nonslop checkout is not cloned again", "git clone" not in out, out)
 
-    code, inside, _ = setup(work, "--dry-run", str(kabl))
+    code, inside, _ = setup(work, "--dry-run", str(proj_a))
     check("run from inside one repo uses its parent", code == 0 and inside == out, inside)
 
     (root / "rust-only").mkdir()
-    only = repo(root / "rust-only", "aegis", AEGIS_CI)
+    only = repo(root / "rust-only", "project-b", AEGIS_CI)
     (only / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.88.8"\n', encoding="utf-8")
     code, out_only, _ = setup(work, "--dry-run", str(root / "rust-only"))
-    check("subset: missing repos skipped by name", "skipped kabl: no checkout" in out_only
-          and "skipped overgrown: no checkout" in out_only and "1.123.4" not in out_only, out_only)
+    check("subset: missing repos skipped by name", "skipped project-a: no checkout" in out_only
+          and "skipped project-c: no checkout" in out_only and "1.123.4" not in out_only, out_only)
     check("rust-toolchain.toml wins over the CI pin", "rustup toolchain install 1.88.8 " in out_only, out_only)
     check("no nonslop beside the repos: cloned from the public repo",
           "run git clone -q https://github.com/stcksmsh/nonslop" in out_only, out_only)
 
     code, real, stubbed = setup(work, str(root))
-    config = kabl / ".cargo" / "config.toml"
+    config = proj_a / ".cargo" / "config.toml"
     check("stubbed real run exits 0 despite failed optional steps", code == 0, real)
     check("cargo config: target dir under the repo's scratch", config.exists()
-          and f'target-dir = "{kabl}/scratch-x/target"' in config.read_text(encoding="utf-8"), real)
+          and f'target-dir = "{proj_a}/scratch-x/target"' in config.read_text(encoding="utf-8"), real)
     check("fetch_* commands from .nonslop.toml run in the repo; a failing one is one skipped line",
-          "setup: skipped aegis bash scripts/fetch-restic.sh x86_64-unknown-linux-gnu: failed" in real
-          and "run bash scripts/fetch-restore-kit.sh\n" in real and "skipped aegis bash scripts/fetch-restore-kit.sh" not in real
+          "setup: skipped project-b bash scripts/fetch-restic.sh x86_64-unknown-linux-gnu: failed" in real
+          and "run bash scripts/fetch-restore-kit.sh\n" in real and "skipped project-b bash scripts/fetch-restore-kit.sh" not in real
           and "cargo test" not in real, real)
-    check("a submodule that cannot be fetched is one skipped line", "setup: skipped overgrown-data:" in real, real)
+    check("a submodule that cannot be fetched is one skipped line", "setup: skipped data-repo:" in real, real)
     check("tools were called: rustup twice, apt-get, plugin", stubbed.count("rustup toolchain install") == 2
           and "apt-get install" in stubbed and "claude plugin install nonslop@nonslop --scope user" in stubbed, stubbed)
     check("nonslop linked onto the bin dir", (work / "bin" / "nonslop").is_symlink(), real)
-    status = subprocess.run(["git", "status", "--porcelain"], cwd=kabl, capture_output=True, text=True, check=False).stdout
+    status = subprocess.run(["git", "status", "--porcelain"], cwd=proj_a, capture_output=True, text=True, check=False).stdout
     check("generated cargo config leaves git status clean", status == "", status)
 
     code, again, _ = setup(work, str(root))
-    exclude = (kabl / ".git" / "info" / "exclude").read_text(encoding="utf-8")
+    exclude = (proj_a / ".git" / "info" / "exclude").read_text(encoding="utf-8")
     check("second run keeps the config and adds no second exclude line",
           code == 0 and f"keep {config}" in again and exclude.count("/.cargo/config.toml") == 1, again)
-    git(kabl, "add", "-f", ".cargo/config.toml")
+    git(proj_a, "add", "-f", ".cargo/config.toml")
     config.write_text("# owner's own\n", encoding="utf-8")
     _, tracked, _ = setup(work, str(root))
     check("a tracked cargo config is left as it is", "tracked by git, left as it is" in tracked
