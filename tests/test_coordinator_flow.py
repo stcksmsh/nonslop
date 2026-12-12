@@ -40,6 +40,7 @@ ABSENT = [
     (SKILL, "Update the state file after every finished slice"),
     (SKILL, "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"),
     (SKILL, "/autocompact 250k"),
+    (SKILL, "say so to the owner"),
     (SKILL, "unless the WARNING says the main checkout is behind"),
     ("agents/reviewer.md", "git diff <last reviewed sha>..<head>"),
     (SKILL, "merge both versions by hand"),
