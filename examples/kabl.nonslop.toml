@@ -1,14 +1,14 @@
-# kabl wiring, assembled from kabl's local CLAUDE.md, the builder prompts and the slopstop evaluation.
-# Copy to kabl/.nonslop.toml, check each value, and commit it to master.
+# Example wiring for a Rust audio project, assembled from its CLAUDE.md, the builder prompts and a slopstop evaluation.
+# Copy to .nonslop.toml, check each value, and commit it to the default branch.
 
 [commands]
 fmt = "cargo fmt --all"
 lint = "cargo +1.99.0 clippy --workspace --all-targets -- -D warnings"
-test = "cargo kabl test"
+test = "cargo test --workspace"
 clean = "cargo clean"
 
 [slop]
-# From the evaluation (eval/slopstop/REPORT-IMPROVED.md): 11 findings over nine PRs with this config.
+# From the evaluation 11 findings over nine PRs with this config.
 allow_suppress = ["clippy::too_many_arguments"]   # house pattern in preset builders and egui helpers
 exclude = ["docs/**"]                             # probe scripts and design mockups, not product code
 warn = ["file-too-large", "single-impl-trait"]
@@ -18,7 +18,7 @@ branch_prefix = "claude/"
 require = ["clean_tree", "pushed", "pr"]
 # CI runs fmt, clippy and the tests on every pull request, so they are not repeated here.
 run = []
-auto_clean = true        # /secondary fills with target/ directories
+auto_clean = true        # the disk fills with target/ directories
 min_free_gb = 30
 stop_retries = 2
 
@@ -27,12 +27,12 @@ file = "docs/STATE.md"
 
 [env]
 scratch = ".claude/tmp"
-audio_sink = "kabl_agents"
+audio_sink = "agents_sink"
 
 [rules]
 notes = [
-  "Confirm with `pactl list sink-inputs` that your streams are on `kabl_agents`. Never change the default sink.",
-  "Use a scratch REAPER resource directory. Never touch the owner's REAPER configuration.",
+  "Confirm with `pactl list sink-inputs` that your streams are on `agents_sink`. Never change the default sink.",
+  "Use a scratch DAW resource directory. Never touch the owner's DAW configuration.",
   "Golden audio renders stay bit-identical unless the slice says otherwise. Say how you checked.",
   "Set PR bodies with `gh api`; `gh pr edit` fails on this machine.",
   "Any ABI, format or contract may still break before 1.0. Nothing is fixed until ship.",

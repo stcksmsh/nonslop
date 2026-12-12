@@ -151,7 +151,7 @@ def cmd_init(args: list[str]) -> int:
     merge_settings(root / ".claude" / "settings.json")
     ensure_ignored(root, ".claude/tmp/")
     print("\nNext: fill in [commands] in .nonslop.toml, review .claude/settings.json,")
-    print("then commit both to the default branch so every worktree sees them.")
+    print("then open a pull request with both so every worktree sees them once it is merged.")
     return 0
 
 
