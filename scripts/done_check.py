@@ -4,7 +4,9 @@
 Deterministic, no model. Active only when:
   - the project has a .nonslop.toml, and
   - the current branch starts with [done].branch_prefix (default "claude/").
-So a coordinator sitting on the default branch is never blocked.
+So a coordinator sitting on the default branch is never blocked. A Stop without
+agent_id (the main session) is also skipped in a linked worktree and on a branch
+no slice record names, such as a cloud session's own `claude/...` branch.
 
 Order: cheap git checks first, then the project's gates ([done].run), then
 free disk. When everything passes and [done].auto_clean is set, the hook runs
@@ -16,7 +18,8 @@ claiming to be done, and is let through.
 Exit 2 with the failures on stderr keeps the agent working. Once the same set
 of failures has come back more than [done].stop_retries times on a branch (in
 a row or not: A-B-A-B counts) the hook lets the agent stop, so it cannot loop
-forever. That is a release, not a pass: it is written to the slice record as
+forever. The count is per agent and starts over after a release, so a fix-round
+builder gets its own retries. That is a release, not a pass: it is written to the slice record as
 `released` with the failures, where the coordinator, `nonslop status` and the
 merge guard see it. A subagent that ends on a branch without the slice prefix
 is not skipped: it has left its slice, and that is a failure, unless HEAD is
@@ -52,8 +55,8 @@ from gates import run_gates  # noqa: E402
 from log_event import append  # noqa: E402
 from nonslop_config import (BUILDER, HANDBACK_DENIALS, branch_pulls_path, default_branch, git_out,  # noqa: E402
                             handback_checked, handback_denials, handback_report, last_handback, load_config,
-                            note_handback, pull_from_rest, read_hook_input, released_by, scratch_dir, start_dir,
-                            state_dir, unchanged_since_start, with_findings, write_json)
+                            main_root, note_handback, pull_from_rest, read_hook_input, released_by, scratch_dir,
+                            start_dir, state_dir, unchanged_since_start, with_findings, worktree_root, write_json)
 
 DEFAULT_REQUIRE = ["clean_tree", "pushed", "pr"]
 
@@ -169,13 +172,15 @@ def collect_failures(config: dict, cwd: Path, log_dir: Path, branch: str, mapped
     return failures
 
 
-def retries_exhausted(state_file: Path, key: str, failures: list[str], limit: int) -> bool:
-    """Count how often each exact failure set has come back for this branch, in a row or not."""
+def retries_exhausted(state_file: Path, key: str, failures: list[str], limit: int, agent: str) -> bool:
+    """Count how often each exact failure set has come back for this branch, in a row or not.
+    A different agent on the branch (a fix round, a re-dispatch) starts a fresh count."""
     digest = hashlib.sha256("\n".join(failures).encode()).hexdigest()
     state = load_state(state_file)
-    counts = state.get(key, {}).get("counts", {})
+    entry = state.get(key, {})
+    counts = entry.get("counts", {}) if entry.get("agent", agent) == agent else {}
     counts[digest] = counts.get(digest, 0) + 1
-    state[key] = {"counts": counts, "failures": failures}
+    state[key] = {"counts": counts, "failures": failures, "agent": agent}
     write_json(state_file, state)
     return counts[digest] > limit
 
@@ -202,10 +207,25 @@ def auto_clean(config: dict, cwd: Path) -> None:
         print(f"nonslop: clean command failed: `{command}`: {out[-300:]}", file=sys.stderr)
 
 
-def note_blocked(config: dict, cwd: Path) -> None:
+def not_the_main_sessions_slice(config: dict, cwd: Path, branch: str) -> str:
+    """Why a Stop without agent_id (the main session) must not judge `branch` as a slice, or "".
+
+    A cloud session runs on a `claude/...` branch of its own that no slice record names, and a coordinator
+    that cd's into a builder's worktree would otherwise block itself and spend that builder's retries."""
+    top, main = worktree_root(cwd), main_root(cwd)
+    if top and main and top.resolve() != main.resolve():
+        return "a builder's worktree"
+    if not slices.load(config, cwd, branch):
+        return "no slice record for this branch"
+    return ""
+
+
+def note_blocked(config: dict, cwd: Path, agent: str) -> None:
     """Record that a slice stopped to ask, and whether it left unsaved work behind."""
     code, branch = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd)
     if code != 0 or not branch.startswith(config.get("done", {}).get("branch_prefix", "claude/")):
+        return
+    if not agent and not_the_main_sessions_slice(config, cwd, branch):
         return
     dirty = bool(run(["git", "status", "--porcelain"], cwd)[1])
     slices.touch(config, cwd, branch, status="blocked",
@@ -279,7 +299,7 @@ def check(hook_input: dict, report: str | None, let_go: list[str] | None = None)
         if loaded is not None:
             append(*loaded, "done-check", {"session": session, "agent": agent,
                                            "decision": "skip", "reason": "BLOCKED report"})
-            note_blocked(loaded[0], cwd)
+            note_blocked(loaded[0], cwd, agent)
             if report is None and agent:
                 handback_checked(loaded[0], cwd, "done-check", agent, "")  # the turn is over: drop its notes
         return 0
@@ -297,13 +317,20 @@ def check(hook_input: dict, report: str | None, let_go: list[str] | None = None)
     if report is None and agent and handback_checked(config, cwd, "done-check", agent, handback):
         log("skip", reason="hand-back already checked")
         return 0
+    done = config.get("done", {})
+    prefix = done.get("branch_prefix", "claude/")
+    code, branch = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd)
+    # Cheap checks before unchanged_since_start, which fingerprints the whole tree.
+    if not agent:
+        if code != 0 or not branch.startswith(prefix):
+            log("skip", reason="not a slice branch", branch=branch)
+            return 0
+        if reason := not_the_main_sessions_slice(config, cwd, branch):
+            log("skip", reason=reason, branch=branch)
+            return 0
     if unchanged_since_start(config, root, cwd, session):
         log("skip", reason="unchanged")
         return 0
-    done = config.get("done", {})
-
-    prefix = done.get("branch_prefix", "claude/")
-    code, branch = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd)
     log_dir = scratch_dir(config, root)
     state_file = state_dir(config, cwd) / "done-check.json"
     tips = []
@@ -315,9 +342,6 @@ def check(hook_input: dict, report: str | None, let_go: list[str] | None = None)
         key = branch
         failures = collect_failures(config, cwd, log_dir, branch, mapped=True)
     elif code != 0 or not branch.startswith(prefix):
-        if not agent:
-            log("skip", reason="not a slice branch", branch=branch)
-            return 0
         # A subagent that changed something and is not on a slice branch has left its slice.
         failures = [f"you are on `{branch or 'no branch'}`, not on a slice branch (`{prefix}<slice>`): "
                     "move your work to the branch named in your prompt, from the default branch on the remote"]
@@ -338,11 +362,12 @@ def check(hook_input: dict, report: str | None, let_go: list[str] | None = None)
         # The report went out before this SubagentStop: a block would reach nobody.
         log("undelivered", branch=branch, failures=failures)
         return 0
-    released = retries_exhausted(state_file, key, failures, done.get("stop_retries", 2))
+    released = retries_exhausted(state_file, key, failures, done.get("stop_retries", 2), agent)
     current = hook_input.get("tool_use_id", "")
     if report is not None and handback_denials(config, cwd, agent, current=current) >= HANDBACK_DENIALS:
         released = True
     if released:
+        clear_state(state_file, key)  # a fix round on this branch starts at retry 0
         if branch.startswith(prefix):
             slices.touch(config, cwd, branch, status="released",
                          done_check={"sha": sha, "ok": False, "failures": failures})

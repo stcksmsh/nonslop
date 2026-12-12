@@ -83,7 +83,12 @@ def main() -> None:
         sessions.parent.mkdir(parents=True, exist_ok=True)
         sessions.write_text("a file, so scratch cannot be written", encoding="utf-8")
         for _ in range(2):
-            assert context_of(hook(repo, transcript, session_id="no-scratch")), "unwritable scratch: said every time"
+            assert context_of(hook(repo, transcript, session_id="no-scratch",
+                                   context_window={"context_window_size": 1_000_000})), \
+                "unwritable scratch with a window (the window is stored in scratch): said every time"
+            assert "an estimated" in context_of(hook(repo, transcript, session_id="no-scratch", transcript_path="",
+                                                     tool_input={}, tool_response="y" * (4 * 180_000))), \
+                "unwritable scratch in a cloud session (the estimate is kept in scratch): said every time"
         sessions.unlink()
 
         assert hook(repo, transcript, agent_id="a1") == "", "subagents are skipped"

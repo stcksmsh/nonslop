@@ -9,6 +9,18 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/compatibility.md](docs/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.62
+
+- done-check and slop-stop skip a Stop without `agent_id` (the main session) in a linked worktree, and on a
+  slice-prefixed branch that no slice record names, such as a cloud session's own `claude/...` branch. Before, a
+  coordinator there was blocked, spent a builder's retries, and could get a `released` record written for its
+  session branch. The main session on a slice branch with a record, in the main checkout, is checked as before.
+- done-check's retry count starts over after a release and when a different agent stops on the branch, so a
+  fix-round builder is no longer released at its first failure.
+- The Stop checks look at the branch before fingerprinting the tree, so a skipped Stop no longer pays for it.
+- The context budget message is sent even when scratch cannot be written; with a context window in the hook
+  input, or in a cloud session, it used to be dropped.
+
 ## 0.2.61
 
 - Only slices with status `open` count toward `[slice] max_in_flight`: a blocked or released slice no longer
