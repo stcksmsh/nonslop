@@ -66,8 +66,9 @@ def load_project(root: Path) -> dict:
 RETIRED_COMPACT_ENV = ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "200000")
 
 # Allowed by earlier templates. Each can run any command, which defeats the deny list
-# (`env rm -rf ...`, `find -exec`, `gh api -X DELETE`), so `init` takes them out again.
-RETIRED_ALLOW = ("Bash(env:*)", "Bash(timeout:*)", "Bash(python3:*)", "Bash(find:*)", "Bash(gh api:*)")
+# (`env rm -rf ...`, `find -exec`), so `init` takes them out again. `Bash(gh api:*)` is not
+# among them: the template allows it again and the guard checks each call.
+RETIRED_ALLOW = ("Bash(env:*)", "Bash(timeout:*)", "Bash(python3:*)", "Bash(find:*)")
 
 
 def merge_settings(target: Path) -> None:
@@ -109,10 +110,12 @@ def merge_settings(target: Path) -> None:
 
 def ensure_ignored(root: Path, entry: str) -> None:
     gitignore = root / ".gitignore"
-    lines = gitignore.read_text(encoding="utf-8").splitlines() if gitignore.exists() else []
-    if entry in lines:
+    text = gitignore.read_text(encoding="utf-8") if gitignore.exists() else ""
+    if entry in text.splitlines():
         return
     with gitignore.open("a", encoding="utf-8") as handle:
+        if text and not text.endswith("\n"):
+            handle.write("\n")
         handle.write(f"{entry}\n")
     print(f"  ignore  {entry}")
 
