@@ -46,6 +46,7 @@ Other ways to do step 1:
 - Claude Code before 2.1.292 has no `--marketplace`: `claude plugin marketplace add stcksmsh/nonslop`, then `claude plugin install nonslop@nonslop --scope user`.
 - Inside a session: `/plugin marketplace add stcksmsh/nonslop`, then `/plugin install nonslop@nonslop`.
 - Your claude.ai account: on [claude.ai/customize/plugins](https://claude.ai/customize/plugins) choose **Add > Add marketplace**, enter `stcksmsh/nonslop`, then add nonslop from the list. Claude Code signed in to that account syncs it as `nonslop@synced` when it starts, and cloud sessions get it too ([Plugins](https://claude.com/docs/plugins/overview#find-and-add-a-plugin), [synced plugins](https://code.claude.com/docs/en/plugins/loading#plugins-synced-from-claude-ai)). Not tested end to end yet.
+- Optional: to compact coordinator sessions earlier, run `/autocompact 250k` once in the main session; Claude Code has no plugin or settings key for the main session's window.
 - Working on nonslop itself: load a checkout for one session with `claude --plugin-dir /path/to/nonslop`.
 
 ## Running the CLI outside Claude Code

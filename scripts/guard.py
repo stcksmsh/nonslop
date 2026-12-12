@@ -1553,7 +1553,7 @@ class Guard:
     @staticmethod
     def secret_message(name: str) -> str:
         return (f"`{name}` holds secrets; its contents must not enter the conversation. "
-                "Read the `.example` file for the variable names, or report BLOCKED to the coordinator (a coordinator records it and goes on).")
+                "Read the `.example` file for the variable names, or, if you are a subagent, report BLOCKED to the coordinator; the coordinator notes it under its open items and continues with other work.")
 
 
 def deny(reason: str) -> None:
@@ -1580,7 +1580,7 @@ def main() -> int:
                                   "error": f"{type(error).__name__}: {error}"[:300]})
         if os.environ.get("SLOP_FAIL_OPEN") != "1":
             deny(f"internal error, so this call was not checked ({type(error).__name__}: {error}). "
-                 "Do not retry it in another form; a subagent reports BLOCKED to the coordinator; the coordinator records it and goes on.")
+                 "Do not retry it in another form; a subagent reports BLOCKED to the coordinator; the coordinator notes it under its open items and continues with other work.")
         return 0
     if hit is None:
         for merge in guard.merges.values():  # each merge let through: what it was checked for at which head

@@ -32,7 +32,6 @@ PRESENT = [
     ("agents/reviewer.md", "compare `git diff origin/<default>...<last reviewed sha>` with `git diff origin/<default>...<head>`"),
     ("agents/reviewer.md", "Code merged in from the default branch is out of scope"),
     ("agents/reviewer.md", "review the whole pull request only when your prompt asks for a full review"),
-    (SKILL, "the owner runs `/autocompact 250k` once"),
 ]
 ABSENT = [
     (SKILL, 'whenever "In flight" or "Waiting on owner" changes'),
@@ -40,6 +39,7 @@ ABSENT = [
     (SKILL, "run these Start steps again"),
     (SKILL, "Update the state file after every finished slice"),
     (SKILL, "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"),
+    (SKILL, "/autocompact 250k"),
     (SKILL, "unless the WARNING says the main checkout is behind"),
     ("agents/reviewer.md", "git diff <last reviewed sha>..<head>"),
     (SKILL, "merge both versions by hand"),

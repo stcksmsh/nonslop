@@ -9,6 +9,16 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/compatibility.md](docs/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.57
+
+- Owner-facing text only: the coordinator sends captures to the owner only for a taste or listening judgement; the
+  `/autocompact 250k` tip moves from the coordinator skill to the README install section; the wire skill infers
+  whether a project has a user interface and asks only when the repo does not settle it; the guard's secret and
+  internal-error denials say what a subagent and the coordinator each do with BLOCKED. Audit findings C1-C3 and the
+  review minors of #96 and #98.
+
+Upgrade: none.
+
 ## 0.2.56
 
 - The slice guard no longer denies a subagent for a directory path ending in `nonslop` (`cd /x/nonslop`, `git -C`, an existing directory); `nonslop`, `cli/nonslop` and `bin/nonslop` still count. Its deny text names the word that matched.
