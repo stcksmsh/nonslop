@@ -313,6 +313,16 @@ def test_guard(repo: Path) -> None:
     check("guard still denies the nonslop file run through a shell", '"deny"' in out and "cli/nonslop" in out, out)
     out = bash(f"echo x | xargs {checkout}/cli/nonslop", agent="a1")
     check("guard still denies the nonslop file run through xargs", '"deny"' in out, out)
+    # the same word as a cd argument and in command position (an existing file, a missing path) stays denied
+    program = repo / "w" / "tools" / "nonslop"
+    program.parent.mkdir()
+    program.write_text("#!/bin/sh\n", encoding="utf-8")
+    program.chmod(0o755)
+    for target in (program, repo / "nope" / "nonslop"):
+        for command in (f"cd {target} || {target} slice verify b", f"cd {target} && {target} status",
+                        f"cd {target}; {target} status", f"pushd {target} && {target} status"):
+            out = bash(command, agent="a1")
+            check(f"guard denies a subagent `{command}`", '"deny"' in out, out)
     out = bash('bash -c "nonslop status"', agent="a1")
     check("guard denies a hidden nonslop and names the word", '"deny"' in out and "`nonslop`" in out, out)
     out = bash("echo slice new | xargs nonslop")

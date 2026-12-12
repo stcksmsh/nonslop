@@ -704,24 +704,38 @@ def plain_mentions(argv: list[str], command: str, lone: bool) -> int:
 
 
 def without_directories(command: str) -> str:
-    """`command` with its literal words that are a directory path ending in `nonslop` (`cd /x/nonslop`,
-    an existing directory) replaced: a directory is not the program. `nonslop`, `cli/nonslop` and
-    `bin/nonslop` always count."""
+    """`command` with its literal words that are a directory path ending in `nonslop` replaced one by
+    one at their own place: the argument of `cd`, `pushd` or `git -C` unless it is an existing
+    non-directory, or an existing directory. A directory is not the program, but the same word in
+    command position is. `nonslop`, `cli/nonslop` and `bin/nonslop` always count."""
     tokens, _ = SH._lex(command)
-    words = [word for kind, word in tokens if kind == "w"]
-    for i, raw in enumerate(words):
+    spans, pos, prev = [], 0, []
+    for kind, raw in tokens:
+        at = command.find(raw, pos)
+        if at < 0:
+            continue
+        pos = at + len(raw)
         word = dequoted(raw)
-        if ("/" in word and NONSLOP.search(word) and not NONSLOP_PROG.fullmatch(word)
-                and not NOT_LITERAL.search(word) and not re.search(r"[$`]", raw)
-                and (os.path.isdir(word) or (i and (words[i - 1] in ("cd", "pushd") or words[i - 2:i] == ["git", "-C"])))):
-            command = re.sub(rf"(?<!\S){re.escape(raw)}(?!\S)", "DIR", command)
+        if kind == "w":
+            before = [w for k, w in prev[-2:] if k == "w"]
+            named = (os.path.isabs(word) and NONSLOP.search(word) and not NONSLOP_PROG.fullmatch(word)
+                     and not NOT_LITERAL.search(word) and not re.search(r"[$`]", raw))
+            cd_arg = before[-1:] in (["cd"], ["pushd"]) and prev[-1][0] == "w" or before == ["git", "-C"]
+            # a relative path is read from this process's directory, not the call's, so only absolute ones are neutralised
+            if named and (os.path.isdir(word) or (cd_arg and not os.path.exists(word))):
+                spans.append((at, pos))
+        prev.append((kind, raw))
+    for at, end in reversed(spans):
+        command = command[:at] + "DIR" + command[end:]
     return command
 
 
 def matched_word(command: str) -> str:
-    """The first word of `command` that names nonslop, for the deny text."""
-    words = (w.strip("\"'`;&|()") for w in without_directories(command).split())
-    return next((w for w in words if NONSLOP.search(w)), "nonslop")
+    """The word of `command` that names nonslop, for the deny text."""
+    for kind, raw in SH._lex(without_directories(command))[0]:
+        if kind == "w" and (hit := re.search(r"[^\s\"'`;&|()]*nonslop[^\s\"'`;&|()]*", dequoted(raw))):
+            return hit.group()
+    return "nonslop"
 
 
 def hidden_nonslop(command: str, bodies: list[str]) -> bool:
@@ -729,7 +743,7 @@ def hidden_nonslop(command: str, bodies: list[str]) -> bool:
     wrapper's or another program's words, a redirection, a comment. `bodies` are heredoc bodies read
     only as text, where it may be named."""
     command = without_directories(command)
-    named =len(NONSLOP.findall(dequoted(command))) - sum(len(NONSLOP.findall(dequoted(b))) for b in bodies)
+    named = len(NONSLOP.findall(dequoted(command))) - sum(len(NONSLOP.findall(dequoted(b))) for b in bodies)
     if named <= 0:
         return False
     tokens, subs = SH._lex(command)
