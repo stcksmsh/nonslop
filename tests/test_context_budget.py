@@ -168,6 +168,32 @@ def main() -> None:
             assert "estimated 230,000 tokens" in out["hookSpecificOutput"]["additionalContext"], \
                 f"a malformed batch {junk!r} adds nothing and does not crash"
 
+        # SessionStart on compact clears the sent marker and the estimate, so the next crossing reports again.
+        sessions = estimate.parent
+        crossing = {"tool_input": {}, "tool_response": big, "session_id": "cloud-5", "transcript_path": ""}
+        assert "an estimated" in context_of(hook(repo, transcript, **crossing)), "cloud session crosses the budget"
+        assert (sessions / "cloud-5.sent").is_file()
+        assert hook(repo, transcript, **crossing) == "", "one message per crossing"
+
+        def session_start(source: str) -> None:
+            payload = {"hook_event_name": "SessionStart", "cwd": str(repo), "source": source, "session_id": "cloud-5"}
+            started = subprocess.run([sys.executable, str(ROOT / "scripts" / "session_start.py")],
+                                     input=json.dumps(payload), capture_output=True, text=True, check=False)
+            assert started.returncode == 0, started.stderr
+
+        (sessions / "cloud-5.sent").unlink()
+        session_start("compact")  # no .sent: no error
+        (sessions / "cloud-5.sent").write_text("", encoding="utf-8")
+        session_start("compact")
+        assert not (sessions / "cloud-5.sent").exists() and not (sessions / "cloud-5.context").exists(), \
+            "SessionStart compact clears the marker and the estimate"
+        assert hook(repo, transcript, tool_response="x" * 100, session_id="cloud-5", transcript_path="") == "", \
+            "under the budget after the compaction: nothing"
+        assert "an estimated" in context_of(hook(repo, transcript, **crossing)), "the next crossing sends it again"
+        (sessions / "cloud-5.sent").write_text("", encoding="utf-8")
+        session_start("clear")
+        assert not (sessions / "cloud-5.sent").exists(), "SessionStart clear clears the marker"
+
         # UserPromptSubmit gets no window: it uses the one this session's last tool hook saw.
         write_transcript(transcript, assistant(160_000))
         assert hook(repo, transcript, event="UserPromptSubmit", session_id="s-win") == "", \

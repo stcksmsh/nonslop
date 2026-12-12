@@ -148,6 +148,8 @@ nonslop gates
 nonslop: gates passed
 ```
 
+A project without CI has nothing for the merge guard to wait on: put its test and lint commands in `[verify].run` and set `allow_no_ci = true` under `[merge]`. `nonslop init` warns while both `[verify].run` and `[done].run` are empty.
+
 ## 5. Write a brief and open the slice
 
 The coordinator writes one brief per slice. `## Task`, `## Branch`, `## Scope` with `In:` paths, and a `## Done means` list of checkable items are required (the coordinator numbers them, `slice new` also takes `-` or `*` bullets); the other sections are what a builder who has never seen the project needs. Briefs go under the scratch directory, which `init` git-ignored:

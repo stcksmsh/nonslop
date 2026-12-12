@@ -31,6 +31,7 @@ def main() -> None:
         assert not (repo / ".nonslop.toml").exists(), "invalid TOML must not create the config"
 
         result = init(repo, first)
+        result_first = result
         assert result.returncode == 0, result.stderr
         assert (repo / ".nonslop.toml").read_text(encoding="utf-8") == first.read_text(encoding="utf-8")
 
@@ -77,6 +78,22 @@ def main() -> None:
         assert cleaned["autoCompactWindow"] == 150000, "a person's autoCompactWindow must be kept"
         init(legacy, first)
         assert (legacy / ".claude" / "settings.json").read_text(encoding="utf-8") == after, "init must be idempotent"
+
+        warning = "warn    no gates in [verify].run or [done].run"
+        assert warning in result_first.stdout, "no gates: warned"
+        assert warning in init(repo, second).stdout, "an existing file without gates warns too"
+        plain = work / "plain"
+        subprocess.run(["git", "init", "-q", str(plain)], check=True)
+        default = subprocess.run([sys.executable, str(BIN), "init"], cwd=plain, capture_output=True, text=True,
+                                 check=False)
+        assert warning in default.stdout and "allow_no_ci = true" in default.stdout, default.stdout
+        for name, body in (("verify", '[verify]\nrun = ["test"]\n'), ("done", '[done]\nrun = ["test"]\n')):
+            gated = work / f"{name}.toml"
+            gated.write_text('[commands]\ntest = "a"\n' + body, encoding="utf-8")
+            target = work / f"gated-{name}"
+            subprocess.run(["git", "init", "-q", str(target)], check=True)
+            result = init(target, gated)
+            assert result.returncode == 0 and warning not in result.stdout, f"a [{name}] gate: no warning"
 
         broken = work / "broken"
         subprocess.run(["git", "init", "-q", str(broken)], check=True)

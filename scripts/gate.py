@@ -3,7 +3,7 @@
   nonslop gate [--wait] [--interval SECONDS] [--path DIR]
 
 Checks free memory, load, power and free disk, one line each. Exit 0 when all pass, 1 when one
-fails, 2 to park: on battery below PARK_BATTERY_PCT, where no job should start or keep running;
+fails, 2 to park: on battery below PARK_BATTERY_PCT, where no heavy job should start until on AC;
 64 on a usage error.
 --wait rechecks every --interval seconds (default 60) until all pass; a park ends it at once.
 Linux only: a missing /proc or sysfs entry fails its check instead of passing it.
@@ -105,7 +105,7 @@ def evaluate(path: Path) -> int:
     for _, line in results:
         print(line)
     if not on_ac and battery is not None and battery < PARK_BATTERY_PCT:
-        print(f"PARK    on battery {battery}% (below {PARK_BATTERY_PCT}%): start nothing, stop what can stop")
+        print(f"PARK    on battery {battery}% (below {PARK_BATTERY_PCT}%): start no heavy job until on AC")
         return 2
     return 0 if all(ok for ok, _ in results) else 1
 

@@ -111,6 +111,8 @@ def cases(work: Path) -> None:
     box.supply("BAT0", "Battery", capacity="19")
     code, out = box.gate()
     check("battery 19% off AC parks", code == 2 and "PARK" in out, out)
+    check("the park line advises, it does not tell anything to stop",
+          "start no heavy job until on AC" in out and "stop what can stop" not in out, out)
     code, out = box.gate("--wait", "--interval", "1")
     check("--wait exits 2 at once on park", code == 2 and out.count("PARK") == 1, out)
     box.supply("USBC", "USB", online="1")
