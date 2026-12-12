@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PostToolBatch, PostToolUse and UserPromptSubmit hook: stop a main session whose context has reached the budget.
+"""PostToolBatch, PostToolUse and UserPromptSubmit hook: tell a main session whose context has reached the budget to update its state file and keep working.
 
 The context size is the last main-chain assistant message's `usage`: input_tokens plus
 cache_read_input_tokens plus cache_creation_input_tokens, read from the transcript Claude Code names
@@ -20,12 +20,13 @@ compacts earlier, and hook input does not say so. The window is kept per session
 UserPromptSubmit, which gets none, uses the window the last tool hook saw. With no window seen (older
 Claude Code) or a malformed or zero one, the default is 200000.
 
-At or over the budget: PostToolBatch (what hooks/hooks.json registers) adds the checkpoint message as
-context before the next model call (its `decision: "block"` would end the turn, leaving the model no turn
-to checkpoint in); UserPromptSubmit adds it as context too, because blocking the prompt would hide it from
-the model. PostToolUse blocks with the message, which Claude Code shows the model next to the tool result;
-hooks/hooks.json does not register it, and it stays for a Claude Code without PostToolBatch, where
-registering this script on PostToolUse instead is the fallback.
+At or over the budget the hook adds the message as `additionalContext` and never blocks: a block would end
+the turn or hide the prompt, and a session never stops for context (auto-compaction follows, and
+SessionStart brings the state back). PostToolBatch (what hooks/hooks.json registers), UserPromptSubmit and
+PostToolUse, the fallback for a Claude Code without PostToolBatch, all use `hookSpecificOutput.additionalContext`.
+The message is sent once per crossing: scratch (`.sent`, per session) remembers it, and a call under the
+budget (after a compaction) clears that, so the next crossing sends it again. If scratch is unwritable it
+is sent every time.
 
 A cloud session has no transcript on disk (`transcript_path` is empty), so there the hook estimates:
 a fixed allowance for the system prompt and tools, plus the characters of every prompt, tool input and
@@ -55,9 +56,10 @@ CHARS_PER_TOKEN = 4
 
 MESSAGE = """\
 nonslop context budget: this session's context is {estimate}{used:,} tokens, at or over the budget of {budget:,} \
-([context] budget_tokens in .nonslop.toml). Checkpoint now and start no new work: write owner decisions, \
-open findings and the next step to the state file, commit and push, report to the coordinator (or the \
-owner) where you stopped and what comes next, then end the session. The coordinator restarts a fresh one."""
+([context] budget_tokens in .nonslop.toml). Bring the state file up to date now (owner decisions, open \
+findings, next step; a local edit, no commit or state PR needed), then carry on with the current work in \
+this same turn. Context is not a reason to pause or hand over: auto-compaction follows and SessionStart \
+restores the state."""
 
 
 def window_size(hook_input: dict) -> int | None:
@@ -165,6 +167,13 @@ def estimated_tokens(hook_input: dict, start: Path) -> int | None:
     return ESTIMATE_BASE_TOKENS + chars // CHARS_PER_TOKEN
 
 
+def sent_marker(hook_input: dict, start: Path) -> Path | None:
+    """Per-session scratch file that says the message was sent for this crossing; None without a session id."""
+    session_id = hook_input.get("session_id")
+    loaded = load_config(start)
+    return session_file(*loaded, session_id, ".sent") if session_id and loaded else None
+
+
 def main() -> int:
     try:
         return check()
@@ -182,14 +191,22 @@ def check() -> int:
         return 0
     transcript = hook_input.get("transcript_path", "")
     used = context_tokens(transcript) if transcript else estimated_tokens(hook_input, start)
+    sent = sent_marker(hook_input, start)
     if used is None or used < limit:
+        if sent:
+            sent.unlink(missing_ok=True)  # under the budget again: the next crossing sends the message again
         return 0
+    if sent:
+        if sent.exists():
+            return 0
+        try:
+            sent.parent.mkdir(parents=True, exist_ok=True)
+            sent.write_text("1", encoding="utf-8")
+        except OSError:
+            pass  # unwritable scratch: tell every time
     message = MESSAGE.format(used=used, budget=limit, estimate="" if transcript else "an estimated ")
     event = hook_input.get("hook_event_name")
-    if event in ("UserPromptSubmit", "PostToolBatch"):
-        output = {"hookSpecificOutput": {"hookEventName": event, "additionalContext": message}}
-    else:
-        output = {"decision": "block", "reason": message}
+    output = {"hookSpecificOutput": {"hookEventName": event, "additionalContext": message}}
     print(json.dumps(output), flush=True)
     return 0
 

@@ -164,7 +164,7 @@ The hooks come from the plugin itself, [hooks/hooks.json](../hooks/hooks.json), 
 | `UserPromptSubmit` | (any) | `scripts/session_start.py --late` | **experimental**: as the `PostToolUse` `--late` hook |
 | `UserPromptSubmit` | (any) | `scripts/context_budget.py` | stable |
 
-The context budget's default follows `context_window.context_window_size` in hook input when Claude Code sends it (2.1.345 and later): three quarters of the window, capped at 200000; without it, 200000 ([scripts/context_budget.py](../scripts/context_budget.py) `budget`). For `settings.json` the changelog says an unrecognized event name made the whole file ignored before 2.1.101.
+The context budget's default follows `context_window.context_window_size` in hook input when Claude Code sends it (2.1.345 and later): three quarters of the window, capped at 200000; without it, 200000 ([scripts/context_budget.py](../scripts/context_budget.py) `budget`). At or over the budget the hook adds one `additionalContext` note per crossing and never blocks; the session carries on and auto-compaction follows. For `settings.json` the changelog says an unrecognized event name made the whole file ignored before 2.1.101.
 
 ### Skills and agents
 
