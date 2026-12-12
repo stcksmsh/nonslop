@@ -204,7 +204,7 @@ def test_compact_budget(work: Path, repo: Path) -> None:
               out.startswith(RESUME) and "- claude/widget: open" in out and "- claude/dirty" in out
               and out.rstrip().endswith(POINTER), out[-400:])
     check("doubled state: truncated with the file to read",
-          "[truncated: read docs/STATE.md for the rest]" in out and "## Waiting on owner" in real, out[-400:])
+          "[truncated: read docs/STATE.md for the rest]" in out and "## Owner only" in real, out[-400:])
     state.write_text("# State\n## Goal\nNo working sections here.\n", encoding="utf-8")
     out = start(repo, typed)
     check("state without the sections: the rest still printed",
