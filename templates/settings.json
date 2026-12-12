@@ -29,6 +29,7 @@
       "Bash(gh pr diff:*)",
       "Bash(gh pr ready:*)",
       "Bash(gh run:*)",
+      "Bash(gh api:*)",
       "Bash(ls:*)",
       "Bash(cat:*)",
       "Bash(head:*)",
