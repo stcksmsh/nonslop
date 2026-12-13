@@ -135,7 +135,9 @@ def approved_gates_only(config: dict, cwd: Path, branch: str) -> list[str]:
     base = git_out(["merge-base", f"origin/{default}", "HEAD"], cwd)[1]
     notes: list[str] = []
     # The default branch's config judges, as in `slice verify`: the branch's own could approve itself.
-    config_ref = ["--config-ref", f"origin/{default}"]
+    # A default branch not wired yet has none, and slopstop refuses a ref without one.
+    wired = git_out(["show", f"origin/{default}:.nonslop.toml"], cwd)[0] == 0
+    config_ref = ["--config-ref", f"origin/{default}"] if wired else []
     if not base or slices.slop_failures_with_approved_gates(cwd, base, config_ref, record, notes):
         return []
     return notes

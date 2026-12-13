@@ -131,7 +131,7 @@ def cmd_new(args: list[str]) -> int:
         record = {**existing, **fields, "brief": record["brief"], "dispatches": record["dispatches"],
                   "status": "open" if existing["status"] == "blocked" else existing["status"]}
         # A verify judged the old scope and gate files: it says nothing about the new ones.
-        rescoped = any(existing.get(key) != fields.get(key) for key in ("scope_in", "gate_files"))
+        rescoped = any((existing.get(key) or []) != (fields.get(key) or []) for key in ("scope_in", "gate_files"))
         if rescoped:
             record.pop("verify", None)
         print(f"note: kept {len(existing.get('reviews') or [])} review(s) ({slices.must_fix_rounds(existing)} must-fix "
@@ -145,13 +145,13 @@ def cmd_new(args: list[str]) -> int:
 # ---------------------------------------------------------------- verify
 
 GATE_INTERVAL_S = 60
-GATE_TIMEOUT_S = 1800
+GATE_TIMEOUT_S = 600
 
 
-def machine_busy(path: Path) -> str:
+def machine_busy(path: Path) -> tuple[int, str]:
     """Wait as `nonslop gate --wait` does, so a verify beside a build or another verify does not exhaust
-    the machine: up to GATE_TIMEOUT_S, and not at all on a park. "" once the gate passes, else the
-    gate's failing lines."""
+    the machine: up to GATE_TIMEOUT_S, and not at all on a park. The gate's last code, and its failing
+    lines when it is not 0."""
     out, said = io.StringIO(), []
     real = sys.stdout
 
@@ -164,10 +164,10 @@ def machine_busy(path: Path) -> str:
     with contextlib.redirect_stdout(out):
         code = gate.wait_until_clear(path, GATE_INTERVAL_S, GATE_TIMEOUT_S, say)
     if code == 0:
-        return ""
+        return 0, ""
     lines = out.getvalue().splitlines()
     last = max((i for i, line in enumerate(lines) if line.startswith("memory ")), default=0)
-    return "; ".join(line.strip() for line in lines[last:] if "FAIL" in line or line.startswith("PARK"))
+    return code, "; ".join(line.strip() for line in lines[last:] if "FAIL" in line or line.startswith("PARK"))
 
 
 def cmd_verify(args: list[str]) -> int:
@@ -228,9 +228,12 @@ def cmd_verify(args: list[str]) -> int:
         if error:
             failures.append(f".nonslop.toml: {error}")
         elif gates:
-            if busy := machine_busy(tree):
+            code, busy = machine_busy(tree)
+            if code == 2:  # parked on a low battery: a run could take the machine down with it
                 failures.append(f"machine gate: {busy}")
             else:
+                if code:  # a box that never clears (a small cloud VM) must not block every verify for good
+                    print(f"gate still closed after {GATE_TIMEOUT_S / 60:g} min ({busy}); running anyway", flush=True)
                 failures.extend(run_gates(tree_config, tree, log_dir, gates))
         else:
             notes.append("no gates configured in [done].run or [verify].run: only slop checks and scope were verified")

@@ -204,7 +204,7 @@ nonslop dispatch show <queue.toml>                          # jobs with owner, l
 nonslop dispatch label <repo-dir> <pr> needs-device|cloud-ok   # set one label on the PR, remove the other
 ```
 
-`gate` reads `/proc` and `/sys`, so it is Linux only; a missing entry fails its check. The queue is `[[job]]` tables (`repo`, `branch`, `pr`, `heavy`, `note`) in priority order; claims, done marks and the heavy lock are in `<queue>.state.json` beside it. A claim lives while its `--pid` runs: from Claude Code's Bash tool pass `--pid $PPID`. A reused pid can keep a dead claim alive, `done` does not check who holds the job, and a USB power supply that is online counts as AC.
+`gate` reads `/proc` and `/sys`, so it is Linux only; a missing `/proc` entry fails its check, and a missing `/sys/class/power_supply` (containers, cloud VMs) counts as no battery, on AC. The queue is `[[job]]` tables (`repo`, `branch`, `pr`, `heavy`, `note`) in priority order; claims, done marks and the heavy lock are in `<queue>.state.json` beside it. A claim lives while its `--pid` runs: from Claude Code's Bash tool pass `--pid $PPID`. A reused pid can keep a dead claim alive, `done` does not check who holds the job, and a USB power supply that is online counts as AC.
 
 ## Cloud and laptop
 

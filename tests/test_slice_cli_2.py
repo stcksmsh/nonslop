@@ -1,6 +1,6 @@
 """Slice commands across a re-dispatch and under load: `slice new --force` keeps the review history,
 `slice verify` waits on the machine gate and fails cleanly on a mistyped config table, and the
-builder's hand-back check passes an owner-approved gate change. Run: python3 tests/test_slice_cli_2.py
+builder's hand-back check passes an owner-approved gate change, also before main is wired. Run: python3 tests/test_slice_cli_2.py
 """
 import contextlib
 import importlib
@@ -23,9 +23,9 @@ check, git, cli, CONFIG = trust.check, trust.git, trust.nonslop, trust.CONFIG
 PY = sys.executable
 
 
-def make_repo(work: Path) -> Path:
+def make_repo(work: Path, config: str | None = CONFIG) -> Path:
     work.mkdir(parents=True)
-    repo = trust.make_repo(work, "repo", CONFIG)
+    repo = trust.make_repo(work, "repo", config)
     git(repo, "remote", "set-head", "origin", "main")
     return repo
 
@@ -118,6 +118,8 @@ def test_verify_waits_on_gate(work: Path) -> None:
         code = codes.pop(0) if codes else 1
         print("memory  ok    MemAvailable 9.0 GB (need >= 8 GB)" if code == 0 else
               "memory  FAIL  MemAvailable 1.0 GB (need >= 8 GB)")
+        if code == 2:
+            print("PARK    on battery 10% (below 20%): start no heavy job until on AC")
         return code
 
     real = gate.evaluate, slice_cli.GATE_INTERVAL_S, slice_cli.GATE_TIMEOUT_S
@@ -130,8 +132,14 @@ def test_verify_waits_on_gate(work: Path) -> None:
               and "MemAvailable 1.0 GB" in out and "ok  claude/busy verified" in out, out)
         slice_cli.GATE_TIMEOUT_S = 0.05
         code, out = verify_in_process(repo, "claude/busy")
-        check("verify fails with the gate's message when the gate never passes",
-              code == 1 and "FAIL machine gate: memory  FAIL  MemAvailable 1.0 GB (need >= 8 GB)" in out, out)
+        check("verify warns once and runs the gates anyway when the gate never clears",
+              code == 0 and out.count("gate still closed after") == 1
+              and "(memory  FAIL  MemAvailable 1.0 GB (need >= 8 GB)); running anyway" in out
+              and "ok  claude/busy verified" in out, out)
+        codes[:] = [2]
+        code, out = verify_in_process(repo, "claude/busy")
+        check("verify on a parked gate fails with the park line and runs no gates",
+              code == 1 and "FAIL machine gate: " in out and "PARK" in out and "running anyway" not in out, out)
     finally:
         gate.evaluate, slice_cli.GATE_INTERVAL_S, slice_cli.GATE_TIMEOUT_S = real
     platform = sys.platform
@@ -162,6 +170,13 @@ def test_verify_bad_table(work: Path) -> None:
               and "Traceback" not in result.stderr, result.stdout + result.stderr)
 
 
+def stop(session: str, cwd: Path) -> subprocess.CompletedProcess:
+    payload = {"cwd": str(cwd), "session_id": session, "hook_event_name": "SubagentStop", "agent_id": session,
+               "stop_hook_active": False, "last_assistant_message": "DONE 1 abc"}
+    return subprocess.run([PY, str(ROOT / "scripts" / "slop_stop.py")], input=json.dumps(payload),
+                          capture_output=True, text=True, check=False, env={**os.environ, "SLOP_ALL": "0"})
+
+
 def test_handback_approved_gate(work: Path) -> None:
     repo = make_repo(work)
     cli(repo, "slice", "new", str(brief(repo, "gates", "src/gates.py .nonslop.toml .github/workflows/ci.yml",
@@ -172,18 +187,12 @@ def test_handback_approved_gate(work: Path) -> None:
     tree = worktree(repo, "gates")
     commit(tree, ".nonslop.toml", CONFIG + "# approved\n", push=False)
 
-    def stop(session: str, cwd: Path = tree) -> subprocess.CompletedProcess:
-        payload = {"cwd": str(cwd), "session_id": session, "hook_event_name": "SubagentStop", "agent_id": session,
-                   "stop_hook_active": False, "last_assistant_message": "DONE 1 abc"}
-        return subprocess.run([PY, str(ROOT / "scripts" / "slop_stop.py")], input=json.dumps(payload),
-                              capture_output=True, text=True, check=False, env={**os.environ, "SLOP_ALL": "0"})
-
-    result = stop("g1")
+    result = stop("g1", tree)
     check("hand-back with only an approved gate change: exit 0 with the note",
           result.returncode == 0 and "owner-approved gate change: .nonslop.toml" in result.stdout,
           (result.returncode, result.stdout, result.stderr))
     commit(tree, ".github/workflows/ci.yml", "on: [push, pull_request]\n", push=False)
-    result = stop("g2")
+    result = stop("g2", tree)
     check("hand-back that also changes an unapproved gate path still blocks on it",
           result.returncode == 2 and ".github/workflows/ci.yml" in result.stderr, (result.returncode, result.stderr))
 
@@ -199,11 +208,23 @@ def test_handback_approved_gate(work: Path) -> None:
           result.returncode == 2 and "owner-approved" not in result.stdout, (result.returncode, result.stdout, result.stderr))
 
 
+def test_handback_unwired_main(work: Path) -> None:
+    repo = make_repo(work, None)  # main has no config yet; the checkout holds it uncommitted
+    cli(repo, "slice", "new", str(brief(repo, "wire", "src/wire.py .nonslop.toml", gate_files=".nonslop.toml")))
+    tree = worktree(repo, "wire")
+    commit(tree, ".nonslop.toml", CONFIG, push=False)
+    result = stop("w1", tree)
+    check("hand-back of the first wiring slice (main not wired) passes its approved config",
+          result.returncode == 0 and "owner-approved gate change: .nonslop.toml" in result.stdout
+          and "no .nonslop.toml at" not in result.stdout + result.stderr, (result.returncode, result.stdout, result.stderr))
+
+
 def body(work: Path) -> None:
     test_redispatch_keeps_reviews(work / "redispatch")
     test_verify_waits_on_gate(work / "gate")
     test_verify_bad_table(work / "table")
     test_handback_approved_gate(work / "handback")
+    test_handback_unwired_main(work / "unwired")
 
 
 def main() -> int:

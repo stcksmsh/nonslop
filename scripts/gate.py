@@ -65,8 +65,8 @@ def check_load() -> tuple[bool, str]:
 def power_state() -> tuple[bool, int | None, str | None]:
     """(on AC, lowest battery %, error). A machine with no battery is on AC."""
     base = SYS / "class" / "power_supply"
-    if not base.is_dir():
-        return False, None, f"{base} missing"
+    if not base.is_dir():  # containers and cloud VMs have no power supplies to list, and no battery
+        return True, None, None
     on_ac, capacities = False, []
     for supply in sorted(base.iterdir()):
         kind = read(supply / "type")
