@@ -6,7 +6,7 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
 "Upgrade" lists what a wired project must change by hand after updating, if anything.
 
 Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record fields count as the
-stable surface, and the semantic versioning policy for them, are in [docs/compatibility.md](docs/compatibility.md).
+stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
 ## 0.2.74
