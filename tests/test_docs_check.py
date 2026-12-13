@@ -127,6 +127,21 @@ def unit(work: Path) -> None:
     out = case("differs", {"docs/a.md": doc("A", "a.").replace("Read when:** a.", "Read when:** b.")})
     check("a header whose sentence differs from the index row fails",
           out == ["docs: docs/a.md header differs from docs/INDEX.md"], out)
+    out = case("coversdiffers", {"docs/a.md": doc("A", "a.").replace("Covers:** a.", "Covers:** b.")})
+    check("a header whose Covers sentence differs from the index row fails",
+          out == ["docs: docs/a.md header differs from docs/INDEX.md"], out)
+    exempt = '[state]\nfile = "docs/STATE.md"\n[docs]\nheader_exempt = ["docs/a.md", "CHANGELOG.md"]\n'
+    out = case("headconfig", {".nonslop.toml": exempt, "docs/a.md": "# A\n"})
+    check("without a default branch ref the head's config judges", out == [], out)
+    out = case("defaultconfig", {".nonslop.toml": exempt, "docs/a.md": "# A\n"}, default=base)
+    check("the default branch's config takes precedence over the head's",
+          out == ["docs: docs/a.md header missing"], out)
+    for key, value in (("index", "3"), ("check", "'no'")):
+        out = case(f"bad{key}", {".nonslop.toml": f"[docs]\n{key} = {value}\n"})
+        check(f"a bad [docs] {key} is a config error", len(out) == 1 and out[0].startswith(f".nonslop.toml: [docs].{key} must be"), out)
+    out = case("lacks", {DEFAULT_INDEX: INDEX.replace("| [docs/plain.md](plain.md) | p. |", "| [docs/plain.md](plain.md) | |")})
+    check("an index row with an empty Covers cell fails",
+          out == ["docs: docs/INDEX.md:9 row lacks Covers/Read when", "docs: docs/plain.md header differs from docs/INDEX.md"], out)
     out = case("selfdiffers", {DEFAULT_INDEX: INDEX.replace("| i. | i. |", "| i. | j. |")})
     check("the index's own header is compared to its own row",
           out == ["docs: docs/INDEX.md header differs from docs/INDEX.md"], out)
@@ -152,6 +167,17 @@ def unit(work: Path) -> None:
                                                         "[root](/src/a.py) [q](plain.md?x=1)\n"
                                                         "```md\n[fenced](nowhere.md)\n```\n`[code](nowhere.md)`\n")})
     check("web, mail, anchor, root-relative and existing links pass, and links in code are not links", out == [], out)
+    out = case("linkedges", {"docs/a.md": doc("A", "a.", "\n[dir](../src) [dir2](../src/) [t](plain.md \"a title\") [s](plain.md 'a title') "
+                                                        "[tel](tel:+1) [ftp](ftp://x/y) [odd](foo:bar)\n"
+                                                        "~~~\n[a](nowhere.md)\n~~~\n```\n[b](nowhere.md)\n~~~\n[c](nowhere.md)\n```\n")})
+    check("folder links, titled links, any scheme: link and links inside ~~~ and ``` fences pass", out == [], out)
+    out = case("titlemissing", {"docs/a.md": doc("A", "a.", "\n[x](gone.md \"a title\") [y](../nodir/)\n")})
+    check("a titled link is checked by its target, and a folder that does not exist fails",
+          out == ["docs: docs/a.md:5 links to gone.md, which does not exist",
+                  "docs: docs/a.md:5 links to ../nodir/, which does not exist"], out)
+    out = case("afterfence", {"docs/a.md": doc("A", "a.", "\n~~~\n[a](x.md)\n~~~\n[d](gone.md)\n")})
+    check("a link after a closed fence is checked again",
+          out == ["docs: docs/a.md:8 links to gone.md, which does not exist"], out)
     out = case("unchangedlink", {"src/a.py": "a = 2\n", "docs/a.md": doc("A", "a.", "\nNew.\n")})
     check("a broken link in a doc the slice did not change is not judged", out == [], out)
 
@@ -220,6 +246,13 @@ def verify(work: Path) -> None:
           result.returncode == 1 and "FAIL .nonslop.toml: [docs].check must be true or false" in result.stdout,
           result.stdout + result.stderr)
 
+    repo = wired(work, "badkey", CONFIG + "[docs]\nheader_exempt = 'x.md'\n")
+    trust.branch(repo, "nodoc", "src/", change_app)
+    result = nonslop(repo, "slice", "verify", "claude/nodoc")
+    check("a bad [docs] key fails verify as a config error",
+          result.returncode == 1 and "FAIL .nonslop.toml: [docs].header_exempt must be a list of path globs" in result.stdout,
+          result.stdout + result.stderr)
+
 
 def uncovered(work: Path) -> None:
     repo = work / "uncovered"
@@ -247,14 +280,64 @@ def uncovered(work: Path) -> None:
     result = nonslop(repo, "docs", "uncovered")
     check("docs uncovered exits 2 with no index", result.returncode == 2 and "no docs/INDEX.md at HEAD" in result.stderr,
           result.stdout + result.stderr)
+    result = nonslop(repo, "docs")
+    check("docs with no argument is a usage error", result.returncode == 2 and "usage:" in result.stderr, result.stderr)
     result = nonslop(repo, "docs", "covered")
-    check("docs with another subcommand is a usage error", result.returncode == 2 and "usage:" in result.stderr, result.stderr)
+    check("docs <words> with no index exits 2", result.returncode == 2 and "no docs/INDEX.md" in result.stderr,
+          result.stdout + result.stderr)
+
+
+def search(work: Path) -> None:
+    repo = work / "search"
+    git(work, "init", "-q", "-b", "main", str(repo))
+    names = [f"d{n}" for n in range(12)]
+    rows = "".join(f"| [docs/{n}.md]({n}.md) | {n} body sentence. | {n} read. | - |\n" for n in names)
+    files = {"docs/INDEX.md": "# Index\n\n> **Covers:** i. **Read when:** i.\n\n| Doc | Covers | Read when | Code |\n"
+             "|---|---|---|---|\n| [docs/INDEX.md](INDEX.md) | i. | i. | - |\n"
+             "| [docs/rev.md](rev.md) | the REVIEW cap rules. | rev. | - |\n"
+             "| [docs/two.md](two.md) | review cap, review again. | two. | - |\n"
+             "| [docs/deep.md](deep.md) | other. | deep. | - |\n"
+             "| [docs/ghost.md](ghost.md) | review cap. | ghost. | - |\n" + rows,
+             "docs/rev.md": "# Rev\n", "docs/two.md": "# Two\n",
+             "docs/deep.md": "# Deep\n" + "".join(f"line {n} review then cap {'x' * 200}\n" for n in range(5)) + "a.b and [x] here\n",
+             **{f"docs/{n}.md": f"# {n}\n\nfiller review cap a body\n" for n in names}}
+    (repo / "docs").mkdir()
+    for path, text in files.items():
+        (repo / path).write_text(text, encoding="utf-8")
+    git(repo, "add", *files)
+    git(repo, "commit", "-qm", "base")
+    result = nonslop(repo, "docs", "Review", "CAP")
+    lines = result.stdout.splitlines()
+    check("docs <words> exits 0 and prints tier 1 first, ranked by matches then path",
+          result.returncode == 0 and lines[:2] == ["docs/two.md  review cap, review again.", "docs/rev.md  the REVIEW cap rules."],
+          result.stdout + result.stderr)
+    at = lines.index("docs/deep.md") if "docs/deep.md" in lines else 0
+    check("tier 2 follows with at most 3 matching lines, trimmed to 160 characters",
+          at > 1 and lines[at + 1].startswith("  2: line 0 review then cap xxx") and len(lines[at + 1]) == 2 + 3 + 160
+          and lines[at + 3].startswith("  4: ") and not lines[at + 4].startswith("  "), result.stdout)
+    check("a doc the index lists but disk lacks is skipped", "docs/ghost.md" not in lines, result.stdout)
+    check("at most 10 docs are printed", len([line for line in lines if not line.startswith("  ")]) == 10, result.stdout)
+    result = nonslop(repo, "docs", "a.b")
+    check("regex characters are matched literally", result.returncode == 0 and result.stdout.startswith("docs/deep.md\n  "),
+          result.stdout + result.stderr)
+    result = nonslop(repo, "docs", "a.b", "[x]")
+    check("brackets are literal too", result.returncode == 0 and result.stdout.startswith("docs/deep.md\n  7: "), result.stdout)
+    result = nonslop(repo, "docs", "a.c")
+    check("a dot does not match any character", result.returncode == 1 and result.stdout == "no doc matches: a.c\n", result.stdout)
+    result = nonslop(repo, "docs", "zzqqxx")
+    check("no match prints the words and exits 1", result.returncode == 1 and result.stdout == "no doc matches: zzqqxx\n",
+          result.stdout + result.stderr)
+    (repo / "docs" / "d0.md").write_text("# d0\n\nunsaved zzqqxx edit\n", encoding="utf-8")
+    result = nonslop(repo, "docs", "zzqqxx")
+    check("uncommitted edits are searched", result.returncode == 0 and "docs/d0.md\n  3: unsaved zzqqxx edit" in result.stdout,
+          result.stdout + result.stderr)
 
 
 def body(work: Path) -> None:
     unit(work)
     verify(work)
     uncovered(work)
+    search(work)
 
 
 if __name__ == "__main__":

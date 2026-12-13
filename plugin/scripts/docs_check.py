@@ -21,15 +21,18 @@ from nonslop_config import CONFIG_NAME, ConfigError, apply_profile, git_out, loa
 from slices import glob_match
 
 DEFAULT_INDEX = "docs/INDEX.md"
-LINK = re.compile(r"\[[^\]]+\]\(([^)\s]+)\)")
+LINK = re.compile(r"""\[[^\]]+\]\(([^)\s]+)(?:\s+(?:"[^"]*"|'[^']*'))?\)""")
 GLOB = re.compile(r"`([^`]+)`")
 TRAILER = re.compile(r"^docs-unchanged:\s*(\S+?):\s+(.*\S)\s*$", re.IGNORECASE | re.MULTILINE)
 SHOWN = 3
 HEADER_EXEMPT = ["CHANGELOG.md", "THIRD_PARTY.md"]
 HEADER = re.compile(r"^> \*\*Covers:\*\* (.*?) \*\*Read when:\*\* (.*)$")
-FENCE = re.compile(r"^\s*(```|~~~)")
+FENCE = re.compile(r"^\s*(```+|~~~+)")
 CODE_SPAN = re.compile(r"`[^`]*`")
-SKIPPED_LINK = re.compile(r"^(https?|mailto):", re.IGNORECASE)
+SKIPPED_LINK = re.compile(r"^[a-z][a-z0-9+.-]*:", re.IGNORECASE)  # any scheme: https:, mailto:, tel:, ftp:, ...
+FOUND = 10
+SNIPPETS = 3
+LINE_MAX = 160
 
 
 def settings(config: dict) -> tuple[bool, str]:
@@ -106,6 +109,8 @@ def parse_index(text: str, index: str) -> tuple[list[Row], list[str]]:
         path = posixpath.normpath(posixpath.join(posixpath.dirname(index), target))
         covers, read = (row[col].replace("\\|", "|") if col is not None and col < len(row) else None
                         for col in (covers_col, read_col))
+        if (covers_col is not None and not covers) or (read_col is not None and not read):
+            failures.append(f"docs: {index}:{number} row lacks Covers/Read when")
         rows.append((path, globs, covers, read))
     return rows, failures
 
@@ -165,12 +170,16 @@ def header_failure(path: str, text: str, covers: str | None, read: str | None, i
 
 def link_failures(path: str, text: str, known: set[str]) -> list[str]:
     """Each relative link outside code that points at none of the `known` files and folders."""
-    failures, fenced = [], False
+    failures, fence = [], None
     for number, line in enumerate(text.splitlines(), 1):
-        if FENCE.match(line):
-            fenced = not fenced
+        opened = FENCE.match(line)
+        if opened:  # a fence closes only on its own marker, so `~~~` inside a ``` block is text
+            if fence is None:
+                fence = opened[1][0]
+            elif opened[1][0] == fence:
+                fence = None
             continue
-        if fenced:
+        if fence:
             continue
         for target in LINK.findall(CODE_SPAN.sub("", line)):
             bare = unquote(re.split(r"[#?]", target)[0])
@@ -250,10 +259,45 @@ def docs_failures(cwd: Path, base: str, head: str, index: str = DEFAULT_INDEX, d
     return failures
 
 
+def search(root: Path, index: str, words: list[str]) -> int:
+    """Docs the index lists whose row (path, Covers, Read when) holds every word, then the others whose text does,
+    read from the working tree so unsaved edits are found. Words are literal and case-insensitive."""
+    try:
+        text = (root / index).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        print(f"nonslop: no {index} in the working tree", file=sys.stderr)
+        return 2
+    given, words = words, [word.lower() for word in words]
+    first, second = [], []
+    for path, _, covers, read in parse_index(text, index)[0]:
+        try:
+            lines = (root / path).read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue  # verify reports a row whose doc is missing
+        row = f"{path} {covers or ''} {read or ''}".lower()
+        if all(word in row for word in words):
+            first.append((-sum(row.count(word) for word in words), path, covers or ""))
+        elif all(word in "\n".join(lines).lower() for word in words):
+            hits = [(number, line) for number, line in enumerate(lines, 1) if any(word in line.lower() for word in words)]
+            second.append((-sum(line.lower().count(word) for _, line in hits for word in words), path, hits[:SNIPPETS]))
+    if not first and not second:
+        print(f"no doc matches: {' '.join(given)}")
+        return 1
+    first.sort()
+    second.sort()
+    for _, path, covers in first[:FOUND]:
+        print(f"{path}  {covers}")
+    for _, path, hits in second[:max(FOUND - len(first), 0)]:
+        print(path)
+        for number, line in hits:
+            print(f"  {number}: {line.strip()[:LINE_MAX]}")
+    return 0
+
+
 def cmd_docs(args: list[str]) -> int:
-    """`nonslop docs uncovered`: the tracked files at HEAD that no Code glob in the index matches. Advisory only."""
-    if args != ["uncovered"]:
-        usage_error("usage: nonslop docs uncovered")
+    """`nonslop docs uncovered` lists the code no Code glob matches (advisory); `nonslop docs <words>` searches."""
+    if not args:
+        usage_error("usage: nonslop docs uncovered | nonslop docs <word> [<word>...]")
     root = worktree_root(Path.cwd())
     if root is None:
         sys.exit("nonslop: not inside a git repository")
@@ -264,6 +308,8 @@ def cmd_docs(args: list[str]) -> int:
         ignore = uncovered_ignore(config.get("docs", {}))
     except ConfigError as error:
         sys.exit(f"nonslop: {CONFIG_NAME}: {error}")
+    if args != ["uncovered"]:
+        return search(root, index, args)
     code, text = git_out(["show", f"HEAD:{index}"], root)
     if code != 0:
         print(f"nonslop: no {index} at HEAD", file=sys.stderr)
