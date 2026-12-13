@@ -29,9 +29,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import slices  # noqa: E402
 from done_check import not_the_main_sessions_slice  # noqa: E402
 from log_event import append  # noqa: E402
-from nonslop_config import (BUILDER, HANDBACK_DENIALS, git_out, handback_checked, handback_denials,  # noqa: E402
-                            handback_report, last_handback, load_config, note_handback, read_hook_input,
-                            read_json, start_dir, unchanged_since_start)
+from nonslop_config import (BUILDER, HANDBACK_DENIALS, default_branch, git_out, handback_checked,  # noqa: E402
+                            handback_denials, handback_report, last_handback, load_config, note_handback,
+                            read_hook_input, read_json, start_dir, unchanged_since_start)
 
 SLOP = Path(__file__).resolve().parent.parent / "tools" / "slopstop" / "slop.py"
 
@@ -98,6 +98,11 @@ def check(hook_input: dict, on_handback: bool, config: dict, root: Path, release
             print(json.dumps({"systemMessage": f"{crash}. This change was not slop-checked; check it by hand."}))
             return 0
         result = subprocess.CompletedProcess(result.args, 2, result.stdout, f"{crash}\n{result.stderr[-1500:]}")
+    if result.returncode == 2 and (notes := approved_gates_only(config, cwd, branch)):
+        log("pass", branch=branch, code=0, reason="owner-approved gate change")
+        print(json.dumps({"systemMessage": "nonslop: " + "; ".join(notes)}))
+        note_release(config, cwd, branch)
+        return 0
     if result.returncode == 2 and handback:
         # The report went out before this SubagentStop: a block would reach nobody.
         log("undelivered", branch=branch, code=result.returncode)
@@ -119,6 +124,20 @@ def check(hook_input: dict, on_handback: bool, config: dict, root: Path, release
     log("block" if result.returncode == 2 else "pass", branch=branch, code=result.returncode)
     note_release(config, cwd, branch)
     return result.returncode
+
+
+def approved_gates_only(config: dict, cwd: Path, branch: str) -> list[str]:
+    """When the slice's brief has `## Gate files` and every blocking finding is `gate-tampered` on one
+    of them, a note per approved path; else []. slopstop's hook prints text, so the findings come from
+    `slop.py check --json` against the same base, as `nonslop slice verify` reads them."""
+    record = slices.load(config, cwd, branch)
+    if not record.get("gate_files"):
+        return []
+    base = git_out(["merge-base", f"origin/{default_branch(cwd)}", "HEAD"], cwd)[1]
+    notes: list[str] = []
+    if not base or slices.slop_failures_with_approved_gates(cwd, base, [], record, notes):
+        return []
+    return notes
 
 
 def slop_release(stdout: str) -> str:

@@ -20,6 +20,8 @@
 No model is involved in any of these.
 """
 
+import contextlib
+import io
 import json
 import os
 import re
@@ -29,10 +31,11 @@ import time
 import tomllib
 from pathlib import Path
 
+import gate
 import slices
-from gates import run_gates
-from nonslop_config import (apply_profile, default_branch, git_out, load_config, main_root, read_json, state_dir,
-                            usage_error)
+from gates import config_error, run_gates
+from nonslop_config import (apply_profile, default_branch, git_out, load_config, main_root, pull_from_rest, read_json,
+                            state_dir, usage_error)
 
 SLOP = Path(__file__).resolve().parent.parent / "tools" / "slopstop" / "slop.py"
 VERDICTS = ("clean", "minor", "must-fix")
@@ -122,6 +125,13 @@ def cmd_new(args: list[str]) -> int:
             return 1
     record = {**fields, "status": "open", "brief": str(Path(paths[0]).resolve()), "created": int(time.time()),
               "reviews": [], "dispatches": existing.get("dispatches", 0) + 1 if existing else 1}
+    if existing and existing.get("status") in slices.OPEN:
+        # A re-dispatch or rescope of the same slice: its review history must survive, or the
+        # must-fix cap that escalates a slice that is not converging never fires.
+        record = {**existing, **fields, "brief": record["brief"], "dispatches": record["dispatches"],
+                  "status": "open" if existing["status"] == "blocked" else existing["status"]}
+        print(f"note: kept {len(existing.get('reviews') or [])} review(s) ({slices.must_fix_rounds(existing)} must-fix "
+              "round(s)) and the verify result of the open record; replaced its title, scope, done items and gate files")
     slices.save(config, root, record)
     print(f"ok  {record['branch']}: {len(record['done'])} done item(s), scope {', '.join(record['scope_in'])}")
     return 0
@@ -129,27 +139,30 @@ def cmd_new(args: list[str]) -> int:
 
 # ---------------------------------------------------------------- verify
 
-def slop_failures_with_approved_gates(tree: Path, base: str, slop_args: list[str], record: dict,
-                                      notes: list[str]) -> list[str]:
-    """The slop checks, with `gate-tampered` passed on the paths the brief's `## Gate files` lists.
-    Each one passed becomes a note, so an approved gate change is never silent."""
-    result = subprocess.run([sys.executable, str(SLOP), "check", "--base", base, "--json", *slop_args], cwd=tree,
-                            capture_output=True, text=True, check=False)
-    try:
-        findings = json.loads(result.stdout)
-    except json.JSONDecodeError:
-        findings = None
-    if result.returncode not in (0, 1) or not isinstance(findings, list):
-        return ["slop checks: " + (result.stdout.strip() or result.stderr.strip() or "no output")[:1500]]
-    blocking = []
-    for finding in findings:
-        if finding.get("sev") != "block":
-            continue
-        if finding.get("rule") == "gate-tampered" and slices.approved_gate(finding.get("file", ""), record):
-            notes.append(f"owner-approved gate change: {finding['file']}")
-            continue
-        blocking.append(f"[{finding.get('rule')}] {finding.get('file')}:{finding.get('line')} {finding.get('msg')}")
-    return [f"slop checks: {line}" for line in blocking]
+GATE_INTERVAL_S = 60
+GATE_TIMEOUT_S = 1800
+
+
+def machine_busy(path: Path) -> str:
+    """Wait as `nonslop gate --wait` does, so a verify beside a build or another verify does not exhaust
+    the machine: up to GATE_TIMEOUT_S, and not at all on a park. "" once the gate passes, else the
+    gate's failing lines."""
+    out, said = io.StringIO(), []
+    real = sys.stdout
+
+    def say(_line: str) -> None:
+        if not said:
+            failing = "; ".join(line.strip() for line in out.getvalue().splitlines() if "FAIL" in line)
+            print(f"waiting for the machine gate before running the gates: {failing}", file=real, flush=True)
+            said.append(True)
+
+    with contextlib.redirect_stdout(out):
+        code = gate.wait_until_clear(path, GATE_INTERVAL_S, GATE_TIMEOUT_S, say)
+    if code == 0:
+        return ""
+    lines = out.getvalue().splitlines()
+    last = max((i for i, line in enumerate(lines) if line.startswith("memory ")), default=0)
+    return "; ".join(line.strip() for line in lines[last:] if "FAIL" in line or line.startswith("PARK"))
 
 
 def cmd_verify(args: list[str]) -> int:
@@ -198,16 +211,22 @@ def cmd_verify(args: list[str]) -> int:
             if stray := slices.outside_scope(record, changed):
                 failures.append(f"changed outside the slice's scope: {', '.join(stray[:8])}")
             if record.get("gate_files"):
-                failures.extend(slop_failures_with_approved_gates(tree, base, slop_args, record, notes))
+                failures.extend(slices.slop_failures_with_approved_gates(tree, base, slop_args, record, notes))
             else:
                 result = subprocess.run([sys.executable, str(SLOP), "check", "--base", base, *slop_args], cwd=tree,
                                         capture_output=True, text=True, check=False)
                 if result.returncode != 0:
                     failures.append("slop checks: " + (result.stdout.strip() or result.stderr.strip())[:1500])
         log_dir = state_dir(config, main) / "verify"
-        gates = tree_config.get("verify", {}).get("run") or tree_config.get("done", {}).get("run", [])
-        if gates:
-            failures.extend(run_gates(tree_config, tree, log_dir, gates))
+        error = config_error(tree_config)
+        gates = [] if error else tree_config.get("verify", {}).get("run") or tree_config.get("done", {}).get("run", [])
+        if error:
+            failures.append(f".nonslop.toml: {error}")
+        elif gates:
+            if busy := machine_busy(tree):
+                failures.append(f"machine gate: {busy}")
+            else:
+                failures.extend(run_gates(tree_config, tree, log_dir, gates))
         else:
             notes.append("no gates configured in [done].run or [verify].run: only slop checks and scope were verified")
     finally:
@@ -277,7 +296,7 @@ def cmd_close(args: list[str]) -> int:
     entry = next((e for e in worktree_entries(main)[1:] if e["branch"] == branch), None)
     if entry is None:
         return 0
-    pr = (pull_requests(main, limit=CLEAN_PR_LIMIT) or {}).get(branch)
+    pr = (pull_requests(main, limit=CLEAN_PR_LIMIT)[0] or {}).get(branch)
     reason = keep_reason(entry, pr) if managed(main, entry, prefix_of(config)) else NOT_MANAGED
     removed, note = (False, reason) if reason else remove_worktree(main, entry, pr)
     if removed:
@@ -327,20 +346,58 @@ def worktrees(root: Path) -> dict[str, Path]:
     return {entry["branch"]: entry["path"] for entry in worktree_entries(root) if entry["branch"]}
 
 
-def pull_requests(root: Path, limit: int = 100) -> dict[str, dict] | None:
-    fields = "number,headRefName,headRefOid,state,isDraft,mergeable,statusCheckRollup"
+PULLS = "repos/{owner}/{repo}"  # gh fills in the repository of the working directory
+
+
+def gh_json(root: Path, path: str) -> tuple[object, str]:
+    """One REST answer and "", or None and gh's error. REST, not `gh pr`: cloud sessions refuse GraphQL."""
     try:
-        result = subprocess.run(["gh", "pr", "list", "--state", "all", "--limit", str(limit), "--json", fields],
-                                cwd=root, capture_output=True, text=True, timeout=40, check=False)
-        rows = json.loads(result.stdout) if result.returncode == 0 else None
-    except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError):
-        return None
-    if rows is None:
-        return None
+        result = subprocess.run(["gh", "api", path], cwd=root, capture_output=True, text=True, timeout=40, check=False)
+    except FileNotFoundError:
+        return None, "gh is not installed"
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return None, f"gh api {path}: {error}"
+    if result.returncode != 0:
+        return None, (result.stderr.strip().splitlines() or [f"gh api {path} exited {result.returncode}"])[-1]
+    try:
+        return json.loads(result.stdout), ""
+    except json.JSONDecodeError:
+        return None, f"gh api {path} did not answer JSON"
+
+
+def pull_requests(root: Path, limit: int = 100) -> tuple[dict[str, dict] | None, str]:
+    """The newest `limit` pull requests by head branch, the newest kept per branch: number, headRefName,
+    headRefOid, state and isDraft. (None, gh's error) when GitHub is unreadable."""
     out: dict[str, dict] = {}
-    for row in rows:  # newest first; keep the newest per branch
-        out.setdefault(row["headRefName"], row)
-    return out
+    for page in range(1, -(-limit // 100) + 1):
+        rows, error = gh_json(root, f"{PULLS}/pulls?state=all&per_page=100&page={page}")
+        if error or not isinstance(rows, list):
+            return None, error or "the pull request list is not a list"
+        for row in rows:  # newest first
+            pull = pull_from_rest(row)
+            if pull is not None:
+                out.setdefault(pull["headRefName"], {**pull, "isDraft": bool(row.get("draft"))})
+        if len(rows) < 100:
+            break
+    return out, ""
+
+
+def open_pr_details(root: Path, pr: dict) -> str:
+    """Add mergeable and statusCheckRollup, as GitHub's GraphQL names them, to an open pull request; gh's
+    error when GitHub is unreadable, else ""."""
+    detail, error = gh_json(root, f"{PULLS}/pulls/{pr['number']}")
+    runs, error = (None, error) if error else gh_json(root, f"{PULLS}/commits/{pr['headRefOid']}/check-runs?per_page=100")
+    combined, error = (None, error) if error else gh_json(root, f"{PULLS}/commits/{pr['headRefOid']}/status")
+    if error:
+        return error
+    mergeable = detail.get("mergeable") if isinstance(detail, dict) else None
+    pr["mergeable"] = "CONFLICTING" if mergeable is False else "MERGEABLE" if mergeable else "UNKNOWN"
+    rollup = [{"status": r.get("status"), "conclusion": r.get("conclusion")}
+              for r in (runs.get("check_runs") if isinstance(runs, dict) else None) or [] if isinstance(r, dict)]
+    rollup += [{"state": s.get("state")}
+               for s in (combined.get("statuses") if isinstance(combined, dict) else None) or [] if isinstance(s, dict)]
+    pr["statusCheckRollup"] = rollup
+    return ""
 
 
 def ci_word(pr: dict) -> str:
@@ -354,7 +411,8 @@ def ci_word(pr: dict) -> str:
     return "ci-green"
 
 
-def slice_lines(config: dict, root: Path, remote: bool) -> list[str]:
+def slice_lines(config: dict, root: Path, remote: bool) -> tuple[list[str], str]:
+    """The status lines, and gh's error when GitHub was to be read and could not be."""
     main = main_root(root) or root
     prefix = prefix_of(config)
     default = default_branch(main)
@@ -362,7 +420,7 @@ def slice_lines(config: dict, root: Path, remote: bool) -> list[str]:
         git_out(["fetch", "--quiet", "--prune", "origin"], main, timeout=120)
     records = {r["branch"]: r for r in slices.all_records(config, main)}
     trees = worktrees(main)
-    prs = pull_requests(main) if remote else None
+    prs, unreadable = pull_requests(main) if remote else (None, "")
     refs = git_out(["for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes/origin"], main)[1].splitlines()
     branches = {ref.removeprefix("origin/") for ref in refs}
     names = sorted(b for b in branches | set(records) | set(trees) if b.startswith(prefix)
@@ -381,6 +439,8 @@ def slice_lines(config: dict, root: Path, remote: bool) -> list[str]:
                 parts.append("no PR")
                 actions.append("open the pull request, ready, not draft (or the builder died before it): reconcile before re-dispatching")
             else:
+                if pr["state"] == "OPEN" and "statusCheckRollup" not in pr and not unreadable:
+                    unreadable = open_pr_details(main, pr)
                 parts.append(f"PR #{pr['number']} {pr['state'].lower()}{' draft' if pr.get('isDraft') else ''} {ci_word(pr)}")
                 if pr["state"] == "MERGED" and record.get("status") != "merged":
                     actions.append(f"merged: `nonslop slice close {branch} merged` (removes its worktree when nothing in it is unsaved)")
@@ -414,7 +474,7 @@ def slice_lines(config: dict, root: Path, remote: bool) -> list[str]:
                 actions.append("worktree holds work that is nowhere else: do not remove it; resume or commit and push it")
         lines.append("- " + " | ".join(parts))
         lines.extend(f"    -> {action}" for action in actions)
-    return lines
+    return lines, unreadable
 
 
 def branch_exists(branch: str, root: Path) -> bool:
@@ -427,7 +487,9 @@ def cmd_status(args: list[str]) -> int:
     if any(arg != "--no-remote" for arg in args):
         usage_error("usage: nonslop status [--no-remote]")
     config, root = project()
-    lines = slice_lines(config, root, remote="--no-remote" not in args)
+    lines, unreadable = slice_lines(config, root, remote="--no-remote" not in args)
+    if unreadable:
+        print(f"GitHub unreadable: {unreadable}")
     print("\n".join(lines) if lines else "no slices in flight")
     released = read_json(state_dir(config, root) / "done-check.json")
     stuck = [key for key, value in released.items()
@@ -549,9 +611,9 @@ def cmd_clean(args: list[str]) -> int:
     apply = bool(args)
     config, root = project()
     main = main_root(root) or root
-    prs = pull_requests(main, limit=CLEAN_PR_LIMIT)
+    prs, unreadable = pull_requests(main, limit=CLEAN_PR_LIMIT)
     if prs is None:
-        print("nonslop: `gh pr list` failed or gh is not installed, so no pull request is known to be merged "
+        print(f"nonslop: GitHub unreadable ({unreadable}), so no pull request is known to be merged "
               "or closed: nothing removed")
         return 1
     removable = []

@@ -8,7 +8,10 @@ instead of leaving it looking current.
 """
 
 import fnmatch
+import json
 import re
+import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -17,6 +20,7 @@ from nonslop_config import git_out, read_json, state_dir, write_json
 REQUIRED_SECTIONS = ("task", "branch", "scope", "done means")
 OPEN = ("open", "blocked", "released")
 REVIEW_CAP = 3
+SLOP = Path(__file__).resolve().parent.parent / "tools" / "slopstop" / "slop.py"
 
 
 def record_path(config: dict, cwd: Path, branch: str) -> Path:
@@ -145,6 +149,29 @@ def approved_gate(path: str, record: dict) -> bool:
     """A protected path the owner approved for this slice in its brief's `## Gate files`: the exact
     path, or a glob that stays inside path segments (no directory prefix covers what is under it)."""
     return any(glob_match(path.split("/"), glob.split("/")) for glob in record.get("gate_files") or [])
+
+
+def slop_failures_with_approved_gates(tree: Path, base: str, slop_args: list[str], record: dict,
+                                      notes: list[str]) -> list[str]:
+    """The slop checks, with `gate-tampered` passed on the paths the brief's `## Gate files` lists.
+    Each one passed becomes a note, so an approved gate change is never silent."""
+    result = subprocess.run([sys.executable, str(SLOP), "check", "--base", base, "--json", *slop_args], cwd=tree,
+                            capture_output=True, text=True, check=False)
+    try:
+        findings = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        findings = None
+    if result.returncode not in (0, 1) or not isinstance(findings, list):
+        return ["slop checks: " + (result.stdout.strip() or result.stderr.strip() or "no output")[:1500]]
+    blocking = []
+    for finding in findings:
+        if finding.get("sev") != "block":
+            continue
+        if finding.get("rule") == "gate-tampered" and approved_gate(finding.get("file", ""), record):
+            notes.append(f"owner-approved gate change: {finding['file']}")
+            continue
+        blocking.append(f"[{finding.get('rule')}] {finding.get('file')}:{finding.get('line')} {finding.get('msg')}")
+    return [f"slop checks: {line}" for line in blocking]
 
 
 def outside_scope(record: dict, changed: list[str]) -> list[str]:

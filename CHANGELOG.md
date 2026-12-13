@@ -9,6 +9,10 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/compatibility.md](docs/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.66
+
+`slice new --force` on a slice's open record keeps its reviews, must-fix count, verify result and released findings and replaces only what the brief sets (title, scope, done items, gate files), saying so in one line; a re-dispatch or rescope no longer resets the three-must-fix escalation. A branch with no open record still starts fresh. `slice verify` waits on the machine gate (as `gate --wait`, up to 30 minutes, not at all on a park) before running the project's gates, printing one line while it waits, and fails with the gate's failing checks if it never clears. A mistyped `[verify]` or `[done]` (not a table) fails verify with the config error instead of a traceback. `status`, `clean` and `slice close` read pull requests over the REST API (paged; `gh pr list` is GraphQL, which cloud sessions refuse), open ones' checks and mergeability included; when GitHub cannot be read, `status` prints one `GitHub unreadable: <gh error>` line and `clean` names gh's error. A builder's hand-back check no longer blocks on `gate-tampered` findings for paths the brief's `## Gate files` approved: each becomes an `owner-approved gate change: <path>` note, as in `slice verify`; a change to any other gate path still blocks.
+
 ## 0.2.65
 
 New command `nonslop ci <pr> [--timeout S] [--interval S]`: waits over the GitHub REST API until every check run and commit status on a pull request's head has finished, follows the head when it moves, prints one line per state change, and exits 0 passed or merged, 1 failed (names and URLs), 2 timeout, 3 no checks within 120 s, 4 GitHub unreadable, 5 closed unmerged, 64 usage error. The coordinator's CI step now runs it as one background command instead of a hand-written polling loop.
