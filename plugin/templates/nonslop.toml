@@ -100,8 +100,14 @@ scratch = ".claude/tmp"
 # `slice verify` reads the index's Code column (path globs per doc) from the slice's head: a changed file a
 # doc's globs cover needs that doc changed too, or a commit trailer `Docs-unchanged: <doc>: <reason>` with a
 # reason of three words or more. Dead globs and broken links in the index fail. No index file: skipped.
+# It also fails a doc under the index's folder the index does not list, an indexed doc whose first line after
+# its H1 is not `> **Covers:** <its Covers cell> **Read when:** <its Read when cell>`, and a broken relative
+# link in a doc the slice changed. Exempt from the header: [state].file, docs under plugin/ or outside the repo,
+# and the header_exempt globs. `nonslop docs uncovered` lists the files no Code glob matches (advisory).
 # index = "docs/INDEX.md"
 # check = false
+# header_exempt = ["CHANGELOG.md", "THIRD_PARTY.md"]
+# uncovered_ignore = []
 
 [rules]
 # Extra one-line rules for this project, shown to every agent.

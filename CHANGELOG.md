@@ -9,6 +9,19 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.77
+
+- The docs gate in `slice verify` keeps the index the complete and true map: a doc under the index's folder that
+  the index does not list fails (`docs: <path> is not in <index>`); every indexed doc needs, right after its H1,
+  `> **Covers:** <sentence> **Read when:** <sentence>` equal to its row's cells (`docs: <doc> header missing`,
+  `docs: <doc> header differs from <index>`); and a `.md` the slice changed may not link to a missing file
+  (`docs: <path>:<line> links to <target>, which does not exist`). The `[state] file`, docs under `plugin/` and
+  the new `[docs] header_exempt` globs (default `CHANGELOG.md`, `THIRD_PARTY.md`) need no header.
+- New advisory command `nonslop docs uncovered` lists the tracked files no index Code glob matches, grouped by
+  top-level folder; `[docs] uncovered_ignore` leaves globs out.
+- Upgrade: a project with a docs index adds the header to each indexed doc and lists every doc under the index's
+  folder, or sets `[docs] header_exempt` (or `check = false`). Nothing to do for a project without an index.
+
 ## 0.2.76
 
 - `slice verify` runs a docs gate. The **Code** column of `docs/INDEX.md` maps path globs to docs; a slice that
