@@ -154,6 +154,26 @@ def main() -> None:
         assert json.loads((unparsable / ".claude" / "settings.json").read_text(encoding="utf-8"))["enabledPlugins"] == \
             {"nonslop@nonslop": True}, "an unparsable user file means not enabled"
 
+        # The CLI reads the nearest .nonslop.toml up from the working directory, as the hooks do.
+        mono = work / "mono"
+        package, deep, bare = mono / "packages" / "app", mono / "packages" / "app" / "src", mono / "packages" / "lib"
+        for directory in (deep, bare):
+            directory.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(mono)], check=True)
+        (mono / ".nonslop.toml").write_text('[commands]\ntest = "top-test"\n', encoding="utf-8")
+        (package / ".nonslop.toml").write_text('[commands]\ntest = "app-test"\n', encoding="utf-8")
+
+        def doctor(cwd: Path) -> subprocess.CompletedProcess:
+            return subprocess.run([sys.executable, str(BIN), "doctor"], cwd=cwd, capture_output=True, text=True, check=False)
+
+        assert "command   test: top-test" in doctor(mono).stdout, "the top config from the top"
+        assert "command   test: app-test" in doctor(package).stdout, "a package's own config from its directory"
+        assert "command   test: app-test" in doctor(deep).stdout, "a package's config from below it"
+        assert "command   test: top-test" in doctor(bare).stdout, "the top config from a package without its own"
+        (mono / ".nonslop.toml").unlink()
+        result = doctor(bare)
+        assert result.returncode != 0 and f"{mono / '.nonslop.toml'} missing (run `nonslop init`)" in result.stderr, result.stderr
+
         gh_api = work / "gh-api"
         subprocess.run(["git", "init", "-q", str(gh_api)], check=True)
         (gh_api / ".claude").mkdir()
