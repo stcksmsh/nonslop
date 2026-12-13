@@ -606,7 +606,7 @@ def comment_part(line: str, lang: str | None) -> str | None:
     s = line.strip()
     if lang in HASH_COMMENT:
         i = line.find("#")
-        while lang == "ruby" and line[i + 1:i + 2] == "{":  # `#{...}` is string interpolation
+        while i >= 0 and lang == "ruby" and line[i + 1:i + 2] == "{":  # `#{...}` is string interpolation
             i = line.find("#", i + 1)
         return line[i + 1:] if i >= 0 else None
     if lang in DASH_COMMENT:
