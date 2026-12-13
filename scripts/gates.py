@@ -75,10 +75,11 @@ def _remember(cache: Path, key: str | None) -> None:
 
 
 def run_gate(name: str, command: str, cwd: Path, log_dir: Path, timeout: int, expect: str | None = None,
-             deadline: float | None = None) -> str | None:
+             deadline: float | None = None, run: str = "") -> str | None:
     """Run one gate, for `timeout` seconds or until `deadline` (time.monotonic()), whichever comes first.
-    Returns a failure description, or None when it passed."""
-    log = log_dir / f"gate-{name}.log"
+    Returns a failure description, or None when it passed. `run` names this run in the log file, so runs
+    that share `log_dir` at the same time do not write over each other's log."""
+    log = log_dir / (f"gate-{name}-{run}.log" if run else f"gate-{name}.log")
     cache = log_dir / "gate-passes.json"
     key = _commit_key(name, command, cwd, expect, timeout)
     if _passed_before(cache, key):
@@ -129,7 +130,7 @@ def config_error(config: dict) -> str | None:
     return None
 
 
-def run_gates(config: dict, cwd: Path, log_dir: Path, names: list[str] | None = None) -> list[str]:
+def run_gates(config: dict, cwd: Path, log_dir: Path, names: list[str] | None = None, run: str = "") -> list[str]:
     """Run every gate in [done].run (or `names`), in order, stopping at the first failure. Together they
     get DEADLINE_S; each gets what is left of it when that is less than its own timeout."""
     if error := config_error(config):
@@ -144,6 +145,6 @@ def run_gates(config: dict, cwd: Path, log_dir: Path, names: list[str] | None = 
         command = commands.get(name)
         if not command:
             return [f"gate '{name}' is listed in {label} but [commands].{name} is empty"]
-        if failure := run_gate(name, command, cwd, log_dir, timeout, expect.get(name), deadline):
+        if failure := run_gate(name, command, cwd, log_dir, timeout, expect.get(name), deadline, run):
             return [failure]
     return []

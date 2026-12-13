@@ -46,12 +46,18 @@ def main() -> int:
         return 0
     released: list[str] = []
     code = 1
+    crashed = False
     try:
         code = check(hook_input, report is not None, *loaded, released)
+    except Exception as error:
+        crashed = True
+        sys.stderr.write(f"nonslop slop-stop crashed, the slop checks did not run: {type(error).__name__}: {error}\n")
+        raise
     finally:
-        # Even after a crash: done-check waits for this note on every hand-back until it appears.
+        # Even after a crash: done-check waits for this note on every hand-back until it appears. A crash
+        # is noted as not passed, so the SubagentStop after it runs the checks instead of skipping them.
         if report is not None:
-            note_handback(loaded[0], cwd, "slop-stop", hook_input, denied=code == 2, started=started,
+            note_handback(loaded[0], cwd, "slop-stop", hook_input, denied=code == 2 or crashed, started=started,
                           released="\n".join(released))
     return code
 

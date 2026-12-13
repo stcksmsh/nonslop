@@ -146,7 +146,7 @@ def cmd_new(args: list[str]) -> int:
 
 GATE_INTERVAL_S = 60
 GATE_TIMEOUT_S = 600
-SLOP_TIMEOUT_S = 900  # the slop checks verify runs; a hung one must fail the verify, not hold it forever
+VERIFY_STALE_S = 2 * 3600  # older than any verify runs: the machine wait, slop and the gates' shared deadline
 
 
 def machine_busy(path: Path) -> tuple[int, str]:
@@ -206,7 +206,13 @@ def cmd_verify(args: list[str]) -> int:
     tree = state_dir(config, main) / "verify" / f"{head[:12]}-{os.getpid()}"
     for left in tree.parent.glob(f"{head[:12]}*"):  # leftovers of interrupted verifies of this head
         pid = left.name[13:]
-        if not (pid.isdigit() and pid_running(int(pid))):
+        # A pid that is ours, or one still running past any verify's length, was reused after a killed verify.
+        live = pid.isdigit() and int(pid) != os.getpid() and pid_running(int(pid))
+        try:
+            fresh = time.time() - left.stat().st_mtime < VERIFY_STALE_S
+        except OSError:  # its own verify removed it meanwhile
+            continue
+        if not (live and fresh):
             git_out(["worktree", "remove", "--force", str(left)], main)
     code, _ = git_out(["worktree", "add", "--detach", str(tree), head], main, timeout=120)
     if code != 0:
@@ -225,9 +231,9 @@ def cmd_verify(args: list[str]) -> int:
             else:
                 try:
                     result = subprocess.run([sys.executable, str(slices.SLOP), "check", "--base", base, *slop_args],
-                                            cwd=tree, capture_output=True, text=True, timeout=SLOP_TIMEOUT_S, check=False)
+                                            cwd=tree, capture_output=True, text=True, timeout=slices.SLOP_TIMEOUT_S, check=False)
                 except subprocess.TimeoutExpired:
-                    failures.append(f"slop checks: timed out after {SLOP_TIMEOUT_S} s")
+                    failures.append(f"slop checks: timed out after {slices.SLOP_TIMEOUT_S} s")
                 else:
                     if result.returncode != 0:
                         failures.append("slop checks: " + (result.stdout.strip() or result.stderr.strip())[:1500])
@@ -243,7 +249,7 @@ def cmd_verify(args: list[str]) -> int:
             else:
                 if code:  # a box that never clears (a small cloud VM) must not block every verify for good
                     print(f"gate still closed after {GATE_TIMEOUT_S / 60:g} min ({busy}); running anyway", flush=True)
-                failures.extend(run_gates(tree_config, tree, log_dir, gates))
+                failures.extend(run_gates(tree_config, tree, log_dir, gates, tree.name))
         else:
             notes.append("no gates configured in [done].run or [verify].run: only slop checks and scope were verified")
     finally:
