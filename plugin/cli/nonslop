@@ -16,6 +16,8 @@
                           --no-remote skips fetching and the GitHub calls
   nonslop clean [--apply] list (with --apply, remove) worktrees of merged or closed PRs that hold no
                           unsaved work, and their local branches
+  nonslop docs uncovered  list the tracked files no Code glob in the docs index matches (advisory, exits 0;
+                          2 when there is no index)
   nonslop stats           gate hits, hook cost, tokens per branch, review rounds (--json, --since <days>)
   nonslop slop <args>     run the vendored slopstop directly (selftest, doctor, check, ...)
   nonslop gate [--wait] [--interval S] [--path DIR]
@@ -45,6 +47,7 @@ sys.path.insert(0, str(PLUGIN_ROOT / "scripts"))
 
 from ci_wait import cmd_ci  # noqa: E402
 from dispatch import cmd_dispatch  # noqa: E402
+from docs_check import cmd_docs  # noqa: E402
 from gate import cmd_gate  # noqa: E402
 from gates import config_error, run_gates  # noqa: E402
 from nonslop_config import find_config, parse_config, scratch_dir, side, usage_error  # noqa: E402
@@ -305,7 +308,7 @@ def cmd_slop(args: list[str]) -> int:
 def main() -> int:
     commands = {"init": cmd_init, "doctor": cmd_doctor, "check": cmd_check, "gates": cmd_gates, "rules": cmd_rules, "slop": cmd_slop,
                 "slice": cmd_slice, "status": cmd_status, "stats": cmd_stats,
-                "clean": cmd_clean, "gate": cmd_gate, "dispatch": cmd_dispatch, "ci": cmd_ci}
+                "clean": cmd_clean, "gate": cmd_gate, "dispatch": cmd_dispatch, "ci": cmd_ci, "docs": cmd_docs}
     if len(sys.argv) == 2 and sys.argv[1] in ("--help", "-h", "help"):
         print(__doc__.strip())
         return 0
