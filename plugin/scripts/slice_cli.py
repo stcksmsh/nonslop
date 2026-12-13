@@ -3,8 +3,8 @@
   nonslop slice new <brief.md> [--force]   lint a builder prompt, refuse scope overlap with a slice
                                            in flight, write the slice record
   nonslop slice verify <branch>            check the slice at its pushed head in a fresh worktree:
-                                           slop checks, the project's gates, scope, default branch
-                                           merged in. The builder's own claims are not consulted, and
+                                           slop checks, the project's gates, scope, docs the
+                                           changed code is indexed to, default branch merged in. The builder's own claims are not consulted, and
                                            the config is the default branch's, not the branch's own.
   nonslop slice review <branch> <clean|minor|must-fix> --sha <sha>
                                            record a reviewer verdict against the head it judged
@@ -31,6 +31,7 @@ import time
 import tomllib
 from pathlib import Path
 
+import docs_check
 import gate
 import slices
 from gates import config_error, run_gates
@@ -255,6 +256,13 @@ def cmd_verify(args: list[str]) -> int:
             changed = git_out(["diff", "--name-only", "--no-renames", f"{base}..{head}"], main)[1].splitlines()
             if stray := slices.outside_scope(record, changed):
                 failures.append(f"changed outside the slice's scope: {', '.join(stray[:8])}")
+            try:
+                check_docs, index = docs_check.settings(tree_config)
+            except ConfigError as error:
+                failures.append(f".nonslop.toml: {error}")
+            else:
+                if check_docs:
+                    failures.extend(docs_check.docs_failures(main, base, head, index))
             if record.get("gate_files"):
                 failures.extend(slices.slop_failures_with_approved_gates(tree, base, slop_args, record, notes))
             else:

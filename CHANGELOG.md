@@ -9,6 +9,16 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.76
+
+- `slice verify` runs a docs gate. The **Code** column of `docs/INDEX.md` maps path globs to docs; a slice that
+  changes a covered file must change that doc too, or carry a commit trailer
+  `Docs-unchanged: <doc as listed>: <reason>` with a reason of three words or more, which the reviewer judges.
+  Dead Code globs, links to missing files and unreadable index rows fail. The index is read from the slice's head.
+  New keys `[docs] index` (default `docs/INDEX.md`) and `[docs] check` (default `true`).
+- Upgrade: nothing to do for a project without `docs/INDEX.md`. A project with an index of another layout sets
+  `[docs] index`, or `check = false` under `[docs]` to turn the gate off.
+
 ## 0.2.75
 
 - Review rounds are capped at 2 per pull request (`[slice] max_review_rounds`, default 2). The second must-fix

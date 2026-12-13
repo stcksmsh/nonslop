@@ -82,6 +82,7 @@ PR. <captures, clips or renders, and how to make them>
 
 - the branch contains the current `origin/<default>`;
 - no file changed outside the slice's `Scope In`;
+- the docs gate ([scripts/docs_check.py](../../plugin/scripts/docs_check.py)): every doc whose **Code** globs in the head's `docs/INDEX.md` match a changed file (deleted files and both sides of a rename included; a file the index lists as a doc is not itself looked up) is changed in the slice too, or a commit of the slice carries the trailer `Docs-unchanged: <doc as listed in the index>: <reason>`, the key in any case and the reason three words or more. A Code glob that matches no tracked file, a row linking to a missing file and a row that cannot be parsed fail as well. The index is read from the head, so a slice that edits the index is judged by its new map; the reviewer judges each trailer's reason. No index file skips it, and `[docs] check = false` turns it off;
 - the slop checks on everything the branch added since the merge base;
 - the `[verify].run` gates (else `[done].run`).
 
@@ -251,6 +252,7 @@ A list such as `[rules].notes` in a profile replaces the whole list. nonslop's o
 | `[context]` | `budget_tokens`: main-session context budget (0 = off). Unset, it is three quarters of the context window Claude Code reports to hooks, capped at 200000, and 200000 when no window is reported. `NONSLOP_BUDGET_TOKENS` in the environment replaces it |
 | `[state]` | `file`, the coordinator's handover file |
 | `[env]` | `scratch` (git-ignored, default `.claude/tmp`), `audio_sink` |
+| `[docs]` | `index`, the docs index `slice verify` checks changed code against (default `docs/INDEX.md`); `check = false` turns the docs gate off |
 | `[rules]` | `notes`: extra one-line rules shown to every agent |
 | `[profile.cloud]`, `[profile.laptop]` | Per-side overrides, see [Cloud and laptop](#cloud-and-laptop) |
 
