@@ -26,7 +26,8 @@
                           1 fail, 2 park (on battery below 20%); --wait rechecks until it passes
   nonslop ci <pr> [--timeout S] [--interval S]
                           wait until every check on the pull request's head finished; exit 0 passed or
-                          merged, 1 failed, 2 timeout, 3 no checks, 4 GitHub unreadable, 5 closed
+                          merged, 1 failed, 2 timeout, 3 no checks or every check skipped or neutral,
+                          4 GitHub unreadable, 5 closed
   nonslop dispatch <cmd>  job queue, one heavy job at a time: next <queue.toml> --owner ID --pid PID,
                           done <queue.toml> <n>, show <queue.toml>, label <repo-dir> <pr> needs-device|cloud-ok
 
