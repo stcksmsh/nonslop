@@ -164,7 +164,7 @@ def cut(text: str, budget: int, note: str) -> str:
     return kept[:kept.rfind("\n") + 1] + note + "\n"
 
 
-def render_state(config: dict, root: Path, check_fresh: bool = False, budget: int | None = None) -> str:
+def render_state(config: dict, root: Path, check_fresh: bool = False) -> str:
     relative = config.get("state", {}).get("file")
     if not relative:
         return ""
@@ -178,11 +178,7 @@ def render_state(config: dict, root: Path, check_fresh: bool = False, budget: in
         body += f"\n[truncated: {len(lines) - STATE_MAX_LINES} more lines in {relative}]"
     if check_fresh and (warning := state_freshness(root, relative, text)):
         body = f"{warning}\n{body}"
-    text = section(f"Current state ({relative})", body)
-    if budget is None:
-        return text
-    note = f"[state cut to fit the hook output: run `nonslop status` or read {relative} for the rest]"
-    return cut(text, budget, note) if budget > len(note.encode()) else ""
+    return section(f"Current state ({relative})", body)
 
 
 def ran_coordinator(transcript_path: str) -> bool:
@@ -366,13 +362,22 @@ def render_rules(config: dict) -> str:
 
 def render_tail(config: dict, root: Path, with_state: bool, hook_input: dict, budget: int | None) -> str:
     """What follows the rules. `hook_input` is the SessionStart payload; without one (subagent, `nonslop
-    rules`) nothing is fetched. With a `budget`, the state is cut to keep the tail within it in bytes."""
-    open_slices = render_slices(config, root) if with_state else ""
-    disk = render_disk(config, root) if hook_input.get("source") in ("startup", "clear") else ""
-    if budget is not None:  # each part after the first adds a newline
-        budget -= len(open_slices.encode()) + len(disk.encode()) + 2
-    state = render_state(config, root, check_fresh=bool(hook_input), budget=budget) if with_state else ""
-    return "\n".join(part for part in (state, open_slices, disk) if part)
+    rules`) nothing is fetched. With a `budget`, the tail is cut at a line to stay within it in bytes, and
+    its last line then says where to read the rest. `with_state` False (a subagent) gives no tail."""
+    if not with_state:
+        return ""
+    parts = (
+        render_state(config, root, check_fresh=bool(hook_input)),
+        render_slices(config, root),
+        render_disk(config, root) if hook_input.get("source") in ("startup", "clear") else "",
+    )
+    tail = "\n".join(part for part in parts if part)
+    if budget is None:
+        return tail
+    relative = config.get("state", {}).get("file")
+    note = ("[cut to fit the hook output: run `nonslop status`"
+            + (f" or read {relative}" if relative else "") + " for the rest]")
+    return cut(tail, budget, note)
 
 
 def tail_budget(rules: str) -> int:
