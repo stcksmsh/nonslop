@@ -18,44 +18,14 @@ slices = importlib.import_module("slices")
 slice_cli = importlib.import_module("slice_cli")
 gate = importlib.import_module("gate")
 
-BIN = ROOT / "cli" / "nonslop"
+trust = importlib.import_module("test_verify_trust")  # check, git, the CLI runner, a wired repo
+check, git, cli, CONFIG = trust.check, trust.git, trust.nonslop, trust.CONFIG
 PY = sys.executable
-CONFIG = f"[slice]\nmax_in_flight = 9\n[commands]\ntest = '{PY} -c pass'\n[verify]\nrun = ['test']\n"
-passed = failed = 0
 
 
-def check(name: str, condition: bool, detail: object = "") -> None:
-    global passed, failed
-    if condition:
-        passed += 1
-        print(f"ok   {name}")
-    else:
-        failed += 1
-        print(f"FAIL {name} {str(detail)[:800]}")
-
-
-def git(cwd: Path, *args: str) -> str:
-    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=cwd, check=True,
-                          capture_output=True, text=True).stdout.strip()
-
-
-def cli(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run([PY, str(BIN), *args], cwd=repo, capture_output=True, text=True, check=False)
-
-
-def make_repo(work: Path, config: str = CONFIG) -> Path:
-    origin, repo = work / "origin.git", work / "repo"
+def make_repo(work: Path) -> Path:
     work.mkdir(parents=True)
-    git(work, "init", "-q", "--bare", "-b", "main", str(origin))
-    git(work, "clone", "-q", str(origin), str(repo))
-    files = {".gitignore": ".claude/\n", ".nonslop.toml": config, "src/app.py": "def app():\n    return 1\n",
-             ".github/workflows/ci.yml": "on: push\n"}
-    for path, text in files.items():
-        (repo / path).parent.mkdir(parents=True, exist_ok=True)
-        (repo / path).write_text(text, encoding="utf-8")
-    git(repo, "add", *files)
-    git(repo, "commit", "-qm", "base")
-    git(repo, "push", "-q", "-u", "origin", "main")
+    repo = trust.make_repo(work, "repo", CONFIG)
     git(repo, "remote", "set-head", "origin", "main")
     return repo
 
@@ -203,7 +173,7 @@ def body(work: Path) -> None:
 
 
 def main() -> int:
-    return run("slice-cli-2-", body, lambda: (passed, failed))
+    return run("slice-cli-2-", body, lambda: (trust.passed, trust.failed))
 
 
 if __name__ == "__main__":
