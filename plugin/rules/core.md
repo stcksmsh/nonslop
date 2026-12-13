@@ -34,6 +34,7 @@
 - Never print build logs, lockfiles or binary listings into the conversation. Write long output to a file and read the part you need.
 - Do not re-read what a handover or state file already states. Do not paste large files into a subagent's prompt: give the path.
 - Never read secret files (`.env`, keys). Read the `.example` file for the variable names.
+- On Remote Control, send results inline or as files, never as local paths.
 
 **Shell**
 - Read files over ~300 lines with offset/limit or grep, not whole. Send test, build and script output to a file under scratch and read the tail or the failing part.
