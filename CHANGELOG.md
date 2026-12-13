@@ -9,6 +9,10 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/compatibility.md](docs/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.70
+
+`nonslop init` no longer adds `nonslop@nonslop` to `enabledPlugins` when your user settings, the project's settings or its local settings already enable a nonslop plugin under another marketplace name (a claude.ai-synced `nonslop@synced`), which may load the hooks twice; it prints a `skip` line instead. A missing or unparsable settings file counts as not enabled. In a monorepo the CLI (`doctor`, `check`, `gates`, `rules`) now reads the nearest `.nonslop.toml` walking up from the working directory, as the hooks and `slice` do, instead of only the one at the git top, and runs its gates from that file's directory, with scratch and state resolved there, as the hooks do. The quickstart's command output is regenerated from a real run.
+
 ## 0.2.69
 
 `slice verify` on a slice whose brief has `## Gate files` now fails its slop checks after 900 s with the same `slop checks: timed out after 900 s` line, instead of hanging; so does the hand-back re-check that uses them. A leftover verify tree named by verify's own pid (an earlier verify killed and its pid reused) is removed instead of making `worktree add` fail, and one whose pid is alive but is over 2 hours old is removed too; a live verify's younger tree is still kept. Each verify writes its gate logs as `gate-<name>-<head12>-<pid>.log`, so two verifies of one head no longer write over each other's output, and each failure names its own log; done-check's `gate-<name>.log` is unchanged. A slop-stop crash on a hand-back prints `nonslop slop-stop crashed, the slop checks did not run: <error>` on stderr and is noted as not passed, so the SubagentStop after it runs the slop checks instead of skipping with `hand-back already checked`.
