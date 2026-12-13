@@ -17,9 +17,13 @@ Every denial names what it matched and what to do instead. An internal error den
 that could not look must not answer "allowed") unless SLOP_FAIL_OPEN=1; either way it is logged.
 """
 
+# annotations stay unevaluated, so an older Python loads this far and the guard can say it is too old
+from __future__ import annotations
+
 import base64
 import fnmatch
 import functools
+import glob
 import importlib
 import itertools
 import json
@@ -29,7 +33,6 @@ import shlex
 import subprocess
 import sys
 import time
-import tomllib
 import urllib.parse
 from collections import Counter
 from dataclasses import dataclass
@@ -40,10 +43,18 @@ PLUGIN_ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(PLUGIN_ROOT / "tools" / "slopstop"))
 
+from nonslop_config import (TOO_OLD, ConfigError, branch_pulls_path, default_branch, find_config, git_out,  # noqa: E402
+                            load_config, main_root, pull_from_rest, read_hook_input, start_dir, wired_elsewhere,
+                            worktree_root)
+
+if TOO_OLD and __name__ == "__main__":  # the modules below may not load on this Python; only a wired project gets here
+    print(json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse", "permissionDecision": "deny",
+        "permissionDecisionReason": f"{TOO_OLD}. Install Python 3.11 or newer as `python3`; until then every call here is refused."}}))
+    sys.exit(0)
+
 import slices  # noqa: E402
 from log_event import append  # noqa: E402
-from nonslop_config import (branch_pulls_path, default_branch, git_out, load_config, main_root,  # noqa: E402
-                            pull_from_rest, read_hook_input, start_dir, worktree_root)
 
 # slopstop lives outside this directory and stays self-contained; load its two modules by name.
 SH = importlib.import_module("shellcmd")
@@ -150,6 +161,8 @@ class Place:
     switched to by a `git switch`/`git checkout` in the command (worktree root -> branch)."""
     cwd: Path
     switched: tuple[tuple[str, str], ...] = ()
+    unknown: bool = False  # a cd to a variable went where this hook cannot tell (change_dir)
+    tail: str = ""  # when unknown: the literal path the cds walked below that variable (`$D/tools` -> tools)
 
 
 class OutOfTime(Exception):
@@ -831,6 +844,99 @@ def target_dirs(simple) -> list[str]:
     return out
 
 
+HOME_VARIABLE = re.compile(r"\$(?:HOME\b|\{HOME\})")
+
+
+def expand_home(raw: str) -> str:
+    """`raw` with a leading `~` and every $HOME expanded, as the shell does before the write happens."""
+    home = os.path.expanduser("~")  # the same lookup the shell does: the user's home directory
+    return os.path.expanduser(HOME_VARIABLE.sub(lambda _: home, raw))
+
+
+REMOVERS = ("rm", "rmdir", "unlink", "mv")
+# programs a find -exec may run without removing what it is given; any other (sh -c, env, git) may
+FIND_READERS = {"grep", "egrep", "fgrep", "rg", "ls", "cat", "head", "tail", "wc", "file", "stat", "du",
+                "md5sum", "sha1sum", "sha256sum", "basename", "dirname", "realpath", "readlink", "echo", "printf"}
+
+
+def removed_paths(simple) -> list[str]:
+    """Paths `rm`, `rmdir`, `unlink`, `mv` (its sources) or `find` with a deleting action (`-delete`, or
+    an `-exec`/`-execdir`/`-ok`/`-okdir` of anything but a reader in FIND_READERS) takes away, in whatever
+    flag spelling. A flag's value (`mv -t dir`, `mv -tdir`) is left out."""
+    argv = simple.argv
+    if simple.prog in REMOVERS:
+        words, target, i = [], None, 1
+        while i < len(argv):
+            arg = argv[i]
+            if arg == "--":
+                words += argv[i + 1:]
+                break
+            if simple.prog == "mv" and (arg == "--target-directory" or re.fullmatch(r"-[A-Za-z]*t", arg)):
+                target, i = argv[i + 1] if i + 1 < len(argv) else "", i + 2
+                continue
+            if simple.prog == "mv" and (arg.startswith("--target-directory=") or re.fullmatch(r"-[A-Za-z]*t.+", arg)):
+                target = arg.partition("=")[2] if arg.startswith("--") else arg
+            elif not arg.startswith("-") or arg == "-":
+                words.append(arg)
+            i += 1
+        return words[:-1] if simple.prog == "mv" and target is None else words
+    deletes = any(arg == "-delete" or (arg in ("-exec", "-execdir", "-ok", "-okdir")
+                                        and i + 1 < len(argv) and argv[i + 1].rsplit("/", 1)[-1] not in FIND_READERS)
+                  for i, arg in enumerate(argv))
+    if simple.prog == "find" and deletes:
+        starts = []
+        for arg in argv[1:]:
+            if arg.startswith(("-", "(", "!")):
+                break
+            starts.append(arg)
+        return starts or ["."]
+    return []
+
+
+def worktrees_under(raw: str, cwd: Path) -> list[Path]:
+    """The worktree tops at or below the path `raw` (a glob is expanded): git's list of this repository's
+    worktrees, and `raw` itself when it is the top of any repository's linked worktree."""
+    path = cwd / expand_home(raw)
+    targets = [Path(p) for p in glob.glob(str(path))] if glob.has_magic(str(path)) else [path]
+    targets = [Path(os.path.realpath(t)) for t in targets if t.is_dir()]
+    if not targets:
+        return []
+    found = [t for t in targets if (t / ".git").is_file()]
+    code, listing = git_out(["worktree", "list", "--porcelain"], cwd)
+    if code == 0:
+        for line in listing.splitlines():
+            if line.startswith("worktree "):
+                tree = Path(os.path.realpath(line.removeprefix("worktree ")))
+                if any(tree == t or t in tree.parents for t in targets) and tree not in found:
+                    found.append(tree)
+    return found
+
+
+def unchecked_reason(hook_input: dict, start: Path, error: ConfigError | None, edit_tools: set[str]) -> str | None:
+    """Why a call is refused when the guard has no config to check it with: .nonslop.toml does not parse,
+    or a subagent's linked worktree lost the file that its main checkout or origin still has. A guard that
+    cannot read its config must not answer "allowed"."""
+    if error is None:
+        if not hook_input.get("agent_id") or not (where := wired_elsewhere(start)):
+            return None
+        return (f".nonslop.toml is missing from this worktree, but {where} has one, so this project is wired "
+                "and the guard cannot check this call. Do not delete or move .nonslop.toml; report BLOCKED to "
+                "the coordinator.")
+    tool_input = hook_input.get("tool_input") or {}
+    target = next((tool_input[key] for key in ("file_path", "path") if isinstance(tool_input, dict)
+                   and isinstance(tool_input.get(key), str)), "")
+    config = find_config(start)
+    if (not hook_input.get("agent_id") and config is not None and target
+            and hook_input.get("tool_name") in edit_tools | {"Read", "Grep"}
+            and Path(os.path.realpath(start / target)) == config.resolve()
+            and main_root(start) == config.parent.resolve()):
+        return None  # the coordinator repairing the file in the main checkout
+    if hook_input.get("agent_id"):
+        return f"{error}. The guard cannot check calls until it parses; report BLOCKED to the coordinator."
+    return (f"{error}. The guard cannot check calls until it parses. Fix .nonslop.toml in the main checkout "
+            "(Read and Edit of that file are let through), or ask the owner to.")
+
+
 def records_slice(simple) -> bool:
     """`nonslop slice ...`: records a verify or review."""
     return slice_subcommand(simple) is not None
@@ -868,15 +974,69 @@ def remote_key(url: str, base: Path) -> str:
     return str(Path(os.path.normpath(base / os.path.expanduser(url))).resolve())
 
 
+PLUGIN_WALK_MAX = 5000  # files; the plugin holds a few hundred
+# the installed plugin's directories whose files run as hooks or instruct agents (not tests/, docs/)
+PLUGIN_GATE_DIRS = {".claude-plugin", "agents", "cli", "hooks", "rules", "scripts", "skills", "templates", "tools"}
+
+
+@functools.lru_cache(maxsize=1)
+def plugin_suffixes(root: str) -> frozenset[tuple[str, ...]] | None:
+    """Every trailing part, of at least a directory and a file, of every file path under the installed
+    plugin's gate directories (`scripts/guard.py`, `slopstop/slop.py`); a bare name (`README.md`) is too
+    common to count. None when the plugin holds more than PLUGIN_WALK_MAX files, so the caller refuses
+    rather than guess."""
+    out, count = set(), 0
+    for top, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in (".git", "__pycache__")]
+        for name in files:
+            count += 1
+            if count > PLUGIN_WALK_MAX:
+                return None
+            parts = Path(os.path.relpath(os.path.join(top, name), root)).parts
+            if parts[0] in PLUGIN_GATE_DIRS:
+                out.update(parts[i:] for i in range(len(parts) - 1))
+    return frozenset(out)
+
+
+def expansion_end(word: str) -> int:
+    """Where the last `$NAME`, `${...}` or `$(...)` in `word` ends: a `/` inside the braces or parens
+    (`${D:-/x/y}`) is part of the expansion, not a literal path after it. An unclosed one runs to the end."""
+    end = i = 0
+    while i < len(word):
+        if word[i] != "$":
+            i += 1
+            continue
+        if word[i + 1:i + 2] in ("{", "("):
+            closing, depth, j = "}" if word[i + 1] == "{" else ")", 0, i + 1
+            while j < len(word):
+                depth += word[j] == word[i + 1]
+                depth -= word[j] == closing
+                j += 1
+                if depth == 0:
+                    break
+        else:
+            j = i + 1 + len(re.match(r"\w+|.?", word[i + 1:])[0])
+        end = i = j
+    return end
+
+
 def change_dir(own, place: Place) -> Place | None:
-    """Where a cd/pushd to one directory leads from `place`; None when its target cannot be told."""
+    """Where a cd/pushd to one directory leads from `place`; None when its target cannot be told. A target
+    with a variable other than $HOME leads to `place` marked unknown: it may be anywhere."""
     operands = [a for a in own.argv[1:] if a == "-" or not a.startswith("-")]
-    if len(operands) != 1 or not operands[0] or operands[0] == "-" or re.search(r"^\+|[$*?\[]", operands[0]):
+    if operands == [""]:
+        return Place(place.cwd, place.switched, True)  # a command substitution (`cd "$(...)"`) is parsed empty
+    if len(operands) != 1 or operands[0] == "-" or re.search(r"^\+|[*?\[]", operands[0]):
         return None
-    target = os.path.expanduser(operands[0])
+    target = expand_home(operands[0])
+    if "$" in target:
+        tail = target[expansion_end(target):].partition("/")[2]  # `${D}x/scripts`: `x` is part of the unknown
+        return Place(place.cwd, place.switched, True, os.path.normpath(tail or "."))
     if target.startswith("~"):
         return None  # `~-`, `~+`, `~user`: the shell's directory stack or a home we cannot name
-    return Place(Path(os.path.normpath(place.cwd / target)), place.switched)
+    unknown = place.unknown and not os.path.isabs(target)
+    return Place(Path(os.path.normpath(place.cwd / target)), place.switched, unknown,
+                 os.path.normpath(os.path.join(place.tail, target)) if unknown else "")
 
 
 def redirected(simple) -> bool:
@@ -969,6 +1129,12 @@ class Guard:
         # 120 s timeout, where Claude Code would let the call through unchecked
         self.deadline = time.monotonic() + CHECK_BUDGET
         self.literal: frozenset = frozenset()  # quoted glob words in a Bash command (quoted_globs)
+        self.fed: dict = {}                    # commands xargs runs in it (xargs_fed)
+        self.texts: list[str] = []             # its text and the scripts it runs
+        self.unknown = False                   # a `cd` in it went where this hook cannot tell (change_dir)
+        self.tail = ""                         # the literal path walked below that cd (Place.tail)
+        self.unknown_from: dict = {}           # each such place -> index of the part whose cd led there
+        self.final = self.start                # where its last cd leads (places)
         self.subagent = bool(hook_input.get("agent_id"))
         self.alias_depth = 0                   # git aliases being expanded (alias_reason)
         self.merges: dict[tuple[str, str], dict] = {}  # merges let through, for the merge log; repo "" is the session's
@@ -981,18 +1147,32 @@ class Guard:
 
     def path_reason(self, raw: str) -> str | None:
         """Why an edit or shell write to `raw` is refused."""
-        path = Path(raw) if os.path.isabs(raw) else self.cwd / raw
-        path = Path(os.path.normpath(path))
-        roots = [r for r in (self.top, self.main) if r is not None and inside(path, r)]
+        # the shell expands `~` and $HOME, and a write follows symlinks: judge the file really written
+        expanded = expand_home(raw)
+        path = Path(os.path.realpath(self.cwd / expanded))
+        top, main = (r.resolve() if r is not None else None for r in (self.top, self.main))
+        roots = [r for r in (top, main) if r is not None and inside(path, r)]
         if any((path.relative_to(r).as_posix() + "/").startswith(f"{self.scratch}/nonslop/") for r in roots):
             return (f"`{raw}` is nonslop's own state (logs, slice records, retry counters). "
                     "It is written by the hooks and by `nonslop slice ...`, never by hand.")
         installed = PLUGIN_ROOT.resolve()
-        develops_plugin = inside(installed, self.top) or inside(installed, self.main) or inside(self.top, installed)
-        if inside(path, installed) and not develops_plugin:
+        develops_plugin = inside(installed, top) or inside(installed, main) or inside(top, installed)
+        # every installed version lives under the cache, not only the one running: a new file there counts too
+        cache = Path(os.path.realpath(Path.home() / ".claude" / "plugins" / "cache" / "nonslop"))
+        if (inside(path, installed) and not develops_plugin) or (inside(path, cache) and not inside(top, cache)):
             return f"`{raw}` is inside the installed nonslop plugin; the gates are not yours to edit."
-        main = self.main
-        if main is not None and self.linked and inside(path, main) and not inside(path, self.top):
+        # after a cd to a variable the directory may be anywhere in the plugin: a relative path that, joined
+        # to the literal part of that cd and without leading `..`, ends one of its gate files is refused
+        if self.unknown and not os.path.isabs(expanded) and not develops_plugin:
+            suffixes = plugin_suffixes(str(installed))
+            parts = Path(os.path.normpath(os.path.join(self.tail, expanded))).parts
+            while parts[:1] == ("..",):
+                parts = parts[1:]
+            if suffixes is None or parts in suffixes:
+                return (f"`{raw}` is written after a `cd` to a variable this hook cannot resolve, and a file in the "
+                        "installed nonslop plugin ends with that path; the gates are not yours to edit. "
+                        "cd to a literal path.")
+        if main is not None and self.linked and inside(path, main) and not inside(path, top):
             within = path.relative_to(main).as_posix() + "/"
             if within.startswith((".claude/worktrees/", f"{self.scratch}/")):
                 return None  # another worktree is not the main checkout; scratch is shared on purpose
@@ -1034,7 +1214,7 @@ class Guard:
             if not any(name in ("--abort", "--continue", "--skip", "--quit") for name in longs) and self.pushed(call.directory):
                 return "rebasing rewrites pushed commits. Update with `git merge origin/<default>` instead."
         if sub == "worktree" and positional[:1] == ["remove"]:
-            return self.worktree_removal_reason(positional[1:])
+            return self.worktree_removal_reason(positional[1:], self.cwd / call.directory if call.directory else self.cwd)
         return self.isolated_reason(sub, shorts, longs, positional) if isolated else None
 
     def alias_reason(self, call, simple) -> str | None:
@@ -1245,9 +1425,9 @@ class Guard:
             return "HEAD"
         return None  # a path: files are restored, HEAD stays
 
-    def worktree_removal_reason(self, paths: list[str]) -> str | None:
+    def worktree_removal_reason(self, paths: list[str], base: Path) -> str | None:
         for raw in paths:
-            path = Path(raw) if os.path.isabs(raw) else self.cwd / raw
+            path = base / raw
             if not path.is_dir():
                 continue
             if time.monotonic() > self.deadline:
@@ -1260,6 +1440,26 @@ class Guard:
             if code == 0 and ahead and not self.tree_on_default(path):
                 return (f"worktree `{raw}` has commits that are on no remote; removing it can strand them. "
                         "Push its branch first.")
+        return None
+
+    def hidden_removal_reason(self, simple) -> str | None:
+        """A removal whose operands this hook cannot see (fed by xargs, or a variable), in a command that
+        names .claude/worktrees: refused while any worktree there holds unsaved work."""
+        if simple.prog not in REMOVERS or not any(".claude/worktrees" in text for text in self.texts):
+            return None
+        if tuple(simple.argv) not in self.fed and not any("$" in raw for raw in removed_paths(simple)):
+            return None
+        trees = worktrees_under(str((self.main or self.top) / ".claude" / "worktrees"), self.cwd)
+        # `cd .../.claude/worktrees/wt && find . | xargs rm`: the only mention is the cd into the worktree
+        # the command ends up in, so that worktree's own files are what it removes. In a path that nests
+        # worktrees, the last mention names the worktree.
+        mention = r"\.claude/worktrees(?:/([^/\s'\";&|)]+))?(?![^\s'\";&|)]*\.claude/worktrees)"
+        named = {m for text in self.texts for m in re.findall(mention, text)}
+        final = Path(os.path.realpath(self.final))
+        trees = [t for t in trees if not (named == {t.name} and (t == final or t in final.parents))]
+        if reason := self.worktree_removal_reason([str(t) for t in trees], self.cwd):
+            return (f"`{simple.prog}` here takes its paths from xargs or a variable, in a command that names "
+                    f".claude/worktrees, and {reason[0].lower()}{reason[1:]} Name the paths literally.")
         return None
 
     def tree_on_default(self, path: Path) -> bool:
@@ -1365,6 +1565,7 @@ class Guard:
     def other_merge_config(self, repo: str) -> tuple[dict, str]:
         """(config, note) from the other repository's .nonslop.toml on its default branch.
         Unreadable means the strictest defaults, and the note says which file."""
+        import tomllib  # here, not at the top: on Python < 3.11 main() must still run to say so
         code, out = self.run(["gh", "api", f"repos/{repo}/contents/.nonslop.toml"])
         try:
             if code != 0:
@@ -1611,6 +1812,7 @@ class Guard:
             fed = xargs_fed(command, self.deadline, {})
             for script in scripts:
                 xargs_fed(script, self.deadline, fed)
+            self.fed, self.texts = fed, [command, *scripts]
             # a simple with no words at all is the parser's, from text around a substitution
             text_only = not fed and all(s.prog in TEXT_ONLY or not any(s.argv) for s in everything)
             # a body read only as text runs nothing; a line continuation could move where a body starts
@@ -1682,7 +1884,7 @@ class Guard:
         """A heredoc body with code that writes, naming a path no edit may touch (nonslop's state)."""
         for body, _ in docs:
             if slop.CODE_WRITES.search(body):
-                for name in re.findall(r"[\w./@~-]+", body):
+                for name in re.findall(r"[\w./@~${}-]+", body):
                     if "/" in name and (reason := self.path_reason(name)):
                         return "path-guard", reason
         return None
@@ -1700,7 +1902,7 @@ class Guard:
         the time budget ran out."""
         here = Place(self.start)
         found = {here: None}
-        for simple in simples:
+        for i, simple in enumerate(simples):
             if time.monotonic() > self.deadline:
                 return None
             call = SH.git_call(simple)
@@ -1709,6 +1911,8 @@ class Guard:
             elif call and call.sub in ("switch", "checkout"):
                 here = self.switch(call, here)
             found[here] = None
+            if here.unknown:
+                self.unknown_from.setdefault(here, i)
         return list(found)
 
     def chained(self, command: str) -> dict[str, Place | None] | None:
@@ -1747,12 +1951,12 @@ class Guard:
             if any(a.startswith("-") for a in simple.argv[1:]):
                 return None  # `-P`, `-n`, `--`, `-`: options the walk does not follow
             moved = change_dir(simple, here)
-            if moved is None or not moved.cwd.is_dir():
+            if moved is None or moved.unknown or not moved.cwd.is_dir():
                 return None
             target = simple.argv[1]
             if os.environ.get("CDPATH") and not os.path.isabs(target) and target.split("/")[0] not in (".", ".."):
                 return None  # an inherited CDPATH may send a relative cd elsewhere
-            if os.path.realpath(here.cwd / os.path.expanduser(target)) != str(moved.cwd):
+            if os.path.realpath(here.cwd / expand_home(target)) != str(moved.cwd):
                 return None  # through a symlink: git runs in the physical directory, not this one
             return moved
         if first in SHELL_STATE:
@@ -1763,12 +1967,15 @@ class Guard:
     def judge_all(self, simples: list, places: list[Place],
                   chained: dict[str, Place | None] | None = None) -> tuple[str, str] | None:
         self.simples = simples
+        self.final = places[-1].cwd if places else self.start
         self.config_writes = [simple for simple in simples if config_write(simple)]
         counts = Counter(repr(simple) for simple in simples)
-        for simple in simples:
+        for index, simple in enumerate(simples):
             key = repr(simple)
             only = (chained or {}).get(key) if counts[key] == 1 else None
             for place in [only] if only else places:
+                if place.unknown and index < self.unknown_from.get(place, 0):
+                    continue  # it ran before the cd to a variable, where the hook can tell
                 if time.monotonic() > self.deadline:
                     return self.timeout_verdict()
                 if hit := self.judge_at(simple, place):
@@ -1776,7 +1983,7 @@ class Guard:
         return None
 
     def judge_at(self, simple, place: Place) -> tuple[str, str] | None:
-        self.cwd, self.switched = place.cwd, dict(place.switched)
+        self.cwd, self.switched, self.unknown, self.tail = place.cwd, dict(place.switched), place.unknown, place.tail
         return self.judge(simple)
 
     def hint(self, simple, places: list[Place]) -> str:
@@ -1817,6 +2024,14 @@ class Guard:
         call = SH.git_call(simple)
         if call and (reason := self.git_reason(call, simple)):
             return "destructive-git", reason
+        for raw in removed_paths(simple):
+            trees = worktrees_under(raw, self.cwd)
+            if simple.prog == "find":  # deleting files in the worktree it runs in does not remove that worktree
+                trees = [t for t in trees if not inside(self.cwd.resolve(), t)]
+            if reason := self.worktree_removal_reason([str(t) for t in trees], self.cwd):
+                return "destructive-git", reason
+        if reason := self.hidden_removal_reason(simple):
+            return "destructive-git", reason
         for target in slop.write_targets(simple, SH) + target_dirs(simple):
             if reason := self.path_reason(target):
                 return "path-guard", reason
@@ -1844,8 +2059,16 @@ def main() -> int:
     hook_input = read_hook_input()
     loaded = None
     try:
-        loaded = load_config(start_dir(hook_input))
+        start = start_dir(hook_input)
+        try:
+            loaded = load_config(start)
+        except ConfigError as error:
+            if reason := unchecked_reason(hook_input, start, error, EDIT_TOOLS):
+                deny(reason)
+            return 0
         if loaded is None:
+            if reason := unchecked_reason(hook_input, start, None, EDIT_TOOLS):
+                deny(reason)
             return 0
         guard = Guard(hook_input, *loaded)
         hit = guard.verdict()

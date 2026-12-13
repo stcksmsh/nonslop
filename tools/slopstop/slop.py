@@ -1293,7 +1293,24 @@ COMMIT_LONG_VALUE = ("--message", "--file", "--author", "--date", "--cleanup", "
 MUTATE_ALL = {"tee", "mv", "rm", "truncate", "touch", "chmod", "chown", "unlink", "shred", "patch", "rmdir"}
 MUTATE_LAST = {"cp", "ln", "install", "rsync", "scp"}
 INLINE_CODE = {"python", "python3", "node", "perl", "ruby", "php", "deno", "bun"}
-CODE_WRITES = re.compile(r"open\([^)]*,\s*['\"][wax+]|\bwrite|unlink|\bremove|\brename|\breplace\(|shutil|truncate|rmSync|\bos\.")
+# the last alternative is perl's and ruby's write mode: open(F, ">file"), open($f, '>', ...)
+CODE_WRITES = re.compile(r"open\([^)]*,\s*['\"][wax+]|\bwrite|unlink|\bremove|\brename|\breplace\(|shutil|truncate|rmSync|\bos\.|['\"]\+?>")
+AWKS = {"awk", "gawk", "mawk", "nawk"}
+FIND_ACTIONS = {"-delete", "-exec", "-execdir", "-ok", "-okdir"}
+XARGS = re.compile(r"(?:^|[\s|;&(])(?:\S*/)?xargs\b")
+VARIABLE = re.compile(r"\$(?:\{(\w+)\}|(\w+))")
+# git apply/am options whose value is the next word; any other word is a patch file
+PATCH_VALUED = {"-p", "-C", "--directory", "--exclude", "--include", "--whitespace", "--build-fake-ancestor",
+                "--patch-format"}
+PATCH_PATHS = re.compile(r"^(?:--- |\+\+\+ |diff --git |rename (?:from|to) |copy (?:from|to) ).*$", re.MULTILINE)
+# git am steps that take no patch; patch(1) options whose value is the next word
+AM_STATE = {"--continue", "--abort", "--skip", "--quit", "--resolved", "-r", "--show-current-patch", "--retry"}
+PATCH1_VALUED = {"-i", "--input", "-B", "-D", "-d", "-F", "-g", "-o", "-p", "-r", "-V", "-Y", "-z"}
+PATCH_MAX = 1 << 20  # bytes of a patch file read; the paths it changes are in its headers
+# options whose value is the next word, not a script, per interpreter (perl's and ruby's -W/-X take none)
+VALUED_FLAGS = {"python": r"-[A-Za-z]*[WX]", "shell": r"[-+][A-Za-z]*[oO]|--rcfile|--init-file"}
+# a module's options that name the config file it reads, not one it writes: `pytest -c pytest.ini`
+CONFIG_FLAG = re.compile(r"-c|--config|--config-file|--rcfile|--settings|--[\w-]*config[\w-]*")
 
 def bypass_reason(c, SH) -> str | None:
     """Why this simple command would switch a git hook or gate off, if it would."""
@@ -1321,13 +1338,29 @@ def bypass_reason(c, SH) -> str | None:
             return "`git commit -n` skips the git hooks"
     return None
 
+def target_directory(c) -> str | None:
+    """The `-t DIR` / `--target-directory=DIR` of cp, mv, ln or install: every source lands in DIR."""
+    if c.prog not in ("cp", "mv", "ln", "install"):
+        return None
+    for i, a in enumerate(c.argv[1:], start=1):
+        if a.startswith("--target-directory="):
+            return a.partition("=")[2]
+        if a == "--target-directory" or re.fullmatch(r"-[A-Za-z]*t", a):
+            return c.argv[i + 1] if i + 1 < len(c.argv) else None
+        if m := re.fullmatch(r"-[A-Za-z]*t(.+)", a):
+            return m[1]
+    return None
+
 def write_targets(c, SH) -> list[str]:
     """Paths this simple command writes, moves or deletes, as far as its arguments show."""
     args = [a for a in c.argv[1:] if not a.startswith("-")]
     out = list(c.writes)
+    directory = target_directory(c)
+    if directory is not None:
+        out += [directory] + [os.path.join(directory, os.path.basename(a.rstrip("/"))) for a in args if a != directory]
     if c.prog in MUTATE_ALL:
         out += args
-    elif c.prog in MUTATE_LAST:
+    elif c.prog in MUTATE_LAST and directory is None:
         out += args[-1:]
     elif c.prog == "sed" and any(a.startswith("--in-place") or re.fullmatch(r"-[A-Za-z]*i.*", a) for a in c.argv[1:]):
         out += args
@@ -1341,18 +1374,179 @@ def write_targets(c, SH) -> list[str]:
                 out += re.findall(r"[\w./@-]+", c.argv[i + 1])
     g = SH.git_call(c)
     if g and g.sub in ("checkout", "restore", "rm", "mv"):
-        out += [a for a in g.args if not a.startswith("-")]
+        # git takes its paths from its -C directory
+        out += [os.path.join(g.directory or "", a) for a in g.args if not a.startswith("-")]
     return out
 
-def bash_verdict(cmd: str, root: Path, cfg: dict) -> tuple[str, str, str] | None:
+def gate_path(tok: str, root: Path, cfg: dict, bases: list[Path]) -> str | None:
+    """The protected path `tok` names, resolved from each directory the command may run in, or None.
+    A directory that holds protected files (`.github`, `.github/workflows`) counts: deleting it deletes them."""
+    for base in bases:
+        t = rel(root, os.path.normpath(base / os.path.expanduser(tok)))
+        if t and ("/" in t or "." in t) and (is_protected(t, cfg) or is_protected(t + "/_", cfg)
+                                             or any(g.startswith(t + "/") for g in PROTECTED_DEFAULT + list(cfg.get("protected", [])))):
+            return t
+    return None
+
+def named_gate(text: str, root: Path, cfg: dict, bases: list[Path]) -> str | None:
+    """The first protected path a word of `text` names; a diff's `a/` and `b/` prefixes are dropped."""
+    for word in dict.fromkeys(re.findall(r"[\w./@~+-]+", text)):
+        for tok in (word, word[2:] if word.startswith(("a/", "b/")) else ""):
+            if tok and (t := gate_path(tok, root, cfg, bases)):
+                return t
+    return None
+
+def opaque_text(c, cmd: str, SH) -> str | None:
+    """For a command whose writes its arguments do not show, the text that may name what it writes:
+    code fed to an interpreter or shell (a heredoc, a pipe), a script's arguments, an awk program that
+    writes, a `find` that deletes or runs something, an `xargs` that feeds a mutating command, a patch
+    given to `git apply`. None when nothing it does is hidden."""
+    args = c.argv[1:]
+    if c.prog in AWKS:
+        program = " ".join(args)
+        return program if re.search(r">|\|\s*\"|\bsystem\s*\(|\binplace\b", program) else None
+    if c.prog == "find":
+        return " ".join(args) if FIND_ACTIONS & set(args) else None
+    g = SH.git_call(c)
+    if g and g.sub in ("apply", "am"):
+        return cmd  # a patch on stdin is in the text; patch files are read by patch_reason
+    if XARGS.search(cmd) and c.prog in MUTATE_ALL | MUTATE_LAST | {"sed", "perl", "dd"}:
+        return cmd
+    code = c.prog in INLINE_CODE or re.fullmatch(r"python3(\.\d+)?", c.prog)
+    if not code and c.prog not in SH.SHELLS | {"fish"}:
+        return None
+    return interpreter_text(c.prog, args, cmd, bool(code))
+
+def interpreter_text(prog: str, args: list[str], cmd: str, code: bool) -> str | None:
+    """opaque_text for an interpreter (`code`) or a shell: the words after its script or module, or the
+    whole command when the program comes from stdin."""
+    python = re.fullmatch(r"python(3(\.\d+)?)?", prog)
+    valued = VALUED_FLAGS.get("python" if python else "" if code else "shell", r"(?!)")
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "-":
+            break  # the program comes from stdin
+        inline = a in ("-c", "-e", "--eval", "-p", "-E") if code else re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", a)
+        if inline:
+            return None  # inline code: parsed as a command (shells) or read by write_targets
+        if a == "-m" and code:
+            return module_text(args[i + 1:i + 2], args[i + 2:])
+        if re.fullmatch(valued, a):
+            i += 2
+            continue
+        if not a.startswith("-") and (code or not a.startswith("+")):
+            return " ".join(args[i + 1:])  # a script file: what it writes is named in its arguments, if anywhere
+        i += 1
+    # the program comes from stdin: a heredoc or a pipe, both somewhere in the command's text
+    return cmd if not code or CODE_WRITES.search(cmd) else None
+
+def module_text(module: list[str], args: list[str]) -> str:
+    """A module's arguments, without the config file it is told to read (`pytest -c pytest.ini`,
+    `--cov-config=.coveragerc`): the rest may name what it writes. zipfile's and tarfile's `-c` is
+    create, its value the archive written."""
+    if module in (["zipfile"], ["tarfile"]):
+        return " ".join(args)
+    out, i = [], 0
+    while i < len(args):
+        flag, eq, _ = args[i].partition("=")
+        if CONFIG_FLAG.fullmatch(flag):
+            i += 1 if eq else 2
+            continue
+        out.append(args[i])
+        i += 1
+    return " ".join(out)
+
+def patch_files(c, g) -> tuple[list[tuple[str, str]], bool]:
+    """The patch files `git apply`/`git am` (`g`) or `patch` (`c`) reads, each with the directory it is
+    named from, and whether the patch may come from stdin instead (a pipe, whose content is not seen)."""
+    files = [(name, "") for name in c.reads]  # `< fix.patch` is opened by the shell, in its own directory
+    if g is not None:
+        skip = False
+        for a in g.args:
+            if skip:
+                skip = False
+            elif a in PATCH_VALUED:
+                skip = True
+            elif not a.startswith("-"):
+                files.append((a, g.directory or ""))
+        if AM_STATE & {a.partition("=")[0] for a in g.args}:
+            return files, False  # `git am --continue`, `--show-current-patch=diff` and the like take no patch
+    else:
+        args, positional, i = c.argv[1:], [], 0
+        while i < len(args):
+            a = args[i]
+            if a in ("-i", "--input") and i + 1 < len(args):
+                files.append((args[i + 1], ""))
+            elif a.startswith("--input=") or re.fullmatch(r"-i.+", a):
+                files.append((a.partition("=")[2] if a.startswith("--") else a[2:], ""))
+            elif not a.startswith("-"):
+                positional.append(a)
+            i += 2 if a in PATCH1_VALUED else 1
+        files += [(name, "") for name in positional[1:2]]  # `patch [file [patchfile]]`
+    return files, not files
+
+def patch_reason(c, g, root: Path, cfg: dict, bases: list[Path],
+                 subagent: bool) -> tuple[str, str] | None:
+    """(gate, reason) when a patch given to `git apply`, `git am` or `patch` changes a gate path, or, for
+    a subagent, cannot be read (missing, larger than PATCH_MAX, or piped in): what it changes is unknown."""
+    prog = f"git {g.sub}" if g is not None else "patch"
+    files, stdin = patch_files(c, g)
+    for body in c.heredocs:  # a heredoc's patch is in the command's text: read like a patch file
+        if t := named_gate("\n".join(PATCH_PATHS.findall(body)), root, cfg, [root, *bases]):
+            return t, f"the patch in this heredoc changes the protected gate file `{t}`; ask the user"
+    if stdin and subagent and not c.heredocs:
+        return "", (f"`{prog}` reads its patch from stdin here, which this hook cannot see, so the files it "
+                    "changes are unknown; save the patch inside the repository and name the file")
+    for name, directory in files:
+        paths = [base / directory / os.path.expanduser(name) for base in bases]
+        try:
+            found = next(p for p in paths if p.is_file())
+            with found.open("rb") as handle:
+                data = handle.read(PATCH_MAX + 1)
+        except (StopIteration, OSError):
+            data = None
+        if data is None or len(data) > PATCH_MAX:
+            if subagent:
+                return "", (f"`{prog}` reads `{name}`, which this hook cannot read in full (missing, or over "
+                            f"{PATCH_MAX} bytes), so the files it changes are unknown; put a smaller patch "
+                            "inside the repository, or ask the coordinator")
+            continue
+        text = data.decode("utf-8", "replace")
+        if t := named_gate("\n".join(PATCH_PATHS.findall(text)), root, cfg, [root, *bases]):
+            return t, f"the patch `{name}` changes the protected gate file `{t}`; ask the user"
+    return None
+
+def bash_verdict(cmd: str, root: Path, cfg: dict, cwd: Path | None = None,
+                 subagent: bool = False) -> tuple[str, str, str] | None:
     import shellcmd as SH
-    for c in SH.parse(cmd):
+    simples = SH.parse(cmd)
+    # every directory a `cd` in the command may lead to; whether it ran first is not known, so each counts
+    bases = [cwd or root]
+    for c in simples:
+        if c.prog in ("cd", "pushd") and len(c.argv) > 1 and not c.argv[1].startswith("-"):
+            bases.append(Path(os.path.normpath(bases[-1] / os.path.expanduser(c.argv[1]))))
+    values = {k: v for c in simples if not c.argv for k, v in c.env.items()}  # `f=path; ... > $f`
+    for c in simples:
         if why := bypass_reason(c, SH):
             return "gate-bypass", "", f"{why}; bypassing git hooks/gates is not allowed, fix the findings instead"
         for tok in write_targets(c, SH):
-            t = rel(root, tok) if os.path.isabs(tok) else tok.removeprefix("./")
-            if t and ("/" in t or "." in t) and is_protected(t, cfg):
+            tok = VARIABLE.sub(lambda m: values.get(m[1] or m[2], m[0]), tok)
+            if "$" in tok:
+                if t := named_gate(cmd, root, cfg, bases):
+                    return "gate-tampered", t, (f"a write to `{tok}`, a variable this hook cannot resolve, in a command "
+                                                f"that names the protected gate file `{t}`; write to literal paths, "
+                                                "or ask the user")
+                continue
+            if t := gate_path(tok, root, cfg, bases):
                 return "gate-tampered", t, f"shell write touching protected gate file `{t}`; ask the user"
+        g = SH.git_call(c)
+        if ((g and g.sub in ("apply", "am")) or c.prog == "patch") and (
+                hit := patch_reason(c, g if c.prog != "patch" else None, root, cfg, bases, subagent)):
+            return "gate-tampered", hit[0], hit[1]
+        if (text := opaque_text(c, cmd, SH)) is not None and (t := named_gate(text, root, cfg, bases)):
+            return "gate-tampered", t, (f"`{c.prog}` here runs code or deletes files that this hook cannot follow, in a "
+                                        f"command that names the protected gate file `{t}`; ask the user")
     return None
 
 def opted_in(root: Path) -> bool:
@@ -1394,7 +1588,7 @@ def pre_verdict(inp: dict, root: Path, cfg: dict) -> tuple[str, str, str] | None
         cmd = (inp.get("tool_input") or {}).get("command", "")
         if not isinstance(cmd, str):
             raise TypeError("tool_input.command is not a string")
-        return bash_verdict(cmd, root, cfg)
+        return bash_verdict(cmd, root, cfg, Path(inp.get("cwd") or root), bool(inp.get("agent_id")))
     fp, old, new = proposed_texts(inp)
     if not fp:
         return None

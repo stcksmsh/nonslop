@@ -643,6 +643,9 @@ def main(kit: Path) -> int:
             "command": "sed -i 's/deny/allow/' Cargo.toml clippy.toml"}})
         check("pre denies sed on gate file", '"deny"' in out, out)
 
+        (root / "fix.patch").write_text("--- a/.github/workflows/ci.yml\n+++ b/.github/workflows/ci.yml\n")
+        (root / "src.patch").write_text("--- a/src/a.py\n+++ b/src/a.py\n")
+
         def pre_bash(command):
             return run_hook("pre", {"cwd": str(root), "tool_name": "Bash", "tool_input": {"command": command}})[1]
 
@@ -654,13 +657,40 @@ def main(kit: Path) -> int:
             "git checkout HEAD~1 -- clippy.toml", "git restore --source HEAD~1 pytest.ini",
             "python3 -c \"open('clippy.toml','w').write('')\"", "dd if=/dev/null of=clippy.toml",
             "echo '{}' > .git/slopstop/stop.json", "true && rm .git/slopstop/hits.jsonl",
+            "python3 - <<'EOF'\nopen('.github/workflows/ci.yml', 'w').write('')\nEOF",
+            "bash <<'EOF'\necho x > .github/workflows/ci.yml\nEOF",
+            "perl -e1 <<'EOF'\nopen(F, '>.github/workflows/ci.yml');\nEOF",
+            "echo 'echo x > .github/workflows/ci.yml' | bash",
+            "awk 'BEGIN { print \"x\" > \".github/workflows/ci.yml\" }'",
+            "cp -t .github/workflows /tmp/ci.yml", "echo x > .github/../.github/workflows/ci.yml",
+            "f=.github/workflows/ci.yml; echo x > $f", "find .github -name ci.yml -delete",
+            "echo .github/workflows/ci.yml | xargs rm", "git apply /tmp/p.patch .github/workflows/ci.yml",
+            "cd .github/workflows && echo x > ci.yml",
+            "python3 -W ignore - <<'EOF'\nopen('.github/workflows/ci.yml', 'w').write('')\nEOF",
+            "bash -o pipefail <<'EOF'\necho x > .github/workflows/ci.yml\nEOF",
+            "git apply fix.patch", "perl -W fix.pl .github/workflows/ci.yml",
+            "python3 -m json.tool in.json .github/workflows/ci.yml", "git apply < fix.patch",
+            "patch -p1 < fix.patch", "patch -i fix.patch",
+            "patch -p1 <<'EOF'\n--- a/.github/workflows/ci.yml\n+++ b/.github/workflows/ci.yml\nEOF",
+            "python3 -m zipfile -c .github/workflows/ci.yml src", "python3 -m tarfile -c .github/workflows/ci.yml src",
         ]:
             check(f"pre denies `{command}`", '"deny"' in pre_bash(command), pre_bash(command))
+        for command, deny in [("cat src.patch | git apply\ncat > notes.txt <<'EOF'\nx\nEOF", True),
+                              ("git am --show-current-patch=diff", False)]:
+            out = run_hook("pre", {"cwd": str(root), "agent_id": "a1", "tool_name": "Bash",
+                                   "tool_input": {"command": command}})[1]
+            check(f"pre {'denies' if deny else 'allows'} a subagent `{command}`", ('"deny"' in out) == deny, out)
         for command in [
             "git push -n origin feature", "git commit -m 'fix: handle the -n flag and --no-verify text'",
             "git commit -m \"$(cat <<'EOF'\nexplain why --no-verify is denied\ngit commit -n is too\nEOF\n)\"",
             "cat clippy.toml", "cp clippy.toml /tmp/copy.toml", "git log --oneline -n 5", "grep -n deny .nonslop.toml",
             "python3 -c \"print(open('clippy.toml').read())\"", "git merge -n origin/main",
+            "echo x > src/a.py", "cat > tests/test_a.py <<'EOF'\ndef test_a():\n    assert 1\nEOF",
+            "python3 - <<'EOF'\nopen('tests/a.txt', 'w').write('')\nEOF", "rm -rf build/",
+            "cd src && echo x > a.py", "git commit -m 'note ~ and $HOME in the message'",
+            "python3 -m pytest -c pytest.ini", "python3 -m mypy --config-file mypy.ini src",
+            "python3 -m pytest --cov-config=.coveragerc", "git apply src.patch", "patch -p1 < src.patch",
+            "patch -p1 <<'EOF'\n--- a/src/a.py\n+++ b/src/a.py\nEOF", "python3 -m zipfile -c out.zip src",
         ]:
             check(f"pre allows `{command}`", pre_bash(command).strip() == "", pre_bash(command))
 

@@ -1,5 +1,8 @@
 """Shared helpers for nonslop hook scripts. Stdlib only, Python 3.11+."""
 
+# annotations stay unevaluated, so an older Python loads this far and the hooks can say it is too old
+from __future__ import annotations
+
 import hashlib
 import importlib
 import json
@@ -8,11 +11,16 @@ import re
 import subprocess
 import sys
 import time
-import tomllib
 import uuid
 from pathlib import Path
-from urllib.parse import quote
 from typing import NoReturn
+from urllib.parse import quote
+
+try:
+    import tomllib
+except ImportError:  # Python < 3.11: hooks stay silent in an unwired project and say this line in a wired one
+    tomllib = None
+TOO_OLD = None if tomllib else f"nonslop needs Python 3.11+, found {sys.version_info[0]}.{sys.version_info[1]}"
 
 CONFIG_NAME = ".nonslop.toml"
 
@@ -37,8 +45,13 @@ def usage_error(usage: str, code: int = 2) -> NoReturn:
     raise SystemExit(code)
 
 
+_EARLY_INPUT: list[dict] = []  # the hook input too_old_hook already read from stdin
+
+
 def read_hook_input() -> dict:
     """Parse the hook JSON that Claude Code writes to stdin."""
+    if _EARLY_INPUT:
+        return _EARLY_INPUT.pop()
     if sys.stdin.isatty():
         return {}
     raw = sys.stdin.read()
@@ -84,6 +97,22 @@ def find_config(start: Path) -> Path | None:
     return None
 
 
+def wired_elsewhere(start: Path) -> str | None:
+    """Where a linked worktree without .nonslop.toml is wired from: its main checkout or origin's default
+    branch, whichever has the file. Deleting the worktree's copy must not switch the hooks off there.
+    None outside a linked worktree, so an unwired repository costs no git call."""
+    top = next((d for d in (start, *start.parents) if (d / ".git").exists()), None)
+    if top is None or not (top / ".git").is_file():  # a directory in a main checkout, a file in a linked worktree
+        return None
+    main = main_root(start)
+    if main is not None and (main / CONFIG_NAME).is_file():
+        return f"the main checkout `{main}`"
+    branch = default_branch(start)
+    if git_out(["cat-file", "-e", f"origin/{branch}:{CONFIG_NAME}"], start)[0] == 0:
+        return f"`origin/{branch}`"
+    return None
+
+
 def load_config(start: Path) -> tuple[dict, Path] | None:
     """Return (config, project_root), or None when the project is not wired.
 
@@ -97,6 +126,8 @@ def load_config(start: Path) -> tuple[dict, Path] | None:
 
 
 def parse_config(path: Path) -> dict:
+    if tomllib is None:
+        raise ConfigError(TOO_OLD)
     try:
         with path.open("rb") as handle:
             return apply_profile(tomllib.load(handle))
@@ -430,3 +461,25 @@ def pull_from_rest(found: object) -> dict | None:
         return None
     ok = isinstance(info["headRefName"], str) and isinstance(info["headRefOid"], str)
     return info if ok and re.fullmatch(r"[0-9a-f]{40}", info["headRefOid"]) else None
+
+
+HOOK_SCRIPTS = {"guard.py", "session_start.py", "pre_compact.py", "slop_stop.py", "done_check.py",
+                "context_budget.py", "log_event.py"}
+
+
+def too_old_hook() -> None:
+    """On Python < 3.11 a hook in an unwired project exits 0 here, before it imports modules that may not
+    load on that Python: a failing hook blocks every tool call, in every repository. A wired project's
+    hook goes on, and its input is kept for read_hook_input."""
+    script = Path(sys.argv[0])
+    if script.name not in HOOK_SCRIPTS or script.resolve().parent != Path(__file__).resolve().parent:
+        return
+    hook_input = read_hook_input()
+    start = start_dir(hook_input)
+    if find_config(start) is None and wired_elsewhere(start) is None:
+        sys.exit(0)
+    _EARLY_INPUT.append(hook_input)
+
+
+if TOO_OLD:
+    too_old_hook()

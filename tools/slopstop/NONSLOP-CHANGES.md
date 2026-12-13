@@ -222,3 +222,87 @@ reads as nonslop's README, which has no such section. It now names `tools/slopst
 the previous `slop.py`.
 
 Selftest after these: 111 passed, 0 failed, 3 skipped (detekt, biome, cppcheck missing).
+
+## 2026-12-12: shell writes resolved from the call's directory, opaque writers named
+
+`slop.py`:
+
+- `bash_verdict()` takes the hook's `cwd` and resolves each write target from it and from every `cd`/`pushd`
+  target in the call (`normpath`, so `.github/../.github/...` and `src/../...` are caught); `git -C` joins its
+  directory to `checkout`/`restore`/`rm`/`mv` paths.
+- `write_targets()` reads `-t`/`--target-directory` of `cp`, `mv`, `ln` and `install`.
+- Variables assigned in the call are substituted into write targets; a target left with an unresolved `$` is
+  denied when the call names a gate path.
+- New `opaque_text()`: the text of awk programs that write, `find` with `-delete`/`-exec`, `xargs` feeding a
+  mutating program, `git apply`/`am`, and interpreters or shells fed by stdin (heredoc, pipe) or a script is
+  denied when a word in it names a gate path or a directory holding one (`named_gate()`, which also drops the
+  `a/`/`b/` diff prefixes). Code interpreters on stdin must also show a write (`CODE_WRITES`, which now also
+  matches perl's and ruby's `">file"` open modes).
+
+`selftest.py`: twelve new pre denies (python/bash/perl heredocs, `| bash`, awk, `cp -t`, `..`, a variable
+target, `find -delete`, `xargs rm`, `git apply`, `cd` then a relative write) and six new allows (writes into
+`src/` and `tests/`, a heredoc into `tests/`, `rm -rf build/`, `cd src`, `~` and `$HOME` in a commit message).
+Each new deny is allowed by the previous `slop.py`.
+
+Selftest after these: 129 passed, 0 failed, 3 skipped (detekt, biome, cppcheck missing).
+
+## 2026-12-12: patch files read, value flags skipped, module runs allowed
+
+`slop.py`:
+
+- New `patch_reason()`: `git apply`/`git am` read each patch file (up to `PATCH_MAX`, 1 MiB) from the call's
+  directories and deny when a `---`, `+++`, `diff --git` or rename/copy header names a gate path. A patch that
+  cannot be read is denied only for a subagent (`bash_verdict(..., subagent=)`, set from the hook's `agent_id`).
+- `opaque_text()` skips the values of `-W`/`-X` for code interpreters and `-o`/`+O`/`--rcfile`/`--init-file` for
+  shells, so `python3 -W ignore -` and `bash -o pipefail` heredocs are read as stdin code.
+- `-m` runs a module: it is judged like stdin code (denied only when it shows a write), not as a script that names
+  the gate, so `python3 -m pytest -c pytest.ini` passes.
+
+`selftest.py`: three new pre denies (`-W` heredoc, `-o pipefail` heredoc, a patch file that rewrites CI) and four
+new allows (`-m pytest -c`, `-m mypy --config-file`, `--cov-config=`, a patch of `src/`). Each fails on the
+previous `slop.py`.
+
+Selftest after these: 136 passed, 0 failed, 3 skipped (detekt, biome, cppcheck missing).
+
+## 2026-12-12: per-interpreter value flags, module arguments, every patch input read
+
+`slop.py`:
+
+- `VALUED_FLAGS` gives each interpreter its own value-taking options: python's `-W`/`-X`, the shells'
+  `-o`/`+O`/`--rcfile`/`--init-file`. perl's and ruby's `-W`/`-X` take no value, so `perl -W fix.pl <gate>`
+  is denied again. The interpreter part of `opaque_text()` moved to `interpreter_text()`.
+- `-m` returns the module's arguments (`module_text()`) for `named_gate()`, without the value of a config-reading
+  option (`CONFIG_FLAG`: `-c`, `--config`, `--config-file`, `--rcfile`, `--settings`, any `--*config*`, attached
+  `=value` or next word). `python3 -m json.tool in.json <gate>` is denied; `python3 -m pytest -c pytest.ini`
+  still passes.
+- `patch_files()` and `patch_reason()` read every patch input of `git apply`, `git am` and `patch`: file
+  arguments, `< file`, and `patch -i`/`--input`/the second positional. A patch that may come from a pipe (no
+  file, no `<`, no heredoc, and not a `git am --continue`-style step) is denied for subagents. A patch larger
+  than `PATCH_MAX` counts as unreadable (denied for subagents), not as clean.
+
+`selftest.py`: five new pre denies (`perl -W` script, `-m json.tool` naming a gate, `git apply < fix.patch`,
+`patch -p1 < fix.patch`, `patch -i fix.patch`) and one new allow (`patch -p1 < src.patch`). Each new deny fails
+on the previous `slop.py`.
+
+Selftest after these: 142 passed, 0 failed, 3 skipped (detekt, biome, cppcheck missing).
+
+## 2026-12-13: heredoc patches read, a pipe beside a heredoc still unseen, archive output named
+
+`shellcmd.py`: `Simple.heredocs` holds the bodies of the `<<` heredocs fed to that command; `_lex()` hands them
+to `parse()` through an optional `bodies` list, its token stream is unchanged.
+
+`slop.py`:
+
+- `patch_reason()` reads a heredoc fed to `git apply`, `git am` or `patch` like a patch file: a body whose
+  `---`/`+++`/`diff --git` lines name a gate path is denied (`patch -p1 <<'EOF'` changing `.github/workflows/ci.yml`).
+- The stdin deny for subagents is skipped only when that command itself has a heredoc, not when `<<` appears
+  anywhere in the call: `cat x.patch | git apply` beside an unrelated heredoc is denied.
+- `git am --show-current-patch=diff` (and other `--opt=value` spellings of an `AM_STATE` step) takes no patch.
+- `module_text()` takes the module name: for `zipfile` and `tarfile`, `-c` is create and its value the archive
+  written, so `python3 -m zipfile -c <gate> src` is denied.
+
+`selftest.py`: three new pre denies (heredoc patch to the CI workflow, `zipfile -c`/`tarfile -c` naming it), a
+subagent deny (pipe beside a heredoc), and three new allows (heredoc patch to `src/a.py`, `zipfile -c out.zip`,
+a subagent's `git am --show-current-patch=diff`).
+
+Selftest after these: 149 passed, 0 failed, 3 skipped (detekt, biome, cppcheck missing).

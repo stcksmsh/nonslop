@@ -9,6 +9,44 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/compatibility.md](docs/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.72
+
+- The guard fails closed: a `.nonslop.toml` that does not parse is refused with the parse error (the coordinator
+  may still read and edit that file in the main checkout), and a subagent in a worktree whose `.nonslop.toml` is
+  gone, while the main checkout or `origin/<default>` has one, is refused instead of left unchecked.
+- Shell writes to protected gate files are seen in more forms: relative targets are resolved from the call's
+  working directory, `cd`/`pushd` within the call and `git -C`; `cp`/`mv`/`ln`/`install -t`; `..` in a path;
+  variable targets (assigned in the call, or unresolved while the call names a gate); and interpreters and shells
+  fed by a heredoc, a pipe or a script, awk, `find -delete`/`-exec`, `xargs rm` and `git apply` whose text names a
+  gate path or a directory holding one.
+- Writes into the installed plugin are judged after `~` and `$HOME` are expanded and symlinks resolved.
+- A worktree that holds uncommitted changes or unpushed commits is not removed by `git -C <dir> worktree remove`,
+  nor by `rm`, `mv` or `find -delete` on it or a directory above it, in any flag spelling.
+- On Python older than 3.11 the hooks stay silent in an unwired project; in a wired one the guard refuses every
+  call with "nonslop needs Python 3.11+, found X.Y" and session start prints that line instead of a traceback.
+  The hook entry points exit before importing anything newer, and their modules parse on Python 3.8.
+- Fewer false refusals and fewer gaps:
+  - `find` with `-delete`, or with `-exec`/`-execdir`/`-ok`/`-okdir` of anything but a plain reader (`grep`, `ls`,
+    `cat` and the like), counts as removing the worktrees its start paths hold. `sh -c`, `env rm` and
+    `git worktree remove` are included. A `find` started inside a worktree does not count.
+  - Module runs (`python3 -m ...`) are judged by their arguments, without the config file they are told to read.
+    `python3 -m pytest -c pytest.ini` is allowed, and `python3 -m json.tool in.json <gate>` is refused.
+  - Value-taking flags are read per interpreter. `python3 -W ignore -` and `bash -o pipefail` heredocs are
+    judged as stdin code, and `perl -W script <gate>` is judged as a script run.
+  - Patches given to `git apply`, `git am` and `patch` are read, whether named as a file, given with `-i`,
+    redirected with `<` or fed by a heredoc. A patch that changes a gate is refused. `git am
+    --show-current-patch=diff` takes no patch and is allowed.
+  - A subagent is refused a patch whose content is not visible: a patch that is piped in (also when another
+    part of the call has a heredoc), missing, or larger than 1 MiB.
+  - `python3 -m zipfile -c` and `python3 -m tarfile -c` with a gate as the archive written are refused.
+  - `cd` expands `~`, `$HOME` and `${HOME}`. After a `cd` to any other variable or substitution, a relative write
+    made after it, whose path (joined to the literal part of that cd, leading `..` dropped) ends a file under one
+    of the installed plugin's gate directories with at least one directory (`scripts/guard.py`,
+    `slopstop/slop.py`) is refused; bare names (`README.md`) are not.
+  - A write anywhere under `~/.claude/plugins/cache/nonslop/`, any version and new files included, is refused.
+  - `xargs rm`, `rm $W` and `mv -t<dir>` naming `.claude/worktrees` are refused while a worktree there holds
+    unsaved work. The exception is the worktree the command has moved into, when that is its only mention.
+
 ## 0.2.71
 
 The finish check looks a branch's pull request up by the branch it pushed to (its upstream), so a builder whose local branch is named differently from its pushed slice branch is no longer told there is no pull request. When the upstream finds none, or is missing or the default branch (a branch created off `origin/main` and pushed without `-u`), it uses the local name, as before. Its retry count is kept per agent on a branch, so two agents handing back in turn on one branch no longer reset each other's count and each is released at its own limit. `slice verify` removes its per-run gate logs (`gate-<name>-<head>-<pid>.log` under the verify state directory) older than 7 days when it starts; the finish check's `gate-<name>.log` is not touched. The quickstart's machine-gate note names every check that makes verify wait, the Monorepos note says `init` follows the nearest-config rule, and the reviewer agent is told not to `git checkout` or `git switch` in the main checkout.
