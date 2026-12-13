@@ -151,12 +151,18 @@ def approved_gate(path: str, record: dict) -> bool:
     return any(glob_match(path.split("/"), glob.split("/")) for glob in record.get("gate_files") or [])
 
 
+SLOP_TIMEOUT_S = 900  # the slop checks verify runs; a hung one must fail the verify, not hold it forever
+
+
 def slop_failures_with_approved_gates(tree: Path, base: str, slop_args: list[str], record: dict,
                                       notes: list[str]) -> list[str]:
     """The slop checks, with `gate-tampered` passed on the paths the brief's `## Gate files` lists.
     Each one passed becomes a note, so an approved gate change is never silent."""
-    result = subprocess.run([sys.executable, str(SLOP), "check", "--base", base, "--json", *slop_args], cwd=tree,
-                            capture_output=True, text=True, check=False)
+    try:
+        result = subprocess.run([sys.executable, str(SLOP), "check", "--base", base, "--json", *slop_args], cwd=tree,
+                                capture_output=True, text=True, timeout=SLOP_TIMEOUT_S, check=False)
+    except subprocess.TimeoutExpired:
+        return [f"slop checks: timed out after {SLOP_TIMEOUT_S} s"]
     try:
         findings = json.loads(result.stdout)
     except json.JSONDecodeError:

@@ -9,6 +9,10 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/compatibility.md](docs/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.69
+
+`slice verify` on a slice whose brief has `## Gate files` now fails its slop checks after 900 s with the same `slop checks: timed out after 900 s` line, instead of hanging; so does the hand-back re-check that uses them. A leftover verify tree named by verify's own pid (an earlier verify killed and its pid reused) is removed instead of making `worktree add` fail, and one whose pid is alive but is over 2 hours old is removed too; a live verify's younger tree is still kept. Each verify writes its gate logs as `gate-<name>-<head12>-<pid>.log`, so two verifies of one head no longer write over each other's output, and each failure names its own log; done-check's `gate-<name>.log` is unchanged. A slop-stop crash on a hand-back prints `nonslop slop-stop crashed, the slop checks did not run: <error>` on stderr and is noted as not passed, so the SubagentStop after it runs the slop checks instead of skipping with `hand-back already checked`.
+
 ## 0.2.68
 
 Gates and verify no longer hang or fail open on slow or concurrent runs. The gates of one run share an 1800 s deadline (below the done-check hook's 1900 s), and a gate cut off by it fails with a line naming it and the deadline. A gate pass is remembered per command, expect pattern and timeout, so changing either reruns it. `slice verify` runs in a tree named by head and pid, so two verifies of one head no longer remove each other's, and its slop checks fail the verify after 900 s instead of hanging. A slop-stop hook that crashes on a hand-back still records it, so done-check no longer waits 120 s for the note. `ci` exits 4 on the first poll when gh is missing or not logged in, retries a 404 on the head's checks (only a 404 on the pull request itself is fatal), and its third unreadable poll says `giving up` instead of `retrying`.

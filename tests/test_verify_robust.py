@@ -1,10 +1,12 @@
 """The gates share one deadline, the gate cache keys on expect and timeout, concurrent verifies of one
-head keep their own trees, a hung slop check fails verify, and a crashed slop-stop still notes its
-hand-back. Run: python3 tests/test_verify_robust.py"""
+head keep their own trees and gate logs, leftover verify trees of a reused pid are removed, a hung slop
+check fails verify (with or without gate files), and a crashed slop-stop still notes its hand-back, as not
+passed. Run: python3 tests/test_verify_robust.py"""
 import contextlib
 import importlib
 import io
 import json
+import os
 import subprocess
 import sys
 import time
@@ -107,10 +109,10 @@ def nonslop(repo: Path, patch: str, *args: str, background: bool = False):
     return subprocess.run(command, cwd=repo, capture_output=True, text=True, timeout=300, check=False)
 
 
-def slice_branch(repo: Path, slug: str) -> str:
+def slice_branch(repo: Path, slug: str, extra: str = "") -> str:
     brief = repo / ".claude" / "briefs" / f"{slug}.md"
     brief.parent.mkdir(parents=True, exist_ok=True)
-    brief.write_text(f"# {slug}\n\n## Task\nt\n\n## Branch\nclaude/{slug}\n\n## Scope\nIn: src/\n\n"
+    brief.write_text(f"# {slug}\n\n## Task\nt\n\n## Branch\nclaude/{slug}\n\n## Scope\nIn: src/\n\n{extra}"
                      f"## Done means\n1. src/app.py returns 2 when called\n", encoding="utf-8")
     result = nonslop(repo, "pass", "slice", "new", str(brief), "--force")
     assert result.returncode == 0, result.stdout + result.stderr
@@ -140,17 +142,68 @@ def concurrent_verifies(work: Path) -> None:
           sorted(trees) == sorted(f"{head[:12]}-{proc.pid}" for proc in (first, second)), (trees, outs))
 
 
+def concurrent_gate_logs(work: Path) -> None:
+    gate_script = script(work / "fail.py", "import os, sys, time; print('ran in', os.path.basename(os.getcwd()), "
+                                           "flush=True); time.sleep(6); sys.exit(1)\n")
+    repo = make_repo(work, "logs", f"[slice]\nmax_in_flight = 9\n[commands]\nfail = '{PY} {gate_script}'\n"
+                                   "[verify]\nrun = ['fail']\n")
+    head = slice_branch(repo, "logs")
+    first = nonslop(repo, "pass", "slice", "verify", "claude/logs", background=True)
+    time.sleep(2)
+    second = nonslop(repo, "pass", "slice", "verify", "claude/logs", background=True)
+    outs = [proc.communicate(timeout=300)[0] for proc in (first, second)]
+    logs = [next((line.split("full log: ", 1)[1].strip() for line in out.splitlines() if "full log: " in line), "")
+            for out in outs]
+    own = [f"{head[:12]}-{proc.pid}" for proc in (first, second)]
+    check("two concurrent verifies of one head write their gate output to different log files",
+          all(logs) and logs[0] != logs[1], (logs, outs))
+    check("each concurrent verify's failure shows and names a log holding its own run's output",
+          all(f"ran in {name}" in out and Path(log).is_file() and f"ran in {name}" in Path(log).read_text()
+              for name, out, log in zip(own, outs, logs, strict=True)),(own, logs, outs))
+
+
 def hung_slop(work: Path) -> None:
     hang = script(work / "hang.py", "import time; time.sleep(120)\n")
     repo = make_repo(work, "hung", f"[slice]\nmax_in_flight = 9\n[commands]\nok = '{PY} -c pass'\n[verify]\nrun = ['ok']\n")
     slice_branch(repo, "hung")
-    start = time.monotonic()
-    result = nonslop(repo, f"import pathlib; slices.SLOP = pathlib.Path({str(hang)!r}); slice_cli.SLOP_TIMEOUT_S = 2",
-                     "slice", "verify", "claude/hung")
-    took = time.monotonic() - start
-    check("a hung slop check fails verify with the timeout line instead of hanging",
-          result.returncode == 1 and "FAIL slop checks: timed out after 2 s" in result.stdout and took < 60,
-          (result.returncode, took, result.stdout, result.stderr))
+    slice_branch(repo, "hunggates", "## Gate files\n- `.nonslop.toml`\n\n")
+    patch = f"import pathlib; slices.SLOP = pathlib.Path({str(hang)!r}); slices.SLOP_TIMEOUT_S = 2"
+    for branch, how in (("claude/hung", ""), ("claude/hunggates", " with gate files on the record")):
+        start = time.monotonic()
+        result = nonslop(repo, patch, "slice", "verify", branch)
+        took = time.monotonic() - start
+        check(f"a hung slop check{how} fails verify with the timeout line instead of hanging",
+              result.returncode == 1 and "FAIL slop checks: timed out after 2 s" in result.stdout and took < 60,
+              (result.returncode, took, result.stdout, result.stderr))
+
+
+def leftover_trees(work: Path) -> None:
+    repo = make_repo(work, "leftover", f"[slice]\nmax_in_flight = 9\n[commands]\nok = '{PY} -c pass'\n"
+                                       "[verify]\nrun = ['ok']\n")
+    head = slice_branch(repo, "leftover")
+    verify_dir = nonslop_config.state_dir(nonslop_config.load_config(repo)[0], repo) / "verify"
+    # Made inside the verify process, so the leftover carries its own pid, as after a SIGKILL and pid reuse.
+    ours = (f"import os, subprocess; subprocess.run(['git', 'worktree', 'add', '-q', '--detach', "
+            f"{str(verify_dir)!r} + '/{head[:12]}-' + str(os.getpid()), {head!r}], check=True)")
+    result = nonslop(repo, ours, "slice", "verify", "claude/leftover")
+    check("a leftover verify tree named by our own pid is removed and verify passes",
+          result.returncode == 0 and not list(verify_dir.glob(f"{head[:12]}-*")), (result.stdout, result.stderr))
+    sleeper = subprocess.Popen([PY, "-c", "import time; time.sleep(300)"])
+    tree = verify_dir / f"{head[:12]}-{sleeper.pid}"
+    try:
+        for age, kept, how in ((3 * 3600, False, "older than any verify is removed"), (0, True, "is kept")):
+            if not tree.exists():
+                git(repo, "worktree", "add", "-q", "--detach", str(tree), head)
+            then = time.time() - age
+            os.utime(tree, (then, then))
+            result = nonslop(repo, "pass", "slice", "verify", "claude/leftover")
+            check(f"a leftover verify tree of a live foreign pid {how}, and verify passes",
+                  result.returncode == 0 and tree.exists() == kept, (tree.exists(), result.stdout, result.stderr))
+    finally:
+        sleeper.kill()
+        sleeper.wait()
+        if tree.exists():
+            git(repo, "worktree", "remove", "--force", str(tree))
 
 
 def crashed_slop_stop(work: Path) -> None:
@@ -167,8 +220,9 @@ def crashed_slop_stop(work: Path) -> None:
 
     real_check, real_stdin = slop_stop.check, sys.stdin
     slop_stop.check, sys.stdin = crash, io.StringIO(json.dumps(hook_input))
+    err = io.StringIO()
     try:
-        with contextlib.redirect_stdout(io.StringIO()):
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
             slop_stop.main()
         crashed = False
     except KeyError:
@@ -178,7 +232,11 @@ def crashed_slop_stop(work: Path) -> None:
     config = nonslop_config.load_config(repo)[0]
     note = nonslop_config.read_json(nonslop_config._handback_file(config, repo, "slop-stop", "a1"))
     check("slop-stop crashing before its note still crashes and still notes the hand-back",
-          crashed and note.get("last", {}).get("call") == "toolu_1" and not note.get("denied"), note)
+          crashed and note.get("last", {}).get("call") == "toolu_1", note)
+    check("a crashed slop-stop says so on stderr, naming the error",
+          "slop-stop crashed" in err.getvalue() and "KeyError" in err.getvalue(), err.getvalue())
+    check("the SubagentStop after a crashed slop-stop does not read the hand-back as checked",
+          not nonslop_config.handback_checked(config, repo, "slop-stop", "a1", "toolu_1"), note)
 
 
 def body(work: Path) -> None:
@@ -186,7 +244,9 @@ def body(work: Path) -> None:
     cache_key(work)
     crashed_slop_stop(work)
     hung_slop(work)
+    leftover_trees(work)
     concurrent_verifies(work)
+    concurrent_gate_logs(work)
 
 
 def totals() -> tuple[int, int]:
