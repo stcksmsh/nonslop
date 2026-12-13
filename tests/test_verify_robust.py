@@ -206,6 +206,25 @@ def leftover_trees(work: Path) -> None:
             git(repo, "worktree", "remove", "--force", str(tree))
 
 
+def old_gate_logs(work: Path) -> None:
+    repo = make_repo(work, "prune", f"[slice]\nmax_in_flight = 9\n[commands]\nok = '{PY} -c pass'\n"
+                                    "[verify]\nrun = ['ok']\n")
+    slice_branch(repo, "prune")
+    verify_dir = nonslop_config.state_dir(nonslop_config.load_config(repo)[0], repo) / "verify"
+    verify_dir.mkdir(parents=True, exist_ok=True)
+    stale, fresh, named = (verify_dir / name for name in ("gate-ok-0123456789ab-111.log",
+                                                         "gate-ok-0123456789ab-222.log", "gate-ok.log"))
+    then = time.time() - 8 * 24 * 3600
+    for log in (stale, fresh, named):
+        log.write_text("x\n", encoding="utf-8")
+    for log in (stale, named):
+        os.utime(log, (then, then))
+    result = nonslop(repo, "pass", "slice", "verify", "claude/prune")
+    check("verify removes a gate run log older than 7 days and keeps a fresh one and a gate-<name>.log",
+          result.returncode == 0 and not stale.exists() and fresh.exists() and named.exists(),
+          (stale.exists(), fresh.exists(), named.exists(), result.stdout, result.stderr))
+
+
 def crashed_slop_stop(work: Path) -> None:
     repo = work / "crash"
     repo.mkdir()
@@ -245,6 +264,7 @@ def body(work: Path) -> None:
     crashed_slop_stop(work)
     hung_slop(work)
     leftover_trees(work)
+    old_gate_logs(work)
     concurrent_verifies(work)
     concurrent_gate_logs(work)
 

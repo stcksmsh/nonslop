@@ -128,6 +128,13 @@ def ci_wait_text_problems() -> list[str]:
                        for p in sorted((ROOT / d).rglob("*")) if p.is_file() and "checks --watch" in p.read_text()]
 
 
+def reviewer_text_problems() -> list[str]:
+    """A reviewer that checks out another commit in the main checkout moves the coordinator's tree under it."""
+    text = (ROOT / "agents/reviewer.md").read_text()
+    return [] if "Never `git checkout` or `git switch` in the main checkout" in text else [
+        "agents/reviewer.md: does not forbid `git checkout`/`git switch` in the main checkout"]
+
+
 def main() -> int:
     files = [p for d in ("agents", "skills", "rules") for p in sorted((ROOT / d).rglob("*.md"))] + [ROOT / "docs/workflow.md"]
     hits = [
@@ -135,7 +142,7 @@ def main() -> int:
         for p in files
         for n, line in enumerate(p.read_text().splitlines(), 1)
         if BAD.search(line) or DRAFT.search(line)
-    ] + frontmatter_problems() + merge_text_problems() + no_stop_text_problems() + defaults_text_problems() + lows_text_problems() + texts_setup_problems() + deep_pass_text_problems() + ci_wait_text_problems()
+    ] + frontmatter_problems() + merge_text_problems() + no_stop_text_problems() + defaults_text_problems() + lows_text_problems() + texts_setup_problems() + deep_pass_text_problems() + ci_wait_text_problems() + reviewer_text_problems()
     print("\n".join(hits) or "test_agent_text: ok")
     return 1 if hits else 0
 
