@@ -6,9 +6,9 @@ Reads the pull request and its head's check runs and commit statuses over the Gi
 (`gh api`; `gh pr` uses GraphQL, which cloud sessions refuse), every --interval seconds (default 30,
 at least 5). Prints one line when a check finishes or the number still running changes, not one per poll.
 Exit 0 every check passed; 1 a check failed; 2 --timeout (default 1800) passed with checks still running;
-3 no check appeared within GRACE seconds of the head; 4 GitHub could not be read in 3 polls in a row, or the
-pull request does not exist; 5 the pull request is closed unmerged; 6 it is merged; 64 usage error (2 already
-means timeout); 130 Ctrl-C.
+3 no check appeared within GRACE seconds of the head; 4 GitHub could not be read in 3 polls in a row, the
+pull request does not exist, gh is not installed, or gh is not logged in; 5 the pull request is closed
+unmerged; 6 it is merged; 64 usage error (2 already means timeout); 130 Ctrl-C.
 """
 
 import json
@@ -30,7 +30,11 @@ sleep = time.sleep
 
 
 class Unreadable(Exception):
-    pass
+    """GitHub could not be read. `fatal` when waiting cannot fix it, so it is not retried."""
+
+    def __init__(self, message: str, fatal: bool = False) -> None:
+        super().__init__(message)
+        self.fatal = fatal
 
 
 def classify(runs: list, statuses: list) -> list[tuple[str, str, str, str]]:
@@ -52,11 +56,12 @@ def api(path: str) -> object:
     try:
         result = subprocess.run(["gh", "api", path], capture_output=True, text=True, timeout=40, check=False)
     except FileNotFoundError:
-        raise Unreadable("gh is not installed") from None
+        raise Unreadable("gh is not installed", fatal=True) from None
     except subprocess.TimeoutExpired:
         raise Unreadable(f"gh api {path} timed out") from None
     if result.returncode != 0:
-        raise Unreadable(result.stderr.strip() or f"gh api {path} exited {result.returncode}")
+        error = result.stderr.strip() or f"gh api {path} exited {result.returncode}"
+        raise Unreadable(error, fatal="HTTP 401" in error or "gh auth login" in error)
     try:
         return json.loads(result.stdout)
     except json.JSONDecodeError:
@@ -119,7 +124,13 @@ def wait(pr: int, timeout: float, interval: float, grace: float = GRACE) -> int:
     head, since, seen, running, unreadable, pending = "", start, {}, -1, 0, []
     while True:
         try:
-            pull = pull_from_rest(api(f"{BASE}/pulls/{pr}"))
+            try:
+                pull = pull_from_rest(api(f"{BASE}/pulls/{pr}"))
+            except Unreadable as error:
+                # A pull request that does not exist will not appear by waiting. A 404 on the head's checks
+                # below is retried: the head may have been force-pushed away.
+                error.fatal = error.fatal or "HTTP 404" in str(error)
+                raise
             if (code := closed(pr, pull)) is not None:
                 return code
             if pull["headRefOid"] != head:
@@ -129,12 +140,13 @@ def wait(pr: int, timeout: float, interval: float, grace: float = GRACE) -> int:
             checks = classify(pages(f"{BASE}/commits/{head}/check-runs", "check_runs"),
                               pages(f"{BASE}/commits/{head}/status", "statuses"))
         except Unreadable as error:
-            unreadable += 1
-            if "HTTP 404" in str(error):
-                raise  # a pull request that does not exist will not appear by waiting
-            print(f"nonslop ci: GitHub unreadable, retrying: {error}", flush=True)
-            if unreadable >= POLL_FAILURES:
+            if error.fatal:
                 raise
+            unreadable += 1
+            if unreadable >= POLL_FAILURES:
+                print(f"nonslop ci: GitHub unreadable, giving up: {error}", flush=True)
+                raise
+            print(f"nonslop ci: GitHub unreadable, retrying: {error}", flush=True)
             if clock() - start >= timeout:
                 return timed_out(pr, head, timeout, pending)
             sleep(interval)

@@ -187,9 +187,35 @@ def failure_cases(fake: Fake) -> None:
     bad = {"err": "gh: Bad Gateway (HTTP 502)"}
     fake.plan([bad], {})
     code, out, err, _ = call("7")
-    check("three unreadable polls in a row exit 4 with three retry lines",
-          code == 4 and "HTTP 502" in err and out.count("GitHub unreadable, retrying: gh: Bad Gateway") == 3
+    check("three unreadable polls in a row exit 4 with two retry lines and one giving-up line",
+          code == 4 and "HTTP 502" in err and out.count("GitHub unreadable, retrying: gh: Bad Gateway") == 2
+          and out.count("GitHub unreadable, giving up: gh: Bad Gateway") == 1
+          and out.rstrip().endswith("giving up: gh: Bad Gateway (HTTP 502)")
           and len(fake.calls()) == 3, (code, out, err, fake.calls()))
+
+    gone = {"err": "gh: No commit found for SHA (HTTP 404)"}
+    fake.plan([pull()], {A: ([gone, PASSED_TWO], [statuses()])})
+    code, out, _, _ = call("7")
+    check("a 404 on the head's check runs is a failed poll, retried, not fatal",
+          code == 0 and out.count("retrying: gh: No commit found") == 1 and "all 2 checks passed" in out, (code, out))
+
+    for message in ("gh: Bad credentials (HTTP 401)", "To get started with GitHub CLI, please run:  gh auth login"):
+        fake.plan([{"err": message}], {})
+        code, out, err, _ = call("7")
+        check(f"an authentication error exits 4 on the first poll: {message[:30]}",
+              code == 4 and message in err and "retrying" not in out and len(fake.calls()) == 1,
+              (code, out, err, fake.calls()))
+
+    path = os.environ["PATH"]
+    empty = fake.dir.parent / "empty-bin"
+    empty.mkdir()
+    os.environ["PATH"] = str(empty)
+    try:
+        code, out, err, _ = call("7")
+    finally:
+        os.environ["PATH"] = path
+    check("gh not installed exits 4 on the first poll", code == 4 and "gh is not installed" in err and "retrying" not in out,
+          (code, out, err))
 
     fake.plan([bad, bad, pull()], {A: ([PASSED_TWO], [statuses()])})
     code, out, _, _ = call("7")
