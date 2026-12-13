@@ -9,6 +9,11 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.82
+
+- Cloud (audit H8): a cloud session has no transcript, so the coordinator's resume line and handover after a compaction were never printed. The session start hook now records the coordinator's invocation (a typed `/nonslop:coordinator` or a Skill call) in a per-session marker in scratch, and a compaction reads either the transcript or the marker.
+- Config (audit H13): the tables the session start and done-check hooks read (`[commands]`, `[merge]`, `[slice]`, `[env]`, `[done]`, `[rules]`, `[state]`) are type-checked on load; a wrong type is a `ConfigError` naming `[table].key`, and done-check blocks with exit 2 on it instead of failing open with a traceback.
+
 ## 0.2.81
 
 - Rules: the context section of the shared rules says that on Remote Control, results go inline or as files, never as local paths.

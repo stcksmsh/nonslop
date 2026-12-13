@@ -36,7 +36,7 @@ from nonslop_config import (  # noqa: E402
     find_config,
     git_deadline,
     git_out,
-    load_config,
+    load_checked_config,
     main_root,
     read_hook_input,
     record_session_start,
@@ -71,6 +71,8 @@ RESUME_LINE = ("You are the coordinator. Continue where you were: run the coordi
                "(`nonslop status`, reconcile), then carry on with the step in progress.")
 # How Claude Code records a typed `/nonslop:coordinator` in the transcript.
 COORDINATOR_INVOKED = re.compile(r"<command-name>/?nonslop:coordinator</command-name>")
+# The same command as a UserPromptSubmit hook sees it: the prompt text as typed.
+COORDINATOR_PROMPT = re.compile(r"\s*/nonslop:coordinator\b")
 # Below Claude Code's inline cap for hook output (unknown, under 10.7 KB); above it only a preview lands.
 MAX_BYTES = 8000
 GIT_TIMEOUT_S = 2
@@ -181,9 +183,36 @@ def render_state(config: dict, root: Path, check_fresh: bool = False) -> str:
     return section(f"Current state ({relative})", body)
 
 
-def ran_coordinator(transcript_path: str) -> bool:
+def coordinator_invoked_now(hook_input: dict) -> bool:
+    """UserPromptSubmit or PostToolUse input that is the coordinator skill being invoked, judged the way
+    coordinator_entry judges a transcript line."""
+    if hook_input.get("hook_event_name") == "PostToolUse":
+        tool_input = hook_input.get("tool_input")
+        return (hook_input.get("tool_name") == "Skill" and isinstance(tool_input, dict)
+                and tool_input.get("skill") == "nonslop:coordinator")
+    prompt = hook_input.get("prompt")
+    return isinstance(prompt, str) and bool(COORDINATOR_PROMPT.match(prompt))
+
+
+def mark_coordinator(config: dict, root: Path, hook_input: dict) -> None:
+    """A cloud session has no transcript for ran_coordinator to read, so the invocation is recorded in scratch."""
+    if not coordinator_invoked_now(hook_input):
+        return
+    with contextlib.suppress(OSError):  # no scratch: behaves as it did without a marker
+        marker = session_file(config, root, hook_input["session_id"], ".coord")
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text("", encoding="utf-8")
+
+
+def ran_coordinator(transcript_path: str, marker: Path | None = None) -> bool:
     """Did this session invoke the coordinator skill? Only typed commands and Skill tool calls count,
-    so a builder whose prompt or tool output mentions the skill is not taken for the coordinator."""
+    so a builder whose prompt or tool output mentions the skill is not taken for the coordinator.
+    The marker (see mark_coordinator) stands in for a transcript that is missing."""
+    try:
+        if marker is not None and marker.exists():
+            return True
+    except OSError:
+        pass
     if not transcript_path:
         return False
     try:
@@ -342,11 +371,16 @@ def print_compact(config: dict, root: Path) -> None:
     print(pointer)
 
 
-def coordinator_compacted(hook_input: dict) -> bool:
+def coordinator_compacted(config: dict, root: Path, hook_input: dict) -> bool:
     # A subagent's own compaction may carry its parent's session id and transcript; it is not the
     # coordinator. `agent_id` marks hooks fired inside a subagent.
-    return (hook_input.get("source") == "compact" and not hook_input.get("agent_id")
-            and ran_coordinator(hook_input.get("transcript_path", "")))
+    if hook_input.get("source") != "compact" or hook_input.get("agent_id"):
+        return False
+    try:
+        marker = session_file(config, root, hook_input.get("session_id", ""), ".coord")
+    except OSError:  # scratch cannot be created: the transcript alone decides
+        marker = None
+    return ran_coordinator(hook_input.get("transcript_path", ""), marker)
 
 
 def render_rules(config: dict) -> str:
@@ -453,7 +487,7 @@ def main() -> int:
         git_deadline(GIT_BUDGET_S)
     if mode not in ("--print", "--subagent", "--late"):
         put_cli_on_path()
-    loaded = load_config(start_dir(hook_input))
+    loaded = load_checked_config(start_dir(hook_input))
     if loaded is None:
         return 0
     config, root = loaded
@@ -467,11 +501,12 @@ def main() -> int:
             for suffix in (".context", ".late", ".sent"):
                 session_file(config, root, hook_input["session_id"], suffix).unlink(missing_ok=True)
     if mode == "--late":
+        mark_coordinator(config, root, hook_input)
         return late_start(config, root, hook_input)
     if mode == "--subagent":
         text = render(config, root, with_state=False)
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "SubagentStart", "additionalContext": text}}))
-    elif mode != "--print" and coordinator_compacted(hook_input):
+    elif mode != "--print" and coordinator_compacted(config, root, hook_input):
         print_compact(config, root)
         record_session_start(config, root, start_dir(hook_input), hook_input.get("session_id", ""))
     else:

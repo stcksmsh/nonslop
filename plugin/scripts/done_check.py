@@ -53,9 +53,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import slices  # noqa: E402
 from gates import run_gates  # noqa: E402
 from log_event import append  # noqa: E402
-from nonslop_config import (BUILDER, HANDBACK_DENIALS, branch_pulls_path, default_branch, git_out,  # noqa: E402
-                            handback_checked, handback_denials, handback_report, last_handback, load_config,
-                            main_root, note_handback, pull_from_rest, read_hook_input, released_by, scratch_dir,
+from nonslop_config import (BUILDER, HANDBACK_DENIALS, ConfigError, branch_pulls_path, default_branch, git_out,  # noqa: E402
+                            handback_checked, handback_denials, handback_report, last_handback, load_checked_config,
+                            load_config, main_root, note_handback, pull_from_rest, read_hook_input, released_by, scratch_dir,
                             start_dir, state_dir, unchanged_since_start, with_findings, worktree_root, write_json)
 
 DEFAULT_REQUIRE = ["clean_tree", "pushed", "pr"]
@@ -330,7 +330,13 @@ def check(hook_input: dict, report: str | None, let_go: list[str] | None = None)
             if report is None and agent:
                 handback_checked(loaded[0], cwd, "done-check", agent, "")  # the turn is over: drop its notes
         return 0
-    loaded = load_config(cwd)
+    try:
+        loaded = load_checked_config(cwd)
+    except ConfigError as error:
+        # exit 1 would let the session end unchecked; a config nobody can read blocks instead
+        print(f"nonslop done-check: .nonslop.toml is invalid, so the slice cannot be checked: {error}",
+              file=sys.stderr)
+        return 2
     if loaded is None:
         return 0
     config, root = loaded
