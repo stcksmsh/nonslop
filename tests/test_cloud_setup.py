@@ -238,7 +238,10 @@ def body(work: Path) -> None:
     check("a submodule that cannot be fetched is one skipped line", "setup: skipped data-repo:" in real, real)
     check("tools were called: rustup twice, apt-get, plugin", stubbed.count("rustup toolchain install") == 2
           and "apt-get install" in stubbed and "claude plugin install nonslop@nonslop --scope user" in stubbed, stubbed)
-    check("nonslop linked onto the bin dir", (work / "bin" / "nonslop").is_symlink(), real)
+    link = work / "bin" / "nonslop"
+    check("nonslop linked onto the bin dir, to the checkout's plugin/cli/nonslop",
+          link.is_symlink() and Path(os.readlink(link)) == root / "nonslop" / "plugin" / "cli" / "nonslop",
+          link.is_symlink() and os.readlink(link))
     status = subprocess.run(["git", "status", "--porcelain"], cwd=proj_a, capture_output=True, text=True, check=False).stdout
     check("generated cargo config leaves git status clean", status == "", status)
 
