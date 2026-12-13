@@ -52,6 +52,11 @@ def unit(work: Path) -> None:
              ("a squash! subject", ["Squash! x", WHY], "says nothing"),
              ("no body", ["Add a thing"], "no body"),
              ("a body of only trailers", ["Add a thing", TRAILER], "no body")]
+    for word in ("wip", "fix", "fixes", "misc", "tmp", "temp", "test", "tests", "cleanup", "update", "updates", "changes",
+                 "review fixes", "address review"):
+        cases.append((f"the throwaway subject {word!r}", [word.capitalize(), WHY], "says nothing"))
+    for prefix in ("Amend!", "Fixup!", "Squash!"):
+        cases.append((f"a {prefix} prefix with a capitalised remainder", [f"{prefix} Add a thing", WHY], "says nothing"))
     for name, paragraphs, problem in cases:
         result = failures_of(repo, paragraphs)
         check(f"{name} fails", any(problem in line and line.startswith("commit ") for line in result), result)
@@ -61,6 +66,10 @@ def unit(work: Path) -> None:
     check("a good commit passes", failures_of(repo, GOOD) == [])
     check("a one-sentence body passes", failures_of(repo, ["Add a thing", "Because."]) == [])
     check("a body with a trailer after it passes", failures_of(repo, ["Add a thing", WHY, TRAILER]) == [])
+    check("a mid-message Key: value paragraph followed by prose is a body",
+          failures_of(repo, ["Add a thing", "Reviewed-by: a person", "And then the reason."]) == [])
+    check("a mid-message Key: value paragraph followed by a trailer paragraph is a body",
+          failures_of(repo, ["Add a thing", "Reviewed-by: a person", TRAILER]) == [])
     check("a digit or backtick first character passes",
           failures_of(repo, ["2 is enough", WHY]) == [] and failures_of(repo, ["`nonslop` runs", WHY]) == [])
     check("a non-ASCII upper-case first letter passes", failures_of(repo, ["Ärger vermeiden", WHY]) == [])

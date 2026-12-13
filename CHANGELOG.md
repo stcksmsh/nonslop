@@ -9,6 +9,15 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.79
+
+- `nonslop docs <words>` finds the doc for a topic: the indexed docs whose index row holds every word, then those
+  whose text does, with up to 3 matching lines each, at most 10 docs, read from the working tree. Exit 1 when
+  nothing matches. The builder, reviewer and coordinator texts tell agents to use it before opening whole files.
+- The docs gate checks links with a title (`[x](a.md "title")`), skips any `scheme:` link, tracks `~~~` and
+  ``` fences apart, and fails an index row with an empty **Covers** or **Read when** cell.
+- Upgrade: none, unless an index row has an empty **Covers** or **Read when** cell; fill it.
+
 ## 0.2.78
 
 - `slice verify` checks every non-merge commit message of the slice: a capitalised subject of at most

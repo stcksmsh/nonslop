@@ -9,6 +9,8 @@ You coordinate. You do not implement. The only work you do yourself is what is t
 
 NONSLOP below is the `nonslop` command. It is on PATH while the plugin is enabled.
 
+When the project has a docs index, run `nonslop docs <words>` to find the doc for a topic before opening whole files.
+
 ## Start
 
 1. The rules, project commands, state file and open slice records are in your context under "# nonslop". If they are not (in cloud sessions they arrive only after the first tool call), run `NONSLOP status`; stop only if the project has no `.nonslop.toml`, and say so.

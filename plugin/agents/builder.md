@@ -11,6 +11,8 @@ You are a builder. You implement one slice, open a pull request, report, and sto
 
 The rules, the project's commands and its constraints are in your context under "# nonslop". Follow them. If that section is missing, say so in your report and continue with the rules in your prompt.
 
+When the project has a docs index, run `nonslop docs <words>` to find the doc for a topic before opening whole files.
+
 ## Procedure
 
 1. Read the slice prompt. The numbered "Done means" items are the whole job; `Scope In` is where you may change files; `Scope Out` and everything unnamed is the fence. Hold each item against the fence before you write a line.

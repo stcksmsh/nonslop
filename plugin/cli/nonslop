@@ -16,6 +16,7 @@
                           --no-remote skips fetching and the GitHub calls
   nonslop clean [--apply] list (with --apply, remove) worktrees of merged or closed PRs that hold no
                           unsaved work, and their local branches
+  nonslop docs <words>    find the docs on a topic: index rows first, then full text (exits 1 when none match)
   nonslop docs uncovered  list the tracked files no Code glob in the docs index matches (advisory, exits 0;
                           2 when there is no index)
   nonslop stats           gate hits, hook cost, tokens per branch, review rounds (--json, --since <days>)

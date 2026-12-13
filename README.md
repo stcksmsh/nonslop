@@ -119,6 +119,9 @@ nonslop slice verify <branch>                         # check the pushed head in
 nonslop slice review <branch> <verdict> --sha <sha>   # record a reviewer verdict: clean, minor or must-fix
 nonslop slice close <branch> <merged|closed>          # close the record; remove its worktree if nothing is unsaved
 nonslop slice show <branch>                           # the slice record as JSON
+nonslop docs <words>     # find the docs on a topic: index rows first, then full text
+nonslop docs uncovered   # tracked files no Code glob in the docs index matches (advisory)
+nonslop ci <pr>          # wait until every check on the pull request's head finished
 nonslop status           # every slice branch and worktree: PR, CI, record, stale or unsaved work
 nonslop clean [--apply]  # list (remove, with --apply) worktrees of merged or closed PRs
 nonslop stats            # gate hits per rule, hook time, tokens per branch, review rounds
