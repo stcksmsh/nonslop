@@ -1,6 +1,6 @@
 # Always merge yourself
 
-> **Covers:** the decision of 2026-12-10 titled "Always merge yourself", with its text and reason. **Read when:** you are about to change or contradict this decision, or need to know why it was made.
+> **Covers:** that the coordinator merges its own PRs (verify, review at head and green CI still required) and that disk hygiene is enforced with `nonslop clean` and `slice close`. **Read when:** you are about to merge, or change the merge hook or disk cleanup.
 
 Date: 2026-12-10
 

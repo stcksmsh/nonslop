@@ -1,6 +1,6 @@
 # Handover 1 0 scope
 
-> **Covers:** the decision of 2026-12-11 titled "Handover 1 0 scope", with its text and reason. **Read when:** you are about to change or contradict this decision, or need to know why it was made.
+> **Covers:** the scope of 1.0 (complete implementation, easy install, real numbers), small PRs, the smoke API spend cap and one heavy job at a time. **Read when:** you plan 1.0 work, run a smoke eval or start a heavy build.
 
 Date: 2026-12-11
 

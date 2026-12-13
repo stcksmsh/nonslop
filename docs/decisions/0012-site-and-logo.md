@@ -1,6 +1,6 @@
 # Site and logo
 
-> **Covers:** the decision of 2026-12-12 titled "Site and logo", with its text and reason. **Read when:** you are about to change or contradict this decision, or need to know why it was made.
+> **Covers:** the owner's instructions for the site and logo (built in parallel on a draft branch, README last) and the wording of the logo and opening animation. **Read when:** you work on the logo, the website or the README rewrite.
 
 Date: 2026-12-12
 

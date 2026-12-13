@@ -1,6 +1,6 @@
 # Nothing public before 1 0
 
-> **Covers:** the decision of 2026-12-12 titled "Nothing public before 1 0", with its text and reason. **Read when:** you are about to change or contradict this decision, or need to know why it was made.
+> **Covers:** that nothing goes public (1.0 tags, releases, the live site, the portfolio link) before v1.0.0 and the owner's yes. **Read when:** you are about to publish, tag a release or open the site.
 
 Date: 2026-12-12
 

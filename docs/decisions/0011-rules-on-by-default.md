@@ -1,6 +1,6 @@
 # Rules on by default
 
-> **Covers:** the decision of 2026-12-12 titled "Rules on by default", with its text and reason. **Read when:** you are about to change or contradict this decision, or need to know why it was made.
+> **Covers:** that rules are on by default and a project opts out through wire. **Read when:** you add a rule, change a `[rules]` key or change what `/nonslop:wire` asks.
 
 Date: 2026-12-12
 

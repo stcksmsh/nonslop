@@ -1,6 +1,6 @@
 # Efficiency audit
 
-> **Covers:** the decision of 2026-12-10 titled "Efficiency audit", with its text and reason. **Read when:** you are about to change or contradict this decision, or need to know why it was made.
+> **Covers:** the efficiency-audit limits: `slice new` refuses Scope In over 12 files, coordinators get a larger autocompact window, one prompt slice per cycle, re-review only the new diff. **Read when:** you change `slice new`, slice sizing or the re-review rule.
 
 Date: 2026-12-10
 

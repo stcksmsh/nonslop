@@ -1,6 +1,6 @@
 # Gate config changes
 
-> **Covers:** the decision of 2026-12-11 titled "Gate config changes", with its text and reason. **Read when:** you are about to change or contradict this decision, or need to know why it was made.
+> **Covers:** that hooks.json and other gate or config changes need no separate owner approval, and that STATE.md is kept current after each merge. **Read when:** you change hooks.json or gate config, or finish a merge.
 
 Date: 2026-12-11
 

@@ -136,7 +136,7 @@ claude plugin marketplace update nonslop
 claude plugin update nonslop@nonslop
 ```
 
-Restart Claude Code afterwards. Updates reach every wired project at once. Changes that need a project's own files to change are listed in [CHANGELOG.md](CHANGELOG.md) under "Upgrade". What stays stable across versions, and when the version number says it changed: [docs/compatibility.md](docs/reference/compatibility.md).
+Restart Claude Code afterwards. Updates reach every wired project at once. Changes that need a project's own files to change are listed in [CHANGELOG.md](CHANGELOG.md) under "Upgrade". What stays stable across versions, and when the version number says it changed: [docs/reference/compatibility.md](docs/reference/compatibility.md).
 
 ## Status and limits
 

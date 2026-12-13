@@ -1,6 +1,6 @@
 # Ui workflow answers
 
-> **Covers:** the decision of 2026-12-05/06 titled "Ui workflow answers", with its text and reason. **Read when:** you are about to change or contradict this decision, or need to know why it was made.
+> **Covers:** the owner's 2026-12-05/06 answers on the UI workflow (Playwright for aegis, CI-only pixel baselines) and on advisory-only Stop hooks and `&&` chains. **Read when:** you change Stop hook exit codes, how a `&&` chain is judged, or plan UI test baselines.
 
 Date: 2026-12-05/06
 

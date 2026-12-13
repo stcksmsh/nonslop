@@ -1,6 +1,6 @@
 # Experimental surface
 
-> **Covers:** the decision of 2026-12-12 titled "Experimental surface", with its text and reason. **Read when:** you are about to change or contradict this decision, or need to know why it was made.
+> **Covers:** which surface stays experimental after 1.0 prep: gate, dispatch, stats, `[profile.*]`/NONSLOP_SIDE, `[env] audio_sink` and `session_start --late`. **Read when:** you change one of those entries or mark a surface entry stable.
 
 Date: 2026-12-12
 

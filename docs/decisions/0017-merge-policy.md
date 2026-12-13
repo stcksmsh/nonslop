@@ -1,6 +1,6 @@
 # Merge policy
 
-> **Covers:** the decision of not recorded titled "Merge policy", with its text and reason. **Read when:** you are about to change or contradict this decision, or need to know why it was made.
+> **Covers:** the merge policy: `coordinator = "auto"`, when the owner's "merge <n>" is needed, what "merge all PRs" means. **Read when:** you are about to merge, or change the merge guard or `[merge]` settings.
 
 Date: not recorded
 
