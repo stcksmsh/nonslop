@@ -553,6 +553,25 @@ CASES = [
          base="#!/bin/bash\necho hi\n",
          new="#!/bin/bash\necho hi\n# TODO: retry on failure\n",
          want={"todo-added"}),
+    dict(name="shebang: env -u VAR python3, no extension", path="bin/toolu", tools=[],
+         base="#!/usr/bin/env -u PYTHONPATH python3\nprint(1)\n",
+         new="#!/usr/bin/env -u PYTHONPATH python3\nprint(1)\n# TODO: retry\n",
+         want={"todo-added"}),
+    dict(name="shebang: python reaches ruff, no extension", path="bin/sync", tools=["ruff"],
+         base="#!/usr/bin/env python3\nprint(1)\n",
+         new=D("""\
+            #!/usr/bin/env python3
+            print(1)
+            try:
+                print(2)
+            except Exception:
+                pass
+            """),
+         want={"ruff:S110"}),
+    dict(name="ruby: #{} interpolation is not a comment", path="app/report.rb", tools=[],
+         base="def report(n)\n  n\nend\n",
+         new='def report(n)\n  puts "#{n} TODO items, for now"\n  n\nend\n',
+         want=set(), deny_all=True),
     dict(name="shebang: the extension wins over it", path="notes/run.txt", tools=[],
          base="#!/usr/bin/env python3\nprint(1)\n",
          new="#!/usr/bin/env python3\nprint(1)\n# TODO: retry\n",

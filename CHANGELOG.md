@@ -12,7 +12,7 @@ From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:"
 ## 0.2.84
 
 - Slop checks (audit V8): paths git quotes (non-ASCII such as `é.py`) and paths with a space (whose diff header ends in a tab) are read by their real names, so their checks run instead of being skipped. `slice verify`'s scope check and the hand-back check's changed-file list name `é.py` unquoted, so it is no longer a false scope failure.
-- Slop checks (audit V13): a file with no extension gets its language from its shebang (`python`, `python3.12`, `env -S python3 -u`, `sh`/`bash`/`zsh`, `node`, `lua`, `ruby`, `php`); an extension still wins. Ruby, PHP, Swift, C# and Dart files get the diff checks (stubs, TODOs, chat residue, debug leftovers, assertions) rather than only the secret check; no tool adapter is added for them.
+- Slop checks (audit V13): a file with no extension gets its language from its shebang (`python`, `python3.12`, `env -S python3 -u`, `sh`/`bash`/`zsh`, `node`, `lua`, `ruby`, `php`); an extension still wins, and the Python, Rust and other tool adapters and `slop doctor` see it too. Ruby `#{...}` interpolation is not read as a comment. Ruby, PHP, Swift, C# and Dart files get the diff checks (stubs, TODOs, chat residue, debug leftovers, assertions) rather than only the secret check; no tool adapter is added for them.
 
 ## 0.2.83
 
