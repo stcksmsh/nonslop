@@ -142,7 +142,32 @@ def wait_cases(fake: Fake) -> None:
           (code, out, seconds))
 
     fake.plan([pull(merged=True, state="closed")], {})
-    check("merged pull request exits 0", call("7")[:2] == (0, "nonslop ci: #7 is merged\n"), call("7"))
+    check("merged pull request exits 6", call("7")[:2] == (6, "nonslop ci: #7 is merged\n"), call("7"))
+    fake.plan([pull(merged=True, state="closed")], {A: ([runs((1, "build", "completed", "failure"))], [statuses()])})
+    check("merged while checks fail is still 6", call("7")[0] == 6)
+    fake.plan([pull()], {A: ([PASSED_TWO], [statuses()])})
+    check("a passed pull request still exits 0", call("7")[0] == 0)
+
+    rerun = runs((1, "build", "completed", "failure"), (2, "lint", "completed", "failure"), (3, "docs", "in_progress", None))
+    fixed = runs((1, "build", "completed", "success"), (2, "lint", "completed", "failure"), (3, "docs", "completed", "success"))
+    fake.plan([pull()], {A: ([rerun, fixed], [statuses()])})
+    code, out, _, _ = call("7")
+    lines = out.splitlines()
+    check("a check that failed then passed on re-run is not named in the final failing lines",
+          code == 1 and "FAIL  build" in out and lines[-2] == "nonslop ci: #7 at aaaaaaaaa: 1 of 3 checks failed"
+          and lines[-1] == "  failing now: lint  https://ci/lint" and out.count("failing now") == 1, (code, out))
+
+    big_runs = [{"json": {"check_runs": [{"id": i, "name": f"r{i}", "status": "completed",
+                                          "conclusion": "failure" if i == 149 else "success"}
+                                         for i in range(lo, hi)]}} for lo, hi in ((0, 100), (100, 150))]
+    big_status = [{"json": {"statuses": [{"context": f"s{i}", "state": "success"} for i in range(lo, hi)]}}
+                  for lo, hi in ((0, 100), (100, 120))]
+    fake.plan([pull()], {A: (big_runs, big_status)})
+    code, out, _, _ = call("7")
+    check("150 check runs and 120 statuses are read across pages and all judged",
+          code == 1 and "1 of 270 checks failed" in out and "failing now: r149" in out
+          and fake.calls().count(f"{BASE}/commits/{A}/check-runs") == 2
+          and fake.calls().count(f"{BASE}/commits/{A}/status") == 2, (code, out[-300:], fake.calls()))
     fake.plan([pull(state="closed")], {})
     check("closed unmerged pull request exits 5", call("7")[:2] == (5, "nonslop ci: #7 is closed without merging\n"))
 
@@ -159,13 +184,25 @@ def failure_cases(fake: Fake) -> None:
     check("a pull request that does not exist exits 4 with gh's message, without retrying a 404",
           code == 4 and "HTTP 404" in err and len(fake.calls()) == 1, (code, err, fake.calls()))
 
-    fake.plan([{"err": "gh: Bad Gateway (HTTP 502)"}], {})
-    code, _, err, _ = call("7")
-    check("gh failing on every try exits 4 after the retries", code == 4 and "HTTP 502" in err
-          and len(fake.calls()) == ci_wait.TRIES, (code, err))
+    bad = {"err": "gh: Bad Gateway (HTTP 502)"}
+    fake.plan([bad], {})
+    code, out, err, _ = call("7")
+    check("three unreadable polls in a row exit 4 with three retry lines",
+          code == 4 and "HTTP 502" in err and out.count("GitHub unreadable, retrying: gh: Bad Gateway") == 3
+          and len(fake.calls()) == 3, (code, out, err, fake.calls()))
 
-    fake.plan([{"err": "gh: Bad Gateway (HTTP 502)"}, pull()], {A: ([PASSED_TWO], [statuses()])})
-    check("one gh failure is retried", call("7")[0] == 0)
+    fake.plan([bad, bad, pull()], {A: ([PASSED_TWO], [statuses()])})
+    code, out, _, _ = call("7")
+    check("two failed polls then a good one reach the real verdict",
+          code == 0 and out.count("retrying") == 2 and out.rstrip().endswith("all 2 checks passed"), (code, out))
+
+    fake.plan([bad, pull(), bad, bad, pull()], {A: ([PENDING_TWO, PASSED_TWO], [statuses()])})
+    code, out, _, _ = call("7")
+    check("a good poll resets the failure count", code == 0 and out.count("retrying") == 3, (code, out))
+
+    fake.plan([bad], {})
+    code, out, _, seconds = call("7", "--timeout", "5", "--interval", "5")
+    check("a timeout while retrying exits 2", code == 2 and seconds >= 5 and "timed out" in out, (code, out, seconds))
 
     for args in (["7", "--interval", "4"], ["7", "--interval", "nan"], ["7", "--timeout", "inf"], ["x"], [], ["7", "--wat"]):
         check(f"usage error exits 64: {args}", call(*args)[0] == 64)
