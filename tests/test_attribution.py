@@ -10,39 +10,13 @@ from pathlib import Path
 from harness import ROOT, run
 
 sys.path.insert(0, str(ROOT / "scripts"))
+import test_verify_trust as trust
 from nonslop_config import ConfigError, attribution_lines, no_attribution
+from test_verify_trust import CONFIG, PY, check, git, nonslop
 
-BIN = ROOT / "cli" / "nonslop"
-PY = sys.executable
-passed = failed = 0
-
-CONFIG = f"[slice]\nmax_in_flight = 9\n[commands]\ntest = '{PY} -c pass'\n[verify]\nrun = ['test']\n"
 OPT_OUT = "[rules]\nno_attribution = false\n"
 TRAILER = "Co-Authored-By: Claude Opus 4.5 <noreply@anthropic.com>"
 GENERATED = "🤖 Generated with [Claude Code](https://claude.com/claude-code)"
-# `slice verify` first waits on this host's machine gate; these tests judge verify, not the host.
-OPEN_GATE = ("import runpy, sys; sys.path.insert(0, sys.argv[1]); import gate; gate.evaluate = lambda path: 0; "
-             "sys.argv = sys.argv[2:]; runpy.run_path(sys.argv[0], run_name='__main__')")
-
-
-def check(name: str, condition: bool, detail: object = "") -> None:
-    global passed, failed
-    if condition:
-        passed += 1
-        print(f"pass  {name}")
-    else:
-        failed += 1
-        print(f"FAIL  {name}\n{detail}")
-
-
-def git(cwd: Path, *args: str) -> str:
-    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=cwd, check=True,
-                          capture_output=True, text=True).stdout.strip()
-
-
-def nonslop(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run([PY, "-c", OPEN_GATE, str(ROOT / "scripts"), str(BIN), *args], cwd=repo,
-                          capture_output=True, text=True, check=False)
 
 
 def matching() -> None:
@@ -203,4 +177,4 @@ def body(work: Path) -> None:
 
 
 if __name__ == "__main__":
-    sys.exit(run("test-attribution-", body, lambda: (passed, failed)))
+    sys.exit(run("test-attribution-", body, lambda: (trust.passed, trust.failed)))
