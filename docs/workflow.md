@@ -252,7 +252,7 @@ A list such as `[rules].notes` in a profile replaces the whole list. nonslop's o
 | `[rules]` | `notes`: extra one-line rules shown to every agent |
 | `[profile.cloud]`, `[profile.laptop]` | Per-side overrides, see [Cloud and laptop](#cloud-and-laptop) |
 
-**Monorepos.** The hooks, `slice` and the `nonslop` commands that read the config (`doctor`, `check`, `gates`, `rules`) use the nearest `.nonslop.toml` found walking up from the working directory, and stop at the repository's top. A package directory with its own `.nonslop.toml` is wired by that file; run from the top or from a package without one, you get the top file. With no file anywhere up to the top, the commands say `.nonslop.toml missing (run `nonslop init`)`.
+**Monorepos.** The hooks, `slice` and the `nonslop` commands that read the config use the nearest `.nonslop.toml` found walking up from the working directory, stopping at the repository's top. The directory holding that file is the project: its commands run there, and its scratch directory and state file resolve from it. A package with its own `.nonslop.toml` is wired by that file; run from the top, or from a package without one, you get the top file. With no file anywhere up to the top, the commands say `.nonslop.toml missing (run `nonslop init`)`.
 
 ## Not verified yet
 

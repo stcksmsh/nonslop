@@ -11,7 +11,7 @@ From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:"
 
 ## 0.2.70
 
-`nonslop init` no longer adds `nonslop@nonslop` to `enabledPlugins` when your user settings, the project's settings or its local settings already enable a nonslop plugin under another marketplace name (a claude.ai-synced `nonslop@synced`), which may load the hooks twice; it prints a `skip` line instead. A missing or unparsable settings file counts as not enabled. In a monorepo the CLI (`doctor`, `check`, `gates`, `rules`) now reads the nearest `.nonslop.toml` walking up from the working directory, as the hooks and `slice` do, instead of only the one at the git top. The quickstart's command output is regenerated from a real run.
+`nonslop init` no longer adds `nonslop@nonslop` to `enabledPlugins` when your user settings, the project's settings or its local settings already enable a nonslop plugin under another marketplace name (a claude.ai-synced `nonslop@synced`), which may load the hooks twice; it prints a `skip` line instead. A missing or unparsable settings file counts as not enabled. In a monorepo the CLI (`doctor`, `check`, `gates`, `rules`) now reads the nearest `.nonslop.toml` walking up from the working directory, as the hooks and `slice` do, instead of only the one at the git top, and runs its gates from that file's directory, with scratch and state resolved there, as the hooks do. The quickstart's command output is regenerated from a real run.
 
 ## 0.2.69
 

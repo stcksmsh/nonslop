@@ -56,12 +56,15 @@ def project_root() -> Path:
     result = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True, check=False)
     if result.returncode != 0:
         sys.exit("nonslop: not inside a git repository")
-    return Path(result.stdout.strip())
+    top = Path(result.stdout.strip())
+    # Like the hooks: the project is the directory of the nearest .nonslop.toml, so a monorepo package's own
+    # file wins, and gates, scratch and state resolve from that directory.
+    found = find_config(Path.cwd())
+    return found.parent if found else top
 
 
 def load_project(root: Path) -> dict:
-    # The hooks and `slice` walk up from the working directory, so a monorepo package's own file wins here too.
-    path = find_config(Path.cwd()) or root / ".nonslop.toml"
+    path = root / ".nonslop.toml"
     if not path.exists():
         sys.exit(f"nonslop: {path} missing (run `nonslop init`)")
     return parse_config(path)

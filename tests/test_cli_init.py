@@ -147,6 +147,24 @@ def main() -> None:
             assert result.returncode == 0 and "nonslop@nonslop" not in written["enabledPlugins"], written
             assert "skip    enabledPlugins nonslop@nonslop: nonslop@synced is already enabled" in result.stdout, result.stdout
             assert "nonslop" in written["extraKnownMarketplaces"], written
+        (synced_home / ".claude" / "settings.json").write_text(
+            json.dumps({"enabledPlugins": {"nonslop@synced": False}}), encoding="utf-8")
+        disabled = work / "synced-disabled"
+        subprocess.run(["git", "init", "-q", str(disabled)], check=True)
+        result = init(disabled, first, synced_home)
+        assert "skip" not in result.stdout and "nonslop@nonslop" in json.loads(
+            (disabled / ".claude" / "settings.json").read_text(encoding="utf-8"))["enabledPlugins"], result.stdout
+        for filename in ("settings.json", "settings.local.json"):
+            local = work / f"synced-{filename}"
+            (local / ".claude").mkdir(parents=True)
+            subprocess.run(["git", "init", "-q", str(local)], check=True)
+            (local / ".claude" / filename).write_text(
+                json.dumps({"enabledPlugins": {"nonslop@synced": True}}), encoding="utf-8")
+            result = init(local, first, home)
+            assert "skip    enabledPlugins nonslop@nonslop: nonslop@synced" in result.stdout, (filename, result.stdout)
+            if filename == "settings.local.json":
+                created = json.loads((local / ".claude" / "settings.json").read_text(encoding="utf-8"))
+                assert "nonslop@nonslop" not in created["enabledPlugins"], created
         (synced_home / ".claude" / "settings.json").write_text("{not json", encoding="utf-8")
         unparsable = work / "unparsable"
         subprocess.run(["git", "init", "-q", str(unparsable)], check=True)
@@ -170,6 +188,14 @@ def main() -> None:
         assert "command   test: app-test" in doctor(package).stdout, "a package's own config from its directory"
         assert "command   test: app-test" in doctor(deep).stdout, "a package's config from below it"
         assert "command   test: top-test" in doctor(bare).stdout, "the top config from a package without its own"
+        # The gate runs in the package directory (its script is found only there), not at the git top.
+        (package / "here.py").write_text("print('ran in package')\n", encoding="utf-8")
+        (package / ".nonslop.toml").write_text(
+            '[commands]\ntest = "python3 here.py"\n[verify]\nrun = ["test"]\n[done.expect]\ntest = "ran in package"\n',
+            encoding="utf-8")
+        result = subprocess.run([sys.executable, str(BIN), "gates"], cwd=deep, capture_output=True, text=True, check=False)
+        assert result.returncode == 0 and "gates passed" in result.stdout, result.stdout + result.stderr
+        assert (package / ".claude" / "tmp" / "nonslop").is_dir(), "scratch resolves from the config's directory"
         (mono / ".nonslop.toml").unlink()
         result = doctor(bare)
         assert result.returncode != 0 and f"{mono / '.nonslop.toml'} missing (run `nonslop init`)" in result.stderr, result.stderr

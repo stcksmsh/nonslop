@@ -124,7 +124,7 @@ done      require=[] run=[] auto_clean=False
 merge     guard=True require=['verify', 'review', 'ci'] allow_no_ci=False
 guard     secret_read=True
 state     STATE.md (present)
-plugin    nonslop@nonslop 0.2.68 scope=user enabled=True; this copy 0.2.69
+plugin    nonslop@nonslop <installed> scope=user enabled=True; this copy <this copy>
 --- slopstop
 repo: /tmp/qs/demo
 languages: python
@@ -139,7 +139,7 @@ languages: python
 missing tools are skipped silently; install one-liners are in tools/slopstop/README.md.
 ```
 
-`side` is `cloud` in a Claude Code cloud session (`CLAUDE_CODE_REMOTE=true`), else `laptop`; see [workflow.md](workflow.md#cloud-and-laptop). `[--]` marks an optional checker that is not installed; its rules are skipped. This machine had `ast-grep` and `ruff` but not `pyright`. On the `plugin` line, the installed version and this copy's version are the ones on your machine.
+`side` is `cloud` in a Claude Code cloud session (`CLAUDE_CODE_REMOTE=true`), else `laptop`; see [workflow.md](workflow.md#cloud-and-laptop). `[--]` marks an optional checker that is not installed; its rules are skipped. This machine had `ast-grep` and `ruff` but not `pyright`. On the `plugin` line, `<installed>` and `<this copy>` stand for the installed version and the version of the copy you ran.
 
 ```sh
 nonslop gates
@@ -148,6 +148,8 @@ nonslop gates
 ```
 nonslop: gates passed
 ```
+
+Before it runs the gates, `slice verify` waits on the machine gate, up to 10 minutes, when the scratch disk has under 10 GB free; `nonslop gate` shows which check fails.
 
 A project without CI has nothing for the merge guard to wait on: put its test and lint commands in `[verify].run` and set `allow_no_ci = true` under `[merge]`. `nonslop init` warns while both `[verify].run` and `[done].run` are empty.
 
@@ -332,7 +334,7 @@ nonslop status
 ```
 
 ```
-GitHub unreadable: unable to expand placeholder in path: none of the git remotes configured for this repository point to a known GitHub host. To tell gh about a new GitHub host, please use `gh auth login`
+GitHub unreadable: <gh error>
 - claude/subtract @50dd04a26 | record open | verify ok | review clean | worktree /tmp/qs/demo
 ```
 
