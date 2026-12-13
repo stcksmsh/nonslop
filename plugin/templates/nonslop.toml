@@ -29,6 +29,8 @@ clean = ""
 # Most slices open at once; `nonslop slice new` refuses another. Lower it where builds are heavy
 # (two builds at once can exhaust memory). Default 1.
 # max_in_flight = 1
+# Must-fix review rounds before the coordinator brings the owner a merge-or-one-more-round decision. Default 2.
+# max_review_rounds = 2
 
 [done]
 # Checked when an agent on a matching branch tries to finish.

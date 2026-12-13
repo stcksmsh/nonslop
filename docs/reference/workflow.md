@@ -107,7 +107,7 @@ done: <item number> <pass | fail | unverified> <where, or what is missing>
 
 - `clean` or `minor`: the slice can go to merge. Open minors are listed with the merge action.
 - `must-fix`: the findings go back to the same builder (or a fresh one with the branch name, if the first one's context is long), together with every minor the coordinator wants fixed. Then verify and review again. A later round reviews only the slice's own changes since the last reviewed sha.
-- After the third must-fix round, `slice review` prints `ESCALATE` and `status` says to escalate: the coordinator stops sending it back: it re-slices or rescopes, sends a fresh builder, or parks the slice and takes the next one, and asks you only about product, taste, public or spend questions.
+- After `[slice] max_review_rounds` must-fix rounds (default 2), `slice review` prints `ESCALATE` and `status` adds the same action: the coordinator stops sending it back and asks you one question, `ACTION: decide`: merge now (you merge on GitHub) plus a follow-up slice for the open findings, or one more round. Every re-review looks only at the diff since the last reviewed sha. A project that wants the old behaviour sets 3.
 
 ## Merge policy
 
@@ -242,7 +242,7 @@ A list such as `[rules].notes` in a profile replaces the whole list. nonslop's o
 |---|---|
 | `[commands]` | The exact commands agents must use; every non-empty one is shown to them. Run without a shell |
 | `[slop]` | slopstop tuning; the template shows `exclude`, `warn`, `block`, `disable`, `protected`, `allow_suppress`, `stop_retries` |
-| `[slice]` | `max_in_flight`, the most open slices (default 1) |
+| `[slice]` | `max_in_flight`, the most open slices (default 1); `max_review_rounds`, must-fix rounds before the owner decides (default 2) |
 | `[done]` | Finish checks: `branch_prefix`, `require`, `run`, `gate_timeout_s`, `auto_clean`, `min_free_gb`, `stop_retries` |
 | `[done.expect]` | A pattern a gate's output must contain, so a command that exits 0 having run nothing fails |
 | `[verify]` | `run`: the gates `nonslop gates` and `slice verify` run (empty: `[done].run`) |

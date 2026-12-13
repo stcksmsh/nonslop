@@ -108,6 +108,34 @@ def verify_in_process(repo: Path, branch: str) -> tuple[int, str]:
     return code, out.getvalue()
 
 
+def test_review_cap(work: Path) -> None:
+    """The cap counts must-fix verdicts on distinct heads: default 2, `[slice] max_review_rounds` overrides, a bad value warns."""
+    cases = {"default": (CONFIG, 2, False), "three": (CONFIG.replace("max_in_flight = 9", "max_in_flight = 9\nmax_review_rounds = 3"), 3, False),
+             "bad": (CONFIG.replace("max_in_flight = 9", 'max_in_flight = 9\nmax_review_rounds = "x"'), 2, True)}
+    for name, (config, cap, warns) in cases.items():
+        repo = make_repo(work / name, config)
+        cli(repo, "slice", "new", str(brief(repo, "cap", "src/cap.py")))
+        tree = worktree(repo, "cap")
+        outs = []
+        for n in range(1, cap + 1):
+            sha = commit(tree, "src/cap.py", f"print({n})\n")
+            outs.append(cli(repo, "slice", "review", "claude/cap", "must-fix", "--sha", sha))
+        lines = [[l for l in o.stdout.splitlines() if l.startswith("ESCALATE:")] for o in outs]
+        check(f"max_review_rounds {name}: no ESCALATE before round {cap}, one on it",
+              all(not l for l in lines[:-1]) and len(lines[-1]) == 1, [o.stdout for o in outs])
+        check(f"max_review_rounds {name}: the bad value is reported" if warns else f"max_review_rounds {name}: no config warning",
+              ("max_review_rounds must be" in outs[0].stdout) == warns, outs[0].stdout)
+        if name == "default":
+            text = lines[-1][0]
+            status = cli(repo, "status", "--no-remote").stdout
+            for what, out in (("ESCALATE", text), ("status", status)):
+                check(f"{what} names both owner options",
+                      "ACTION: decide claude/cap: merge now (owner merges on GitHub) + follow-up slice for the open findings, or one more round" in out, out)
+            sha = commit(tree, "src/cap.py", "print(9)\n")
+            clean = cli(repo, "slice", "review", "claude/cap", "clean", "--sha", sha)
+            check("a clean verdict never escalates", "ESCALATE" not in clean.stdout, clean.stdout)
+
+
 def test_verify_waits_on_gate(work: Path) -> None:
     repo = make_repo(work)
     cli(repo, "slice", "new", str(brief(repo, "busy", "src/busy.py")))
@@ -221,6 +249,7 @@ def test_handback_unwired_main(work: Path) -> None:
 
 def body(work: Path) -> None:
     test_redispatch_keeps_reviews(work / "redispatch")
+    test_review_cap(work / "cap")
     test_verify_waits_on_gate(work / "gate")
     test_verify_bad_table(work / "table")
     test_handback_approved_gate(work / "handback")

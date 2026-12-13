@@ -24,6 +24,10 @@ PRESENT = [
     (WORKFLOW, "Never `git checkout origin/<default> -- <state file>`"),
     (SKILL, "While a slice waits on review or CI, dispatch the next ready slice instead of waiting"),
     (SKILL, "if `slice new` refuses it as overlapping or past `max_in_flight`, wait; do not raise the limit"),
+    (SKILL, "capped by `[slice] max_review_rounds` (default 2): every re-review is diff-only since the last reviewed sha"),
+    (SKILL, "`ACTION: decide #<pr or branch>: merge now (owner merges on GitHub) + follow-up slice for the open findings, or one more round`"),
+    (SKILL, "Do not re-slice or park it on your own"),
+    ("plugin/agents/reviewer.md", "review only `git diff <sha>..<head>`, plus a file outside that diff only when the diff breaks it"),
     (SKILL, "Send every open minor you want fixed with the must-fix findings in the same round"),
     (SKILL, "never send minors as a separate round after a clean or minor verdict"),
     (SKILL, "it reviews only the slice's own changes since that sha, not code merged in from the default branch"),
@@ -36,6 +40,8 @@ PRESENT = [
     ("plugin/agents/reviewer.md", "review the whole pull request only when your prompt asks for a full review"),
 ]
 ABSENT = [
+    (SKILL, "(three must-fix rounds)"),
+    (SKILL, "or after three must-fix rounds"),
     (SKILL, 'whenever "In flight" or "Waiting on owner" changes'),
     (SKILL, "commit it once per session, through one state PR"),
     (SKILL, "run these Start steps again"),
