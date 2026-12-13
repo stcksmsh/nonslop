@@ -195,7 +195,10 @@ def test_compact_budget(work: Path, repo: Path) -> None:
     typed = coordinator_transcripts(work)["typed"]
     state = repo / "docs" / "STATE.md"
     real = (ROOT / "docs" / "STATE.md").read_text(encoding="utf-8")
-    for name, text in (("this repo's state file", real), ("a state file twice its size", real + real)):
+    # Padded so the doubled state overflows the budget however short the real file is.
+    filler = "- filler line that keeps the Next section over the compact budget.\n" * 130
+    padded = real.replace("## Next\n", "## Next\n" + filler, 1)
+    for name, text in (("this repo's state file", real), ("a state file twice its size", padded + padded)):
         state.write_text(text, encoding="utf-8")
         out = start(repo, typed)
         size = len(out.encode())
