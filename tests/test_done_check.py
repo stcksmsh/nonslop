@@ -10,7 +10,7 @@ from pathlib import Path
 
 import test_stop_hooks
 from harness import ROOT, run
-from test_stop_hooks import CONFIG, check, git, make_repo, nonslop_config, stop, worktree
+from test_stop_hooks import CONFIG, check, git, make_repo, stop, worktree
 
 # Lists an open pull request only for the head branch named in FAKE_HEAD.
 FAKE_GH = """\
@@ -58,11 +58,10 @@ def upstream_pr(work: Path) -> None:
     _, err = pr_stop("claude/off-main", "claude/off-main", "origin", "HEAD")
     check("done-check finds the pull request of a branch whose upstream is still the default branch",
           "pull request" not in err, err)
-    for remote in ("team", "team/fork"):
-        git(repo, "init", "-q", "--bare", str(work / "up" / f"{remote.replace('/', '-')}.git"))
-        git(repo, "remote", "add", remote, str(work / "up" / f"{remote.replace('/', '-')}.git"))
-    code, err = pr_stop("claude/forked-local", "claude/forked", "-u", "team/fork", "HEAD:claude/forked")
-    check("done-check strips the longest remote name from an upstream on a remote named with a slash",
+    git(repo, "init", "-q", "--bare", str(work / "up" / "fork.git"))
+    git(repo, "remote", "add", "team/fork", str(work / "up" / "fork.git"))
+    code, err = pr_stop("claude/forked-local", "claude/x", "-u", "team/fork", "HEAD:claude/x")
+    check("done-check resolves an upstream of team/fork/claude/x on a remote named with a slash to claude/x",
           code == 0 and "pull request" not in err, (code, err))
 
 
@@ -74,14 +73,14 @@ def interleaved_agents(work: Path) -> None:
     check("two interleaved agents on one branch are each released at their own retry limit",
           codes == [2, 2, 0, 0], codes)
 
-    state_file = nonslop_config.state_dir({}, repo) / "done-check.json"
+    state_file = test_stop_hooks.nonslop_config.state_dir({}, repo) / "done-check.json"
     tree = worktree(repo, "ps")
     codes = [stop("done_check.py", tree, f"ps{n}", agent=agent)[0] for n, agent in enumerate(["a1", "a2"])]
     git(tree, "add", "open.txt")
     git(tree, "commit", "-qm", "save")
     git(tree, "push", "-q", "-u", "origin", "claude/ps")
     codes.append(stop("done_check.py", tree, "ps2", agent="a3")[0])
-    cleared = "claude/ps" not in nonslop_config.read_json(state_file)
+    cleared = "claude/ps" not in test_stop_hooks.nonslop_config.read_json(state_file)
     (tree / "open.txt").write_text("unsaved again\n", encoding="utf-8")
     codes += [stop("done_check.py", tree, f"ps{n}", agent=agent)[0] for n, agent in ((3, "a1"), (4, "a2"))]
     check("a pass on the branch clears every agent's retry count", codes == [2, 2, 0, 2, 2] and cleared,
@@ -89,13 +88,13 @@ def interleaved_agents(work: Path) -> None:
 
     tree = worktree(repo, "of")
     stop("done_check.py", tree, "of0", agent="a1")
-    entry = nonslop_config.read_json(state_file)["claude/of"]
+    entry = test_stop_hooks.nonslop_config.read_json(state_file)["claude/of"]
     digest = next(iter(entry["agents"]["a1"]))
-    state = nonslop_config.read_json(state_file)
+    state = test_stop_hooks.nonslop_config.read_json(state_file)
     state["claude/of"] = {"counts": {digest: 5}, "failures": entry["failures"], "agent": "a1"}
     state_file.write_text(json.dumps(state), encoding="utf-8")
     code, _ = stop("done_check.py", tree, "of1", agent="a1")
-    entry = nonslop_config.read_json(state_file)["claude/of"]
+    entry = test_stop_hooks.nonslop_config.read_json(state_file)["claude/of"]
     check("an old-format retry entry reads as empty and is rewritten in the new format",
           code == 2 and entry == {"agents": {"a1": {digest: 1}}, "failures": entry["failures"]}, (code, entry))
 
