@@ -998,6 +998,28 @@ def plugin_suffixes(root: str) -> frozenset[tuple[str, ...]] | None:
     return frozenset(out)
 
 
+def expansion_end(word: str) -> int:
+    """Where the last `$NAME`, `${...}` or `$(...)` in `word` ends: a `/` inside the braces or parens
+    (`${D:-/x/y}`) is part of the expansion, not a literal path after it. An unclosed one runs to the end."""
+    end = i = 0
+    while i < len(word):
+        if word[i] != "$":
+            i += 1
+            continue
+        if word[i + 1:i + 2] in ("{", "("):
+            closing, depth, j = "}" if word[i + 1] == "{" else ")", 0, i + 1
+            while j < len(word):
+                depth += word[j] == word[i + 1]
+                depth -= word[j] == closing
+                j += 1
+                if depth == 0:
+                    break
+        else:
+            j = i + 1 + len(re.match(r"\w+|.?", word[i + 1:])[0])
+        end = i = j
+    return end
+
+
 def change_dir(own, place: Place) -> Place | None:
     """Where a cd/pushd to one directory leads from `place`; None when its target cannot be told. A target
     with a variable other than $HOME leads to `place` marked unknown: it may be anywhere."""
@@ -1008,12 +1030,8 @@ def change_dir(own, place: Place) -> Place | None:
         return None
     target = expand_home(operands[0])
     if "$" in target:
-        # `${D:-/x/y}` and `$(...)` may hold a `/`: no literal tail can be told after them
-        tail = "."
-        if not re.search(r"\$[{(]", target):
-            parts = target.split("/")
-            tail = "/".join(parts[max(i for i, part in enumerate(parts) if "$" in part) + 1:]) or "."
-        return Place(place.cwd, place.switched, True, os.path.normpath(tail))
+        tail = target[expansion_end(target):].partition("/")[2]  # `${D}x/scripts`: `x` is part of the unknown
+        return Place(place.cwd, place.switched, True, os.path.normpath(tail or "."))
     if target.startswith("~"):
         return None  # `~-`, `~+`, `~user`: the shell's directory stack or a home we cannot name
     unknown = place.unknown and not os.path.isabs(target)
