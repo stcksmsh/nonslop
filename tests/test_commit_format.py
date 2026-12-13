@@ -13,8 +13,9 @@ import test_verify_trust as trust
 from nonslop_config import ConfigError
 from slices import commit_failures, commit_settings
 from test_attribution import make_repo, slice_branch
-from test_verify_trust import CONFIG, check, git, nonslop
+from test_verify_trust import CONFIG as SHARED_CONFIG, check, git, nonslop
 
+CONFIG = SHARED_CONFIG.replace("[commits]\ncheck = false\n", "")  # the shared one switches the rule off
 WHY = "It explains why the change was made."
 GOOD = ["Add the commit format check", WHY]
 TRAILER = "Docs-unchanged: docs/a.md: it is a test only change"

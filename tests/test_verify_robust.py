@@ -91,7 +91,7 @@ def make_repo(work: Path, name: str, config: str) -> Path:
     (repo / ".gitignore").write_text(".claude/\n", encoding="utf-8")
     (repo / "src").mkdir()
     (repo / "src" / "app.py").write_text("def app():\n    return 1\n", encoding="utf-8")
-    (repo / ".nonslop.toml").write_text(config, encoding="utf-8")
+    (repo / ".nonslop.toml").write_text(config + "\n[commits]\ncheck = false\n", encoding="utf-8")
     git(repo, "add", ".gitignore", "src/app.py", ".nonslop.toml")
     git(repo, "commit", "-qm", "base")
     git(repo, "push", "-q", "-u", "origin", "main")
