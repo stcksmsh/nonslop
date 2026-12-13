@@ -319,3 +319,20 @@ No rule changed; `tests/test_session_root.py` covers both layouts.
 
 `README.md`: "Measuring it" no longer names a `git checkout` of the seed branch, which the installed plugin
 does not ship; it links the benchmark's `eval/` folder in the source repository instead.
+
+## 2026-12-13: more skip forms, inline Rust tests, conftest and files named in gate commands
+
+`slop.py` (audit V5, V6):
+
+- `SKIP_MARK` also matches `.skipTest(`, `raise SkipTest` / `raise unittest.SkipTest`, Rust `#[cfg(any())]`
+  and a Go `//go:build ignore` or `// +build ignore` line, so adding one is `suppression-added`. A build
+  constraint added to a file whose base already had one is not new (`FILE_SKIP`).
+- The weakened and removed test checks (`test-weakened`, `test-removed`) run on any code file whose removed
+  lines hold a test definition (`TESTDEF`), not only on test paths: deleting an inline `#[test]` in `src/`
+  is seen. The tautology and swallowed-assert checks stay on test paths.
+- `conftest.py` is a protected gate file.
+- `gate_scripts()` protects any repo file named in a gate command (a runner with or without a suffix, a
+  sourced file), not only names ending in a shell suffix. Paths outside the repo and missing files are ignored.
+
+`selftest.py`: a case per new skip form, a removed inline Rust test, `conftest.py`, a runner named in a gate
+command (`GATE_COMMANDS`), and a build constraint the file already had; each fails on the old code.

@@ -9,6 +9,11 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.83
+
+- Slop checks (audit V5): `self.skipTest(...)`, `raise SkipTest` / `raise unittest.SkipTest`, Rust `#[cfg(any())]` and Go `//go:build ignore` are skips, so adding one is `suppression-added`. The weakened and removed test checks also run on files outside test paths whose removed lines hold a test definition, so deleting an inline Rust `#[test]` in `src/` is `test-removed`.
+- Gates (audit V6): `conftest.py` is a protected gate file, and so is any repo file named in a `[commands]` entry (a Python or extensionless runner such as `tests/run_all.py`, a sourced file), not only shell scripts. In this repository that makes `tests/run_all.py` and `plugin/cli/nonslop` gate files.
+
 ## 0.2.82
 
 - Cloud (audit H8): a cloud session has no transcript, so the coordinator's resume line and handover after a compaction were never printed. The session start hook now records the coordinator's invocation (a typed `/nonslop:coordinator` or a Skill call) in a per-session marker in scratch, and a compaction reads either the transcript or the marker.

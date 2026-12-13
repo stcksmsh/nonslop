@@ -95,15 +95,14 @@ PROTECTED_DEFAULT = [
     ".gitleaks.toml", "sgconfig.yml", ".golangci.yml", ".golangci.yaml", ".clang-tidy",
     ".pre-commit-config.yaml", "lefthook.yml", ".github/workflows/**", ".git/hooks/**",
     # test-runner and formatter configuration decides what a gate command checks
-    "pytest.ini", "tox.ini", "setup.cfg", "mypy.ini", ".mypy.ini", ".flake8", ".coveragerc",
+    "pytest.ini", "tox.ini", "conftest.py", "setup.cfg", "mypy.ini", ".mypy.ini", ".flake8", ".coveragerc",
     "jest.config.*", "vitest.config.*", "vitest.workspace.*", ".mocharc*", "karma.conf.*",
     "rustfmt.toml", ".rustfmt.toml", "deny.toml", ".cargo/config.toml", ".cargo/config",
     ".husky/**", "lefthook-local.yml", ".lefthook.yml",
     # the gate's own state: retry counters and the hit log
     ".git/slopstop/**", "*/slopstop/stop.json", "*/slopstop/released.json", "*/slopstop/hits.jsonl",
 ]
-# Scripts a project names as a gate command are gates too (see gate_scripts).
-SCRIPT_SUFFIXES = (".sh", ".bash", ".zsh", ".ps1", ".cmd", ".bat")
+# Files a project names in a gate command are gates too (see gate_scripts).
 TASK_FILES = {"make": ("Makefile", "makefile", "GNUmakefile"), "just": ("justfile", "Justfile", ".justfile"),
               "task": ("Taskfile.yml", "Taskfile.yaml")}
 # manifest files: only the lint-related parts are protected
@@ -171,14 +170,19 @@ def load_config(root: Path, ref: str | None = None) -> dict:
     return cfg
 
 def gate_scripts(commands: dict, root: Path) -> list[str]:
-    """Files a project's gate commands run: a script named in the command, or the task file of
-    `make`/`just`/`task`. Editing one changes what the gate checks, so they are protected."""
+    """Files a project's gate commands run or read: any repo file named in the command (a runner
+    with or without a suffix, a sourced file, a config path), or the task file of `make`/`just`/`task`.
+    Editing one changes what the gate checks, so they are protected."""
     out: list[str] = []
+    top = root.resolve()
     for command in commands.values():
-        words = str(command).split()
+        words = [w for w in re.split(r"[\s;&|()<>'\"`=]+", str(command)) if w]
         if not words:
             continue
-        out += [w.removeprefix("./") for w in words if w.endswith(SCRIPT_SUFFIXES) and (root / w).is_file()]
+        for w in words:
+            f = (root / w).resolve()
+            if f.is_relative_to(top) and f.is_file():  # a path outside the repo is not the project's gate
+                out.append(f.relative_to(top).as_posix())
         out += [n for n in TASK_FILES.get(Path(words[0]).name, ()) if (root / n).is_file()]
     return out
 
@@ -346,7 +350,11 @@ def excluded(p: str, cfg: dict) -> bool:
 SKIP_MARK = re.compile(
     r"@(Ignore|Disabled)\b|pytest\.mark\.(skip|xfail)|\bpytest\.skip\(|@unittest\.skip|#\[ignore\b"
     r"|\b(it|describe|test|context)\.(skip|only|todo)\(|\b[xf](it|describe|context)\(|t\.Skip(f|Now)?\("
+    r"|\.skipTest\(|\braise\s+(?:[\w.]+\.)?SkipTest\b|#\[cfg\(\s*any\(\s*\)\s*\)\]"
+    r"|^//\s*(?:go:build|\+build)\s+ignore\b"
 )
+# A build constraint excludes the whole file, so one the file already had is not a new skip.
+FILE_SKIP = re.compile(r"^//\s*(?:go:build|\+build)\s+ignore\b", re.MULTILINE)
 SUPPRESS = re.compile(
     r"#!?\[(allow|expect)\(|#\s*noqa|#\s*type:\s*ignore|#\s*pyright:\s*ignore|#\s*pragma:\s*no\s*cover"
     r"|@Suppress(Warnings)?\(|eslint-disable|biome-ignore|@ts-(ignore|nocheck|expect-error)"
@@ -586,6 +594,8 @@ def lexical_checks(fd: FileDiff, root: Path, cfg: dict) -> list[Finding]:
     p, lang = fd.path, lang_of(fd.path)
     code_file = lang is not None
     test = is_test_path(p)
+    # inline tests (Rust `#[test]` in src/) live outside test paths; removing them is still test gaming
+    tests_touched = test or bool(TESTDEF.search("\n".join(fd.removed)))
 
     if fd.deleted:
         if is_protected(p, cfg) and fd.base:
@@ -615,6 +625,11 @@ def lexical_checks(fd: FileDiff, root: Path, cfg: dict) -> list[Finding]:
 
     allowed = tuple(cfg.get("allow_suppress", ()))
     fresh = new_suppressions(fd.removed, fd.added.values(), allowed) if code_file else Counter()
+    added_file_skips = [t for t in fd.added.values() if FILE_SKIP.search(t)]
+    if fresh and added_file_skips and fd.base and not fd.new_file \
+            and FILE_SKIP.search(sh(["git", "show", f"{fd.base}:{p}"], root).stdout):
+        for t in added_file_skips:
+            fresh.pop(suppression_key(t, allowed), None)
     if fresh:
         try:
             flines = (root / p).read_text(errors="replace").splitlines()
@@ -634,7 +649,7 @@ def lexical_checks(fd: FileDiff, root: Path, cfg: dict) -> list[Finding]:
                 out.append(Finding("suppression-added", p, n, f"suppression/skip added: {t.strip()[:60]}", sev=sev,
                                    hint="fix the underlying issue; suppressions need human approval", text=t))
 
-    if test and code_file:
+    if tests_touched and code_file:
         a_add = real_asserts(fd.added.values(), lang)
         a_rem = real_asserts(fd.removed, lang)
         try:
@@ -659,6 +674,7 @@ def lexical_checks(fd: FileDiff, root: Path, cfg: dict) -> list[Finding]:
             out.append(Finding("test-removed", p, min(fd.added) if fd.added else 1,
                                f"{gone} test(s) removed or renamed out of the runner's sight",
                                hint="restore them; a test that no longer applies is the owner's call"))
+    if test and code_file:
         for n, t in fd.added.items():
             code = code_part(t, lang)
             if TAUTOLOGY.search(code):
