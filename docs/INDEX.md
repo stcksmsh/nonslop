@@ -4,7 +4,7 @@
 
 ## How to find things
 
-Start here. Pick the group, read the **Covers** and **Read when** cells, and open the doc whose **Code** cell lists the files you are about to change. If nothing fits, grep: `grep -rn "<term>" docs/ README.md CONTRIBUTING.md`. Every doc except CHANGELOG.md, THIRD_PARTY.md and docs/STATE.md opens with a `> **Covers:** ... **Read when:** ...` line. In the **Code** column, `*` matches one path segment, `**` any depth, and `-` means the doc describes no code.
+Start here. Pick the group, read the **Covers** and **Read when** cells, and open the doc whose **Code** cell lists the files you are about to change. If nothing fits, grep: `grep -rn "<term>" docs/ README.md CONTRIBUTING.md`. Every doc except CHANGELOG.md, THIRD_PARTY.md and docs/STATE.md opens with a `> **Covers:** ... **Read when:** ...` line. In the **Code** column, `*` matches one path segment, `**` any depth, and `-` means the doc describes no code. `nonslop slice verify` enforces this column: a slice that changes a covered file must change the doc too, or carry a commit trailer `Docs-unchanged: <doc path from the repo root>: <reason>` ([docs/reference/workflow.md](reference/workflow.md#verify-independent-of-the-builder)).
 
 ## Start
 

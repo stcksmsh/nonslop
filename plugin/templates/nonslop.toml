@@ -96,6 +96,13 @@ scratch = ".claude/tmp"
 # Null sink for agents, when they must never use the default audio output.
 # audio_sink = ""
 
+[docs]
+# `slice verify` reads the index's Code column (path globs per doc) from the slice's head: a changed file a
+# doc's globs cover needs that doc changed too, or a commit trailer `Docs-unchanged: <doc>: <reason>` with a
+# reason of three words or more. Dead globs and broken links in the index fail. No index file: skipped.
+# index = "docs/INDEX.md"
+# check = false
+
 [rules]
 # Extra one-line rules for this project, shown to every agent.
 notes = []
