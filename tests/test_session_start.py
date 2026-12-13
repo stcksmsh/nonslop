@@ -19,17 +19,12 @@ CORE = (PLUGIN / "rules" / "core.md").read_text(encoding="utf-8")
 CONFIG = '[state]\nfile = "docs/STATE.md"\n\n[env]\nscratch = ".claude/tmp"\n'
 MAX_BYTES = 8000  # session_start.MAX_BYTES
 HOOK_TIMEOUT_S = 10  # hooks.json gives SessionStart and the --late hooks ten seconds
-passed = failed = 0
+results: list[bool] = []
 
 
 def check(name: str, condition: bool, detail: object = "") -> None:
-    global passed, failed
-    if condition:
-        passed += 1
-        print(f"ok   {name}")
-    else:
-        failed += 1
-        print(f"FAIL {name} {str(detail)[:400]}")
+    results.append(condition)
+    print(f"ok   {name}" if condition else f"FAIL {name} {str(detail)[:400]}")
 
 
 def hook(payload: object, *args: str, env: dict | None = None, cwd: Path | None = None) -> subprocess.CompletedProcess:
@@ -172,7 +167,7 @@ def run_tests(work: Path) -> None:
 
 
 def main() -> int:
-    return run("test-session-start-", run_tests, lambda: (passed, failed))
+    return run("test-session-start-", run_tests, lambda: (results.count(True), results.count(False)))
 
 
 if __name__ == "__main__":
