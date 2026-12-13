@@ -19,6 +19,7 @@ gates = importlib.import_module("gates")
 slices = importlib.import_module("slices")
 guard_module = importlib.import_module("guard")
 nonslop_config = importlib.import_module("nonslop_config")
+OPEN_GATE = importlib.import_module("test_verify_trust").OPEN_GATE  # verify's machine-gate wait, held open
 
 CONFIG = """\
 [commands]
@@ -93,7 +94,7 @@ def guard(cwd: Path, tool: str, tool_input: dict, agent: str = "") -> str:
 
 
 def nonslop(cwd: Path, *args: str) -> subprocess.CompletedProcess:
-    return sh([sys.executable, str(BIN), *args], cwd)
+    return sh([sys.executable, "-c", OPEN_GATE, str(ROOT / "scripts"), str(BIN), *args], cwd)
 
 
 def make_repo(work: Path) -> Path:

@@ -34,8 +34,16 @@ def git(cwd: Path, *args: str) -> str:
                           capture_output=True, text=True).stdout.strip()
 
 
+# `slice verify` first waits on this host's machine gate (memory, load, power, disk), which a container
+# or a busy CI runner fails for up to half an hour. These tests judge verify, not the host, so the CLI
+# runs with the gate's evaluate passing; test_slice_cli_2 covers the wait itself.
+OPEN_GATE = ("import runpy, sys; sys.path.insert(0, sys.argv[1]); import gate; gate.evaluate = lambda path: 0; "
+             "sys.argv = sys.argv[2:]; runpy.run_path(sys.argv[0], run_name='__main__')")
+
+
 def nonslop(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run([PY, str(BIN), *args], cwd=repo, capture_output=True, text=True, check=False)
+    return subprocess.run([PY, "-c", OPEN_GATE, str(ROOT / "scripts"), str(BIN), *args], cwd=repo,
+                          capture_output=True, text=True, check=False)
 
 
 def make_repo(work: Path, name: str, config: str | None) -> Path:
@@ -145,15 +153,19 @@ def undecodable(work: Path) -> None:
     crash.write_text("raise RuntimeError('boom')\n", encoding="utf-8")
     tree = repo / ".claude" / "worktrees" / "latin"
     slop_stop = importlib.import_module("slop_stop")
-    slop_stop.SLOP = crash
-    err = io.StringIO()
-    with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
-        code = slop_stop.check({"cwd": str(tree), "session_id": "", "agent_id": "b1"}, False, {}, repo, [])
-    check("slop-stop blocks when slopstop crashes, and names the crash",
-          code == 2 and "slopstop crashed (exit 1): RuntimeError: boom" in err.getvalue(), (code, err.getvalue()))
-    out = io.StringIO()
-    with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(out):
-        code = slop_stop.check({"cwd": str(tree), "session_id": "", "agent_id": "b1", "stop_hook_active": True}, False, {}, repo, [])
+    real_slop, slices.SLOP = slices.SLOP, crash
+    try:
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            code = slop_stop.check({"cwd": str(tree), "session_id": "", "agent_id": "b1"}, False, {}, repo, [])
+        check("slop-stop blocks when slopstop crashes, and names the crash",
+              code == 2 and "slopstop crashed (exit 1): RuntimeError: boom" in err.getvalue(), (code, err.getvalue()))
+        out = io.StringIO()
+        with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(out):
+            code = slop_stop.check({"cwd": str(tree), "session_id": "", "agent_id": "b1", "stop_hook_active": True},
+                                   False, {}, repo, [])
+    finally:
+        slices.SLOP = real_slop
     check("slop-stop releases a crash that recurs after a block, and names it",
           code == 0 and "systemMessage" in out.getvalue() and "RuntimeError: boom" in out.getvalue(),
           (code, out.getvalue()))

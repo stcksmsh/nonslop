@@ -14,6 +14,7 @@ import os
 import shutil
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from nonslop_config import usage_error
@@ -64,8 +65,8 @@ def check_load() -> tuple[bool, str]:
 def power_state() -> tuple[bool, int | None, str | None]:
     """(on AC, lowest battery %, error). A machine with no battery is on AC."""
     base = SYS / "class" / "power_supply"
-    if not base.is_dir():
-        return False, None, f"{base} missing"
+    if not base.is_dir():  # containers and cloud VMs have no power supplies to list, and no battery
+        return True, None, None
     on_ac, capacities = False, []
     for supply in sorted(base.iterdir()):
         kind = read(supply / "type")
@@ -133,9 +134,17 @@ def cmd_gate(args: list[str]) -> int:
                 raise ValueError
     except (IndexError, ValueError):
         usage_error(USAGE, 64)  # 2 already means park
+    return wait_until_clear(path, interval) if wait else evaluate(path)
+
+
+def wait_until_clear(path: Path, interval: float, timeout: float | None = None,
+                     say: Callable[[str], None] = lambda line: print(line, flush=True)) -> int:
+    """Evaluate every `interval` seconds until the gate passes, parks, or `timeout` seconds (None: never)
+    pass; returns the last evaluate code. `say` gets the line printed before each wait."""
+    deadline = None if timeout is None else time.monotonic() + timeout
     while True:
         code = evaluate(path)
-        if code != 1 or not wait:
+        if code != 1 or (deadline is not None and time.monotonic() + interval > deadline):
             return code
-        print(f"gate    waiting {interval:g}s before the next check", flush=True)
+        say(f"gate    waiting {interval:g}s before the next check")
         time.sleep(interval)

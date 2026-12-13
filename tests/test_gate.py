@@ -1,5 +1,5 @@
 """`nonslop gate` against fake /proc and sysfs trees: each threshold at its boundary, park, no battery,
-missing trees failing closed, and --wait passing after a recheck. Run: python3 tests/test_gate.py
+a missing /proc failing closed, no power supplies counting as AC, and --wait passing after a recheck. Run: python3 tests/test_gate.py
 """
 import contextlib
 import importlib
@@ -128,8 +128,8 @@ def cases(work: Path) -> None:
     (missing.proc / "meminfo").unlink()
     missing.supplies.rmdir()
     code, out = missing.gate()
-    check("missing /proc/meminfo and sysfs say so and fail closed", code == 1
-          and "meminfo unreadable" in out and "power_supply missing" in out, out)
+    check("missing /proc/meminfo fails closed; no power_supply directory (a container) counts as on AC", code == 1
+          and "meminfo unreadable" in out and "power   ok    on AC" in out and "power_supply missing" not in out, out)
 
     waiting = Machine(work / "d")
     waiting.load = 20.0
