@@ -123,7 +123,7 @@ def cmd_new(args: list[str]) -> int:
         print("Finish or close one (`nonslop slice close`), or raise `[slice] max_in_flight` in .nonslop.toml. "
               "--force does not pass this limit.")
         return 1
-    tracked = git_out(["ls-files"], root)[1].splitlines()
+    tracked = git_out(["-c", "core.quotePath=false", "ls-files"], root)[1].splitlines()
     clashes = slices.overlapping(fields, slices.all_records(config, root), tracked)
     if clashes and not force:
         print("nonslop: this slice's scope overlaps a slice in flight; two builders must not share a file:")
@@ -259,7 +259,9 @@ def cmd_verify(args: list[str]) -> int:
         except ConfigError as error:
             failures.append(f".nonslop.toml: {error}")
         if base:
-            changed = git_out(["diff", "--name-only", "--no-renames", f"{base}..{head}"], main)[1].splitlines()
+            # core.quotePath=false: git would list src/é.py as "src/\303\251.py", outside any scope
+            changed = git_out(["-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", f"{base}..{head}"],
+                              main)[1].splitlines()
             if stray := slices.outside_scope(record, changed):
                 failures.append(f"changed outside the slice's scope: {', '.join(stray[:8])}")
             try:

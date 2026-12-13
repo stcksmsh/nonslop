@@ -529,6 +529,65 @@ CASES = [
          new=("import pytest\n\n\ndef pytest_collection_modifyitems(items):\n    items.clear()\n\n\n"
               "@pytest.fixture\ndef db():\n    return {}\n"),
          want={"gate-tampered"}),
+    # ---------------- paths git quotes, and languages found without a known extension
+    dict(name="path: non-ASCII name (git quotes it)", path="src/é.py", tools=[],
+         base="def f():\n    return 1\n",
+         new="def f():\n    return 1\n\n\n# TODO: handle the empty case\ndef f_v2():\n    return 2\n",
+         want={"todo-added", "versioned-name"}),
+    dict(name="path: space in the name (diff header ends in a tab)", path="src/a b.py", tools=[],
+         base="def f():\n    return 1\n",
+         new="def f():\n    return 1\n\n\n# TODO: handle the empty case\ndef f_v2():\n    return 2\n",
+         want={"todo-added", "versioned-name"}),
+    dict(name="path: untracked, space and non-ASCII", path="src/c é d.py", tools=[], base=None,
+         new="# TODO: handle the empty case\ndef f_v2():\n    return 2\n",
+         want={"todo-added", "versioned-name"}),
+    dict(name="shebang: env -S python3 -u, no extension", path="bin/tool", tools=[],
+         base="#!/usr/bin/env -S python3 -u\nprint(1)\n",
+         new="#!/usr/bin/env -S python3 -u\nprint(1)\n# TODO: retry\ndef run_v2():\n    return 2\n",
+         want={"todo-added", "versioned-name"}),
+    dict(name="shebang: /usr/bin/python3.12, no extension", path="bin/tool312", tools=[],
+         base="#!/usr/bin/python3.12\nprint(1)\n",
+         new="#!/usr/bin/python3.12\nprint(1)\n# TODO: retry\n",
+         want={"todo-added"}),
+    dict(name="shebang: bash, no extension", path="bin/deploy", tools=[],
+         base="#!/bin/bash\necho hi\n",
+         new="#!/bin/bash\necho hi\n# TODO: retry on failure\n",
+         want={"todo-added"}),
+    dict(name="shebang: env -u VAR python3, no extension", path="bin/toolu", tools=[],
+         base="#!/usr/bin/env -u PYTHONPATH python3\nprint(1)\n",
+         new="#!/usr/bin/env -u PYTHONPATH python3\nprint(1)\n# TODO: retry\n",
+         want={"todo-added"}),
+    dict(name="shebang: python reaches ruff, no extension", path="bin/sync", tools=["ruff"],
+         base="#!/usr/bin/env python3\nprint(1)\n",
+         new=D("""\
+            #!/usr/bin/env python3
+            print(1)
+            try:
+                print(2)
+            except Exception:
+                pass
+            """),
+         want={"ruff:S110"}),
+    dict(name="ruby: #{} interpolation is not a comment", path="app/report.rb", tools=[],
+         base="def report(n)\n  n\nend\n",
+         new='def report(n)\n  puts "#{n} TODO items, for now"\n  n\nend\n',
+         want=set(), deny_all=True),
+    dict(name="ruby: a line starting with { and no # ends and stays quiet", path="app/each.rb", tools=[],
+         base="def each_one\n  1\nend\n",
+         new="def each_one\n  1\nend\n{a: 1}.each { |x| x }\n",
+         want=set(), deny_all=True),
+    dict(name="shebang: the extension wins over it", path="notes/run.txt", tools=[],
+         base="#!/usr/bin/env python3\nprint(1)\n",
+         new="#!/usr/bin/env python3\nprint(1)\n# TODO: retry\n",
+         want=set(), deny_all=True),
+    dict(name="ruby: hash comments read", path="app/job.rb", tools=[],
+         base="def run\n  1\nend\n",
+         new="def run\n  1\nend\n# TODO: retry\n",
+         want={"todo-added"}),
+    dict(name="swift: slash comments read", path="Sources/App/Job.swift", tools=[],
+         base="func run() -> Int { 1 }\n",
+         new="func run() -> Int { 1 }\n// TODO: retry\n",
+         want={"todo-added"}),
 ]
 # Rules that need an optional tool or a huge fixture to fire; every other rule id slop.py can emit
 # must be wanted by a case above, so a rule can never ship without a test that shows it going red.

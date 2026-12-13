@@ -335,3 +335,25 @@ does not ship; it links the benchmark's `eval/` folder in the source repository 
 
 `selftest.py`: a case per new skip form, a removed inline Rust test and `conftest.py`, each failing on the
 old code, and a build constraint the file already had, which stays quiet.
+
+## 2026-12-13: odd paths and more languages (audit V8, V13)
+
+`slop.py`:
+
+- `parse_diff()` drops the tab git appends to a `---`/`+++` header path that holds a space.
+- `collect_diff()` and the clone-check file listing run git with `-c core.quotePath=false`, and read
+  `ls-files` output by line, so `é.py` and `a b.py` keep their names.
+- `lang_of()` takes an optional `root`; a path with no extension then goes by its `#!` line
+  (`LANG_BY_INTERP`, `env` options and `VAR=` words skipped, a version suffix stripped). Binary or
+  unreadable files have no language, and only regular files are opened, so a FIFO cannot block.
+  `env -u VAR` skips VAR. Every caller that has a root passes it: the diff, semantic and edit-guard
+  checks, every tool adapter and `doctor` (whose `ls-files` also runs with `core.quotePath=false`).
+- `LANG_BY_EXT` gains `.rb`, `.php`, `.swift`, `.cs` and `.dart`; Ruby comments are `#`. No adapter
+  reads them; the lexical diff checks do. In Ruby, `#{` is interpolation, not a comment
+  (`code_part()`, `comment_part()`).
+
+`selftest.py`: cases for `é.py`, `a b.py`, an untracked path with both, python (`env -S`, `python3.12`)
+and bash shebangs, `env -u VAR python3`, an extensionless Python script reaching ruff, Ruby
+interpolation holding TODO and a hedge word staying quiet, a Ruby line starting with `{` and no `#`
+(which hung `comment_part()` before its `i >= 0` guard), an extension that wins over a shebang,
+Ruby and Swift; each case fails on the old code.

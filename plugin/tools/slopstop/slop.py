@@ -51,13 +51,44 @@ LANG_BY_EXT = {
     ".sh": "bash", ".bash": "bash", ".zsh": "bash",
     ".glsl": "glsl", ".vert": "glsl", ".frag": "glsl", ".comp": "glsl", ".wgsl": "wgsl",
     ".css": "css", ".scss": "css",
+    # no adapter reads these; the diff checks (stubs, TODOs, chat residue, debug, assertions) still apply
+    ".rb": "ruby", ".php": "php", ".swift": "swift", ".cs": "csharp", ".dart": "dart",
 }
-HASH_COMMENT = {"python", "bash"}
+HASH_COMMENT = {"python", "bash", "ruby"}
 DASH_COMMENT = {"lua"}
 WEB = {"typescript", "tsx", "javascript", "astro", "svelte", "vue", "css"}
 
-def lang_of(path: str) -> str | None:
-    return LANG_BY_EXT.get(Path(path).suffix.lower())
+# interpreter in a `#!` line (version suffix stripped) -> language, for scripts with no extension
+LANG_BY_INTERP = {"python": "python", "sh": "bash", "bash": "bash", "zsh": "bash", "dash": "bash", "ksh": "bash",
+                  "node": "javascript", "nodejs": "javascript", "lua": "lua", "ruby": "ruby", "php": "php"}
+SHEBANG = re.compile(rb"#!\s*(\S+)([^\r\n]*)")
+
+def lang_of(path: str, root: Path | None = None) -> str | None:
+    """Language by extension; a file with none (and a `root` to read it from) goes by its shebang."""
+    suffix = Path(path).suffix.lower()
+    if suffix or root is None:
+        return LANG_BY_EXT.get(suffix)
+    f = root / path
+    try:  # is_file first: opening a FIFO would block
+        if not f.is_file():
+            return None
+        with f.open("rb") as fh:
+            head = fh.readline(256)
+    except OSError:  # deleted or unreadable: no language, like any unknown file
+        return None
+    m = SHEBANG.match(head)
+    if not m:
+        return None
+    prog = m.group(1).decode(errors="replace").rsplit("/", 1)[-1]
+    if prog == "env":  # `env -S python3 -u`, `env FOO=1 bash`, `env -u VAR ruby`: the first word that is a program
+        words, prog = iter(m.group(2).decode(errors="replace").split()), ""
+        for a in words:
+            if a == "-u":
+                next(words, None)  # its argument is a variable name
+            elif a[:1] != "-" and "=" not in a:
+                prog = a
+                break
+    return LANG_BY_INTERP.get(re.sub(r"[\d.]+$", "", prog))
 
 def is_test_path(p: str) -> bool:
     p = p.replace("\\", "/")
@@ -271,11 +302,12 @@ def parse_diff(text: str) -> dict[str, FileDiff]:
         if raw.startswith("diff --git"):
             cur, old_path = None, None
             continue
+        # git ends a header path that has a space with a tab
         if raw.startswith("--- "):
-            old_path = raw[4:]
+            old_path = raw[4:].removesuffix("\t")
             continue
         if raw.startswith("+++ "):
-            p = raw[4:]
+            p = raw[4:].removesuffix("\t")
             if p == "/dev/null":
                 p = old_path[2:] if old_path and old_path.startswith("a/") else old_path
                 cur = files.setdefault(p, FileDiff(p))
@@ -303,12 +335,13 @@ def parse_diff(text: str) -> dict[str, FileDiff]:
 def collect_diff(root: Path, mode: str, base: str | None, only: list[str] | None = None) -> dict[str, FileDiff]:
     """mode: base | staged | all"""
     if mode == "all":
-        r = sh(["git", "ls-files", "--cached", "--others", "--exclude-standard"], root)
-        paths = r.stdout.split() if r.returncode == 0 else [
+        r = sh(["git", "-c", "core.quotePath=false", "ls-files", "--cached", "--others", "--exclude-standard"], root)
+        paths = r.stdout.splitlines() if r.returncode == 0 else [
             str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()]
         return {p: _whole_file(root, p) for p in paths if (root / p).is_file()}
     # --no-renames: a rename would hide that the old path is gone (a test moved to a non-test name)
-    args = ["git", "diff", "--no-color", "--no-ext-diff", "-U0", "--no-renames"]
+    # core.quotePath=false: git would otherwise print `"\303\251.py"` for `é.py`
+    args = ["git", "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "-U0", "--no-renames"]
     args += ["--cached"] if mode == "staged" else [base or "HEAD"]
     if only:
         args += ["--", *only]
@@ -320,8 +353,9 @@ def collect_diff(root: Path, mode: str, base: str | None, only: list[str] | None
     for d in diffs.values():
         d.base = base
     if mode != "staged":  # untracked files count as fully added
-        r = sh(["git", "ls-files", "--others", "--exclude-standard", *(["--", *only] if only else [])], root)
-        for p in r.stdout.split():
+        r = sh(["git", "-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard",
+                *(["--", *only] if only else [])], root)
+        for p in r.stdout.splitlines():
             if (root / p).is_file():
                 diffs[p] = _whole_file(root, p, new=True)
                 diffs[p].base = base  # a new protected file is a gate change too
@@ -432,7 +466,8 @@ def code_part(line: str, lang: str | None) -> str:
     """The line without its trailing comment, so a commented-out assertion does not count as one."""
     tok = "#" if lang in HASH_COMMENT else "--" if lang in DASH_COMMENT else "//"
     i = line.find(tok)
-    while i >= 0 and (line[:i].count('"') % 2 or line[:i].count("'") % 2 or (tok == "#" and line[i:i + 2] in ("#[", "#!"))):
+    while i >= 0 and (line[:i].count('"') % 2 or line[:i].count("'") % 2 or (tok == "#" and line[i:i + 2] in ("#[", "#!"))
+                      or (lang == "ruby" and line[i:i + 2] == "#{")):
         i = line.find(tok, i + 1)
     return line if i < 0 else line[:i]
 
@@ -571,6 +606,8 @@ def comment_part(line: str, lang: str | None) -> str | None:
     s = line.strip()
     if lang in HASH_COMMENT:
         i = line.find("#")
+        while i >= 0 and lang == "ruby" and line[i + 1:i + 2] == "{":  # `#{...}` is string interpolation
+            i = line.find("#", i + 1)
         return line[i + 1:] if i >= 0 else None
     if lang in DASH_COMMENT:
         i = line.find("--")
@@ -587,7 +624,7 @@ def comment_part(line: str, lang: str | None) -> str | None:
 
 def lexical_checks(fd: FileDiff, root: Path, cfg: dict) -> list[Finding]:
     out: list[Finding] = []
-    p, lang = fd.path, lang_of(fd.path)
+    p, lang = fd.path, lang_of(fd.path, root)
     code_file = lang is not None
     test = is_test_path(p)
     # inline tests (Rust `#[test]` in src/) live outside test paths; removing them is still test gaming
@@ -820,7 +857,7 @@ RUFF_SELECT = "F,E722,B,BLE,S110,S112,ERA,T10,T20,ARG,PIE,C901,RET504,SIM"
 RUFF_BLOCK = re.compile(r"^(F8\d\d|F4\d\d|E722|BLE001|S110|S112|T100|B006|B008)$")
 
 def a_ruff(root, files, cfg):
-    py = [f for f in files if lang_of(f) == "python"]
+    py = [f for f in files if lang_of(f, root) == "python"]
     if not py or not have("ruff"):
         return []
     r = sh(["ruff", "check", "--no-fix", "--output-format", "json", "--extend-select", RUFF_SELECT,
@@ -833,7 +870,7 @@ def a_ruff(root, files, cfg):
     return out
 
 def a_pyright(root, files, cfg):
-    py = [f for f in files if lang_of(f) == "python"]
+    py = [f for f in files if lang_of(f, root) == "python"]
     exe = "basedpyright" if have("basedpyright") else "pyright" if have("pyright") else None
     if not py or not exe:
         return []
@@ -852,7 +889,7 @@ def a_pyright(root, files, cfg):
     return out
 
 def a_vulture(root, files, cfg):
-    if not have("vulture") or not any(lang_of(f) == "python" for f in files):
+    if not have("vulture") or not any(lang_of(f, root) == "python" for f in files):
         return []
     targets = [str(p) for p in ("src", ".") if (root / p).exists()][:1]
     r = sh(["vulture", *targets, "--min-confidence", "80",
@@ -881,7 +918,7 @@ def cargo_roots(root: Path, files: list[str]) -> set[Path]:
     return roots
 
 def a_clippy(root, files, cfg):
-    rs = [f for f in files if lang_of(f) == "rust"]
+    rs = [f for f in files if lang_of(f, root) == "rust"]
     if not rs or not have("cargo"):
         return []
     out = []
@@ -909,7 +946,7 @@ def a_clippy(root, files, cfg):
     return out
 
 def a_detekt(root, files, cfg):
-    kt = [str(root / f) for f in files if lang_of(f) == "kotlin"]
+    kt = [str(root / f) for f in files if lang_of(f, root) == "kotlin"]
     exe = "detekt-cli" if have("detekt-cli") else "detekt" if have("detekt") else None
     if not kt or not exe:
         return []
@@ -935,7 +972,7 @@ def a_detekt(root, files, cfg):
     return out
 
 def a_biome(root, files, cfg):
-    web = [f for f in files if lang_of(f) in WEB]
+    web = [f for f in files if lang_of(f, root) in WEB]
     exe = "biome" if have("biome") else None
     if not web or not exe:
         return []
@@ -956,7 +993,7 @@ def a_biome(root, files, cfg):
     return out
 
 def a_tsc(root, files, cfg):
-    if not any(lang_of(f) in ("typescript", "tsx") for f in files) or not (root / "tsconfig.json").exists():
+    if not any(lang_of(f, root) in ("typescript", "tsx") for f in files) or not (root / "tsconfig.json").exists():
         return []
     local = root / "node_modules" / ".bin" / "tsc"
     exe = str(local) if local.exists() else ("tsc" if have("tsc") else None)
@@ -972,7 +1009,7 @@ def a_tsc(root, files, cfg):
     return out
 
 def a_cppcheck(root, files, cfg):
-    cs = [f for f in files if lang_of(f) in ("c", "cpp")]
+    cs = [f for f in files if lang_of(f, root) in ("c", "cpp")]
     if not cs or not have("cppcheck"):
         return []
     r = sh(["cppcheck", "--quiet", "--enable=warning,style,performance,portability", "--inline-suppr",
@@ -986,7 +1023,7 @@ def a_cppcheck(root, files, cfg):
     return out
 
 def a_clang_tidy(root, files, cfg):
-    cs = [f for f in files if lang_of(f) in ("c", "cpp") and Path(f).suffix in (".c", ".cc", ".cpp", ".cxx")]
+    cs = [f for f in files if lang_of(f, root) in ("c", "cpp") and Path(f).suffix in (".c", ".cc", ".cpp", ".cxx")]
     cc = next((d for d in (root, root / "build") if (d / "compile_commands.json").exists()), None)
     if not cs or not cc or not have("clang-tidy"):
         return []  # without a compilation database clang-tidy is mostly noise
@@ -1000,7 +1037,7 @@ def a_clang_tidy(root, files, cfg):
     return out
 
 def a_go(root, files, cfg):
-    gs = [f for f in files if lang_of(f) == "go"]
+    gs = [f for f in files if lang_of(f, root) == "go"]
     if not gs:
         return []
     out = []
@@ -1025,7 +1062,7 @@ def a_go(root, files, cfg):
     return out
 
 def a_selene(root, files, cfg):
-    lua = [f for f in files if lang_of(f) == "lua"]
+    lua = [f for f in files if lang_of(f, root) == "lua"]
     if not lua or not have("selene"):
         return []
     r = sh(["selene", "--display-style", "json2", "--no-summary", *lua], root, timeout=60)
@@ -1043,7 +1080,7 @@ def a_selene(root, files, cfg):
     return out
 
 def a_shellcheck(root, files, cfg):
-    shs = [f for f in files if lang_of(f) == "bash"]
+    shs = [f for f in files if lang_of(f, root) == "bash"]
     if not shs or not have("shellcheck"):
         return []
     r = sh(["shellcheck", "-f", "json1", "-S", "info", *shs], root, timeout=60)
@@ -1056,7 +1093,7 @@ def a_shellcheck(root, files, cfg):
             for c in data.get("comments", [])]
 
 def a_naga(root, files, cfg):
-    sh_ = [f for f in files if lang_of(f) in ("wgsl", "glsl")]
+    sh_ = [f for f in files if lang_of(f, root) in ("wgsl", "glsl")]
     if not sh_ or not have("naga"):
         return []
     out = []
@@ -1069,7 +1106,7 @@ def a_naga(root, files, cfg):
     return out
 
 def a_jscpd(root, files, cfg):
-    code = [f for f in files if lang_of(f)]
+    code = [f for f in files if lang_of(f, root)]
     if not code or not have("jscpd"):
         return []
     with tempfile.TemporaryDirectory() as td:
@@ -1156,7 +1193,7 @@ def semantic_findings(root: Path, diffs: dict[str, FileDiff], live: list[str], c
         return lmemo[k]
 
     for p in live:
-        lang = lang_of(p)
+        lang = lang_of(p, root)
         if not lang or diffs[p].deleted:
             continue
         try:
@@ -1172,16 +1209,16 @@ def semantic_findings(root: Path, diffs: dict[str, FileDiff], live: list[str], c
         try:
             # cache key per file: git blob id when the file is clean (survives branch switches), else mtime
             keys: dict[str, str] = {}
-            for l in sh(["git", "ls-files", "-s"], root).stdout.splitlines():
+            for l in sh(["git", "-c", "core.quotePath=false", "ls-files", "-s"], root).stdout.splitlines():
                 meta, _, path = l.partition("\t")
                 keys[path] = "b" + meta.split()[1]
-            for m in sh(["git", "ls-files", "-m", "-o", "--exclude-standard"], root).stdout.splitlines():
+            for m in sh(["git", "-c", "core.quotePath=false", "ls-files", "-m", "-o", "--exclude-standard"], root).stdout.splitlines():
                 keys.pop(m, None)
                 keys[m] = ""
             tracked = [t for t in keys if not excluded(t, cfg)]
             gd = sh(["git", "rev-parse", "--git-dir"], root).stdout.strip() or ".git"
             cdir = (Path(gd) if os.path.isabs(gd) else root / gd) / "slopstop"
-            added = {p: set(diffs[p].added) for p in live if lang_of(p)}
+            added = {p: set(diffs[p].added) for p in live if lang_of(p, root)}
             for rp, s, e, msg in SEM.clone_checks(root, added, tracked, cfg, cdir, keys):
                 f = Finding("near-duplicate-code", rp, s, msg, sev="block", tool="slop",
                             hint="reuse or extract the existing code instead of copying it with renamed variables",
@@ -1614,15 +1651,15 @@ def pre_verdict(inp: dict, root: Path, cfg: dict) -> tuple[str, str, str] | None
     name = Path(p).name
     if name in MANIFEST_LINT and lint_lines(name, old) != lint_lines(name, new):
         return "gate-tampered", p, f"lint settings in `{name}` are a gate; only the user edits them"
-    if not cfg["allow_suppressions"] and lang_of(p):
+    if not cfg["allow_suppressions"] and lang_of(p, root):
         allowed = tuple(cfg.get("allow_suppress", ()))
         fresh = new_suppressions(old.splitlines(), new.splitlines(), allowed)
         if fresh:
             m = next((l.strip() for l in new.splitlines() if suppression_key(l, allowed) in fresh), "?")
             return ("suppression-added", p,
                     f"adding a suppression/skip (`{m[:60]}`) needs user approval. Fix the cause, or stop and ask.")
-    if is_test_path(p) and lang_of(p):
-        lang = lang_of(p)
+    if is_test_path(p) and lang_of(p, root):
+        lang = lang_of(p, root)
         if real_asserts(new.splitlines(), lang) < real_asserts(old.splitlines(), lang):
             return ("test-weakened", p,
                     "this edit removes test assertions (comments and assertions that cannot fail do not count). "
@@ -1799,8 +1836,8 @@ def cmd_check(args: list[str]) -> int:
 
 def cmd_doctor(args: list[str]) -> int:
     root = git_root(Path.cwd()) or Path.cwd()
-    r = sh(["git", "ls-files"], root)
-    langs = sorted({l for p in r.stdout.split() if (l := lang_of(p))})
+    r = sh(["git", "-c", "core.quotePath=false", "ls-files"], root)
+    langs = sorted({l for p in r.stdout.splitlines() if (l := lang_of(p, root))})
     print(f"repo: {root}\nlanguages: {', '.join(langs) or '(none detected)'}")
     need = set(TOOLS_ANY)
     for l in langs:
