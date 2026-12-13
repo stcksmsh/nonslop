@@ -252,6 +252,8 @@ A list such as `[rules].notes` in a profile replaces the whole list. nonslop's o
 | `[rules]` | `notes`: extra one-line rules shown to every agent |
 | `[profile.cloud]`, `[profile.laptop]` | Per-side overrides, see [Cloud and laptop](#cloud-and-laptop) |
 
+**Monorepos.** The hooks, `slice` and the `nonslop` commands that read the config (`doctor`, `check`, `gates`, `rules`) use the nearest `.nonslop.toml` found walking up from the working directory, and stop at the repository's top. A package directory with its own `.nonslop.toml` is wired by that file; run from the top or from a package without one, you get the top file. With no file anywhere up to the top, the commands say `.nonslop.toml missing (run `nonslop init`)`.
+
 ## Not verified yet
 
 The whole loop runs in real sessions: nonslop itself and other projects are built with it, and [docs/STATE.md](STATE.md) records what has been seen there, for example the merge guard refusing and allowing real pull requests and `SubagentStop` firing for `nonslop:builder`. Real hook denials up to 2026-12-05 are triaged in [eval/usage/REPORT.md](../eval/usage/REPORT.md). Not seen yet:

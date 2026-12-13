@@ -47,7 +47,7 @@ from ci_wait import cmd_ci  # noqa: E402
 from dispatch import cmd_dispatch  # noqa: E402
 from gate import cmd_gate  # noqa: E402
 from gates import config_error, run_gates  # noqa: E402
-from nonslop_config import parse_config, scratch_dir, side, usage_error  # noqa: E402
+from nonslop_config import find_config, parse_config, scratch_dir, side, usage_error  # noqa: E402
 from slice_cli import cmd_clean, cmd_slice, cmd_status  # noqa: E402
 from stats import cmd_stats  # noqa: E402
 
@@ -60,7 +60,8 @@ def project_root() -> Path:
 
 
 def load_project(root: Path) -> dict:
-    path = root / ".nonslop.toml"
+    # The hooks and `slice` walk up from the working directory, so a monorepo package's own file wins here too.
+    path = find_config(Path.cwd()) or root / ".nonslop.toml"
     if not path.exists():
         sys.exit(f"nonslop: {path} missing (run `nonslop init`)")
     return parse_config(path)
@@ -75,9 +76,29 @@ RETIRED_COMPACT_ENV = ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "200000")
 RETIRED_ALLOW = ("Bash(env:*)", "Bash(timeout:*)", "Bash(python3:*)", "Bash(find:*)")
 
 
+def other_enabled_nonslop(target: Path) -> str | None:
+    """A nonslop plugin enabled under another marketplace name (a claude.ai sync is `nonslop@synced`), if any.
+
+    Enabling `nonslop@nonslop` next to it may load the hooks twice. Missing or unreadable files count as not enabled.
+    """
+    for path in (Path.home() / ".claude" / "settings.json", target, target.with_name("settings.local.json")):
+        try:
+            plugins = json.loads(path.read_text(encoding="utf-8")).get("enabledPlugins")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if isinstance(plugins, dict):
+            for name, enabled in plugins.items():
+                if name.startswith("nonslop@") and name != "nonslop@nonslop" and enabled is True:
+                    return name
+    return None
+
+
 def merge_settings(target: Path) -> None:
     """Add nonslop's entries to a project's settings; remove only the retired allow rules."""
     template = json.loads((TEMPLATES / "settings.json").read_text(encoding="utf-8"))
+    if other := other_enabled_nonslop(target):
+        template["enabledPlugins"].pop("nonslop@nonslop")
+        print(f"  skip    enabledPlugins nonslop@nonslop: {other} is already enabled, and both would load the hooks twice")
     if not target.exists():
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(json.dumps(template, indent=2) + "\n", encoding="utf-8")

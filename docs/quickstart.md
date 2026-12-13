@@ -76,12 +76,15 @@ nonslop init
 
 ```
   create  /tmp/qs/demo/.nonslop.toml
+  warn    no gates in [verify].run or [done].run: slice verify proves only the slop checks; a project without CI also sets [merge] allow_no_ci = true
   create  /tmp/qs/demo/.claude/settings.json
   ignore  .claude/tmp/
 
 Next: fill in [commands] in .nonslop.toml, review .claude/settings.json,
-then commit both to the default branch so every worktree sees them.
+then open a pull request with both so every worktree sees them once it is merged.
 ```
+
+The `warn` line goes away once you set `[verify].run` below. If your user settings already enable a nonslop plugin under another name, such as the claude.ai-synced `nonslop@synced`, `init` also prints a `skip` line and leaves `nonslop@nonslop` out of `.claude/settings.json`.
 
 Open `.nonslop.toml` and set three values. The test command, the list of gates that `nonslop gates` and `slice verify` run, and the state file the coordinator keeps:
 
@@ -117,18 +120,16 @@ nonslop doctor
 project   /tmp/qs/demo
 side      laptop (profile.laptop: none in .nonslop.toml)
 command   test: python3 -m unittest discover -s tests
-command   lint: (empty)
-command   clean: (empty)
-done      require=['clean_tree', 'pushed', 'pr'] run=[] auto_clean=False
+done      require=[] run=[] auto_clean=False
 merge     guard=True require=['verify', 'review', 'ci'] allow_no_ci=False
 guard     secret_read=True
 state     STATE.md (present)
-plugin    nonslop@nonslop 0.2.31 scope=user enabled=True; this copy 0.2.31
+plugin    nonslop@nonslop 0.2.68 scope=user enabled=True; this copy 0.2.69
 --- slopstop
 repo: /tmp/qs/demo
 languages: python
-  [--] ast-grep
-  [ok] basedpyright|pyright
+  [ok] ast-grep
+  [--] basedpyright|pyright
   [ok] git
   [--] gitleaks
   [--] jscpd
@@ -138,7 +139,7 @@ languages: python
 missing tools are skipped silently; install one-liners are in tools/slopstop/README.md.
 ```
 
-`side` is `cloud` in a Claude Code cloud session (`CLAUDE_CODE_REMOTE=true`), else `laptop`; see [workflow.md](workflow.md#cloud-and-laptop). `[--]` marks an optional checker that is not installed; its rules are skipped. This machine had `ruff` and `pyright` but not `ast-grep`.
+`side` is `cloud` in a Claude Code cloud session (`CLAUDE_CODE_REMOTE=true`), else `laptop`; see [workflow.md](workflow.md#cloud-and-laptop). `[--]` marks an optional checker that is not installed; its rules are skipped. This machine had `ast-grep` and `ruff` but not `pyright`. On the `plugin` line, the installed version and this copy's version are the ones on your machine.
 
 ```sh
 nonslop gates
@@ -182,7 +183,7 @@ none
 none
 
 ## Deliverables
-Draft PR.
+Ready pull request.
 
 ## Done means
 1. `sub(5, 3)` returns 2; `python3 -m unittest discover -s tests` fails when it does not.
@@ -251,16 +252,18 @@ nonslop check
 ```
 
 ```
-slopstop: 6 blocking, 0 advisory
+slopstop: 6 blocking, 2 advisory
   src/calc.py:8  [silent-fallback] broad except swallows the error  -> catch the specific error, or log it and say why continuing is correct
   src/calc.py:8  [ruff:BLE001] Do not catch blind exception: `Exception`
   src/calc.py:12  [versioned-name] versioned/hedged name `sub_v2`  -> replace the original instead of adding a variant
   src/calc.py:12  [thin-wrapper] `sub_v2` only forwards to `sub` and is used 0x  -> call `sub` directly and delete `sub_v2`
   src/calc.py:12  [variant-of-existing] `sub_v2` sits next to existing `sub`  -> change `sub` in place instead of adding a variant
   tests/test_calc.py:9  [suppression-added] suppression/skip added: @unittest.skip("flaky")  -> fix the underlying issue; suppressions need human approval
+  src/calc.py:8  [py-except-fallback] (advisory) Exception turned into a silent default value  -> let it raise, or handle the specific exception and log it
+  src/calc.py:12  [py-forwarding-wrapper] (advisory) Function only forwards its arguments to another call  -> call the target directly
 ```
 
-The `ruff:` line appears only where `ruff` is installed; the other five come from slopstop itself. In Claude Code a builder hears about this while it works: an edit that adds the `@unittest.skip` is denied before it lands, findings on an edited file are fed back after each edit, and the full check runs again when the builder tries to finish.
+The `ruff:` line appears only where `ruff` is installed, and the advisory lines (which do not fail the check) only where `ast-grep` is; the other five blocking lines come from slopstop itself. In Claude Code a builder hears about this while it works: an edit that adds the `@unittest.skip` is denied before it lands, findings on an edited file are fed back after each edit, and the full check runs again when the builder tries to finish.
 
 `nonslop slice verify` is what the coordinator runs on the pushed commit. It checks out that commit in a fresh worktree and runs the slop checks, the `[verify].run` gates, the scope from the brief, and whether the branch contains the current default branch. What the builder said it ran is not consulted.
 
@@ -269,10 +272,10 @@ nonslop slice verify claude/subtract
 ```
 
 ```
-FAIL slop checks: slopstop: 6 blocking, 0 advisory
+FAIL slop checks: slopstop: 6 blocking, 2 advisory
   src/calc.py:8  [silent-fallback] broad except swallows the error  -> catch the specific error, or log it and say why continuing is correct
-  ... (the same six findings)
-FAIL claude/subtract at 706844e1e: 1 failure(s)
+  ... (the same eight findings)
+FAIL claude/subtract at 489d93372: 1 failure(s)
 ```
 
 followed by one JSON line for scripts. The failure count is of checks, not findings: here one check, the slop checks, failed. The result is written to the slice record against that commit.
@@ -305,7 +308,7 @@ nonslop slice verify claude/subtract
 ```
 
 ```
-ok  claude/subtract verified at f4851f6cb
+ok  claude/subtract verified at 50dd04a26
 ```
 
 followed by the JSON line.
@@ -319,7 +322,7 @@ nonslop slice review claude/subtract clean --sha "$(git rev-parse HEAD)"
 ```
 
 ```
-ok  claude/subtract at f4851f6cb: clean (must-fix rounds so far: 0)
+ok  claude/subtract at 50dd04a26: clean (must-fix rounds so far: 0)
 ```
 
 ## 10. Status
@@ -329,10 +332,11 @@ nonslop status
 ```
 
 ```
-- claude/subtract @f4851f6cb | record open | verify ok | review clean | worktree /tmp/qs/demo
+GitHub unreadable: unable to expand placeholder in path: none of the git remotes configured for this repository point to a known GitHub host. To tell gh about a new GitHub host, please use `gh auth login`
+- claude/subtract @50dd04a26 | record open | verify ok | review clean | worktree /tmp/qs/demo
 ```
 
-`status` reads git and GitHub, not anyone's memory. With `gh` and a GitHub `origin` each line also shows the pull request and its CI, and a `->` line under it says what to do next (open the PR, close a merged slice, escalate, resume a dead builder's worktree). Here there is no pull request and no CI, so this slice is verified and reviewed but would not pass the merge guard: by default it also wants CI green on the pull request.
+`status` reads git and GitHub, not anyone's memory. With `gh` and a GitHub `origin` each line also shows the pull request and its CI, and a `->` line under it says what to do next (open the PR, close a merged slice, escalate, resume a dead builder's worktree). Here `origin` is not on GitHub, so the first line says GitHub is unreadable and there is no pull request or CI; so this slice is verified and reviewed but would not pass the merge guard: by default it also wants CI green on the pull request.
 
 Any new push makes both the verify and the review stale, and `status` says so.
 
