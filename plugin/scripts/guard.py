@@ -1484,9 +1484,11 @@ class Guard:
     MERGE_VALUED_SHORT = ("-R", "-b", "-F", "-t", "-A")
 
     @classmethod
-    def merge_args(cls, argv) -> tuple[list[str], str | None]:
-        """(positional arguments, the -R/--repo value) of a `gh pr merge`; the value is None when absent."""
-        positional, repo, i = [], None, 3 if argv[1:3] == ["pr", "merge"] else argv.index("merge", 2) + 1
+    def merge_args(cls, argv) -> tuple[list[str], str | None, str | None]:
+        """(positional arguments, the -R/--repo value, the --match-head-commit value) of a `gh pr merge`.
+        A value is None when absent; the pin is also None after a flag cluster or `--` this walk does not emulate."""
+        positional, repo, pin, unknown = [], None, None, False
+        i = 3 if argv[1:3] == ["pr", "merge"] else argv.index("merge", 2) + 1
         while i < len(argv):
             arg = argv[i]
             long = arg.split("=", 1)[0] if arg.startswith("--") else ""
@@ -1499,8 +1501,8 @@ class Guard:
                 i += 1 if len(arg) > 2 else 2
             elif arg == "--" or (len(arg) > 2 and arg[0] == "-" and arg[1] != "-"
                                  and any(c in arg[1:] for c in "RbFtA")):
-                # a bundled short-flag cluster or `--` that may carry a value: not emulated, so the repo is unknown
-                repo = "?"
+                # a bundled short-flag cluster or `--` that may carry a value: not emulated, so repo and pin are unknown
+                repo, unknown = "?", True
                 i += 1
                 continue
             else:
@@ -1510,7 +1512,9 @@ class Guard:
                 continue
             if long == "--repo" or arg[:2] == "-R" and not arg.startswith("--"):
                 repo = value if repo is None else "?"  # a repeated -R is not guessed at
-        return positional, repo
+            elif long == "--match-head-commit":
+                pin = value
+        return positional, repo, None if unknown else pin
 
     @staticmethod
     def flagged_merge(argv) -> bool:
@@ -1549,7 +1553,7 @@ class Guard:
             return ""
         if cls.flagged_merge(argv):
             return None
-        positional, flag = cls.merge_args(argv)
+        positional, flag, _ = cls.merge_args(argv)
         if flag is not None and not re.fullmatch(r"[^/\s]+/[^/\s]+", flag):
             return None
         url = next((re.search(r"^https?://[^/]+/([^/]+/[^/]+)/pull/\d+", p) for p in positional[:1]), None)
@@ -1557,20 +1561,15 @@ class Guard:
             return None
         return url[1] if url else (flag or "")
 
-    @staticmethod
-    def merge_pin(command) -> tuple[str | None, str]:
+    @classmethod
+    def merge_pin(cls, command) -> tuple[str | None, str]:
         """(the head sha a merge is pinned to or None, the flag that pins it): `--match-head-commit` for
-        `gh pr merge`, the `sha` field for the REST merge. A body from --input or a field read from a file
+        `gh pr merge`, read by the same walk as its other flags so a word taken as another flag's value pins
+        nothing; the `sha` field for the REST merge. A body from --input or a field read from a file
         (`-F sha=@f`) is not read, so it pins nothing the guard can see."""
         argv = command.argv
         if argv[1:2] != ["api"]:
-            pin = None
-            for i, arg in enumerate(argv):
-                if arg == "--match-head-commit":
-                    pin = argv[i + 1] if i + 1 < len(argv) else ""
-                elif arg.startswith("--match-head-commit="):
-                    pin = arg.split("=", 1)[1]
-            return pin, "--match-head-commit "
+            return cls.merge_args(argv)[2], "--match-head-commit "
         _, _, fields, given = gh_api_parts(argv)
         shas = [f.split("=", 1)[1] for f in fields if f.startswith("sha=")]
         if given is not None or not shas or shas[-1].startswith("@"):

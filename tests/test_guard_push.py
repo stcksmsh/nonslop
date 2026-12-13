@@ -225,6 +225,13 @@ def test_unprefixed_merge(repo: Path, work: Path) -> None:
             check(f"an unpinned merge `{command}` is refused naming the flag and head",
                   '"deny"' in out and "not pinned" in out and head in out
                   and ("--match-head-commit" if "pr merge" in command else "-f sha=") in out, out)
+        # the pin taken as another flag's value: gh merges unpinned, so the guard must not read it as a pin
+        for flag in ["--body", "-b", "--subject", "-t", "--body-file", "-F", "--author-email", "-A"]:
+            for pin in [f"--match-head-commit={head}", f"--match-head-commit {head}"]:
+                command = f"gh pr merge 5 --squash {flag} {pin}"
+                out = guard(repo, command, agent="", path=str(bin_dir))
+                check(f"a pin swallowed as a value `{command}` is refused as unpinned",
+                      '"deny"' in out and "not pinned" in out, out)
         for command in [f"gh pr merge 5 --squash --match-head-commit {head}", f"gh pr merge 5 --match-head-commit={head}",
                         f"{rest} -f sha={head}", f"{rest} -F sha={head}", f"{rest} --field sha={head}",
                         f"{rest} --raw-field=sha={head}"]:
