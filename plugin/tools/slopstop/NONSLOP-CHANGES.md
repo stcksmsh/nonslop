@@ -316,3 +316,6 @@ The marketplace now installs only the repository's `plugin/` folder, so the kit 
 checkout from before the move, at `.claude-plugin/plugin.json`. Without this a nonslop clone beside the
 project (`tools/cloud/setup.sh`) counted as a second wired repository and the session found none.
 No rule changed; `tests/test_session_root.py` covers both layouts.
+
+`README.md`: "Measuring it" no longer names a `git checkout` of the seed branch, which the installed plugin
+does not ship; it links the benchmark's `eval/` folder in the source repository instead.
