@@ -1,0 +1,235 @@
+"""Slice commands across a re-dispatch and under load: `slice new --force` keeps the review history,
+`slice verify` waits on the machine gate and fails cleanly on a mistyped config table, and the
+builder's hand-back check passes an owner-approved gate change, also before main is wired. Run: python3 tests/test_slice_cli_2.py
+"""
+import contextlib
+import importlib
+import io
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from harness import ROOT, run
+
+sys.path.insert(0, str(ROOT / "scripts"))
+slices = importlib.import_module("slices")
+slice_cli = importlib.import_module("slice_cli")
+gate = importlib.import_module("gate")
+
+trust = importlib.import_module("test_verify_trust")  # check, git, the CLI runner, a wired repo
+check, git, cli, CONFIG = trust.check, trust.git, trust.nonslop, trust.CONFIG
+PY = sys.executable
+
+
+def make_repo(work: Path, config: str | None = CONFIG) -> Path:
+    work.mkdir(parents=True)
+    repo = trust.make_repo(work, "repo", config)
+    git(repo, "remote", "set-head", "origin", "main")
+    return repo
+
+
+def brief(repo: Path, slug: str, scope: str, gate_files: str = "") -> Path:
+    path = repo / ".claude" / "briefs" / f"{slug}.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"# {slug}\n\n## Task\nt\n\n## Branch\nclaude/{slug}\n\n## Scope\nIn: {scope}\n\n"
+                    + (f"## Gate files\n{gate_files}\n\n" if gate_files else "")
+                    + f"## Done means\n1. src/{slug}.py prints {slug} when run with python3\n", encoding="utf-8")
+    return path
+
+
+def worktree(repo: Path, slug: str) -> Path:
+    tree = repo / ".claude" / "worktrees" / slug
+    git(repo, "worktree", "add", "-q", "-b", f"claude/{slug}", str(tree), "origin/main")
+    return tree
+
+
+def commit(tree: Path, path: str, text: str, push: bool = True) -> str:
+    (tree / path).parent.mkdir(parents=True, exist_ok=True)
+    (tree / path).write_text(text, encoding="utf-8")
+    git(tree, "add", path)
+    git(tree, "commit", "-qm", f"change {path}")
+    if push:
+        git(tree, "push", "-q", "-u", "origin", "HEAD")
+    return git(tree, "rev-parse", "HEAD")
+
+
+def test_redispatch_keeps_reviews(work: Path) -> None:
+    repo = make_repo(work)
+    first = cli(repo, "slice", "new", str(brief(repo, "re", "src/re.py")))
+    check("slice new: the first dispatch is recorded", first.returncode == 0, first.stdout + first.stderr)
+    tree = worktree(repo, "re")
+    for n in (1, 2):
+        sha = commit(tree, "src/re.py", f"print({n})\n")
+        cli(repo, "slice", "review", "claude/re", "must-fix", "--sha", sha)
+    config = slice_cli.load_config(repo)[0]
+    slices.touch(config, repo, "claude/re", verify={"sha": sha, "ok": False, "failures": ["x"], "notes": []})
+    refused = cli(repo, "slice", "new", str(brief(repo, "re", "src/re.py")))
+    check("slice new without --force on the open record: refused, --force named as a re-dispatch that keeps reviews",
+          refused.returncode == 1 and "--force to re-dispatch it with this brief (its reviews and must-fix count are kept)"
+          in refused.stdout, refused.stdout)
+    again = cli(repo, "slice", "new", str(brief(repo, "re", "src/re.py")), "--force")
+    record = slices.load(config, repo, "claude/re")
+    check("slice new --force, same scope: one line says the reviews and the verify result were kept",
+          again.returncode == 0 and "kept 2 review(s) (2 must-fix round(s)) and the verify result" in again.stdout,
+          again.stdout + again.stderr)
+    check("slice new --force, same scope: must-fix count, verify and dispatch count kept",
+          slices.must_fix_rounds(record) == 2 and record.get("verify", {}).get("sha") == sha
+          and record.get("dispatches") == 2, record)
+    again = cli(repo, "slice", "new", str(brief(repo, "re", "src/re.py src/re_helper.py")), "--force")
+    record = slices.load(config, repo, "claude/re")
+    check("slice new --force, new scope: reviews and must-fix count kept, verify cleared, scope replaced",
+          again.returncode == 0 and "so its verify result is cleared" in again.stdout
+          and slices.must_fix_rounds(record) == 2 and "verify" not in record and record.get("dispatches") == 3
+          and record.get("scope_in") == ["src/re.py", "src/re_helper.py"], (again.stdout, record))
+    slices.touch(config, repo, "claude/re", verify={"sha": sha, "ok": True, "failures": [], "notes": []})
+    gated = cli(repo, "slice", "new", str(brief(repo, "re", "src/re.py src/re_helper.py", gate_files="src/re.py")), "--force")
+    check("slice new --force, new gate files only: verify cleared too", "so its verify result is cleared" in gated.stdout
+          and "verify" not in slices.load(config, repo, "claude/re"), gated.stdout + gated.stderr)
+    sha = commit(tree, "src/re.py", "print(3)\n")
+    third = cli(repo, "slice", "review", "claude/re", "must-fix", "--sha", sha)
+    check("a third must-fix after the re-dispatch escalates", "ESCALATE" in third.stdout, third.stdout + third.stderr)
+
+    fresh = cli(repo, "slice", "new", str(brief(repo, "other", "src/other.py")), "--force")
+    check("slice new --force with no record for the branch: a fresh record, no kept-reviews line",
+          fresh.returncode == 0 and "kept" not in fresh.stdout
+          and slices.load(config, repo, "claude/other").get("reviews") == [], fresh.stdout)
+
+
+def verify_in_process(repo: Path, branch: str) -> tuple[int, str]:
+    out, cwd = io.StringIO(), Path.cwd()
+    try:
+        os.chdir(repo)
+        with contextlib.redirect_stdout(out):
+            code = slice_cli.cmd_verify([branch])
+    finally:
+        os.chdir(cwd)
+    return code, out.getvalue()
+
+
+def test_verify_waits_on_gate(work: Path) -> None:
+    repo = make_repo(work)
+    cli(repo, "slice", "new", str(brief(repo, "busy", "src/busy.py")))
+    commit(worktree(repo, "busy"), "src/busy.py", "print(1)\n")
+    codes: list[int] = []
+
+    def fake_evaluate(_path: Path) -> int:
+        code = codes.pop(0) if codes else 1
+        print("memory  ok    MemAvailable 9.0 GB (need >= 8 GB)" if code == 0 else
+              "memory  FAIL  MemAvailable 1.0 GB (need >= 8 GB)")
+        if code == 2:
+            print("PARK    on battery 10% (below 20%): start no heavy job until on AC")
+        return code
+
+    real = gate.evaluate, slice_cli.GATE_INTERVAL_S, slice_cli.GATE_TIMEOUT_S
+    try:
+        gate.evaluate, slice_cli.GATE_INTERVAL_S, slice_cli.GATE_TIMEOUT_S = fake_evaluate, 0.01, 5
+        codes[:] = [1, 1, 0]
+        code, out = verify_in_process(repo, "claude/busy")
+        check("verify waits on a failing machine gate, says so once, then runs the gates",
+              code == 0 and not codes and out.count("waiting for the machine gate") == 1
+              and "MemAvailable 1.0 GB" in out and "ok  claude/busy verified" in out, out)
+        slice_cli.GATE_TIMEOUT_S = 0.05
+        code, out = verify_in_process(repo, "claude/busy")
+        check("verify warns once and runs the gates anyway when the gate never clears",
+              code == 0 and out.count("gate still closed after") == 1
+              and "(memory  FAIL  MemAvailable 1.0 GB (need >= 8 GB)); running anyway" in out
+              and "ok  claude/busy verified" in out, out)
+        codes[:] = [2]
+        code, out = verify_in_process(repo, "claude/busy")
+        check("verify on a parked gate fails with the park line and runs no gates",
+              code == 1 and "FAIL machine gate: " in out and "PARK" in out and "running anyway" not in out, out)
+    finally:
+        gate.evaluate, slice_cli.GATE_INTERVAL_S, slice_cli.GATE_TIMEOUT_S = real
+    platform = sys.platform
+    try:
+        sys.platform = "darwin"  # the real gate reads /proc and /sys only on Linux
+        code, out = verify_in_process(repo, "claude/busy")
+    finally:
+        sys.platform = platform
+    check("off Linux the real gate does not limit: verify runs the gates without waiting",
+          code == 0 and "waiting for the machine gate" not in out and "ok  claude/busy verified" in out, out)
+
+
+def test_verify_bad_table(work: Path) -> None:
+    for table in ("verify", "done"):
+        repo = make_repo(work / table)
+        cli(repo, "slice", "new", str(brief(repo, "bad", "src/bad.py")))
+        tree = worktree(repo, "bad")
+        commit(tree, "src/bad.py", "print(1)\n")
+        # The default branch's config judges the branch: make that one mistyped.
+        (repo / ".nonslop.toml").write_text(f"{table} = 5\n" + CONFIG.split("[verify]")[0], encoding="utf-8")
+        git(repo, "commit", "-qam", "mistype")
+        git(repo, "push", "-q", "origin", "main")
+        git(tree, "pull", "-q", "--no-rebase", "origin", "main")
+        git(tree, "push", "-q", "origin", "HEAD")
+        result = cli(repo, "slice", "verify", "claude/bad")
+        check(f"`[{table}] = 5`: slice verify fails with config_error's message, no traceback",
+              result.returncode == 1 and f"FAIL .nonslop.toml: [{table}] must be a table" in result.stdout
+              and "Traceback" not in result.stderr, result.stdout + result.stderr)
+
+
+def stop(session: str, cwd: Path) -> subprocess.CompletedProcess:
+    payload = {"cwd": str(cwd), "session_id": session, "hook_event_name": "SubagentStop", "agent_id": session,
+               "stop_hook_active": False, "last_assistant_message": "DONE 1 abc"}
+    return subprocess.run([PY, str(ROOT / "scripts" / "slop_stop.py")], input=json.dumps(payload),
+                          capture_output=True, text=True, check=False, env={**os.environ, "SLOP_ALL": "0"})
+
+
+def test_handback_approved_gate(work: Path) -> None:
+    repo = make_repo(work)
+    cli(repo, "slice", "new", str(brief(repo, "gates", "src/gates.py .nonslop.toml .github/workflows/ci.yml",
+                                        gate_files=".nonslop.toml")))
+    config = slice_cli.load_config(repo)[0]
+    check("the record holds the brief's gate files",
+          slices.load(config, repo, "claude/gates").get("gate_files") == [".nonslop.toml"])
+    tree = worktree(repo, "gates")
+    commit(tree, ".nonslop.toml", CONFIG + "# approved\n", push=False)
+
+    result = stop("g1", tree)
+    check("hand-back with only an approved gate change: exit 0 with the note",
+          result.returncode == 0 and "owner-approved gate change: .nonslop.toml" in result.stdout,
+          (result.returncode, result.stdout, result.stderr))
+    commit(tree, ".github/workflows/ci.yml", "on: [push, pull_request]\n", push=False)
+    result = stop("g2", tree)
+    check("hand-back that also changes an unapproved gate path still blocks on it",
+          result.returncode == 2 and ".github/workflows/ci.yml" in result.stderr, (result.returncode, result.stderr))
+
+    # The approved file is the config itself: the branch's copy must not judge the rest of the branch.
+    cli(repo, "slice", "new", str(brief(repo, "selfjudge", "tests/test_m.py .nonslop.toml", gate_files=".nonslop.toml")),
+        "--force")
+    judged = worktree(repo, "selfjudge")
+    commit(judged, ".nonslop.toml", CONFIG + "[slop]\ndisable = ['test-deleted']\n", push=False)
+    git(judged, "rm", "-q", "tests/test_m.py")
+    git(judged, "commit", "-qm", "drop the test")
+    result = stop("g3", judged)
+    check("hand-back whose approved config switches off the rule its other change breaks: origin/main's judges, blocks",
+          result.returncode == 2 and "owner-approved" not in result.stdout, (result.returncode, result.stdout, result.stderr))
+
+
+def test_handback_unwired_main(work: Path) -> None:
+    repo = make_repo(work, None)  # main has no config yet; the checkout holds it uncommitted
+    cli(repo, "slice", "new", str(brief(repo, "wire", "src/wire.py .nonslop.toml", gate_files=".nonslop.toml")))
+    tree = worktree(repo, "wire")
+    commit(tree, ".nonslop.toml", CONFIG, push=False)
+    result = stop("w1", tree)
+    check("hand-back of the first wiring slice (main not wired) passes its approved config",
+          result.returncode == 0 and "owner-approved gate change: .nonslop.toml" in result.stdout
+          and "no .nonslop.toml at" not in result.stdout + result.stderr, (result.returncode, result.stdout, result.stderr))
+
+
+def body(work: Path) -> None:
+    test_redispatch_keeps_reviews(work / "redispatch")
+    test_verify_waits_on_gate(work / "gate")
+    test_verify_bad_table(work / "table")
+    test_handback_approved_gate(work / "handback")
+    test_handback_unwired_main(work / "unwired")
+
+
+def main() -> int:
+    return run("slice-cli-2-", body, lambda: (trust.passed, trust.failed))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

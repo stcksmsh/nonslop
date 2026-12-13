@@ -7,7 +7,11 @@ scrolled past the end of a long build is not lost and a failing build never floo
 
 A gate that exits 0 is believed, with two exceptions. [done.expect] can name a pattern its output
 must contain (`test = "\\d+ passed"`), which catches a command that "passed" by running nothing. And
-a pass is remembered per (command, commit): the same gate on the same clean commit is not run twice.
+a pass is remembered per (command, expect, timeout, commit): the same gate on the same clean commit is
+not run twice.
+
+All the gates of one run share DEADLINE_S: the done-check hook that runs them is killed at 1900 s
+(hooks/hooks.json), and a killed hook lets the agent go unchecked.
 """
 
 import hashlib
@@ -15,11 +19,13 @@ import json
 import re
 import shlex
 import subprocess
+import time
 from pathlib import Path
 
 TAIL_LINES = 12
 FAILURE_LINES = 12
 WIDTH = 200
+DEADLINE_S = 1800  # all the gates of one run, below the done-check hook's 1900 s timeout
 FAILURE = re.compile(r"\bFAIL(ED|URE)?\b|\bERROR\b|\berror(\[|:)|Error:|panicked at|AssertionError|Traceback \(most|✗|✖|not ok \d")
 
 
@@ -34,7 +40,7 @@ def _report(log: Path) -> str:
     return "\n".join(out)
 
 
-def _commit_key(name: str, command: str, cwd: Path) -> str | None:
+def _commit_key(name: str, command: str, cwd: Path, expect: str | None, timeout: int) -> str | None:
     """Identity of this gate on this exact tree, or None when the tree has uncommitted changes."""
     try:
         head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=cwd, capture_output=True, text=True, check=False)
@@ -43,7 +49,7 @@ def _commit_key(name: str, command: str, cwd: Path) -> str | None:
         return None
     if head.returncode != 0 or dirty.returncode != 0 or dirty.stdout.strip():
         return None
-    return hashlib.sha256(f"{name}\0{command}\0{head.stdout.strip()}".encode()).hexdigest()
+    return hashlib.sha256(f"{name}\0{command}\0{expect}\0{timeout}\0{head.stdout.strip()}".encode()).hexdigest()
 
 
 def _passed_before(cache: Path, key: str | None) -> bool:
@@ -68,20 +74,30 @@ def _remember(cache: Path, key: str | None) -> None:
         pass
 
 
-def run_gate(name: str, command: str, cwd: Path, log_dir: Path, timeout: int, expect: str | None = None) -> str | None:
-    """Run one gate. Returns a failure description, or None when it passed."""
-    log = log_dir / f"gate-{name}.log"
+def run_gate(name: str, command: str, cwd: Path, log_dir: Path, timeout: int, expect: str | None = None,
+             deadline: float | None = None, run: str = "") -> str | None:
+    """Run one gate, for `timeout` seconds or until `deadline` (time.monotonic()), whichever comes first.
+    Returns a failure description, or None when it passed. `run` names this run in the log file, so runs
+    that share `log_dir` at the same time do not write over each other's log."""
+    log = log_dir / (f"gate-{name}-{run}.log" if run else f"gate-{name}.log")
     cache = log_dir / "gate-passes.json"
-    key = _commit_key(name, command, cwd)
+    key = _commit_key(name, command, cwd, expect, timeout)
     if _passed_before(cache, key):
         return None
+    left = timeout if deadline is None else min(timeout, deadline - time.monotonic())
+    cut = left < timeout
+    if left <= 0:
+        return f"gate '{name}' not run: the gates' shared deadline of {DEADLINE_S} s has passed: `{command}`"
     try:
         with log.open("w", encoding="utf-8") as handle:
             result = subprocess.run(
                 shlex.split(command), cwd=cwd, stdout=handle, stderr=subprocess.STDOUT,
-                timeout=timeout, check=False,
+                timeout=left, check=False,
             )
     except subprocess.TimeoutExpired:
+        if cut:
+            return (f"gate '{name}' cut off at the gates' shared deadline of {DEADLINE_S} s, after {left:.0f} s: "
+                    f"`{command}` (log: {log})")
         return f"gate '{name}' timed out after {timeout} s: `{command}` (log: {log})"
     except (OSError, ValueError) as error:
         return f"gate '{name}' could not start: `{command}`: {error}"
@@ -99,16 +115,36 @@ def run_gate(name: str, command: str, cwd: Path, log_dir: Path, timeout: int, ex
     return None
 
 
-def run_gates(config: dict, cwd: Path, log_dir: Path, names: list[str] | None = None) -> list[str]:
-    """Run every gate in [done].run (or `names`), in order, stopping at the first failure."""
+def config_error(config: dict) -> str | None:
+    """The first wrong type among [commands], [done].run and [verify].run, naming the table and key."""
+    for table in ("commands", "done", "verify"):
+        if not isinstance(config.get(table, {}), dict):
+            return f"[{table}] must be a table"
+    for name, command in config.get("commands", {}).items():
+        if not isinstance(command, str):
+            return f"[commands].{name} must be a command string"
+    for table in ("done", "verify"):
+        run = config.get(table, {}).get("run", [])
+        if not isinstance(run, list) or not all(isinstance(item, str) for item in run):
+            return f"[{table}].run must be a list of command names"
+    return None
+
+
+def run_gates(config: dict, cwd: Path, log_dir: Path, names: list[str] | None = None, run: str = "") -> list[str]:
+    """Run every gate in [done].run (or `names`), in order, stopping at the first failure. Together they
+    get DEADLINE_S; each gets what is left of it when that is less than its own timeout."""
+    if error := config_error(config):
+        return [error]
     done = config.get("done", {})
     commands = config.get("commands", {})
     expect = done.get("expect", {})
     timeout = done.get("gate_timeout_s", 1800)
+    deadline = time.monotonic() + DEADLINE_S
+    label = "[verify].run" if names is not None and names == config.get("verify", {}).get("run") else "[done].run"
     for name in done.get("run", []) if names is None else names:
         command = commands.get(name)
         if not command:
-            return [f"gate '{name}' is listed in [done].run but [commands].{name} is empty"]
-        if failure := run_gate(name, command, cwd, log_dir, timeout, expect.get(name)):
+            return [f"gate '{name}' is listed in {label} but [commands].{name} is empty"]
+        if failure := run_gate(name, command, cwd, log_dir, timeout, expect.get(name), deadline, run):
             return [failure]
     return []

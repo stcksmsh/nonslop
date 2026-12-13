@@ -9,9 +9,12 @@ fails, 2 to park: on battery below PARK_BATTERY_PCT, where no heavy job should s
 Linux only: a missing /proc or sysfs entry fails its check instead of passing it.
 """
 
+import math
 import os
 import shutil
+import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from nonslop_config import usage_error
@@ -62,8 +65,8 @@ def check_load() -> tuple[bool, str]:
 def power_state() -> tuple[bool, int | None, str | None]:
     """(on AC, lowest battery %, error). A machine with no battery is on AC."""
     base = SYS / "class" / "power_supply"
-    if not base.is_dir():
-        return False, None, f"{base} missing"
+    if not base.is_dir():  # containers and cloud VMs have no power supplies to list, and no battery
+        return True, None, None
     on_ac, capacities = False, []
     for supply in sorted(base.iterdir()):
         kind = read(supply / "type")
@@ -100,6 +103,9 @@ def check_disk(path: Path) -> tuple[bool, str]:
 
 def evaluate(path: Path) -> int:
     """Prints one line per check; returns the exit code (0 pass, 1 fail, 2 park)."""
+    if not sys.platform.startswith("linux"):
+        print("gate: Linux only, not limiting")  # exit 1 here would make --wait spin forever and dispatch never claim
+        return 0
     on_ac, battery, error = power_state()
     results = [check_mem(), check_load(), check_power(on_ac, battery, error), check_disk(path)]
     for _, line in results:
@@ -120,7 +126,7 @@ def cmd_gate(args: list[str]) -> int:
                 wait = True
             elif arg == "--interval":
                 interval = float(rest.pop(0))
-                if interval <= 0:
+                if not math.isfinite(interval) or interval <= 0:
                     raise ValueError
             elif arg == "--path":
                 path = Path(rest.pop(0))
@@ -128,9 +134,17 @@ def cmd_gate(args: list[str]) -> int:
                 raise ValueError
     except (IndexError, ValueError):
         usage_error(USAGE, 64)  # 2 already means park
+    return wait_until_clear(path, interval) if wait else evaluate(path)
+
+
+def wait_until_clear(path: Path, interval: float, timeout: float | None = None,
+                     say: Callable[[str], None] = lambda line: print(line, flush=True)) -> int:
+    """Evaluate every `interval` seconds until the gate passes, parks, or `timeout` seconds (None: never)
+    pass; returns the last evaluate code. `say` gets the line printed before each wait."""
+    deadline = None if timeout is None else time.monotonic() + timeout
     while True:
         code = evaluate(path)
-        if code != 1 or not wait:
+        if code != 1 or (deadline is not None and time.monotonic() + interval > deadline):
             return code
-        print(f"gate    waiting {interval:g}s before the next check", flush=True)
+        say(f"gate    waiting {interval:g}s before the next check")
         time.sleep(interval)

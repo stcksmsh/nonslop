@@ -9,7 +9,7 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/compatibility.md](docs/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
-## 0.2.63
+## 0.2.72
 
 - The guard fails closed: a `.nonslop.toml` that does not parse is refused with the parse error (the coordinator
   may still read and edit that file in the main checkout), and a subagent in a worktree whose `.nonslop.toml` is
@@ -42,6 +42,45 @@ From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:"
   - `xargs rm`, `rm $W` and `mv -t<dir>` naming `.claude/worktrees` are refused while a worktree there holds
     unsaved work. The exception is the worktree the command has moved into, when that is its only mention.
 
+## 0.2.71
+
+The finish check looks a branch's pull request up by the branch it pushed to (its upstream), so a builder whose local branch is named differently from its pushed slice branch is no longer told there is no pull request. When the upstream finds none, or is missing or the default branch (a branch created off `origin/main` and pushed without `-u`), it uses the local name, as before. Its retry count is kept per agent on a branch, so two agents handing back in turn on one branch no longer reset each other's count and each is released at its own limit. `slice verify` removes its per-run gate logs (`gate-<name>-<head>-<pid>.log` under the verify state directory) older than 7 days when it starts; the finish check's `gate-<name>.log` is not touched. The quickstart's machine-gate note names every check that makes verify wait, the Monorepos note says `init` follows the nearest-config rule, and the reviewer agent is told not to `git checkout` or `git switch` in the main checkout.
+
+## 0.2.70
+
+`nonslop init` no longer adds `nonslop@nonslop` to `enabledPlugins` when your user settings, the project's settings or its local settings already enable a nonslop plugin under another marketplace name (a claude.ai-synced `nonslop@synced`), which may load the hooks twice; it prints a `skip` line instead. A missing or unparsable settings file counts as not enabled. In a monorepo the CLI (`doctor`, `check`, `gates`, `rules`) now reads the nearest `.nonslop.toml` walking up from the working directory, as the hooks and `slice` do, instead of only the one at the git top, and runs its gates from that file's directory, with scratch and state resolved there, as the hooks do. The quickstart's command output is regenerated from a real run.
+
+## 0.2.69
+
+`slice verify` on a slice whose brief has `## Gate files` now fails its slop checks after 900 s with the same `slop checks: timed out after 900 s` line, instead of hanging; so does the hand-back re-check that uses them. A leftover verify tree named by verify's own pid (an earlier verify killed and its pid reused) is removed instead of making `worktree add` fail, and one whose pid is alive but is over 2 hours old is removed too; a live verify's younger tree is still kept. Each verify writes its gate logs as `gate-<name>-<head12>-<pid>.log`, so two verifies of one head no longer write over each other's output, and each failure names its own log; done-check's `gate-<name>.log` is unchanged. A slop-stop crash on a hand-back prints `nonslop slop-stop crashed, the slop checks did not run: <error>` on stderr and is noted as not passed, so the SubagentStop after it runs the slop checks instead of skipping with `hand-back already checked`.
+
+## 0.2.68
+
+Gates and verify no longer hang or fail open on slow or concurrent runs. The gates of one run share an 1800 s deadline (below the done-check hook's 1900 s), and a gate cut off by it fails with a line naming it and the deadline. A gate pass is remembered per command, expect pattern and timeout, so changing either reruns it. `slice verify` runs in a tree named by head and pid, so two verifies of one head no longer remove each other's, and its slop checks fail the verify after 900 s instead of hanging. A slop-stop hook that crashes on a hand-back still records it, so done-check no longer waits 120 s for the note. `ci` exits 4 on the first poll when gh is missing or not logged in, retries a 404 on the head's checks (only a 404 on the pull request itself is fatal), and its third unreadable poll says `giving up` instead of `retrying`.
+
+## 0.2.67
+
+The `ci` command's exit codes are settled before 1.0: a merged pull request now exits 6 (was 0, the same as all checks passed; it prints the same `is merged` line); a failing verdict ends with one `failing now: <name>  <url>` line per check failing at the end, since earlier FAIL lines can be stale after a re-run; GitHub unreadable is tolerated for up to 3 polls in a row (a `GitHub unreadable, retrying: <error>` line each, the count resets on a good poll) before exiting 4, and a pull request that does not exist (HTTP 404) still exits 4 at once. Upgrade: a caller that treated any exit 0 of `ci` as passed must also handle 6.
+
+## 0.2.66
+
+`slice new --force` on a slice's open record keeps its reviews, must-fix count and released findings and replaces only what the brief sets (title, scope, done items, gate files), saying so in one line; its verify result is kept only when the scope and gate files are unchanged; a re-dispatch or rescope no longer resets the three-must-fix escalation. A branch with no open record still starts fresh. `slice verify` waits on the machine gate (as `gate --wait`, up to 10 minutes) before running the project's gates, printing one line while it waits; if the gate never clears it prints `gate still closed after 10 min (<reason>); running anyway` and runs them, and on a park it fails without running them. `gate` counts a missing `/sys/class/power_supply` (containers, cloud VMs) as no battery, on AC, instead of failing. A mistyped `[verify]` or `[done]` (not a table) fails verify with the config error instead of a traceback. `status`, `clean` and `slice close` read pull requests over the REST API (paged; `gh pr list` is GraphQL, which cloud sessions refuse), open ones' checks and mergeability included; when GitHub cannot be read, `status` prints one `GitHub unreadable: <gh error>` line and `clean` names gh's error; an open pull request whose details cannot be read shows `ci-unknown` and is named on that line, and the others still show. A builder's hand-back check no longer blocks on `gate-tampered` findings for paths the brief's `## Gate files` approved: each becomes an `owner-approved gate change: <path>` note, as in `slice verify`, with the default branch's config judging the rest; a change to any other gate path still blocks.
+
+## 0.2.65
+
+New command `nonslop ci <pr> [--timeout S] [--interval S]`: waits over the GitHub REST API until every check run and commit status on a pull request's head has finished, follows the head when it moves, prints one line per state change, and exits 0 passed or merged, 1 failed (names and URLs), 2 timeout, 3 no checks within 120 s, 4 GitHub unreadable, 5 closed unmerged, 64 usage error. The coordinator's CI step now runs it as one background command instead of a hand-written polling loop.
+
+## 0.2.64
+
+Config and portability fixes: a wrong type in `[commands]`, `[done].run` or `[verify].run` is one error naming the table and key (gates, check and doctor no longer crash or iterate characters), and a missing `[verify].run` gate is reported under `[verify].run`; `nonslop gate` on a non-Linux machine prints "Linux only, not limiting" and exits 0 so `--wait` returns, and `--interval nan` or `inf` is a usage error; `init` hints at `!.claude/settings.json` when `.claude/` is ignored; the cloud setup example and README quickstart no longer use private names or commit on the default branch.
+
+Upgrade: none.
+
+## 0.2.63
+
+Text fixes: the coordinator records owner decisions under Owner only instead of waiting; builder delegates run one at a time; `init` and wire say to open a pull request; file limits in texts match the enforced 12; README names the real minimum Claude Code version and has a neutral example config; private names removed from public docs.
+
+Upgrade: none.
 
 ## 0.2.62
 

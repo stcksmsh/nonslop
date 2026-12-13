@@ -14,7 +14,7 @@ How the pieces fit: [docs/workflow.md](docs/workflow.md). A full example on a to
 
 ## Requirements
 
-- Claude Code (the install commands below were checked with 2.1.x).
+- Claude Code 2.1.328 or newer (the plugin's `engines` setting).
 - Python 3.11 or newer (`tomllib`) and git.
 - `gh`, authenticated, for anything that reads pull requests or CI: the PR and CI columns of `nonslop status`, the `pr` finish check, the merge guard, `nonslop clean`.
 - Optional checkers, used when present and skipped silently otherwise: `ast-grep` (`pip install ast-grep-cli`), `ruff`, `jscpd`, `gitleaks`, `shellcheck`, and each language's own linter. `nonslop doctor` lists which ones it found. Without `ast-grep` some rules do not run; for example a test with no assertion is not flagged.
@@ -43,9 +43,8 @@ The plugin then acts in every project that has a `.nonslop.toml` and stays silen
 
 Other ways to do step 1:
 
-- Claude Code before 2.1.292 has no `--marketplace`: `claude plugin marketplace add stcksmsh/nonslop`, then `claude plugin install nonslop@nonslop --scope user`.
 - Inside a session: `/plugin marketplace add stcksmsh/nonslop`, then `/plugin install nonslop@nonslop`.
-- Your claude.ai account: on [claude.ai/customize/plugins](https://claude.ai/customize/plugins) choose **Add > Add marketplace**, enter `stcksmsh/nonslop`, then add nonslop from the list. Claude Code signed in to that account syncs it as `nonslop@synced` when it starts, and cloud sessions get it too ([Plugins](https://claude.com/docs/plugins/overview#find-and-add-a-plugin), [synced plugins](https://code.claude.com/docs/en/plugins/loading#plugins-synced-from-claude-ai)). Not tested end to end yet.
+- Your claude.ai account: on [claude.ai/customize/plugins](https://claude.ai/customize/plugins) choose **Add > Add marketplace**, enter `stcksmsh/nonslop`, then add nonslop from the list. Claude Code signed in to that account syncs it as `nonslop@synced` when it starts, and cloud sessions get it too ([Plugins](https://claude.com/docs/plugins/overview#find-and-add-a-plugin), [synced plugins](https://code.claude.com/docs/en/plugins/loading#plugins-synced-from-claude-ai)). Not tested end to end yet. With such a copy enabled in your user or project settings, `nonslop init` does not add `nonslop@nonslop` to `enabledPlugins` (it prints a `skip` line), because two copies of the plugin may run every hook twice.
 - Optional: to compact coordinator sessions earlier, run `/autocompact 250k` once in the main session, or set `autoCompactWindow` or `CLAUDE_CODE_AUTO_COMPACT_WINDOW` in your user settings. nonslop writes neither, so project settings never override your choice.
 - Working on nonslop itself: load a checkout for one session with `claude --plugin-dir /path/to/nonslop`.
 
@@ -66,8 +65,9 @@ In a git repository that has an `origin`:
 ```sh
 nonslop init                    # writes .nonslop.toml and .claude/settings.json, ignores .claude/tmp/
 $EDITOR .nonslop.toml           # [commands] test = "<your test command>", [verify] run = ["test"]
+git switch -c wire-nonslop
 git add .nonslop.toml .claude/settings.json .gitignore
-git commit -m "Wire nonslop" && git push   # the wiring goes to the default branch first
+git commit -m "Wire nonslop" && git push -u origin wire-nonslop   # then open a pull request with the wiring
 nonslop doctor                  # what is wired, which checkers are present
 nonslop gates                   # your gates pass on the clean tree
 nonslop check                   # what an agent would be told about the current diff
@@ -87,7 +87,15 @@ Instead of filling in `.nonslop.toml` by hand, run this in Claude Code inside th
 /nonslop:wire
 ```
 
-Claude reads your CI files, manifests and agent docs, drafts `.nonslop.toml` with the real commands, dry-runs the slop checks on your last merged pull requests, asks you about noisy rules, then runs `nonslop init --from <draft>` and opens a pull request with the wiring. Merge it, then restart Claude Code in that repository. `examples/kabl.nonslop.toml` is a real project's wiring.
+Claude reads your CI files, manifests and agent docs, drafts `.nonslop.toml` with the real commands, dry-runs the slop checks on your last merged pull requests, asks you about noisy rules, then runs `nonslop init --from <draft>` and opens a pull request with the wiring. Merge it, then restart Claude Code in that repository. A minimal result looks like this (`examples/kabl.nonslop.toml` is a longer one):
+
+```toml
+[commands]
+test = "pytest -q"
+
+[verify]
+run = ["test"]
+```
 
 ## Only the static checks
 
@@ -153,7 +161,7 @@ agents/            builder, reviewer
 skills/            coordinator, wire
 hooks/hooks.json   Claude Code hook wiring
 templates/         what `nonslop init` puts in a project
-examples/          a real project's .nonslop.toml
+examples/          an example .nonslop.toml
 tools/cloud/       the author's cloud setup script, and what was measured there
 eval/              how slopstop and a competitor were measured: reports, seeds, triage
 docs/              quickstart, workflow, and this project's own state file

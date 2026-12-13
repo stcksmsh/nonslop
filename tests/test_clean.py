@@ -30,14 +30,29 @@ max_in_flight = 20
 [env]
 scratch = ".claude/tmp"
 """
+# GraphQL (`gh pr list`) is refused, as in a cloud session; the REST pulls list is served from FAKE_PRS
+# (GraphQL-shaped rows, newest first), 100 per page, and every open PR's head has one passing check run.
 FAKE_GH = """\
-import os, sys
+import json, os, re, sys
 if os.environ.get("FAKE_GH_FAIL"):
-    sys.exit(1)
-if sys.argv[1:3] == ["pr", "list"]:
-    print(open(os.environ["FAKE_PRS"], encoding="utf-8").read())
+    sys.exit("HTTP 401: Bad credentials (https://api.github.com/graphql)")
+path = sys.argv[2] if sys.argv[1:2] == ["api"] and len(sys.argv) == 3 else ""
+if path.startswith("repos/{owner}/{repo}/pulls?"):
+    page = int(re.search(r"[?&]page=(\\d+)", path)[1])
+    rows = json.load(open(os.environ["FAKE_PRS"], encoding="utf-8"))[(page - 1) * 100:page * 100]
+    print(json.dumps([{"number": r["number"], "head": {"ref": r["headRefName"], "sha": r["headRefOid"]},
+                       "state": "open" if r["state"] == "OPEN" else "closed", "draft": r["isDraft"],
+                       "merged_at": "2026-12-01T00:00:00Z" if r["state"] == "MERGED" else None} for r in rows]))
+elif re.fullmatch(r"repos/[{]owner[}]/[{]repo[}]/pulls/\\d+", path):
+    if path.endswith("/" + os.environ.get("FAKE_GH_FAIL_PULL", "none")):
+        sys.exit("HTTP 502: Bad Gateway")
+    print(json.dumps({"mergeable": True}))
+elif path.endswith("/check-runs?per_page=100"):
+    print(json.dumps({"check_runs": [{"status": "completed", "conclusion": "success"}]}))
+elif path.endswith("/status"):
+    print(json.dumps({"statuses": []}))
 else:
-    sys.exit(1)
+    sys.exit("GraphQL refused: " + " ".join(sys.argv[1:]))
 """
 passed = failed = 0
 
@@ -137,6 +152,19 @@ def test_status(fx: Fixture) -> None:
     check("status: worktree with a commit after the merged PR head: UNPUSHED", "UNPUSHED" in line_for(out, "claude/ahead"), out)
     check("status: closed PR whose head is HEAD: not UNPUSHED", "UNPUSHED" not in line_for(out, "claude/closedpr")
           and line_for(out, "claude/closedpr"), out)
+    check("status: with GraphQL refused, PRs come from REST", "PR #1 merged no-ci" in squashed
+          and "PR #3 closed no-ci" in line_for(out, "claude/closedpr") and "GitHub unreadable" not in out, out)
+    fx.tree("inreview", state="OPEN", delete_remote=False)
+    out = fx.nonslop("status").stdout
+    check("status: an open PR's check runs come from REST", "PR #4 open ci-green" in line_for(out, "claude/inreview"), out)
+    fx.tree("inreview2", state="OPEN", delete_remote=False)
+    out = fx.nonslop("status", FAKE_GH_FAIL_PULL="4").stdout
+    check("status: one open PR GitHub will not describe shows ci-unknown, the others stay readable, the line names it",
+          "PR #4 open ci-unknown" in line_for(out, "claude/inreview") and "PR #5 open ci-green" in line_for(out, "claude/inreview2")
+          and out.count("GitHub unreadable: PR #4: HTTP 502: Bad Gateway") == 1, out)
+    out = fx.nonslop("status", FAKE_GH_FAIL="1").stdout
+    check("status with gh failing: one GitHub unreadable line with gh's error",
+          out.count("GitHub unreadable: HTTP 401: Bad credentials") == 1 and "PR #" not in out, out)
     out = fx.nonslop("status", "--no-remote").stdout
     check("status --no-remote: no PR known, the unpushed commit is flagged", "UNPUSHED" in line_for(out, "claude/squashed"), out)
 
@@ -177,6 +205,10 @@ def test_clean(fx: Fixture) -> None:
     git(reused, "push", "-q", "origin", "claude/reused")
     # The owner's own worktree outside .claude/worktrees/, on a non-slice branch, with a merged PR.
     hotfix = fx.tree("hotfix", path=fx.work / "hotfix", branch="hotfix")
+    # Newer PRs on other branches push every slice's PR past the first REST page of 100.
+    fx.prs[:0] = [{"number": 1000 + n, "headRefName": f"other/{n}", "headRefOid": "0" * 40, "state": "OPEN",
+                   "isDraft": False} for n in range(120)]
+    (fx.work / "prs.json").write_text(json.dumps(fx.prs), encoding="utf-8")
 
     out = fx.nonslop("clean")
     text = out.stdout

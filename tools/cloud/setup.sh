@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# nonslop cloud setup: the author's script that makes their own repos (kabl, aegis, overgrown) buildable in a Claude Code cloud session.
-# An example of what a cloud setup needs, not a general installer. To adapt it, change the repo names in the PRESENT loop and the per-repo `case` at the end.
+# nonslop cloud setup: the author's script that makes their own repos (project-a, project-b, project-c) buildable in a Claude Code cloud session.
+# An example of what a cloud setup needs, not a general installer. To adapt it, change PROJECTS below and the per-repo `case` at the end.
 # Usage: setup.sh [--dry-run] [DIR]. DIR holds the checkouts (default: here; run inside one repo, its parent).
 # Idempotent. An optional step that fails prints "setup: skipped <what>: <why>" and the script goes on;
 # only the nonslop CLI step exits non-zero. No secrets, no host allow-listing, nothing outside the container.
 # Versions and packages come from each repo's CI file or toolchain file, never from this script.
 set -uo pipefail
+PROJECTS=(project-a project-b project-c)  # checkout directories under DIR; the case at the end says what each needs
 DRY=0
 if [ "${1:-}" = --dry-run ]; then DRY=1; shift; fi
 ROOT=$(cd "${1:-.}" && pwd) || exit 1
@@ -62,7 +63,7 @@ rust_repo() {
   cargo_config "$repo"
 }
 PRESENT=()
-for name in kabl aegis overgrown; do
+for name in "${PROJECTS[@]}"; do
   if [ -d "$ROOT/$name/.git" ] || [ -f "$ROOT/$name/.git" ]; then PRESENT+=("$name"); else skip "$name" "no checkout in $ROOT"; fi
 done
 # Base step: the nonslop CLI on PATH, from a checkout beside the repos (cloned when absent: public repo).
@@ -85,14 +86,13 @@ fi
 
 for name in "${PRESENT[@]}"; do
   case $name in
-    kabl) rust_repo kabl ;;
-    aegis) rust_repo aegis ;;
-    overgrown) run git -C "$ROOT/overgrown" submodule update --init overgrown-data \
-        || skip "overgrown-data" "private submodule, not reachable from this session"
+    project-a|project-b) rust_repo "$name" ;;
+    project-c) run git -C "$ROOT/$name" submodule update --init data-repo \
+        || skip "data-repo" "private submodule, not reachable from this session"
       sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
       if [ -n "$sdk" ] && [ -d "$sdk" ]; then
-        say "write $ROOT/overgrown/local.properties"; [ "$DRY" = 1 ] || echo "sdk.dir=$sdk" > "$ROOT/overgrown/local.properties"
-      else skip "overgrown Android SDK" "none installed; dl.google.com and its licence acceptance are Kosta's call"; fi ;;
+        say "write $ROOT/$name/local.properties"; [ "$DRY" = 1 ] || echo "sdk.dir=$sdk" > "$ROOT/$name/local.properties"
+      else skip "$name Android SDK" "none installed; dl.google.com and its licence acceptance are the owner's call"; fi ;;
   esac
   while read -ra cmd -u 3; do (cd "$ROOT/$name" && run "${cmd[@]}" < /dev/null) || skip "$name ${cmd[*]}" "failed"; done 3< <(fetches "$ROOT/$name")
 done

@@ -22,7 +22,7 @@ The version is `version` in [.claude-plugin/plugin.json](../.claude-plugin/plugi
 
 Every command below that reads `.nonslop.toml` exits 1 with a message when the current directory is not in a git repository or the project has no `.nonslop.toml` (`cli/nonslop` `project_root`, `load_project`; [scripts/slice_cli.py](../scripts/slice_cli.py) `project`; [scripts/stats.py](../scripts/stats.py) `cmd_stats`). When `.nonslop.toml` is not valid TOML, every command that reads it, `rules` included, prints one line `nonslop: .nonslop.toml: <error>` on stderr and exits 1 ([scripts/nonslop_config.py](../scripts/nonslop_config.py) `parse_config`, `ConfigError`).
 
-A usage error, which includes an argument the table does not list, prints the command's usage line on stderr and exits 2, except `nonslop gate`, where 2 means park and a usage error exits 64 (`nonslop_config.py` `usage_error`). It runs nothing.
+A usage error, which includes an argument the table does not list, prints the command's usage line on stderr and exits 2, except `nonslop gate` and `nonslop ci`, where 2 means park or timeout and a usage error exits 64 (`nonslop_config.py` `usage_error`). It runs nothing.
 
 | Command | Exit codes | Read from | Status |
 |---|---|---|---|
@@ -38,10 +38,11 @@ A usage error, which includes an argument the table does not list, prints the co
 | `nonslop slice show <branch>` | 0 record printed; 1 no record; 2 usage error | `slice_cli.py` `cmd_show` | stable |
 | `nonslop slice` (no or unknown subcommand) | 2, with the subcommand usage | `slice_cli.py` `cmd_slice` | stable |
 | `nonslop status [--no-remote]` | 0; 2 any other argument. `--no-remote` skips fetching and GitHub | `slice_cli.py` `cmd_status` | stable |
-| `nonslop clean [--apply]` | 0; 1 `gh pr list` failed or gh is missing (nothing removed); 2 usage error | `slice_cli.py` `cmd_clean` | stable |
+| `nonslop clean [--apply]` | 0; 1 GitHub unreadable: the REST pulls list (`gh api repos/{owner}/{repo}/pulls`) failed or gh is missing (nothing removed); 2 usage error | `slice_cli.py` `cmd_clean` | stable |
 | `nonslop stats [--json] [--since <days>]` | 0; 2 usage error, also `--since` without a number after it | `stats.py` `cmd_stats` | **experimental**: built on the hook logs, whose formats are not covered; what it counts is still being worked out |
 | `nonslop slop <args>` | the exit code of `tools/slopstop/slop.py <args>`, passed through | `cli/nonslop` `cmd_slop`; `slop.py` `main` | stable |
 | `nonslop gate [--wait] [--interval <s>] [--path <dir>]` | 0 every check passed; 1 a check failed; 2 park (on battery below 20%); 64 usage error. `--wait` repeats on 1 only | [scripts/gate.py](../scripts/gate.py) `cmd_gate`, `evaluate` | **experimental**: new, written for the author's own machines, and used by nobody else yet |
+| `nonslop ci <pr> [--timeout <s>] [--interval <s>]` | 0 every check run and commit status on the pull request's head passed; 1 a check failed (each failing name and its URL printed, and again at the end for the checks failing now); 2 `--timeout` (default 1800) passed with checks still running (each printed); 3 no check appeared within 120 s of the head; 4 GitHub could not be read in 3 polls in a row (a `GitHub unreadable, retrying` line for the first two, `GitHub unreadable, giving up` for the third; a good poll resets the count; the timeout still applies; a 404 on the head's checks counts as an unreadable poll), also at once a pull request that does not exist (404 on the pull request), gh not installed, or gh not logged in (HTTP 401 or `gh auth login`) (gh's error printed); 5 closed without merging; 6 merged (whatever its checks did); 64 usage error, also an `--interval` (default 30) below 5 or not finite; 130 Ctrl-C. Waits on the new head when the head moves | [scripts/ci_wait.py](../scripts/ci_wait.py) `cmd_ci`, `wait` | stable |
 | `nonslop dispatch next <queue.toml> --owner <id> --pid <pid>` | 0 a job claimed; 1 nothing can be claimed now, the gate failed, invalid queue or state file; 2 park or usage error | [scripts/dispatch.py](../scripts/dispatch.py) `cmd_next`, `cmd_dispatch` | **experimental**: new; the queue file format and claim rules are proven only on the author's own machines |
 | `nonslop dispatch done <queue.toml> <n>` | 0 marked done; 1 no job `n`, invalid queue or state file; 2 usage error | `dispatch.py` `cmd_done` | **experimental**: new; the queue file format and claim rules are proven only on the author's own machines |
 | `nonslop dispatch show <queue.toml>` | 0; 1 invalid queue or state file; 2 usage error | `dispatch.py` `cmd_show` | **experimental**: new; the queue file format and claim rules are proven only on the author's own machines |
@@ -87,7 +88,7 @@ Every table and key the code reads. This is the reference; [docs/workflow.md, Co
 | `[done]` | `branch_prefix` | `"claude/"` | Branches the finish checks and the merge guard treat as slices | stable |
 | `[done]` | `require` | `["clean_tree", "pushed", "pr"]` | Finish checks a slice must pass | stable |
 | `[done]` | `run` | `[]` | `[commands]` keys run as gates before a slice may end | stable |
-| `[done]` | `gate_timeout_s` | `1800` | Seconds one gate may run | stable |
+| `[done]` | `gate_timeout_s` | `1800` | Seconds one gate may run; all the gates of one run share a 1800 s deadline, so a gate gets less when less is left | stable |
 | `[done]` | `auto_clean` | `false` | Run `[commands] clean` once a slice passes | stable |
 | `[done]` | `min_free_gb` | `0` (off) | Refuse to finish below this much free disk | stable |
 | `[done]` | `stop_retries` | `2` | Times the same failures may come back before the agent is let go as `released` | stable |
@@ -202,11 +203,11 @@ The names are stable; their prompts are not (see [Not covered](#not-covered)).
 
 ### Network hosts
 
-`network.hosts` lists the hosts the plugin's own code reaches: `api.github.com`, through `gh api repos/...` in [scripts/done_check.py](../scripts/done_check.py), [scripts/guard.py](../scripts/guard.py) and [scripts/dispatch.py](../scripts/dispatch.py), and `gh pr list` (GraphQL, same host) in [scripts/slice_cli.py](../scripts/slice_cli.py). Checked by grepping `scripts/`, `tools/`, `cli/` and `hooks/` for `gh`, `git fetch|push|clone|ls-remote`, `curl`, `wget`, `urllib`, `http.client`, `requests`, `socket` and `http(s)://`. `git fetch origin` in `scripts/session_start.py` and `scripts/slice_cli.py` goes to the project's own remote, which the plugin does not choose, so it is not listed. Not plugin runtime, so left out: `tools/cloud/setup.sh` (clones from github.com, the author's own setup) and `tools/slopstop/install.sh` (optional linter downloads). The field "doesn't allow or block any host"; it is what `claude plugin validate` lists.
+`network.hosts` lists the hosts the plugin's own code reaches: `api.github.com`, through `gh api repos/...` in [scripts/done_check.py](../scripts/done_check.py), [scripts/guard.py](../scripts/guard.py), [scripts/dispatch.py](../scripts/dispatch.py), [scripts/ci_wait.py](../scripts/ci_wait.py) and [scripts/slice_cli.py](../scripts/slice_cli.py) (`pulls?state=all`, `pulls/<n>`, `commits/<sha>/check-runs` and `commits/<sha>/status`). Checked by grepping `scripts/`, `tools/`, `cli/` and `hooks/` for `gh`, `git fetch|push|clone|ls-remote`, `curl`, `wget`, `urllib`, `http.client`, `requests`, `socket` and `http(s)://`. `git fetch origin` in `scripts/session_start.py` and `scripts/slice_cli.py` goes to the project's own remote, which the plugin does not choose, so it is not listed. Not plugin runtime, so left out: `tools/cloud/setup.sh` (clones from github.com, the author's own setup) and `tools/slopstop/install.sh` (optional linter downloads). The field "doesn't allow or block any host"; it is what `claude plugin validate` lists.
 
 ## Not covered
 
-- Wording of human-readable output: messages, notes, warnings, `status`, `clean`, `doctor`, `rules`, `gate` and `dispatch show` text, and the order of lines other than those above.
+- Wording of human-readable output: messages, notes, warnings, `status`, `clean`, `doctor`, `rules`, `gate`, `ci` and `dispatch show` text, and the order of lines other than those above.
 - `nonslop stats` text output.
 - slopstop's own rule set, rule ids, findings, messages and `selftest` output. A new rule can make `nonslop check` exit 1 on code that passed before.
 - The formats of the hook logs (`hits.jsonl`, `<scratch>/nonslop/*.jsonl`) and other state files.

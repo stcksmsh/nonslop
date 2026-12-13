@@ -21,6 +21,9 @@
   nonslop gate [--wait] [--interval S] [--path DIR]
                           can this machine take a heavy job: memory, load, power, disk; exit 0 pass,
                           1 fail, 2 park (on battery below 20%); --wait rechecks until it passes
+  nonslop ci <pr> [--timeout S] [--interval S]
+                          wait until every check on the pull request's head finished; exit 0 passed or
+                          merged, 1 failed, 2 timeout, 3 no checks, 4 GitHub unreadable, 5 closed
   nonslop dispatch <cmd>  job queue, one heavy job at a time: next <queue.toml> --owner ID --pid PID,
                           done <queue.toml> <n>, show <queue.toml>, label <repo-dir> <pr> needs-device|cloud-ok
 
@@ -40,10 +43,11 @@ TEMPLATES = PLUGIN_ROOT / "templates"
 SLOP = PLUGIN_ROOT / "tools" / "slopstop" / "slop.py"
 sys.path.insert(0, str(PLUGIN_ROOT / "scripts"))
 
+from ci_wait import cmd_ci  # noqa: E402
 from dispatch import cmd_dispatch  # noqa: E402
 from gate import cmd_gate  # noqa: E402
-from gates import run_gates  # noqa: E402
-from nonslop_config import parse_config, scratch_dir, side, usage_error  # noqa: E402
+from gates import config_error, run_gates  # noqa: E402
+from nonslop_config import find_config, parse_config, scratch_dir, side, usage_error  # noqa: E402
 from slice_cli import cmd_clean, cmd_slice, cmd_status  # noqa: E402
 from stats import cmd_stats  # noqa: E402
 
@@ -52,7 +56,11 @@ def project_root() -> Path:
     result = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True, check=False)
     if result.returncode != 0:
         sys.exit("nonslop: not inside a git repository")
-    return Path(result.stdout.strip())
+    top = Path(result.stdout.strip())
+    # Like the hooks: the project is the directory of the nearest .nonslop.toml, so a monorepo package's own
+    # file wins, and gates, scratch and state resolve from that directory.
+    found = find_config(Path.cwd())
+    return found.parent if found else top
 
 
 def load_project(root: Path) -> dict:
@@ -71,9 +79,29 @@ RETIRED_COMPACT_ENV = ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "200000")
 RETIRED_ALLOW = ("Bash(env:*)", "Bash(timeout:*)", "Bash(python3:*)", "Bash(find:*)")
 
 
+def other_enabled_nonslop(target: Path) -> str | None:
+    """A nonslop plugin enabled under another marketplace name (a claude.ai sync is `nonslop@synced`), if any.
+
+    Enabling `nonslop@nonslop` next to it may load the hooks twice. Missing or unreadable files count as not enabled.
+    """
+    for path in (Path.home() / ".claude" / "settings.json", target, target.with_name("settings.local.json")):
+        try:
+            plugins = json.loads(path.read_text(encoding="utf-8")).get("enabledPlugins")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if isinstance(plugins, dict):
+            for name, enabled in plugins.items():
+                if name.startswith("nonslop@") and name != "nonslop@nonslop" and enabled is True:
+                    return name
+    return None
+
+
 def merge_settings(target: Path) -> None:
     """Add nonslop's entries to a project's settings; remove only the retired allow rules."""
     template = json.loads((TEMPLATES / "settings.json").read_text(encoding="utf-8"))
+    if other := other_enabled_nonslop(target):
+        template["enabledPlugins"].pop("nonslop@nonslop")
+        print(f"  skip    enabledPlugins nonslop@nonslop: {other} is already enabled, and both would load the hooks twice")
     if not target.exists():
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(json.dumps(template, indent=2) + "\n", encoding="utf-8")
@@ -150,8 +178,12 @@ def cmd_init(args: list[str]) -> int:
               "a project without CI also sets [merge] allow_no_ci = true")
     merge_settings(root / ".claude" / "settings.json")
     ensure_ignored(root, ".claude/tmp/")
+    if subprocess.run(["git", "check-ignore", "-q", ".claude/settings.json"], cwd=root, check=False).returncode == 0:
+        print("  hint    .gitignore ignores .claude/settings.json, so `git add` fails: git cannot re-include a file in an "
+              "ignored directory, so replace `.claude/` with `.claude/*` and add `!.claude/settings.json` below it "
+              "(init leaves .gitignore as it is)")
     print("\nNext: fill in [commands] in .nonslop.toml, review .claude/settings.json,")
-    print("then commit both to the default branch so every worktree sees them.")
+    print("then open a pull request with both so every worktree sees them once it is merged.")
     return 0
 
 
@@ -182,6 +214,9 @@ def cmd_doctor(args: list[str]) -> int:
     root = project_root()
     config = load_project(root)
     print(f"project   {root}")
+    if error := config_error(config):
+        print(f"nonslop: {error}", file=sys.stderr)
+        return 1
     profiles = config.get("profile", {})
     applied = "applied" if isinstance(profiles, dict) and isinstance(profiles.get(side()), dict) else "none in .nonslop.toml"
     print(f"side      {side()} (profile.{side()}: {applied})")
@@ -236,6 +271,9 @@ def cmd_gates(args: list[str]) -> int:
         usage_error("usage: nonslop gates")
     root = project_root()
     config = load_project(root)
+    if error := config_error(config):
+        print(f"nonslop: {error}")
+        return 1
     names = config.get("verify", {}).get("run") or config.get("done", {}).get("run", [])
     if not names:
         print("nonslop: no gates configured in [verify].run or [done].run")
@@ -267,7 +305,7 @@ def cmd_slop(args: list[str]) -> int:
 def main() -> int:
     commands = {"init": cmd_init, "doctor": cmd_doctor, "check": cmd_check, "gates": cmd_gates, "rules": cmd_rules, "slop": cmd_slop,
                 "slice": cmd_slice, "status": cmd_status, "stats": cmd_stats,
-                "clean": cmd_clean, "gate": cmd_gate, "dispatch": cmd_dispatch}
+                "clean": cmd_clean, "gate": cmd_gate, "dispatch": cmd_dispatch, "ci": cmd_ci}
     if len(sys.argv) == 2 and sys.argv[1] in ("--help", "-h", "help"):
         print(__doc__.strip())
         return 0

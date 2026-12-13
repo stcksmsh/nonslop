@@ -204,7 +204,7 @@ nonslop dispatch show <queue.toml>                          # jobs with owner, l
 nonslop dispatch label <repo-dir> <pr> needs-device|cloud-ok   # set one label on the PR, remove the other
 ```
 
-`gate` reads `/proc` and `/sys`, so it is Linux only; a missing entry fails its check. The queue is `[[job]]` tables (`repo`, `branch`, `pr`, `heavy`, `note`) in priority order; claims, done marks and the heavy lock are in `<queue>.state.json` beside it. A claim lives while its `--pid` runs: from Claude Code's Bash tool pass `--pid $PPID`. A reused pid can keep a dead claim alive, `done` does not check who holds the job, and a USB power supply that is online counts as AC.
+`gate` reads `/proc` and `/sys`, so it is Linux only; a missing `/proc` entry fails its check, and a missing `/sys/class/power_supply` (containers, cloud VMs) counts as no battery, on AC. The queue is `[[job]]` tables (`repo`, `branch`, `pr`, `heavy`, `note`) in priority order; claims, done marks and the heavy lock are in `<queue>.state.json` beside it. A claim lives while its `--pid` runs: from Claude Code's Bash tool pass `--pid $PPID`. A reused pid can keep a dead claim alive, `done` does not check who holds the job, and a USB power supply that is online counts as AC.
 
 ## Cloud and laptop
 
@@ -251,6 +251,8 @@ A list such as `[rules].notes` in a profile replaces the whole list. nonslop's o
 | `[env]` | `scratch` (git-ignored, default `.claude/tmp`), `audio_sink` |
 | `[rules]` | `notes`: extra one-line rules shown to every agent |
 | `[profile.cloud]`, `[profile.laptop]` | Per-side overrides, see [Cloud and laptop](#cloud-and-laptop) |
+
+**Monorepos.** The hooks, `slice` and the `nonslop` commands that read the config use the nearest `.nonslop.toml` found walking up from the working directory, stopping at the repository's top. The directory holding that file is the project: its commands run there, and its scratch directory and state file resolve from it. A package with its own `.nonslop.toml` is wired by that file; run from the top, or from a package without one, you get the top file. With no file anywhere up to the top, the commands say `.nonslop.toml missing (run `nonslop init`)`. `init` follows the same nearest-config rule.
 
 ## Not verified yet
 

@@ -27,7 +27,7 @@ The coordinator does not take your word for the checks: it verifies the pushed c
 
 ## Delegating
 
-Bulk mechanical work (the same edit across many files, renames, table entries) goes to parallel subagents on the `haiku` model, each with an exact file list and a command that checks its result. Design and anything that needs judgement stay with you.
+Bulk mechanical work (the same edit across many files, renames, table entries) goes to subagents on the `haiku` model, one at a time, each on disjoint files you name exactly, with a command that checks its result. Never run two at once: your worktree has one writer. Design and anything that needs judgement stay with you.
 
 ## Stop early with BLOCKED when
 

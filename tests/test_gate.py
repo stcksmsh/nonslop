@@ -1,5 +1,5 @@
 """`nonslop gate` against fake /proc and sysfs trees: each threshold at its boundary, park, no battery,
-missing trees failing closed, and --wait passing after a recheck. Run: python3 tests/test_gate.py
+a missing /proc failing closed, no power supplies counting as AC, and --wait passing after a recheck. Run: python3 tests/test_gate.py
 """
 import contextlib
 import importlib
@@ -128,8 +128,8 @@ def cases(work: Path) -> None:
     (missing.proc / "meminfo").unlink()
     missing.supplies.rmdir()
     code, out = missing.gate()
-    check("missing /proc/meminfo and sysfs say so and fail closed", code == 1
-          and "meminfo unreadable" in out and "power_supply missing" in out, out)
+    check("missing /proc/meminfo fails closed; no power_supply directory (a container) counts as on AC", code == 1
+          and "meminfo unreadable" in out and "power   ok    on AC" in out and "power_supply missing" not in out, out)
 
     waiting = Machine(work / "d")
     waiting.load = 20.0
@@ -147,7 +147,7 @@ def cases(work: Path) -> None:
     code, out = waiting.gate()
     check("without --wait a failure exits 1 at once", code == 1 and len(sleeps) == 1, out)
 
-    for bad in (["--interval"], ["--interval", "0"], ["--bogus"]):
+    for bad in (["--interval"], ["--interval", "0"], ["--interval", "nan"], ["--interval", "inf"], ["--bogus"]):
         err = io.StringIO()
         try:
             with contextlib.redirect_stderr(err):
@@ -156,6 +156,21 @@ def cases(work: Path) -> None:
         except SystemExit as stop:
             # 64, not 2: 2 already means park.
             check(f"usage error {bad}", stop.code == 64 and "usage" in err.getvalue(), (stop.code, err.getvalue()))
+
+    real_platform = sys.platform
+    try:
+        for other in ("darwin", "win32"):
+            sys.platform = other
+            waiting.load = 99.0  # would fail every threshold on Linux
+            code, out = waiting.gate("--wait")
+            check(f"{other}: Linux-only line, exit 0, nothing checked", code == 0
+                  and out == "gate: Linux only, not limiting\n", (code, out))
+            direct = io.StringIO()
+            with contextlib.redirect_stdout(direct):
+                code = gate.evaluate(work)  # what dispatch calls
+            check(f"{other}: evaluate passes", code == 0 and "Linux only" in direct.getvalue(), (code, direct.getvalue()))
+    finally:
+        sys.platform = real_platform
 
 
 def totals() -> tuple[int, int]:

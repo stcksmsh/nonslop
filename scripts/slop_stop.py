@@ -29,11 +29,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import slices  # noqa: E402
 from done_check import not_the_main_sessions_slice  # noqa: E402
 from log_event import append  # noqa: E402
-from nonslop_config import (BUILDER, HANDBACK_DENIALS, git_out, handback_checked, handback_denials,  # noqa: E402
-                            handback_report, last_handback, load_config, note_handback, read_hook_input,
-                            read_json, start_dir, unchanged_since_start)
-
-SLOP = Path(__file__).resolve().parent.parent / "tools" / "slopstop" / "slop.py"
+from nonslop_config import (BUILDER, HANDBACK_DENIALS, default_branch, git_out, handback_checked,  # noqa: E402
+                            handback_denials, handback_report, last_handback, load_config, note_handback,
+                            read_hook_input, read_json, start_dir, unchanged_since_start)
 
 
 def main() -> int:
@@ -47,10 +45,20 @@ def main() -> int:
     if loaded is None:
         return 0
     released: list[str] = []
-    code = check(hook_input, report is not None, *loaded, released)
-    if report is not None:
-        note_handback(loaded[0], cwd, "slop-stop", hook_input, denied=code == 2, started=started,
-                      released="\n".join(released))
+    code = 1
+    crashed = False
+    try:
+        code = check(hook_input, report is not None, *loaded, released)
+    except Exception as error:
+        crashed = True
+        sys.stderr.write(f"nonslop slop-stop crashed, the slop checks did not run: {type(error).__name__}: {error}\n")
+        raise
+    finally:
+        # Even after a crash: done-check waits for this note on every hand-back until it appears. A crash
+        # is noted as not passed, so the SubagentStop after it runs the checks instead of skipping them.
+        if report is not None:
+            note_handback(loaded[0], cwd, "slop-stop", hook_input, denied=code == 2 or crashed, started=started,
+                          released="\n".join(released))
     return code
 
 
@@ -86,7 +94,7 @@ def check(hook_input: dict, on_handback: bool, config: dict, root: Path, release
     slop_input = hook_input
     if on_handback:
         slop_input = {**hook_input, "stop_hook_active": handback_denials(config, cwd, agent, ("slop-stop",)) > 0}
-    result = subprocess.run([sys.executable, str(SLOP), "hook", "stop"], input=json.dumps(slop_input), text=True,
+    result = subprocess.run([sys.executable, str(slices.SLOP), "hook", "stop"], input=json.dumps(slop_input), text=True,
                             capture_output=True, check=False)
     if result.returncode not in (0, 2):  # a crash ran no checks, so it must not read as a pass
         crash = f"nonslop: slopstop crashed (exit {result.returncode}): " + \
@@ -98,6 +106,11 @@ def check(hook_input: dict, on_handback: bool, config: dict, root: Path, release
             print(json.dumps({"systemMessage": f"{crash}. This change was not slop-checked; check it by hand."}))
             return 0
         result = subprocess.CompletedProcess(result.args, 2, result.stdout, f"{crash}\n{result.stderr[-1500:]}")
+    if result.returncode == 2 and (notes := approved_gates_only(config, cwd, branch)):
+        log("pass", branch=branch, code=0, reason="owner-approved gate change")
+        print(json.dumps({"systemMessage": "nonslop: " + "; ".join(notes)}))
+        note_release(config, cwd, branch)
+        return 0
     if result.returncode == 2 and handback:
         # The report went out before this SubagentStop: a block would reach nobody.
         log("undelivered", branch=branch, code=result.returncode)
@@ -119,6 +132,25 @@ def check(hook_input: dict, on_handback: bool, config: dict, root: Path, release
     log("block" if result.returncode == 2 else "pass", branch=branch, code=result.returncode)
     note_release(config, cwd, branch)
     return result.returncode
+
+
+def approved_gates_only(config: dict, cwd: Path, branch: str) -> list[str]:
+    """When the slice's brief has `## Gate files` and every blocking finding is `gate-tampered` on one
+    of them, a note per approved path; else []. slopstop's hook prints text, so the findings come from
+    `slop.py check --json` against the same base, as `nonslop slice verify` reads them."""
+    record = slices.load(config, cwd, branch)
+    if not record.get("gate_files"):
+        return []
+    default = default_branch(cwd)
+    base = git_out(["merge-base", f"origin/{default}", "HEAD"], cwd)[1]
+    notes: list[str] = []
+    # The default branch's config judges, as in `slice verify`: the branch's own could approve itself.
+    # A default branch not wired yet has none, and slopstop refuses a ref without one.
+    wired = git_out(["show", f"origin/{default}:.nonslop.toml"], cwd)[0] == 0
+    config_ref = ["--config-ref", f"origin/{default}"] if wired else []
+    if not base or slices.slop_failures_with_approved_gates(cwd, base, config_ref, record, notes):
+        return []
+    return notes
 
 
 def slop_release(stdout: str) -> str:
