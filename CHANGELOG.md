@@ -9,6 +9,14 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/compatibility.md](docs/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.73
+
+- No Claude attribution, on by default: the builder, reviewer, coordinator and core rules forbid a `Co-Authored-By`
+  trailer naming Claude or `noreply@anthropic.com` and a "Generated with Claude Code" line in commits, pull
+  requests, tags, release notes and comments, over any harness guidance. `slice verify` fails naming each commit
+  in `origin/<default>..<head>` that carries one, and the merge guard refuses a pull request whose title or body
+  does. `[rules] no_attribution = false` in `.nonslop.toml` turns both checks off.
+
 ## 0.2.72
 
 - The guard fails closed: a `.nonslop.toml` that does not parse is refused with the parse error (the coordinator

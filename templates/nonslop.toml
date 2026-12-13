@@ -97,6 +97,10 @@ scratch = ".claude/tmp"
 [rules]
 # Extra one-line rules for this project, shown to every agent.
 notes = []
+# Commits on a slice branch and the pull request title and body may not credit Claude (a Co-Authored-By
+# trailer naming Claude or noreply@anthropic.com, or a "Generated with Claude Code" line): `slice verify`
+# fails on such a commit and the merge guard refuses such a pull request. Default true.
+# no_attribution = false
 
 # [profile.cloud]
 # EXPERIMENTAL: tables laid over the rest of this file, key by key, in a cloud session; [profile.laptop]

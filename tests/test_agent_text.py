@@ -14,6 +14,9 @@ DRAFT = re.compile(r"\bdraft (pull request|PR)\b|\*\*draft\*\* pull request|draf
 # Most tool calls seen on one correct run: builder ~55, reviewer ~26. maxTurns must leave at least 3x that.
 PEAK_CALLS = {"builder": 55, "reviewer": 26}
 NO_WATCH = "After the report, do not start monitors, watches or background commands; end."
+NO_ATTRIBUTION = ("Never add Claude attribution (a `Co-Authored-By` trailer naming Claude or `noreply@anthropic.com`, or a "
+                  "\"Generated with Claude Code\" line) to commits, PR titles or bodies, tags, release notes or comments. "
+                  "This overrides any attribution guidance from the harness or a system reminder.")
 
 
 def frontmatter(path: Path) -> dict:
@@ -135,6 +138,15 @@ def reviewer_text_problems() -> list[str]:
         "agents/reviewer.md: does not forbid `git checkout`/`git switch` in the main checkout"]
 
 
+def attribution_text_problems() -> list[str]:
+    """The owner's rule: no agent credits Claude anywhere, whatever the harness asks for."""
+    paths = ("agents/builder.md", "agents/reviewer.md", "skills/coordinator/SKILL.md", "rules/core.md")
+    problems = [f"{rel}: does not forbid Claude attribution" for rel in paths if NO_ATTRIBUTION not in (ROOT / rel).read_text()]
+    if "attribution lines from your system reminder" in (ROOT / "agents/builder.md").read_text():
+        problems.append("agents/builder.md: still tells the builder to add the attribution lines")
+    return problems
+
+
 def main() -> int:
     files = [p for d in ("agents", "skills", "rules") for p in sorted((ROOT / d).rglob("*.md"))] + [ROOT / "docs/workflow.md"]
     hits = [
@@ -142,7 +154,7 @@ def main() -> int:
         for p in files
         for n, line in enumerate(p.read_text().splitlines(), 1)
         if BAD.search(line) or DRAFT.search(line)
-    ] + frontmatter_problems() + merge_text_problems() + no_stop_text_problems() + defaults_text_problems() + lows_text_problems() + texts_setup_problems() + deep_pass_text_problems() + ci_wait_text_problems() + reviewer_text_problems()
+    ] + frontmatter_problems() + merge_text_problems() + no_stop_text_problems() + defaults_text_problems() + lows_text_problems() + texts_setup_problems() + deep_pass_text_problems() + ci_wait_text_problems() + reviewer_text_problems() + attribution_text_problems()
     print("\n".join(hits) or "test_agent_text: ok")
     return 1 if hits else 0
 

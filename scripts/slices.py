@@ -15,7 +15,7 @@ import sys
 import time
 from pathlib import Path
 
-from nonslop_config import git_out, read_json, state_dir, write_json
+from nonslop_config import attribution_lines, git_out, read_json, state_dir, write_json
 
 REQUIRED_SECTIONS = ("task", "branch", "scope", "done means")
 OPEN = ("open", "blocked", "released")
@@ -184,6 +184,21 @@ def outside_scope(record: dict, changed: list[str]) -> list[str]:
     """Changed paths the slice was not given. No scope recorded means nothing to hold it to."""
     globs = record.get("scope_in") or []
     return [path for path in changed if not in_scope(path, globs)] if globs else []
+
+
+def attribution_failures(cwd: Path, base: str, head: str) -> list[str]:
+    """One failure per line in a commit message of base..head that attributes the work to Claude."""
+    code, out = git_out(["log", "--format=%H%x00%B%x1e", f"{base}..{head}"], cwd)
+    if code != 0:
+        return [f"attribution: could not read the commit messages of {base}..{head}"]
+    failures = []
+    for entry in out.split("\x1e"):
+        sha, _, message = entry.strip().partition("\x00")
+        failures += [f"attribution: {sha[:9]} {line}" for line in attribution_lines(message)]
+    if failures:
+        failures.append(f"attribution: commit messages carry no Claude attribution. Redo these commits without "
+                        f"those lines on a fresh branch from {base}, or set `[rules] no_attribution = false`")
+    return failures
 
 
 def overlapping(record: dict, others: list[dict], tracked: list[str]) -> dict[str, list[str]]:

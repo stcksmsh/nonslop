@@ -4,6 +4,16 @@ Purpose: project-agnostic rules that avoid recurring, costly problems seen in no
 On by default for every wired project. Each rule has an opt-out key under `[rules]` in `.nonslop.toml` (set `<key> = false`). `/nonslop:wire` infers what it can and asks only what it cannot, including "does this project even need CI?" (answer no turns off every CI rule: R1, R2 CI half, R3a, R5, R6, R22).
 Sources use short names: nonslop-N, kabl-N, aegis-N, OG-N = item N in rules-mine-<repo>.md. Order is value over build cost, best first. Cost: S under a day, M a few days, L a week or more. Existing components referred to: guard (scripts/guard.py PreToolUse, with tools/slopstop/shellcmd.py parser), slop (tools/slopstop/slop.py), gate (scripts/gate.py: mem/load/power/disk), gates (scripts/gates.py, `nonslop gates`), verify/review/status (scripts/slice_cli.py), done-check (scripts/done_check.py), SessionStart (scripts/session_start.py), dispatch (scripts/dispatch.py), merge guard (`[merge] guard`, `require`, `allow_no_ci` in templates/nonslop.toml), wire (skills/wire/SKILL.md), `nonslop doctor`. "Wire" lines say what /nonslop:wire infers or asks.
 
+## R0. No Claude attribution anywhere
+- Status: done, enforced (0.2.73).
+- Issue: harness defaults add a Claude `Co-Authored-By` trailer and a "Generated with Claude Code" line to commits and pull requests; the owner wants none, anywhere.
+- Seen: owner rule 2026-12-13.
+- Rule: no commit message, pull request title or body, tag, release note or comment credits Claude: no `Co-Authored-By` trailer naming Claude or `noreply@anthropic.com`, no "Generated with Claude Code" line (case-insensitive). The words "Claude Code" in ordinary text are not attribution.
+- Enforced by: agent text (builder, reviewer, coordinator, core rules); verify fails on such a commit in `origin/<default>..<head>`; the merge guard refuses such a pull request title or body.
+- Opt-out: `no_attribution = false`.
+- Wire: nothing to infer or ask.
+- Cost: S. Value rank: owner rule.
+
 ## R1. No hand-written CI polling
 - Issue: agents wait on CI with sleep/until loops and `--watch`, each poll burning context.
 - Seen: nonslop-6 (162 `sleep N`, 101 loops, 128 watch calls; `gh pr checks --watch` right after create exits 1); kabl-4 (1524 `sleep`, 1436 loops, 408 `gh pr checks --watch`, 40 `gh run watch`, 7.7 h of sleep, 12 "watcher for an already merged PR" notes); aegis-10 (~300 `gh pr checks`, ~190 watch, ~170 sleep; one session 110 `gh pr checks`); OG-7 (120 sleep, 90 watch, 160 `gh run list/view`).
