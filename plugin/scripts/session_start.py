@@ -20,6 +20,7 @@ Silent in projects without .nonslop.toml.
 # annotations stay unevaluated, so an older Python loads this far and the hook can say it is too old
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -33,6 +34,7 @@ from nonslop_config import (  # noqa: E402
     TOO_OLD,
     default_branch,
     find_config,
+    git_deadline,
     git_out,
     load_config,
     main_root,
@@ -70,8 +72,10 @@ RESUME_LINE = ("You are the coordinator. Continue where you were: run the coordi
 # How Claude Code records a typed `/nonslop:coordinator` in the transcript.
 COORDINATOR_INVOKED = re.compile(r"<command-name>/?nonslop:coordinator</command-name>")
 # Below Claude Code's inline cap for hook output (unknown, under 10.7 KB); above it only a preview lands.
-COMPACT_MAX_BYTES = 8000
+MAX_BYTES = 8000
 GIT_TIMEOUT_S = 2
+# All git calls of one hook run end by then: the hooks have ten seconds, and Python's start takes some.
+GIT_BUDGET_S = 6
 DISK_SIZE_S = 1
 HANDOVER_SECTIONS = ("in flight", "next", "waiting on owner", "owner only")
 
@@ -152,6 +156,14 @@ def state_freshness(root: Path, relative: str, text: str) -> str:
     return f"WARNING: {lag}: run `git -C {main} checkout --detach origin/{default}`, then read {relative} again."
 
 
+def cut(text: str, budget: int, note: str) -> str:
+    """`text` cut at a line to fit `budget` bytes, ending with `note`; unchanged when it fits."""
+    if len(text.encode()) <= budget:
+        return text
+    kept = text.encode()[:max(budget - len(note.encode()) - 1, 0)].decode(errors="ignore")
+    return kept[:kept.rfind("\n") + 1] + note + "\n"
+
+
 def render_state(config: dict, root: Path, check_fresh: bool = False) -> str:
     relative = config.get("state", {}).get("file")
     if not relative:
@@ -204,7 +216,11 @@ def coordinator_entry(line: str) -> bool:
 def render_slices(config: dict, root: Path) -> str:
     """What the slice records say is open. Local files only: this hook has ten seconds."""
     lines = []
-    for path, record in slices.record_files(config, root):
+    try:
+        files = slices.record_files(config, root)
+    except OSError:  # an unwritable scratch dir holds no records
+        return ""
+    for path, record in files:
         status = record.get("status")
         if status not in slices.OPEN:
             continue
@@ -235,7 +251,11 @@ def render_disk(config: dict, root: Path) -> str:
     main = main_root(root)
     if main is None:
         return ""
-    finished = {record["branch"] for record in slices.all_records(config, main)
+    try:
+        records = slices.all_records(config, main)
+    except OSError:  # an unwritable scratch dir holds no records
+        return ""
+    finished = {record["branch"] for record in records
                 if record.get("status") in ("merged", "closed") and isinstance(record["branch"], str)}
     prefix = prefix_of(config)
     trees = [entry["path"] for entry in worktree_entries(main)[1:]
@@ -303,12 +323,7 @@ def handover_state(config: dict, root: Path, budget: int) -> str:
             parts.append(line)
     if not parts:
         return ""
-    note = f"[truncated: read {relative} for the rest]"
-    text = "\n".join(parts).strip() + "\n"
-    if len(text.encode()) > budget:
-        cut = text.encode()[:max(budget - len(note.encode()) - 1, 0)].decode(errors="ignore")
-        text = cut[:cut.rfind("\n") + 1] + note + "\n"
-    return text
+    return cut("\n".join(parts).strip() + "\n", budget, f"[truncated: read {relative} for the rest]")
 
 
 def print_compact(config: dict, root: Path) -> None:
@@ -321,7 +336,7 @@ def print_compact(config: dict, root: Path) -> None:
     open_slices = render_open_slices(config, root)
     print(open_slices, flush=True)
     # Each print adds a newline.
-    budget = COMPACT_MAX_BYTES - len(RESUME_LINE.encode()) - len(open_slices.encode()) - len(pointer.encode()) - 4
+    budget = MAX_BYTES - len(RESUME_LINE.encode()) - len(open_slices.encode()) - len(pointer.encode()) - 4
     if state := handover_state(config, root, budget):
         print(state)
     print(pointer)
@@ -334,20 +349,45 @@ def coordinator_compacted(hook_input: dict) -> bool:
             and ran_coordinator(hook_input.get("transcript_path", "")))
 
 
-def render(config: dict, root: Path, with_state: bool, hook_input: dict | None = None) -> str:
-    """`hook_input` is the SessionStart payload; without one (subagent, `nonslop rules`) nothing is
-    fetched."""
-    hook_input = hook_input or {}
+def render_rules(config: dict) -> str:
+    """The rules part of the start context. No git call: it is printed before any."""
     parts = [
         "# nonslop",
         (PLUGIN_ROOT / "rules" / "core.md").read_text(encoding="utf-8"),
         render_commands(config),
         render_project_rules(config),
-        render_state(config, root, check_fresh=bool(hook_input)) if with_state else "",
-        render_slices(config, root) if with_state else "",
-        render_disk(config, root) if hook_input.get("source") in ("startup", "clear") else "",
     ]
     return "\n".join(part for part in parts if part)
+
+
+def render_tail(config: dict, root: Path, with_state: bool, hook_input: dict, budget: int | None) -> str:
+    """What follows the rules. `hook_input` is the SessionStart payload; without one (subagent, `nonslop
+    rules`) nothing is fetched. With a `budget`, the tail is cut at a line to stay within it in bytes, and
+    its last line then says where to read the rest. `with_state` False (a subagent) gives no tail."""
+    if not with_state:
+        return ""
+    parts = (
+        render_state(config, root, check_fresh=bool(hook_input)),
+        render_slices(config, root),
+        render_disk(config, root) if hook_input.get("source") in ("startup", "clear") else "",
+    )
+    tail = "\n".join(part for part in parts if part)
+    if budget is None:
+        return tail
+    relative = config.get("state", {}).get("file")
+    note = ("[cut to fit the hook output: run `nonslop status`"
+            + (f" or read {relative}" if relative else "") + " for the rest]")
+    return cut(tail, budget, note)
+
+
+def tail_budget(rules: str) -> int:
+    return MAX_BYTES - len(rules.encode()) - 2  # the newline joining rules and tail, and print's own
+
+
+def render(config: dict, root: Path, with_state: bool, hook_input: dict | None = None) -> str:
+    rules = render_rules(config)
+    tail = render_tail(config, root, with_state, hook_input or {}, tail_budget(rules))
+    return "\n".join(part for part in (rules, tail) if part)
 
 
 CLI_DIR = Path(__file__).resolve().parent.parent / "cli"
@@ -387,15 +427,20 @@ def late_start(config: dict, root: Path, hook_input: dict) -> int:
         return 0
     # In a cloud session the context SessionStart and the first prompt add never reaches the model, though
     # the start record is written; the first tool call's context does, so it carries the rules once more.
-    late_marker = session_file(config, root, session_id, ".late")
-    cloud_redo = remote_session() and event == "PostToolUse" and not late_marker.exists()
-    if started_here(config, root, session_id) and not cloud_redo:
+    try:
+        late_marker = session_file(config, root, session_id, ".late")
+        cloud_redo = remote_session() and event == "PostToolUse" and not late_marker.exists()
+        if started_here(config, root, session_id) and not cloud_redo:
+            return 0
+    except OSError:  # no scratch to record the start in: this runs on every call, so it cannot add them once
         return 0
     text = render(config, root, with_state=True, hook_input=hook_input)
+    # printed before the start is recorded: a run killed in between leaves the next call to print them
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}), flush=True)
     record_session_start(config, root, start_dir(hook_input), session_id)
     if cloud_redo:
-        late_marker.write_text("", encoding="utf-8")
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}))
+        with contextlib.suppress(OSError):
+            late_marker.write_text("", encoding="utf-8")
     return 0
 
 
@@ -404,17 +449,23 @@ def main() -> int:
     hook_input = {} if mode == "--print" else read_hook_input()
     if mode == "--late" and (not hook_input.get("session_id") or hook_input.get("agent_id")):
         return 0  # before any config read: this runs on every tool call
+    if mode != "--print":
+        git_deadline(GIT_BUDGET_S)
     if mode not in ("--print", "--subagent", "--late"):
         put_cli_on_path()
     loaded = load_config(start_dir(hook_input))
     if loaded is None:
         return 0
     config, root = loaded
-    if mode == "" and hook_input.get("source") in ("compact", "clear") and hook_input.get("session_id"):
+    # A subagent's hooks carry its parent's session id: its compaction must not touch the parent's files.
+    subagent = bool(hook_input.get("agent_id"))
+    if (mode == "" and hook_input.get("source") in ("compact", "clear") and hook_input.get("session_id")
+            and not subagent):
         # the estimate and the sent marker in context_budget.py count from the last compaction, and a
         # cloud session's first tool call after it carries the rules again (see late_start)
-        for suffix in (".context", ".late", ".sent"):
-            session_file(config, root, hook_input["session_id"], suffix).unlink(missing_ok=True)
+        with contextlib.suppress(OSError):  # an unwritable scratch dir must not cost the session its rules
+            for suffix in (".context", ".late", ".sent"):
+                session_file(config, root, hook_input["session_id"], suffix).unlink(missing_ok=True)
     if mode == "--late":
         return late_start(config, root, hook_input)
     if mode == "--subagent":
@@ -424,9 +475,14 @@ def main() -> int:
         print_compact(config, root)
         record_session_start(config, root, start_dir(hook_input), hook_input.get("session_id", ""))
     else:
-        if mode != "--print":
+        # The rules go out before any git call: a hook killed at its timeout keeps what it printed.
+        rules = render_rules(config)
+        print(rules, flush=True)
+        budget = None if mode == "--print" else tail_budget(rules)
+        if tail := render_tail(config, root, not subagent, hook_input, budget):
+            print(tail, flush=True)
+        if mode != "--print" and not subagent:
             record_session_start(config, root, start_dir(hook_input), hook_input.get("session_id", ""))
-        print(render(config, root, with_state=True, hook_input=hook_input))
     return 0
 
 

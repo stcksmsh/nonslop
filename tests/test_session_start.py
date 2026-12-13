@@ -1,0 +1,225 @@
+"""SessionStart always gets the rules into the context: capped, before any git call, with an unwritable
+scratch dir, a hanging git or odd input, and without touching a parent session's files from a subagent.
+
+Builds a throwaway wired repository and feeds the hook the JSON Claude Code would send. No network.
+Run: python3 tests/test_session_start.py
+"""
+import json
+import os
+import stat
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from harness import PLUGIN, run
+
+SCRIPT = PLUGIN / "scripts" / "session_start.py"
+CORE = (PLUGIN / "rules" / "core.md").read_text(encoding="utf-8")
+CONFIG = '[state]\nfile = "docs/STATE.md"\n\n[env]\nscratch = ".claude/tmp"\n'
+MAX_BYTES = 8000  # session_start.MAX_BYTES
+HOOK_TIMEOUT_S = 10  # hooks.json gives SessionStart and the --late hooks ten seconds
+results: list[bool] = []
+
+
+def check(name: str, condition: bool, detail: object = "") -> None:
+    results.append(condition)
+    print(f"ok   {name}" if condition else f"FAIL {name} {str(detail)[:400]}")
+
+
+def hook(payload: object, *args: str, env: dict | None = None, cwd: Path | None = None) -> subprocess.CompletedProcess:
+    stdin = payload if isinstance(payload, str) else json.dumps(payload)
+    return subprocess.run([sys.executable, str(SCRIPT), *args], input=stdin, capture_output=True, text=True,
+                          check=False, env=env, cwd=cwd, timeout=30)
+
+
+def make_repo(work: Path, name: str, state: str) -> Path:
+    repo = work / name
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / ".nonslop.toml").write_text(CONFIG, encoding="utf-8")
+    (repo / "docs").mkdir()
+    (repo / "docs" / "STATE.md").write_text(state, encoding="utf-8")
+    return repo
+
+
+def has_rules(out: str) -> bool:
+    return out.startswith("# nonslop\n" + CORE)
+
+
+def test_cap(work: Path) -> None:
+    lines = [f"- line {n}: " + "a decision with its reason, kept for the next session to read " * 2
+             for n in range(80)]
+    repo = make_repo(work, "capped", "# State\n" + "\n".join(lines) + "\n")
+    for source in ("startup", "clear"):
+        result = hook({"cwd": str(repo), "session_id": "c1", "source": source})
+        out = result.stdout
+        check(f"H1 {source}: exits 0", result.returncode == 0, result.stderr)
+        check(f"H1 {source}: core rules printed", has_rules(out), out[:200])
+        check(f"H1 {source}: output within {MAX_BYTES} bytes", len(out.encode()) <= MAX_BYTES, len(out.encode()))
+        last = out.rstrip("\n").splitlines()[-1]
+        check(f"H1 {source}: ends saying the state was cut and where to read it",
+              "nonslop status" in last and "docs/STATE.md" in last, last)
+        kept = [line for line in out.splitlines() if line.startswith("- line ")]
+        check(f"H1 {source}: cut at a line boundary", bool(kept) and kept[-1] in lines, kept[-1:])
+    small = make_repo(work, "small", "# State\n## Next\nShip it.\n")
+    out = hook({"cwd": str(small), "session_id": "c2", "source": "startup"}).stdout
+    check("H1: a state under the cap is printed whole", "## Next\nShip it.\n" in out and "cut to fit" not in out,
+          out[-300:])
+    out = hook({}, "--print", cwd=repo).stdout
+    check("H1: `nonslop rules` still prints the first 80 state lines", lines[-2] in out and "cut to fit" not in out,
+          out[-300:])
+
+
+def test_cap_many_slices(work: Path) -> None:
+    repo = make_repo(work, "slices", "# State\n## Next\nShip it.\n")
+    records = repo / ".claude" / "tmp" / "nonslop" / "slices"
+    records.mkdir(parents=True)
+    for n in range(40):
+        record = {"branch": f"claude/slice-with-a-long-name-{n}", "status": "open", "scope_in": [], "done": []}
+        (records / f"claude_slice_{n}.json").write_text(json.dumps(record), encoding="utf-8")
+    for source in ("startup", "clear"):
+        out = hook({"cwd": str(repo), "session_id": "m1", "source": source}).stdout
+        check(f"H1 40 slices {source}: core rules printed", has_rules(out), out[:200])
+        check(f"H1 40 slices {source}: output within {MAX_BYTES} bytes", len(out.encode()) <= MAX_BYTES,
+              len(out.encode()))
+        last = out.rstrip("\n").splitlines()[-1]
+        check(f"H1 40 slices {source}: ends with the cut note", "cut to fit" in last and "nonslop status" in last
+              and "docs/STATE.md" in last, last)
+
+
+def test_unwritable_scratch(work: Path) -> None:
+    repo = make_repo(work, "readonly", "# State\n## Next\nShip it.\n")
+    scratch = repo / ".claude" / "tmp"
+    scratch.mkdir(parents=True)
+    scratch.chmod(stat.S_IRUSR | stat.S_IXUSR)
+    try:
+        if os.access(scratch, os.W_OK):  # root ignores the mode: nothing to test here
+            check("H5: skipped, scratch stays writable for this user", True)
+            return
+        for source in ("startup", "compact", "clear"):
+            result = hook({"cwd": str(repo), "session_id": "r1", "source": source})
+            check(f"H5 {source}: exits 0 without a traceback", result.returncode == 0 and not result.stderr,
+                  result.stderr[-400:])
+            check(f"H5 {source}: rules printed", has_rules(result.stdout), result.stdout[:200])
+        result = hook({"cwd": str(repo), "session_id": "r1", "hook_event_name": "PostToolUse"}, "--late")
+        check("H5 --late: exits 0 without a traceback", result.returncode == 0 and not result.stderr,
+              result.stderr[-400:])
+    finally:
+        scratch.chmod(stat.S_IRWXU)
+
+
+def test_scratch_blocked_by_file(work: Path) -> None:
+    """A regular file where the scratch dir's parent should be: mkdir fails for every user, root included."""
+    repo = make_repo(work, "blocked", "# State\n## Next\nShip it.\n")
+    (repo / ".claude").write_text("", encoding="utf-8")
+    runs = {source: hook({"cwd": str(repo), "session_id": "b1", "source": source})
+            for source in ("startup", "compact", "clear")}
+    runs["--late"] = hook({"cwd": str(repo), "session_id": "b1", "hook_event_name": "PostToolUse"}, "--late")
+    for name, result in runs.items():
+        check(f"H5 file in the way, {name}: exit 0, no traceback", result.returncode == 0 and not result.stderr,
+              result.stderr[-400:])
+        if name != "--late":
+            check(f"H5 file in the way, {name}: rules printed", has_rules(result.stdout), result.stdout[:200])
+
+
+def test_hanging_git(work: Path) -> None:
+    repo = make_repo(work, "slowgit", "# State\n## Next\nShip it.\n")
+    fake = work / "fakebin"
+    fake.mkdir()
+    (fake / "git").write_text("#!/bin/sh\nexec sleep 20\n", encoding="utf-8")
+    (fake / "git").chmod(stat.S_IRWXU)
+    env = {**os.environ, "PATH": f"{fake}{os.pathsep}{os.environ.get('PATH', '')}"}
+    payload = json.dumps({"cwd": str(repo), "session_id": "g1", "source": "startup"})
+
+    # Killed while git hangs: what reached stdout by then is what the session gets.
+    proc = subprocess.Popen([sys.executable, str(SCRIPT)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, text=True, env=env)
+    proc.stdin.write(payload)
+    proc.stdin.close()
+    time.sleep(2)
+    proc.kill()
+    early = proc.stdout.read()
+    proc.wait()
+    check("H6: rules printed before the first git call", has_rules(early), early[:200])
+
+    began = time.monotonic()
+    try:
+        result = hook(payload, env=env)
+        elapsed = time.monotonic() - began
+        check("H6: exits 0 with the rules", result.returncode == 0 and has_rules(result.stdout), result.stderr[-400:])
+    except subprocess.TimeoutExpired:
+        elapsed = time.monotonic() - began
+    check(f"H6: finishes within the {HOOK_TIMEOUT_S} s hook timeout", elapsed < HOOK_TIMEOUT_S, f"{elapsed:.1f} s")
+
+    late = {"cwd": str(repo), "session_id": "g2", "hook_event_name": "PostToolUse"}
+    began = time.monotonic()
+    first = hook(late, "--late", env=env)
+    elapsed = time.monotonic() - began
+    check(f"H6 --late: finishes within the {HOOK_TIMEOUT_S} s hook timeout", elapsed < HOOK_TIMEOUT_S,
+          f"{elapsed:.1f} s")
+    context = json.loads(first.stdout)["hookSpecificOutput"]["additionalContext"] if first.stdout else ""
+    check("H6 --late: rules printed", has_rules(context), first.stderr[-400:])
+    check("H6 --late: once per session", hook(late, "--late", env=env).stdout == "")
+
+
+def test_subagent_compaction(work: Path) -> None:
+    repo = make_repo(work, "subagent", "# State\n## Next\nShip it.\n")
+    sessions = repo / ".claude" / "tmp" / "nonslop" / "sessions"
+    sessions.mkdir(parents=True)
+    markers = [sessions / f"p1{suffix}" for suffix in (".context", ".late", ".sent")]
+    for marker in markers:
+        marker.write_text("1", encoding="utf-8")
+    # A merged slice's worktree left behind: the coordinator's start shows a Disk line for it.
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
+                    "--allow-empty", "-m", "base"], check=True)
+    subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "-b", "claude/done",
+                    str(repo / ".claude" / "worktrees" / "done")], check=True)
+    (repo / ".claude" / "tmp" / "nonslop" / "slices").mkdir()
+    (repo / ".claude" / "tmp" / "nonslop" / "slices" / "claude_done.json").write_text(
+        json.dumps({"branch": "claude/done", "status": "merged"}), encoding="utf-8")
+    out = hook({"cwd": str(repo), "session_id": "own", "source": "startup"}).stdout
+    check("H7: the coordinator's own start shows the Disk line", "Disk: 1 finished worktree" in out, out[-300:])
+    result = hook({"cwd": str(repo), "session_id": "p1", "source": "compact", "agent_id": "a1"})
+    check("H7: exits 0 with the rules", result.returncode == 0 and has_rules(result.stdout), result.stderr[-400:])
+    missing = [marker.name for marker in markers if not marker.exists()]
+    check("H7: the parent's markers survive a subagent's compaction", not missing, missing)
+    check("H7: no coordinator state printed into the subagent", "## Current state" not in result.stdout,
+          result.stdout[-300:])
+    rules_only = hook({}, "--subagent", cwd=repo).stdout
+    rules_only = json.loads(rules_only)["hookSpecificOutput"]["additionalContext"] + "\n"
+    for source in ("startup", "clear"):
+        result = hook({"cwd": str(repo), "session_id": "p1", "source": source, "agent_id": "a1"})
+        check(f"H7 {source}: a subagent gets the rules and no coordinator tail (state, slices, disk)",
+              result.returncode == 0 and result.stdout == rules_only, result.stdout[len(rules_only) - 100:])
+        missing = [marker.name for marker in markers if not marker.exists()]
+        check(f"H7 {source}: the parent's markers survive", not missing, missing)
+    hook({"cwd": str(repo), "session_id": "p1", "source": "compact"})
+    gone = [marker.name for marker in markers if not marker.exists()]
+    check("H7: the session's own compaction still clears them", len(gone) == len(markers), gone)
+
+
+def test_odd_input(work: Path) -> None:
+    repo = make_repo(work, "odd", "# State\n")
+    for raw in ("[]", '"x"', "3"):
+        for args in ((), ("--late",), ("--subagent",)):
+            result = hook(raw, *args, cwd=repo)
+            check(f"H10: {raw} on stdin {' '.join(args) or 'SessionStart'}: exits 0",
+                  result.returncode == 0 and "AttributeError" not in result.stderr, result.stderr[-400:])
+
+
+def run_tests(work: Path) -> None:
+    test_cap(work)
+    test_cap_many_slices(work)
+    test_unwritable_scratch(work)
+    test_scratch_blocked_by_file(work)
+    test_hanging_git(work)
+    test_subagent_compaction(work)
+    test_odd_input(work)
+
+
+def main() -> int:
+    return run("test-session-start-", run_tests, lambda: (results.count(True), results.count(False)))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
