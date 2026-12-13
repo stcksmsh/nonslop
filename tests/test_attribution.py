@@ -149,7 +149,7 @@ def merge_guard(work: Path) -> None:
     def merge(title: str, body: str) -> str:
         pr_file.write_text(json.dumps({"title": title, "body": body}), encoding="utf-8")
         payload = {"cwd": str(repo), "session_id": "m", "tool_name": "Bash",
-                   "tool_input": {"command": "gh pr merge 5 --squash"}}
+                   "tool_input": {"command": f"gh pr merge 5 --squash --match-head-commit {head}"}}
         return subprocess.run([PY, str(PLUGIN / "scripts" / "guard.py")], input=json.dumps(payload), capture_output=True,
                               text=True, check=False, env=env).stdout
 

@@ -141,6 +141,14 @@ def wait_cases(fake: Fake) -> None:
     check("no checks past the grace exits 3", code == 3 and seconds >= ci_wait.GRACE and "no checks ran" in out,
           (code, out, seconds))
 
+    fake.plan([pull()], {A: ([runs((1, "build", "completed", "skipped"), (2, "lint", "completed", "neutral"))], [statuses()])})
+    code, out, _, _ = call("7")
+    check("every check skipped or neutral exits 3, saying so and not that no checks ran",
+          code == 3 and "all 2 checks were skipped or neutral; none passed" in out and "no checks ran" not in out
+          and "skip  build" in out, (code, out))
+    fake.plan([pull()], {A: ([runs((1, "build", "completed", "success"), (2, "lint", "completed", "skipped"))], [statuses()])})
+    check("success plus skipped still exits 0", call("7")[0] == 0)
+
     fake.plan([pull(merged=True, state="closed")], {})
     check("merged pull request exits 6", call("7")[:2] == (6, "nonslop ci: #7 is merged\n"), call("7"))
     fake.plan([pull(merged=True, state="closed")], {A: ([runs((1, "build", "completed", "failure"))], [statuses()])})
@@ -247,7 +255,8 @@ def failure_cases(fake: Fake) -> None:
 def verdict_of_wait(runs_: list, statuses_: list) -> str:
     checks = ci_wait.classify(runs_, statuses_)
     states = {state for _, _, state, _ in checks}
-    return "none" if not checks else "fail" if "fail" in states else "pending" if "pending" in states else "pass"
+    return ("none" if not checks else "fail" if "fail" in states else "pending" if "pending" in states
+            else "pass" if "pass" in states else "skipped")
 
 
 def verdict_of_guard(runs_: list, statuses_: list) -> str:
@@ -256,7 +265,8 @@ def verdict_of_guard(runs_: list, statuses_: list) -> str:
             return runs_ if key == "check_runs" else statuses_
     problem = guard.Guard.ci_problem(Pages(), A, {}, BASE)
     return ("pass" if problem is None else "fail" if problem.startswith("CI is failing") else
-            "pending" if "still running" in problem else "none" if problem.startswith("no CI checks") else problem)
+            "pending" if "still running" in problem else "none" if problem.startswith("no CI checks") else
+            "skipped" if "skipped or neutral" in problem else problem)
 
 
 def twin_cases() -> None:

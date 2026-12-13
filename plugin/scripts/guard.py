@@ -1484,9 +1484,11 @@ class Guard:
     MERGE_VALUED_SHORT = ("-R", "-b", "-F", "-t", "-A")
 
     @classmethod
-    def merge_args(cls, argv) -> tuple[list[str], str | None]:
-        """(positional arguments, the -R/--repo value) of a `gh pr merge`; the value is None when absent."""
-        positional, repo, i = [], None, 3 if argv[1:3] == ["pr", "merge"] else argv.index("merge", 2) + 1
+    def merge_args(cls, argv) -> tuple[list[str], str | None, str | None]:
+        """(positional arguments, the -R/--repo value, the --match-head-commit value) of a `gh pr merge`.
+        A value is None when absent; the pin is also None after a flag cluster or `--` this walk does not emulate."""
+        positional, repo, pin, unknown = [], None, None, False
+        i = 3 if argv[1:3] == ["pr", "merge"] else argv.index("merge", 2) + 1
         while i < len(argv):
             arg = argv[i]
             long = arg.split("=", 1)[0] if arg.startswith("--") else ""
@@ -1499,8 +1501,8 @@ class Guard:
                 i += 1 if len(arg) > 2 else 2
             elif arg == "--" or (len(arg) > 2 and arg[0] == "-" and arg[1] != "-"
                                  and any(c in arg[1:] for c in "RbFtA")):
-                # a bundled short-flag cluster or `--` that may carry a value: not emulated, so the repo is unknown
-                repo = "?"
+                # a bundled short-flag cluster or `--` that may carry a value: not emulated, so repo and pin are unknown
+                repo, unknown = "?", True
                 i += 1
                 continue
             else:
@@ -1510,7 +1512,9 @@ class Guard:
                 continue
             if long == "--repo" or arg[:2] == "-R" and not arg.startswith("--"):
                 repo = value if repo is None else "?"  # a repeated -R is not guessed at
-        return positional, repo
+            elif long == "--match-head-commit":
+                pin = value
+        return positional, repo, None if unknown else pin
 
     @staticmethod
     def flagged_merge(argv) -> bool:
@@ -1549,13 +1553,28 @@ class Guard:
             return ""
         if cls.flagged_merge(argv):
             return None
-        positional, flag = cls.merge_args(argv)
+        positional, flag, _ = cls.merge_args(argv)
         if flag is not None and not re.fullmatch(r"[^/\s]+/[^/\s]+", flag):
             return None
         url = next((re.search(r"^https?://[^/]+/([^/]+/[^/]+)/pull/\d+", p) for p in positional[:1]), None)
         if url and flag is not None and url[1].lower() != flag.lower():
             return None
         return url[1] if url else (flag or "")
+
+    @classmethod
+    def merge_pin(cls, command) -> tuple[str | None, str]:
+        """(the head sha a merge is pinned to or None, the flag that pins it): `--match-head-commit` for
+        `gh pr merge`, read by the same walk as its other flags so a word taken as another flag's value pins
+        nothing; the `sha` field for the REST merge. A body from --input or a field read from a file
+        (`-F sha=@f`) is not read, so it pins nothing the guard can see."""
+        argv = command.argv
+        if argv[1:2] != ["api"]:
+            return cls.merge_args(argv)[2], "--match-head-commit "
+        _, _, fields, given = gh_api_parts(argv)
+        shas = [f.split("=", 1)[1] for f in fields if f.startswith("sha=")]
+        if given is not None or not shas or shas[-1].startswith("@"):
+            return None, "-f sha="
+        return shas[-1], "-f sha="
 
     def session_repo(self) -> str:
         code, url = git_out(["remote", "get-url", "origin"], self.cwd)
@@ -1593,15 +1612,15 @@ class Guard:
                 return (f"{repo}'s .nonslop.toml sets `{bad}` to something other than a [{bad}] table, so its merge "
                         f"settings cannot be read. Fix that file in {repo} and retry.")
             merge, done = config.get("merge", {}), config.get("done", {})
-            return self.unready_reason(pr, merge, repo, done, note, config)
+            return self.unready_reason(pr, merge, repo, done, note, config, self.merge_pin(command))
         merge = self.config.get("merge", {})
         if merge.get("guard", True) is False:
             self.merges[(pr, "")] = {"repo": "", "pr": pr, "head": "", "passed": [], "note": "[merge] guard = false"}
             return None
-        return self.unready_reason(pr, merge)
+        return self.unready_reason(pr, merge, pin=self.merge_pin(command))
 
     def unready_reason(self, pr: str, merge: dict, repo: str = "", done: dict | None = None, note: str = "",
-                       config: dict | None = None) -> str | None:
+                       config: dict | None = None, pin: tuple[str | None, str] = (None, "")) -> str | None:
         if repo and merge.get("guard", True) is False:
             self.merges[(pr, "")] = {"repo": repo, "pr": pr, "head": "", "passed": [], "note": f"[merge] guard = false in {repo}"}
             return None
@@ -1613,6 +1632,14 @@ class Guard:
         if problem := attribution_problem(info, base, self.config if config is None else config, repo):
             return problem
         branch, head = info["headRefName"], info["headRefOid"]
+        # the checks below read this head; unpinned, a push between them and the merge would land unchecked
+        sha, flag = pin
+        if sha is None:
+            return (f"this merge of pull request #{info['number']} is not pinned to the head the guard checks, so a "
+                    f"push after the check could merge unchecked. Add `{flag}{head}` and retry.")
+        if sha.lower() != head:
+            return (f"this merge is pinned to {sha or '(nothing)'}, but pull request #{info['number']}'s head is now "
+                    f"{head}. Check that head, then pin the merge to it (`{flag}{head}`).")
         prefix = (self.config.get("done", {}) if done is None else done).get("branch_prefix", "claude/")
         allowed = {"repo": repo, "pr": str(info["number"]), "branch": branch, "head": head}
         if not branch.startswith(prefix):
@@ -1630,6 +1657,8 @@ class Guard:
         if repo and (note or problems):
             problems.insert(0, note or f"{repo} is another repository: its slice records were looked for there, not loaded here "
                                        f"(judged by {repo}'s .nonslop.toml)")
+        if problem := self.behind_problem(head, base):
+            problems.append(problem)
         if "ci" in need and (problem := self.ci_problem(head, merge, base)):
             problems.append(problem)
         if not problems:
@@ -1747,15 +1776,32 @@ class Guard:
                 return items
         return None
 
+    def behind_problem(self, head: str, base: str) -> str | None:
+        """Verify ran against the default branch as it was: a head that lacks its current tip is not proven."""
+        repo = self.api(base)
+        default = repo.get("default_branch") if isinstance(repo, dict) else None
+        default = default if isinstance(default, str) else ""
+        compare = self.api(f"{base}/compare/{urllib.parse.quote(default, safe='')}...{head}") if default else None
+        behind = compare.get("behind_by") if isinstance(compare, dict) else None
+        if not isinstance(behind, int):
+            return ("could not compare this head with the default branch over the GitHub REST API, so it is not "
+                    "proven to contain the default branch's head")
+        if behind > 0:
+            return (f"this head is {behind} commit(s) behind {default}: have the builder merge origin/{default} "
+                    "into the branch and push, then re-run `slice verify` at the new head")
+        return None
+
     def ci_problem(self, head: str, merge: dict, base: str) -> str | None:
-        """Every check run and commit status on the head: all must have passed (no `--required` filter over REST)."""
+        """Every check run and commit status on the head: none failing or pending, and at least one that
+        succeeded (skipped and neutral do not fail, but a head with only those is not proven passing)."""
         unreadable = "could not read this head's CI over the GitHub REST API, so CI is not proven passing"
         runs = self.pages(f"{base}/commits/{head}/check-runs", "check_runs")
         statuses = self.pages(f"{base}/commits/{head}/status", "statuses")
         if runs is None or statuses is None:
             return unreadable
         checks = [(r.get("name"), "pending" if r.get("status") != "completed" else
-                   "pass" if r.get("conclusion") in ("success", "neutral", "skipped") else "fail")
+                   "pass" if r.get("conclusion") == "success" else
+                   "skip" if r.get("conclusion") in ("neutral", "skipped") else "fail")
                   for r in runs if isinstance(r, dict)]
         checks += [(s.get("context"), {"success": "pass", "pending": "pending"}.get(str(s.get("state")), "fail"))
                    for s in statuses if isinstance(s, dict)]
@@ -1767,6 +1813,8 @@ class Guard:
             return "CI is failing: " + " | ".join(failed)[:200]
         if any(state == "pending" for _, state in checks):
             return "CI is still running: wait for every check"
+        if not any(state == "pass" for _, state in checks):
+            return "every CI check on this head was skipped or neutral; none passed, so CI is not proven passing"
         return None
 
     def run(self, args: list[str]) -> tuple[int, str]:

@@ -6,7 +6,7 @@ Reads the pull request and its head's check runs and commit statuses over the Gi
 (`gh api`; `gh pr` uses GraphQL, which cloud sessions refuse), every --interval seconds (default 30,
 at least 5). Prints one line when a check finishes or the number still running changes, not one per poll.
 Exit 0 every check passed; 1 a check failed; 2 --timeout (default 1800) passed with checks still running;
-3 no check appeared within GRACE seconds of the head; 4 GitHub could not be read in 3 polls in a row, the
+3 no check appeared within GRACE seconds of the head, or every check was skipped or neutral; 4 GitHub could not be read in 3 polls in a row, the
 pull request does not exist, gh is not installed, or gh is not logged in; 5 the pull request is closed
 unmerged; 6 it is merged; 64 usage error (2 already means timeout); 130 Ctrl-C.
 """
@@ -38,11 +38,13 @@ class Unreadable(Exception):
 
 
 def classify(runs: list, statuses: list) -> list[tuple[str, str, str, str]]:
-    """(key, name, state, url) per check, state pass, fail or pending.
+    """(key, name, state, url) per check, state pass, skip (skipped or neutral: not failing, not passing),
+    fail or pending.
     Twin of `Guard.ci_problem` in scripts/guard.py: keep both classifications the same."""
     checks = [(f"run {r.get('id', r.get('name'))}", str(r.get("name")),
                "pending" if r.get("status") != "completed" else
-               "pass" if r.get("conclusion") in ("success", "neutral", "skipped") else "fail",
+               "pass" if r.get("conclusion") == "success" else
+               "skip" if r.get("conclusion") in ("neutral", "skipped") else "fail",
                str(r.get("details_url") or r.get("html_url") or ""))
               for r in runs if isinstance(r, dict)]
     checks += [(f"status {s.get('context')}", str(s.get("context")),
@@ -97,7 +99,7 @@ def report(checks: list, seen: dict) -> None:
     """One line per check that finished since the last poll (a re-run that finishes again prints again)."""
     for key, name, state, url in checks:
         if state != "pending" and seen.get(key) != state:
-            print(f"pass  {name}" if state == "pass" else f"FAIL  {name}  {url}".rstrip(), flush=True)
+            print(f"{state}  {name}" if state in ("pass", "skip") else f"FAIL  {name}  {url}".rstrip(), flush=True)
         seen[key] = state
 
 
@@ -109,6 +111,9 @@ def verdict(pr: int, head: str, checks: list) -> int:
             if state == "fail":
                 print(f"  failing now: {name}  {url}".rstrip())
         return 1
+    if not any(state == "pass" for _, _, state, _ in checks):
+        print(f"nonslop ci: #{pr} at {head[:9]}: all {len(checks)} checks were skipped or neutral; none passed")
+        return 3
     print(f"nonslop ci: #{pr} at {head[:9]}: all {len(checks)} checks passed")
     return 0
 

@@ -572,12 +572,18 @@ if (hit := re.fullmatch(re.escape(base) + r"pulls/(\\d+)", path)) and hit[1] in 
     print(json.dumps(pull(hit[1])))
 elif path == base + "pulls?head={owner}:claude/ready&state=all&per_page=100":
     print(json.dumps([pull("9"), pull("7")]))
+elif path == base.rstrip("/"):
+    print(json.dumps({"default_branch": "main"}))
+elif path == base + "compare/main..." + head and os.environ.get("FAKE_BEHIND") != "unreadable":
+    print(json.dumps({"behind_by": int(os.environ.get("FAKE_BEHIND", "0"))}))
 elif path.startswith(base + "commits/" + head + "/check-runs?") and ci != "unreadable":
     runs = {"pass": [{"name": "ci", "status": "completed", "conclusion": "success"},
                      {"name": "lint", "status": "completed", "conclusion": "skipped"}],
             "fail": [{"name": "ci", "status": "completed", "conclusion": "failure"},
                      {"name": "docs", "status": "in_progress", "conclusion": None}],
             "pending": [{"name": "ci", "status": "queued", "conclusion": None}],
+            "skipped": [{"name": "ci", "status": "completed", "conclusion": "skipped"},
+                        {"name": "lint", "status": "completed", "conclusion": "neutral"}],
             "many": [{"name": f"ok{i}", "status": "completed", "conclusion": "success"} for i in range(100)]}.get(ci, [])
     if ci == "many" and path.endswith("&page=2"):
         runs = [{"name": "late", "status": "completed", "conclusion": "failure"}]
@@ -604,8 +610,8 @@ def test_merge_log(repo: Path, work: Path) -> None:
                            "reviews": [{"sha": head, "verdict": "clean"}]})
     log = repo / ".claude" / "tmp" / "nonslop" / "merge-guard.jsonl"
 
-    def merge(number: str) -> tuple[str, dict]:
-        payload = {"cwd": str(repo), "session_id": "m", "tool_name": "Bash", "tool_input": {"command": f"gh pr merge {number} --squash"}}
+    def merge(number: str, pin: str = f" --match-head-commit {head}") -> tuple[str, dict]:
+        payload = {"cwd": str(repo), "session_id": "m", "tool_name": "Bash", "tool_input": {"command": f"gh pr merge {number} --squash{pin}"}}
         out = subprocess.run([sys.executable, str(PLUGIN / "scripts" / "guard.py")], input=json.dumps(payload), capture_output=True,
                              text=True, check=False, env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}).stdout
         return out, json.loads(log.read_text(encoding="utf-8").splitlines()[-1])
@@ -620,10 +626,21 @@ def test_merge_log(repo: Path, work: Path) -> None:
     check("guard refuses a merge not proven ready", '"deny"' in out, out)
     check("the merge log still records the refusal", last.get("decision") == "deny" and last.get("rule") == "merge-guard", last)
     payload = {"cwd": str(repo), "session_id": "m", "tool_name": "Bash",
-               "tool_input": {"command": "gh api -X PUT repos/o/r/pulls/8/merge"}}
+               "tool_input": {"command": f"gh api -X PUT repos/o/r/pulls/8/merge -f sha={head}"}}
     out = subprocess.run([sys.executable, str(PLUGIN / "scripts" / "guard.py")], input=json.dumps(payload), capture_output=True,
                          text=True, check=False, env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}).stdout
     check("guard refuses an unverified merge through gh api, so allowing gh api cannot bypass it", '"deny"' in out, out)
+    out, _ = merge("7", "")
+    check("an unpinned slice merge is refused naming --match-head-commit and the head",
+          '"deny"' in out and f"--match-head-commit {head}" in out, out)
+    for behind, word in [("2", "2 commit(s) behind main: have the builder merge origin/main into the branch"),
+                         ("unreadable", "could not compare this head with the default branch")]:
+        os.environ["FAKE_BEHIND"] = behind
+        try:
+            out, _ = merge("7")
+        finally:
+            del os.environ["FAKE_BEHIND"]
+        check(f"a slice head the compare API reports as `{behind}` is refused", '"deny"' in out and word in out, out)
     out, last = merge("claude/ready")
     check("a branch named in the merge is found over REST, its open pull request first",
           out.strip() == "" and last.get("pr") == "7", (out, last))
@@ -649,7 +666,8 @@ def test_merge_log(repo: Path, work: Path) -> None:
     for ci, word in [("fail", "CI is failing: ci\\n"), ("pending", "CI is still running"),
                      ("status-fail", "CI is failing: legacy"), ("none", "no CI checks ran"),
                      ("unreadable", "could not read this head's CI"), ("many", "CI is failing: late"),
-                     ("many-status", "CI is failing: late-status")]:
+                     ("many-status", "CI is failing: late-status"),
+                     ("skipped", "every CI check on this head was skipped or neutral")]:
         os.environ["FAKE_CI"] = ci
         try:
             out, _ = merge("7")
@@ -661,7 +679,7 @@ def test_merge_log(repo: Path, work: Path) -> None:
 FAKE_GH_OTHER = """\
 import base64, json, os, sys
 args = sys.argv[1:]
-if args[:1] != ["api"] or len(args) != 2 or not args[1].startswith("repos/other/repo/"):
+if args[:1] != ["api"] or len(args) != 2 or not (args[1] + "/").startswith("repos/other/repo/"):
     sys.exit(1)
 path, head = args[1][len("repos/other/repo/"):], "a" * 40
 if path == "contents/.nonslop.toml":
@@ -670,6 +688,10 @@ if path == "contents/.nonslop.toml":
     print(json.dumps({"content": base64.b64encode(os.environ["OTHER_TOML"].encode()).decode()}))
 elif path == "pulls/5":
     print(json.dumps({"number": 5, "head": {"ref": "claude/x", "sha": head}, "state": "open", "merged_at": None}))
+elif path == "":
+    print(json.dumps({"default_branch": "main"}))
+elif path == "compare/main..." + head:
+    print(json.dumps({"behind_by": 0}))
 elif path.startswith("commits/" + head + "/check-runs?"):
     print(json.dumps({"total_count": 0, "check_runs": []}))
 elif path.startswith("commits/" + head + "/status?"):
@@ -699,6 +721,7 @@ def test_merge_other_repo(repo: Path, work: Path) -> None:
         env.pop("OTHER_TOML", None)
         if other is not None:
             env["OTHER_TOML"] = other
+        command += f" -f sha={'a' * 40}" if command.startswith("gh api") else f" --match-head-commit {'a' * 40}"
         payload = {"cwd": str(repo), "session_id": "o", "tool_name": "Bash", "tool_input": {"command": command}}
         return subprocess.run([sys.executable, str(PLUGIN / "scripts" / "guard.py")], input=json.dumps(payload),
                               capture_output=True, text=True, check=False, env=env).stdout

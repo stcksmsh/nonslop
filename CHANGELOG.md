@@ -9,6 +9,12 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.85
+
+- Merge guard (audit V10): a guarded merge must be pinned to the head the guard checked, `-f sha=<head>` on the REST merge or `--match-head-commit <head>` on `gh pr merge`; an unpinned merge, or one pinned to a sha that is no longer the head, is refused naming the flag and the current head. A slice branch whose head is behind the default branch (compare API `behind_by > 0`) is refused until the default branch is merged in and verify re-run; an unreadable compare is refused as unproven.
+- Merge guard (audit V11): skipped and neutral checks no longer count as passing. A head needs at least one check that succeeded; one whose checks are all skipped or neutral is refused. `allow_no_ci = true` with no checks at all is still allowed. The `ci` command agrees: when every check was skipped or neutral it exits 3 and says so, instead of 0.
+- Upgrade: none for the project; a hand-run or scripted merge must add `-f sha=<head>` (REST) or `--match-head-commit <head>` (`gh pr merge`).
+
 ## 0.2.84
 
 - Slop checks (audit V8): paths git quotes (non-ASCII such as `é.py`) and paths with a space (whose diff header ends in a tab) are read by their real names, so their checks run instead of being skipped. `slice verify`'s scope check and the hand-back check's changed-file list name `é.py` unquoted, so it is no longer a false scope failure.

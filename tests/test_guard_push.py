@@ -206,15 +206,43 @@ def test_unprefixed_merge(repo: Path, work: Path) -> None:
     bin_dir.mkdir()
     (bin_dir / "gh").write_text(f"#!{sys.executable}\n" + FAKE_GH, encoding="utf-8")
     (bin_dir / "gh").chmod(0o755)
-    for ci, verdict in [("failure", True), ("success", False)]:
+    head = "b" * 40
+    for ci, verdict, word in [("failure", True, "CI is failing"), ("success", False, ""),
+                              ("skipped", True, "every CI check on this head was skipped or neutral"),
+                              ("neutral", True, "none passed")]:
         os.environ["FAKE_CI"] = ci
         try:
-            out = guard(repo, "gh pr merge 5 --squash", agent="", path=str(bin_dir))
+            out = guard(repo, f"gh pr merge 5 --squash --match-head-commit {head}", agent="", path=str(bin_dir))
         finally:
             del os.environ["FAKE_CI"]
         check(f"a merge of a pull request outside the slice branches with CI {ci} is "
-              f"{'refused' if verdict else 'let through'}", ('"deny"' in out) == verdict
-              and (not verdict or "CI is failing" in out), out)
+              f"{'refused' if verdict else 'let through'}", ('"deny"' in out) == verdict and word in out, out)
+    os.environ["FAKE_CI"] = "success"
+    rest = "gh api -X PUT repos/{owner}/{repo}/pulls/5/merge -f merge_method=squash"
+    try:
+        for command in ["gh pr merge 5 --squash", rest, f"{rest} -F sha=@sha.txt", f"{rest} --input body.json -f sha={head}"]:
+            out = guard(repo, command, agent="", path=str(bin_dir))
+            check(f"an unpinned merge `{command}` is refused naming the flag and head",
+                  '"deny"' in out and "not pinned" in out and head in out
+                  and ("--match-head-commit" if "pr merge" in command else "-f sha=") in out, out)
+        # the pin taken as another flag's value: gh merges unpinned, so the guard must not read it as a pin
+        for flag in ["--body", "-b", "--subject", "-t", "--body-file", "-F", "--author-email", "-A"]:
+            for pin in [f"--match-head-commit={head}", f"--match-head-commit {head}"]:
+                command = f"gh pr merge 5 --squash {flag} {pin}"
+                out = guard(repo, command, agent="", path=str(bin_dir))
+                check(f"a pin swallowed as a value `{command}` is refused as unpinned",
+                      '"deny"' in out and "not pinned" in out, out)
+        for command in [f"gh pr merge 5 --squash --match-head-commit {head}", f"gh pr merge 5 --match-head-commit={head}",
+                        f"{rest} -f sha={head}", f"{rest} -F sha={head}", f"{rest} --field sha={head}",
+                        f"{rest} --raw-field=sha={head}"]:
+            out = guard(repo, command, agent="", path=str(bin_dir))
+            check(f"a merge pinned to the head `{command}` is let through", out.strip() == "", out)
+        for command in [f"gh pr merge 5 --match-head-commit {'c' * 40}", f"{rest} -f sha={'c' * 40}"]:
+            out = guard(repo, command, agent="", path=str(bin_dir))
+            check(f"a merge pinned to another sha `{command}` is refused naming the current head",
+                  '"deny"' in out and f"head is now {head}" in out, out)
+    finally:
+        del os.environ["FAKE_CI"]
 
 
 def body(work: Path) -> None:
