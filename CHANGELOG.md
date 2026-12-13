@@ -33,12 +33,17 @@ From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:"
     `python3 -m pytest -c pytest.ini` is allowed, and `python3 -m json.tool in.json <gate>` is refused.
   - Value-taking flags are read per interpreter. `python3 -W ignore -` and `bash -o pipefail` heredocs are
     judged as stdin code, and `perl -W script <gate>` is judged as a script run.
-  - Patches given to `git apply`, `git am` and `patch` are read, whether named as a file, given with `-i` or
-    redirected with `<`. A patch that changes a gate is refused.
-  - A subagent is refused a patch whose content is not visible: a patch that is piped in, missing, or larger
-    than 1 MiB.
+  - Patches given to `git apply`, `git am` and `patch` are read, whether named as a file, given with `-i`,
+    redirected with `<` or fed by a heredoc. A patch that changes a gate is refused. `git am
+    --show-current-patch=diff` takes no patch and is allowed.
+  - A subagent is refused a patch whose content is not visible: a patch that is piped in (also when another
+    part of the call has a heredoc), missing, or larger than 1 MiB.
+  - `python3 -m zipfile -c` and `python3 -m tarfile -c` with a gate as the archive written are refused.
   - `cd` expands `~`, `$HOME` and `${HOME}`. After a `cd` to any other variable or substitution, a relative write
-    whose path ends one of the installed plugin's files (`guard.py`, `scripts/guard.py`) is refused.
+    made after it, whose path (joined to the literal part of that cd, leading `..` dropped) ends a file under one
+    of the installed plugin's gate directories with at least one directory (`scripts/guard.py`,
+    `slopstop/slop.py`) is refused; bare names (`README.md`) are not.
+  - A write anywhere under `~/.claude/plugins/cache/nonslop/`, any version and new files included, is refused.
   - `xargs rm`, `rm $W` and `mv -t<dir>` naming `.claude/worktrees` are refused while a worktree there holds
     unsaved work. The exception is the worktree the command has moved into, when that is its only mention.
 

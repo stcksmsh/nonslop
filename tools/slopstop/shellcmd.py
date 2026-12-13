@@ -1,7 +1,7 @@
 """Read a shell command line the way a guard needs to: which programs run, with which arguments.
 
 Stdlib only. Not a shell: it never expands variables or globs and never runs anything. It splits a
-command into simple commands, drops heredoc bodies and comments, keeps quoted text as one argument
+command into simple commands, sets heredoc bodies apart, drops comments, keeps quoted text as one argument
 (so a flag-shaped word inside a commit message is an argument value, not a flag), looks inside
 `$(...)`, backticks, `bash -c '...'` and `eval`, and strips runner prefixes (`env`, `sudo`,
 `timeout`, ...). What it cannot see (variables, globs, scripts piped into a shell) stays unseen;
@@ -34,20 +34,22 @@ class Simple:
     env: dict[str, str] = field(default_factory=dict)
     writes: list[str] = field(default_factory=list)   # targets of output redirections
     reads: list[str] = field(default_factory=list)    # targets of input redirections
+    heredocs: list[str] = field(default_factory=list)  # bodies of `<<` fed to its stdin
 
     @property
     def prog(self) -> str:
         return self.argv[0].rsplit("/", 1)[-1] if self.argv else ""
 
 
-def _lex(text: str) -> tuple[list[tuple[str, str]], list[str]]:
+def _lex(text: str, bodies: list[tuple[int, str]] | None = None) -> tuple[list[tuple[str, str]], list[str]]:
     """Tokens as (kind, text) with kind 'w' (word) or 'o' (operator), plus the bodies of command
-    substitutions found on the way. Never raises: an unterminated quote runs to the end."""
+    substitutions found on the way. Each heredoc body goes to `bodies`, when given, with the index of
+    the token after its `<<`. Never raises: an unterminated quote runs to the end."""
     tokens: list[tuple[str, str]] = []
     subs: list[str] = []
     word: list[str] = []
     in_word = False
-    heredocs: list[tuple[str, bool]] = []
+    heredocs: list[tuple[str, bool, int]] = []
     i, n = 0, len(text)
 
     def flush() -> None:
@@ -91,7 +93,8 @@ def _lex(text: str) -> tuple[list[tuple[str, str]], list[str]]:
             flush()
             tokens.append(("o", "\n"))
             i += 1
-            for delimiter, strip_tabs in heredocs:  # the bodies start on the next line
+            for delimiter, strip_tabs, at in heredocs:  # the bodies start on the next line
+                lines = []
                 while i < n:
                     end = text.find("\n", i)
                     end = n if end < 0 else end
@@ -99,6 +102,9 @@ def _lex(text: str) -> tuple[list[tuple[str, str]], list[str]]:
                     i = min(end + 1, n)
                     if (line.lstrip("\t") if strip_tabs else line) == delimiter:
                         break
+                    lines.append(line)
+                if bodies is not None:
+                    bodies.append((at, "\n".join(lines)))
             heredocs.clear()
             continue
         if c in " \t":
@@ -165,7 +171,7 @@ def _lex(text: str) -> tuple[list[tuple[str, str]], list[str]]:
             i += strip_tabs
             match = re.match(r"[ \t]*(['\"]?)([^\s'\"<>|;&()]+)\1", text[i:])
             if match:
-                heredocs.append((match[2].lstrip("\\"), strip_tabs))
+                heredocs.append((match[2].lstrip("\\"), strip_tabs, len(tokens)))
                 i += match.end()
             continue
         matched = next((op for op in ("&>>", "<<<", "&&", "||", "|&", "&>", ">>", ">|", ">&", "<&",
@@ -214,20 +220,25 @@ def parse(command: str, _depth: int = 0) -> list[Simple]:
     """Every simple command in `command`, including those in substitutions and `sh -c` bodies."""
     if _depth > MAX_DEPTH or not isinstance(command, str):
         return []
-    tokens, subs = _lex(command)
+    bodies: list[tuple[int, str]] = []
+    tokens, subs = _lex(command, bodies)
+    fed = {}  # token index -> heredoc bodies given to the command that token is in
+    for at, body in bodies:
+        fed.setdefault(at, []).append(body)
     out: list[Simple] = []
     current = Simple()
     pending = ""  # a redirection operator waiting for its target
 
     def close() -> None:
         nonlocal current
-        if current.argv or current.env or current.writes or current.reads:
+        if current.argv or current.env or current.writes or current.reads or current.heredocs:
             current.argv = _unwrap(current.argv, current.env)
             out.append(current)
             out.extend(_nested(current, _depth))
         current = Simple()
 
-    for kind, text in tokens:
+    for index, (kind, text) in enumerate(tokens):
+        current.heredocs += fed.pop(index, [])
         if kind == "o":
             if text in SEPARATORS:
                 close()
@@ -248,6 +259,7 @@ def parse(command: str, _depth: int = 0) -> list[Simple]:
             current.env[key] = value
             continue
         current.argv.append(text)
+    current.heredocs += [body for at in sorted(fed) for body in fed[at]]  # a `<<` at the very end
     close()
     for body in subs:
         out.extend(parse(body, _depth + 1))

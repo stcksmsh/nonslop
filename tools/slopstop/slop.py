@@ -1431,7 +1431,7 @@ def interpreter_text(prog: str, args: list[str], cmd: str, code: bool) -> str | 
         if inline:
             return None  # inline code: parsed as a command (shells) or read by write_targets
         if a == "-m" and code:
-            return module_text(args[i + 2:])
+            return module_text(args[i + 1:i + 2], args[i + 2:])
         if re.fullmatch(valued, a):
             i += 2
             continue
@@ -1441,9 +1441,12 @@ def interpreter_text(prog: str, args: list[str], cmd: str, code: bool) -> str | 
     # the program comes from stdin: a heredoc or a pipe, both somewhere in the command's text
     return cmd if not code or CODE_WRITES.search(cmd) else None
 
-def module_text(args: list[str]) -> str:
+def module_text(module: list[str], args: list[str]) -> str:
     """A module's arguments, without the config file it is told to read (`pytest -c pytest.ini`,
-    `--cov-config=.coveragerc`): the rest may name what it writes."""
+    `--cov-config=.coveragerc`): the rest may name what it writes. zipfile's and tarfile's `-c` is
+    create, its value the archive written."""
+    if module in (["zipfile"], ["tarfile"]):
+        return " ".join(args)
     out, i = [], 0
     while i < len(args):
         flag, eq, _ = args[i].partition("=")
@@ -1467,8 +1470,8 @@ def patch_files(c, g) -> tuple[list[tuple[str, str]], bool]:
                 skip = True
             elif not a.startswith("-"):
                 files.append((a, g.directory or ""))
-        if AM_STATE & set(g.args):
-            return files, False  # `git am --continue` and the like take no patch
+        if AM_STATE & {a.partition("=")[0] for a in g.args}:
+            return files, False  # `git am --continue`, `--show-current-patch=diff` and the like take no patch
     else:
         args, positional, i = c.argv[1:], [], 0
         while i < len(args):
@@ -1483,13 +1486,16 @@ def patch_files(c, g) -> tuple[list[tuple[str, str]], bool]:
         files += [(name, "") for name in positional[1:2]]  # `patch [file [patchfile]]`
     return files, not files
 
-def patch_reason(c, g, cmd: str, root: Path, cfg: dict, bases: list[Path],
+def patch_reason(c, g, root: Path, cfg: dict, bases: list[Path],
                  subagent: bool) -> tuple[str, str] | None:
     """(gate, reason) when a patch given to `git apply`, `git am` or `patch` changes a gate path, or, for
     a subagent, cannot be read (missing, larger than PATCH_MAX, or piped in): what it changes is unknown."""
     prog = f"git {g.sub}" if g is not None else "patch"
     files, stdin = patch_files(c, g)
-    if stdin and subagent and "<<" not in cmd:  # a heredoc's patch is in the command's text (opaque_text)
+    for body in c.heredocs:  # a heredoc's patch is in the command's text: read like a patch file
+        if t := named_gate("\n".join(PATCH_PATHS.findall(body)), root, cfg, [root, *bases]):
+            return t, f"the patch in this heredoc changes the protected gate file `{t}`; ask the user"
+    if stdin and subagent and not c.heredocs:
         return "", (f"`{prog}` reads its patch from stdin here, which this hook cannot see, so the files it "
                     "changes are unknown; save the patch inside the repository and name the file")
     for name, directory in files:
@@ -1536,7 +1542,7 @@ def bash_verdict(cmd: str, root: Path, cfg: dict, cwd: Path | None = None,
                 return "gate-tampered", t, f"shell write touching protected gate file `{t}`; ask the user"
         g = SH.git_call(c)
         if ((g and g.sub in ("apply", "am")) or c.prog == "patch") and (
-                hit := patch_reason(c, g if c.prog != "patch" else None, cmd, root, cfg, bases, subagent)):
+                hit := patch_reason(c, g if c.prog != "patch" else None, root, cfg, bases, subagent)):
             return "gate-tampered", hit[0], hit[1]
         if (text := opaque_text(c, cmd, SH)) is not None and (t := named_gate(text, root, cfg, bases)):
             return "gate-tampered", t, (f"`{c.prog}` here runs code or deletes files that this hook cannot follow, in a "

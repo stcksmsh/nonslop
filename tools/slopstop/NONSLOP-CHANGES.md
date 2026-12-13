@@ -285,3 +285,24 @@ Selftest after these: 136 passed, 0 failed, 3 skipped (detekt, biome, cppcheck m
 on the previous `slop.py`.
 
 Selftest after these: 142 passed, 0 failed, 3 skipped (detekt, biome, cppcheck missing).
+
+## 2026-12-13: heredoc patches read, a pipe beside a heredoc still unseen, archive output named
+
+`shellcmd.py`: `Simple.heredocs` holds the bodies of the `<<` heredocs fed to that command; `_lex()` hands them
+to `parse()` through an optional `bodies` list, its token stream is unchanged.
+
+`slop.py`:
+
+- `patch_reason()` reads a heredoc fed to `git apply`, `git am` or `patch` like a patch file: a body whose
+  `---`/`+++`/`diff --git` lines name a gate path is denied (`patch -p1 <<'EOF'` changing `.github/workflows/ci.yml`).
+- The stdin deny for subagents is skipped only when that command itself has a heredoc, not when `<<` appears
+  anywhere in the call: `cat x.patch | git apply` beside an unrelated heredoc is denied.
+- `git am --show-current-patch=diff` (and other `--opt=value` spellings of an `AM_STATE` step) takes no patch.
+- `module_text()` takes the module name: for `zipfile` and `tarfile`, `-c` is create and its value the archive
+  written, so `python3 -m zipfile -c <gate> src` is denied.
+
+`selftest.py`: three new pre denies (heredoc patch to the CI workflow, `zipfile -c`/`tarfile -c` naming it), a
+subagent deny (pipe beside a heredoc), and three new allows (heredoc patch to `src/a.py`, `zipfile -c out.zip`,
+a subagent's `git am --show-current-patch=diff`).
+
+Selftest after these: 149 passed, 0 failed, 3 skipped (detekt, biome, cppcheck missing).

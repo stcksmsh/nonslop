@@ -139,10 +139,11 @@ def test_shell_flags(repo: Path) -> None:
                     f"python3 -X utf8 <<'EOF'\nopen('{CI}', 'w').write('')\nEOF",
                     f"bash -o pipefail <<'EOF'\necho x > {CI}\nEOF", f"bash +O extglob <<'EOF'\necho x > {CI}\nEOF",
                     f"perl -W fix.pl {CI}", f"ruby -W fix.rb {CI}", f"python3 -m json.tool in.json {CI}",
-                    "python3 -m zipfile -e x.zip .github/workflows"]:
+                    "python3 -m zipfile -e x.zip .github/workflows", f"python3 -m zipfile -c {CI} src",
+                    f"python3 -m tarfile -c {CI} src"]:
         verdict(f"`{command}`", slop_pre(repo, command), True)
     for command in ["python3 -m pytest -c pytest.ini", "python3 -m mypy --config-file mypy.ini src",
-                    "python3 -m pytest --cov-config=.coveragerc tests"]:
+                    "python3 -m pytest --cov-config=.coveragerc tests", "python3 -m zipfile -c out.zip src"]:
         verdict(f"`{command}`", slop_pre(repo, command), False)
 
 
@@ -170,6 +171,15 @@ def test_patch_files(repo: Path) -> None:
         verdict(f"a subagent: `{command}`", slop_pre(repo, command), True)
     for command in ["git apply < src.patch", "patch -p1 < src.patch", "patch -i src.patch", "git am --continue"]:
         verdict(f"a subagent: `{command}`", slop_pre(repo, command), False)
+    # a patch fed by a heredoc is read from its body; a pipe elsewhere in the call is still unseen
+    heredoc = "patch -p1 <<'EOF'\n{}EOF\n"
+    verdict("a subagent: a heredoc patch to the CI workflow", slop_pre(repo, heredoc.format(gate.read_text())), True)
+    out = hook(script, repo, "Bash", {"command": heredoc.format(gate.read_text())}, agent="", args=("hook", "pre")).stdout
+    verdict("the coordinator: a heredoc patch to the CI workflow", out, True)
+    verdict("a subagent: a heredoc patch to src/a.py", slop_pre(repo, heredoc.format(plain.read_text())), False)
+    verdict("a subagent: `cat src.patch | git apply` beside a heredoc",
+            slop_pre(repo, "cat src.patch | git apply\ncat > notes.txt <<'EOF'\nx\nEOF\n"), True)
+    verdict("a subagent: `git am --show-current-patch=diff`", slop_pre(repo, "git am --show-current-patch=diff"), False)
     for command, deny in [("git apply < fix.patch", True), ("patch -p1 < fix.patch", True), ("patch -i fix.patch", True),
                           ("cat fix.patch | git apply", False), ("git apply big.patch", False)]:
         out = hook(script, repo, "Bash", {"command": command}, agent="", args=("hook", "pre")).stdout
@@ -202,6 +212,15 @@ def test_plugin_home(repo: Path, work: Path) -> None:
                     "cd \"$(git rev-parse --show-toplevel)\" && echo x > scripts/build.sh", "cd \"$D\" && echo x > tests/x"]:
         verdict(f"`{command}`", guard(repo, command, script=script, env=env), False)
     verdict(f"`cd \"$D\" && echo x > {CI}`", slop_pre(repo, f"cd \"$D\" && echo x > {CI}"), True)
+    # the literal part of a cd to a variable counts; every version under the cache is the installed plugin
+    shutil.copy(ROOT / "README.md", installed / "README.md")
+    for command in ["cd \"$D/tools\" && cp x ../scripts/guard.py",
+                    "echo x > ~/.claude/plugins/cache/nonslop/y/scripts/new.py",
+                    "echo x > ~/.claude/plugins/cache/nonslop/x/scripts/new.py"]:
+        verdict(f"`{command}` into the installed plugin", guard(repo, command, script=script, env=env), True)
+    for command in ["cd \"$X\" && echo x > README.md", "cd \"$X\" && echo x > guard.py",
+                    "ls; echo x > scripts/guard.py; cd \"$D\""]:
+        verdict(f"`{command}`", guard(repo, command, script=script, env=env), False)
     (repo / "plugin-link").unlink()
 
 

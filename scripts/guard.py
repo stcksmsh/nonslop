@@ -162,6 +162,7 @@ class Place:
     cwd: Path
     switched: tuple[tuple[str, str], ...] = ()
     unknown: bool = False  # a cd to a variable went where this hook cannot tell (change_dir)
+    tail: str = ""  # when unknown: the literal path the cds walked below that variable (`$D/tools` -> tools)
 
 
 class OutOfTime(Exception):
@@ -974,12 +975,16 @@ def remote_key(url: str, base: Path) -> str:
 
 
 PLUGIN_WALK_MAX = 5000  # files; the plugin holds a few hundred
+# the installed plugin's directories whose files run as hooks or instruct agents (not tests/, docs/)
+PLUGIN_GATE_DIRS = {".claude-plugin", "agents", "cli", "hooks", "rules", "scripts", "skills", "templates", "tools"}
 
 
 @functools.lru_cache(maxsize=1)
 def plugin_suffixes(root: str) -> frozenset[tuple[str, ...]] | None:
-    """Every trailing part of every file path in the installed plugin (`guard.py`, `scripts/guard.py`);
-    None when it holds more than PLUGIN_WALK_MAX files, so the caller refuses rather than guess."""
+    """Every trailing part, of at least a directory and a file, of every file path under the installed
+    plugin's gate directories (`scripts/guard.py`, `slopstop/slop.py`); a bare name (`README.md`) is too
+    common to count. None when the plugin holds more than PLUGIN_WALK_MAX files, so the caller refuses
+    rather than guess."""
     out, count = set(), 0
     for top, dirs, files in os.walk(root):
         dirs[:] = [d for d in dirs if d not in (".git", "__pycache__")]
@@ -988,7 +993,8 @@ def plugin_suffixes(root: str) -> frozenset[tuple[str, ...]] | None:
             if count > PLUGIN_WALK_MAX:
                 return None
             parts = Path(os.path.relpath(os.path.join(top, name), root)).parts
-            out.update(parts[i:] for i in range(len(parts)))
+            if parts[0] in PLUGIN_GATE_DIRS:
+                out.update(parts[i:] for i in range(len(parts) - 1))
     return frozenset(out)
 
 
@@ -1002,10 +1008,14 @@ def change_dir(own, place: Place) -> Place | None:
         return None
     target = expand_home(operands[0])
     if "$" in target:
-        return Place(place.cwd, place.switched, True)
+        parts = target.split("/")
+        below = [i for i, part in enumerate(parts) if "$" in part][-1] + 1
+        return Place(place.cwd, place.switched, True, os.path.normpath("/".join(parts[below:]) or "."))
     if target.startswith("~"):
         return None  # `~-`, `~+`, `~user`: the shell's directory stack or a home we cannot name
-    return Place(Path(os.path.normpath(place.cwd / target)), place.switched, place.unknown and not os.path.isabs(target))
+    unknown = place.unknown and not os.path.isabs(target)
+    return Place(Path(os.path.normpath(place.cwd / target)), place.switched, unknown,
+                 os.path.normpath(os.path.join(place.tail, target)) if unknown else "")
 
 
 def redirected(simple) -> bool:
@@ -1101,6 +1111,8 @@ class Guard:
         self.fed: dict = {}                    # commands xargs runs in it (xargs_fed)
         self.texts: list[str] = []             # its text and the scripts it runs
         self.unknown = False                   # a `cd` in it went where this hook cannot tell (change_dir)
+        self.tail = ""                         # the literal path walked below that cd (Place.tail)
+        self.unknown_from: dict = {}           # each such place -> index of the part whose cd led there
         self.final = self.start                # where its last cd leads (places)
         self.subagent = bool(hook_input.get("agent_id"))
         self.alias_depth = 0                   # git aliases being expanded (alias_reason)
@@ -1124,13 +1136,18 @@ class Guard:
                     "It is written by the hooks and by `nonslop slice ...`, never by hand.")
         installed = PLUGIN_ROOT.resolve()
         develops_plugin = inside(installed, top) or inside(installed, main) or inside(top, installed)
-        if inside(path, installed) and not develops_plugin:
+        # every installed version lives under the cache, not only the one running: a new file there counts too
+        cache = Path(os.path.realpath(Path.home() / ".claude" / "plugins" / "cache" / "nonslop"))
+        if (inside(path, installed) and not develops_plugin) or (inside(path, cache) and not inside(top, cache)):
             return f"`{raw}` is inside the installed nonslop plugin; the gates are not yours to edit."
-        # after a cd to a variable the directory may be anywhere in the plugin: a relative path that ends
-        # one of its files (`guard.py`, `scripts/guard.py`) is refused
+        # after a cd to a variable the directory may be anywhere in the plugin: a relative path that, joined
+        # to the literal part of that cd and without leading `..`, ends one of its gate files is refused
         if self.unknown and not os.path.isabs(expanded) and not develops_plugin:
             suffixes = plugin_suffixes(str(installed))
-            if suffixes is None or Path(os.path.normpath(expanded)).parts in suffixes:
+            parts = Path(os.path.normpath(os.path.join(self.tail, expanded))).parts
+            while parts[:1] == ("..",):
+                parts = parts[1:]
+            if suffixes is None or parts in suffixes:
                 return (f"`{raw}` is written after a `cd` to a variable this hook cannot resolve, and a file in the "
                         "installed nonslop plugin ends with that path; the gates are not yours to edit. "
                         "cd to a literal path.")
@@ -1864,7 +1881,7 @@ class Guard:
         the time budget ran out."""
         here = Place(self.start)
         found = {here: None}
-        for simple in simples:
+        for i, simple in enumerate(simples):
             if time.monotonic() > self.deadline:
                 return None
             call = SH.git_call(simple)
@@ -1873,6 +1890,8 @@ class Guard:
             elif call and call.sub in ("switch", "checkout"):
                 here = self.switch(call, here)
             found[here] = None
+            if here.unknown:
+                self.unknown_from.setdefault(here, i)
         return list(found)
 
     def chained(self, command: str) -> dict[str, Place | None] | None:
@@ -1930,10 +1949,12 @@ class Guard:
         self.final = places[-1].cwd if places else self.start
         self.config_writes = [simple for simple in simples if config_write(simple)]
         counts = Counter(repr(simple) for simple in simples)
-        for simple in simples:
+        for index, simple in enumerate(simples):
             key = repr(simple)
             only = (chained or {}).get(key) if counts[key] == 1 else None
             for place in [only] if only else places:
+                if place.unknown and index < self.unknown_from.get(place, 0):
+                    continue  # it ran before the cd to a variable, where the hook can tell
                 if time.monotonic() > self.deadline:
                     return self.timeout_verdict()
                 if hit := self.judge_at(simple, place):
@@ -1941,7 +1962,7 @@ class Guard:
         return None
 
     def judge_at(self, simple, place: Place) -> tuple[str, str] | None:
-        self.cwd, self.switched, self.unknown = place.cwd, dict(place.switched), place.unknown
+        self.cwd, self.switched, self.unknown, self.tail = place.cwd, dict(place.switched), place.unknown, place.tail
         return self.judge(simple)
 
     def hint(self, simple, places: list[Place]) -> str:
