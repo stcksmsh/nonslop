@@ -252,6 +252,12 @@ def cmd_verify(args: list[str]) -> int:
                 failures.extend(slices.attribution_failures(main, f"origin/{default}", head))
         except ConfigError as error:
             failures.append(f".nonslop.toml: {error}")
+        try:
+            check_commits, subject_max, need_body = slices.commit_settings(tree_config)
+            if check_commits:
+                failures.extend(slices.commit_failures(main, f"origin/{default}", head, subject_max, need_body))
+        except ConfigError as error:
+            failures.append(f".nonslop.toml: {error}")
         if base:
             changed = git_out(["diff", "--name-only", "--no-renames", f"{base}..{head}"], main)[1].splitlines()
             if stray := slices.outside_scope(record, changed):

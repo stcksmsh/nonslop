@@ -15,7 +15,7 @@ import sys
 import time
 from pathlib import Path
 
-from nonslop_config import attribution_lines, git_out, read_json, state_dir, write_json
+from nonslop_config import ConfigError, attribution_lines, git_out, read_json, state_dir, write_json
 
 REQUIRED_SECTIONS = ("task", "branch", "scope", "done means")
 OPEN = ("open", "blocked", "released")
@@ -198,6 +198,63 @@ def attribution_failures(cwd: Path, base: str, head: str) -> list[str]:
     if failures:
         failures.append(f"attribution: commit messages carry no Claude attribution. Redo these commits without "
                         f"those lines on a fresh branch from {base}, or set `[rules] no_attribution = false`")
+    return failures
+
+
+BAD_SUBJECTS = {"wip", "fix", "fixes", "update", "updates", "changes", "misc", "tmp", "temp", "test", "tests",
+                "cleanup", "review fixes", "address review"}
+FIXUP_PREFIXES = ("fixup!", "squash!", "amend!")
+
+
+def commit_settings(config: dict) -> tuple[bool, int, bool]:
+    """`[commits] check`, `subject_max` and `body`. ConfigError when a key has the wrong type."""
+    commits = config.get("commits", {})
+    if not isinstance(commits, dict):
+        raise ConfigError("[commits] must be a table")
+    for key in ("check", "body"):
+        if not isinstance(commits.get(key, True), bool):
+            raise ConfigError(f"[commits].{key} must be true or false, got {commits[key]!r}")
+    subject_max = commits.get("subject_max", 72)
+    if isinstance(subject_max, bool) or not isinstance(subject_max, int) or subject_max < 20:
+        raise ConfigError(f"[commits].subject_max must be a whole number of at least 20, got {subject_max!r}")
+    return commits.get("check", True), subject_max, commits.get("body", True)
+
+
+def commit_problem(subject: str, body: str, trailers: str, subject_max: int, need_body: bool) -> str | None:
+    """What is wrong with one commit message, or None."""
+    if not subject:
+        return "empty subject"
+    if len(subject) > subject_max:
+        return f"subject is {len(subject)} characters, over {subject_max}"
+    if subject.endswith("."):
+        return "subject ends with a period"
+    if not subject[0].isupper() and not subject[0].isdigit() and subject[0] != "`":
+        return "subject does not start with a capital letter"
+    if subject.lower().startswith(FIXUP_PREFIXES) or subject.lower().rstrip(" .!:;,") in BAD_SUBJECTS:
+        return "subject says nothing about the change"
+    if need_body:
+        in_trailers = {line.strip() for line in trailers.splitlines()}
+        if not [line for line in body.splitlines() if line.strip() and line.strip() not in in_trailers]:
+            return "no body explaining why"
+    return None
+
+
+def commit_failures(cwd: Path, base: str, head: str, subject_max: int, need_body: bool) -> list[str]:
+    """One failure per non-merge commit of base..head whose message breaks the format."""
+    code, out = git_out(["log", "--format=%H%x00%P%x00%s%x00%b%x00%(trailers)%x1e", f"{base}..{head}"], cwd)
+    if code != 0:
+        return [f"commit: could not read the commit messages of {base}..{head}"]
+    failures = []
+    for entry in out.split("\x1e"):
+        if not entry.strip():
+            continue
+        sha, parents, subject, body, trailers = (entry.lstrip("\n").split("\x00") + [""] * 5)[:5]
+        if len(parents.split()) > 1:
+            continue
+        if problem := commit_problem(subject.strip(), body, trailers, subject_max, need_body):
+            failures.append(f'commit {sha[:9]}: {problem}: "{subject.strip()}"')
+    if failures:
+        failures.append("commit: reword them with `git rebase -i` on a fresh branch, or set `[commits] check = false`")
     return failures
 
 

@@ -109,6 +109,13 @@ scratch = ".claude/tmp"
 # header_exempt = ["CHANGELOG.md", "THIRD_PARTY.md"]
 # uncovered_ignore = []
 
+[commits]
+# `slice verify` checks every commit message of a slice: a capitalised subject without a trailing period, at
+# most subject_max characters and not "wip" or "fix", and a body that says why. Defaults: true, 72, true.
+# check = false
+# subject_max = 72
+# body = false
+
 [rules]
 # Extra one-line rules for this project, shown to every agent.
 notes = []

@@ -9,6 +9,14 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.78
+
+- `slice verify` checks every non-merge commit message of the slice: a capitalised subject of at most
+  `[commits] subject_max` (72) characters with no trailing period, not `wip`, `fix`, `update` and similar or a
+  `fixup!`/`squash!`/`amend!` prefix, and, unless `[commits] body = false`, a body besides trailers
+  (`commit <sha9>: <problem>: "<subject>"`). `[commits] check = false` turns it off.
+- Upgrade: none, unless a project's slice commits break the format; reword them or set `[commits] check = false`.
+
 ## 0.2.77
 
 - The docs gate in `slice verify` keeps the index the complete and true map: a doc under the index's folder that
