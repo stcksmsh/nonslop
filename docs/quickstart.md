@@ -149,7 +149,7 @@ nonslop gates
 nonslop: gates passed
 ```
 
-Before it runs the gates, `slice verify` waits on the machine gate, up to 10 minutes, when the scratch disk has under 10 GB free; `nonslop gate` shows which check fails.
+Before it runs the gates, `slice verify` waits on the machine gate, up to 10 minutes, when the machine gate fails (low memory, disk space, high load, or battery); `nonslop gate` shows which check fails.
 
 A project without CI has nothing for the merge guard to wait on: put its test and lint commands in `[verify].run` and set `allow_no_ci = true` under `[merge]`. `nonslop init` warns while both `[verify].run` and `[done].run` are empty.
 

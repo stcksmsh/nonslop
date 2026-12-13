@@ -147,6 +147,7 @@ def cmd_new(args: list[str]) -> int:
 GATE_INTERVAL_S = 60
 GATE_TIMEOUT_S = 600
 VERIFY_STALE_S = 2 * 3600  # older than any verify runs: the machine wait, slop and the gates' shared deadline
+GATE_LOG_MAX_AGE_S = 7 * 24 * 3600  # verify's per-run gate logs are kept this long
 
 
 def machine_busy(path: Path) -> tuple[int, str]:
@@ -204,6 +205,14 @@ def cmd_verify(args: list[str]) -> int:
         failures.append(f"`{branch}` does not contain the current `origin/{default}`: merge it in and re-run the checks")
     # The pid keeps two verifies of one head out of each other's tree.
     tree = state_dir(config, main) / "verify" / f"{head[:12]}-{os.getpid()}"
+    # Each verify leaves its gate logs behind; only those per-run logs are pruned, never a gate-<name>.log.
+    for log in tree.parent.glob("gate-*.log"):
+        try:
+            old = time.time() - log.stat().st_mtime > GATE_LOG_MAX_AGE_S
+            if old and re.fullmatch(r"gate-.+-[0-9a-f]{12}-\d+\.log", log.name):
+                log.unlink()
+        except OSError:  # another verify pruned it first
+            continue
     for left in tree.parent.glob(f"{head[:12]}*"):  # leftovers of interrupted verifies of this head
         pid = left.name[13:]
         # A pid that is ours, or one still running past any verify's length, was reused after a killed verify.

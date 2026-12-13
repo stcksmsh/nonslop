@@ -9,6 +9,10 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/compatibility.md](docs/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.71
+
+The finish check looks a branch's pull request up by the branch it pushed to (its upstream), so a builder whose local branch is named differently from its pushed slice branch is no longer told there is no pull request; with no upstream it uses the local name, as before. Its retry count is kept per agent on a branch, so two agents handing back in turn on one branch no longer reset each other's count and each is released at its own limit. `slice verify` removes its per-run gate logs (`gate-<name>-<head>-<pid>.log` under the verify state directory) older than 7 days when it starts; the finish check's `gate-<name>.log` is not touched. The quickstart's machine-gate note names every check that makes verify wait, the Monorepos note says `init` follows the nearest-config rule, and the reviewer agent is told not to `git checkout` or `git switch` in the main checkout.
+
 ## 0.2.70
 
 `nonslop init` no longer adds `nonslop@nonslop` to `enabledPlugins` when your user settings, the project's settings or its local settings already enable a nonslop plugin under another marketplace name (a claude.ai-synced `nonslop@synced`), which may load the hooks twice; it prints a `skip` line instead. A missing or unparsable settings file counts as not enabled. In a monorepo the CLI (`doctor`, `check`, `gates`, `rules`) now reads the nearest `.nonslop.toml` walking up from the working directory, as the hooks and `slice` do, instead of only the one at the git top, and runs its gates from that file's directory, with scratch and state resolved there, as the hooks do. The quickstart's command output is regenerated from a real run.

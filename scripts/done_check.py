@@ -90,8 +90,12 @@ def check_pr(cwd: Path, branch: str) -> tuple[str | None, bool]:
     """(problem, merged): `merged` when the PR is merged and HEAD holds nothing it did not carry."""
     if shutil.which("gh") is None:
         return "gh not installed, cannot verify the pull request", False
-    # Named by branch so a worktree on another local branch still finds the slice's PR. Over REST, as the
-    # merge guard does: cloud sessions refuse the GraphQL that `gh pr view` uses.
+    # Named by the branch pushed to, so a worktree on another local branch still finds the slice's PR. Over
+    # REST, as the merge guard does: cloud sessions refuse the GraphQL that `gh pr view` uses.
+    code, upstream = run(["git", "rev-parse", "--abbrev-ref", "@{upstream}"], cwd)
+    remote, _, pushed = upstream.partition("/")
+    if code == 0 and pushed and remote in git_out(["remote"], cwd)[1].splitlines():  # not a local upstream
+        branch = pushed
     code, out = run(["gh", "api", branch_pulls_path("repos/{owner}/{repo}", "{owner}", branch)], cwd)
     try:
         listed = json.loads(out) if code == 0 else None
@@ -174,13 +178,14 @@ def collect_failures(config: dict, cwd: Path, log_dir: Path, branch: str, mapped
 
 def retries_exhausted(state_file: Path, key: str, failures: list[str], limit: int, agent: str) -> bool:
     """Count how often each exact failure set has come back for this branch, in a row or not.
-    A different agent on the branch (a fix round, a re-dispatch) starts a fresh count."""
+    Each agent on the branch (a fix round, a re-dispatch) keeps its own count, so interleaved
+    agents do not reset each other."""
     digest = hashlib.sha256("\n".join(failures).encode()).hexdigest()
     state = load_state(state_file)
-    entry = state.get(key, {})
-    counts = entry.get("counts", {}) if entry.get("agent", agent) == agent else {}
+    agents = state.get(key, {}).get("agents", {})
+    counts = agents.setdefault(agent, {})
     counts[digest] = counts.get(digest, 0) + 1
-    state[key] = {"counts": counts, "failures": failures, "agent": agent}
+    state[key] = {"agents": agents, "failures": failures}
     write_json(state_file, state)
     return counts[digest] > limit
 
@@ -192,10 +197,17 @@ def load_state(state_file: Path) -> dict:
         return {}
 
 
-def clear_state(state_file: Path, key: str) -> None:
+def clear_state(state_file: Path, key: str, agent: str | None = None) -> None:
+    """Drop the key, or only `agent`'s count under it (the key goes with its last agent)."""
     state = load_state(state_file)
-    if state.pop(key, None) is not None:
-        write_json(state_file, state)
+    entry = state.get(key)
+    if entry is None:
+        return
+    agents = entry.get("agents", {})
+    agents.pop(agent, None)
+    if agent is None or not agents:
+        del state[key]
+    write_json(state_file, state)
 
 
 def auto_clean(config: dict, cwd: Path) -> None:
@@ -367,7 +379,7 @@ def check(hook_input: dict, report: str | None, let_go: list[str] | None = None)
     if report is not None and handback_denials(config, cwd, agent, current=current) >= HANDBACK_DENIALS:
         released = True
     if released:
-        clear_state(state_file, key)  # a fix round on this branch starts at retry 0
+        clear_state(state_file, key, agent)  # this agent's next round on the branch starts at retry 0
         if branch.startswith(prefix):
             slices.touch(config, cwd, branch, status="released",
                          done_check={"sha": sha, "ok": False, "failures": failures})
