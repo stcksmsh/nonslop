@@ -207,7 +207,38 @@ def test_odd_input(work: Path) -> None:
                   result.returncode == 0 and "AttributeError" not in result.stderr, result.stderr[-400:])
 
 
+def test_cloud_marker(work: Path) -> None:
+    """H8: a cloud session has no transcript; the coordinator's invocation is recorded in scratch instead."""
+    repo = make_repo(work, "marker", "# State\n## Next\nShip it.\n")
+    resume = "You are the coordinator. Continue where you were"
+
+    def compact(session: str) -> str:
+        return hook({"cwd": str(repo), "session_id": session, "source": "compact"}).stdout
+
+    check("H8: no marker, no transcript: a compaction prints the full rules", has_rules(compact("none")))
+    hook({"cwd": str(repo), "session_id": "typed", "hook_event_name": "UserPromptSubmit",
+          "prompt": "/nonslop:coordinator plan the audit"}, "--late")
+    out = compact("typed")
+    check("H8: a typed coordinator command is marked: compaction prints the resume line and the state, not the rules",
+          out.startswith(resume) and "Ship it." in out and not has_rules(out), out[:300])
+    hook({"cwd": str(repo), "session_id": "skill", "hook_event_name": "PostToolUse", "tool_name": "Skill",
+          "tool_input": {"skill": "nonslop:coordinator"}}, "--late")
+    out = compact("skill")
+    check("H8: the Skill tool call is marked too", out.startswith(resume) and not has_rules(out), out[:300])
+    hook({"cwd": str(repo), "session_id": "other", "hook_event_name": "UserPromptSubmit",
+          "prompt": "please read about /nonslop:coordinator"}, "--late")
+    hook({"cwd": str(repo), "session_id": "sub", "agent_id": "a1", "hook_event_name": "UserPromptSubmit",
+          "prompt": "/nonslop:coordinator"}, "--late")
+    check("H8: a prompt that only mentions the skill, or a subagent's, is not marked",
+          has_rules(compact("other")) and has_rules(compact("sub")))
+    out = compact("typed")
+    check("H8: the marker survives the compaction it served", out.startswith(resume), out[:300])
+    clear = hook({"cwd": str(repo), "session_id": "typed", "source": "clear"}).stdout
+    check("H8: a clear start still prints the full rules", has_rules(clear), clear[:200])
+
+
 def run_tests(work: Path) -> None:
+    test_cloud_marker(work)
     test_cap(work)
     test_cap_many_slices(work)
     test_unwritable_scratch(work)
