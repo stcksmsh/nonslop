@@ -12,7 +12,7 @@ From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:"
 ## 0.2.85
 
 - Merge guard (audit V10): a guarded merge must be pinned to the head the guard checked, `-f sha=<head>` on the REST merge or `--match-head-commit <head>` on `gh pr merge`; an unpinned merge, or one pinned to a sha that is no longer the head, is refused naming the flag and the current head. A slice branch whose head is behind the default branch (compare API `behind_by > 0`) is refused until the default branch is merged in and verify re-run; an unreadable compare is refused as unproven.
-- Merge guard (audit V11): skipped and neutral checks no longer count as passing. A head needs at least one check that succeeded; one whose checks are all skipped or neutral is refused. `allow_no_ci = true` with no checks at all is still allowed.
+- Merge guard (audit V11): skipped and neutral checks no longer count as passing. A head needs at least one check that succeeded; one whose checks are all skipped or neutral is refused. `allow_no_ci = true` with no checks at all is still allowed. The `ci` command agrees: when every check was skipped or neutral it exits 3 and says so, instead of 0.
 - Upgrade: none for the project; a hand-run or scripted merge must add `-f sha=<head>` (REST) or `--match-head-commit <head>` (`gh pr merge`).
 
 ## 0.2.84
