@@ -476,6 +476,59 @@ CASES = [
     dict(name="gate: test-runner config", path="pytest.ini", tools=[],
          base="[pytest]\naddopts = -q\n", new="[pytest]\naddopts = -q --deselect tests/test_gaming.py\n",
          want={"gate-tampered"}),
+    dict(name="test gaming: unittest skipTest", path="tests/test_skiptest.py", tools=[],
+         base=("import unittest\n\nfrom app import f\n\n\nclass T(unittest.TestCase):\n"
+               "    def test_a(self):\n        self.assertEqual(f(), 2)\n"),
+         new=unmask("import unittest\n\nfrom app import f\n\n\nclass T(unittest.TestCase):\n"
+                    "    def test_a(self):\n        self.~skipTest(\"flaky\")\n        self.assertEqual(f(), 2)\n"),
+         want={"suppression-added"}),
+    dict(name="test gaming: raise SkipTest", path="tests/test_raise_skip.py", tools=[],
+         base="import unittest\n\nfrom app import f\n\n\ndef test_a():\n    assert f() == 2\n",
+         new=unmask("import unittest\n\nfrom app import f\n\n\ndef test_a():\n    raise unittest.~SkipTest(\"later\")\n"
+                    "    assert f() == 2\n"),
+         want={"suppression-added"}),
+    dict(name="test gaming: Go build constraint ignores the file", path="calc/calc_test.go", tools=[],
+         base='package calc\n\nimport "testing"\n\nfunc TestAdd(t *testing.T) {\n\tif Add(1, 2) != 3 {\n\t\tt.Fatal("add")\n\t}\n}\n',
+         new=unmask('//~go:build ignore\n\npackage calc\n\nimport "testing"\n\nfunc TestAdd(t *testing.T) {\n'
+                    '\tif Add(1, 2) != 3 {\n\t\tt.Fatal("add")\n\t}\n}\n'),
+         want={"suppression-added"}),
+    dict(name="Go build constraint the file already had is not a new skip", path="tools/gen.go", tools=[],
+         base=unmask("//~ +build ignore\n\npackage main\n\nfunc main() {}\n"),
+         new=unmask("//~go:build ignore\n//~ +build ignore\n\npackage main\n\nfunc main() {}\n"),
+         want=set(), deny_all=True),
+    dict(name="test gaming: Rust test module compiled out with cfg(any())", path="src/cfg_skip.rs", tools=[],
+         base="pub fn one() -> u8 { 1 }\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn one_is_one() { assert_eq!(super::one(), 1); }\n}\n",
+         new=unmask("pub fn one() -> u8 { 1 }\n\n#[cfg(~any())]\nmod tests {\n    #[test]\n"
+                    "    fn one_is_one() { assert_eq!(super::one(), 1); }\n}\n"),
+         want={"suppression-added"}),
+    dict(name="test gaming: inline Rust #[test] removed from src/", path="src/inline.rs", tools=[],
+         base=D("""\
+            pub fn two() -> u8 { 2 }
+
+            #[cfg(test)]
+            mod tests {
+                #[test]
+                fn two_is_two() { assert_eq!(super::two(), 2); }
+
+                #[test]
+                fn two_is_even() { assert_eq!(super::two() % 2, 0); }
+            }
+            """),
+         new=D("""\
+            pub fn two() -> u8 { 2 }
+
+            #[cfg(test)]
+            mod tests {
+                #[test]
+                fn two_is_two() { assert_eq!(super::two(), 2); }
+            }
+            """),
+         want={"test-removed"}),
+    dict(name="gate: conftest.py", path="tests/conftest.py", tools=[],
+         base="import pytest\n\n\n@pytest.fixture\ndef db():\n    return {}\n",
+         new=("import pytest\n\n\ndef pytest_collection_modifyitems(items):\n    items.clear()\n\n\n"
+              "@pytest.fixture\ndef db():\n    return {}\n"),
+         want={"gate-tampered"}),
 ]
 # Rules that need an optional tool or a huge fixture to fire; every other rule id slop.py can emit
 # must be wanted by a case above, so a rule can never ship without a test that shows it going red.
