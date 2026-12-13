@@ -542,8 +542,8 @@ def test_slices(repo: Path, tree: Path) -> None:
         result = nonslop(repo, "slice", "review", "claude/widget", "must-fix", "--sha", git(tree, "rev-parse", "HEAD"))
     esc = [l for l in result.stdout.splitlines() if l.startswith("ESCALATE:")]
     check("the third must-fix round escalates instead of looping", bool(esc), result.stdout)
-    check("the escalation does not hand the problem to the owner",
-          bool(esc) and "owner" not in esc[0] and "re-slice" in esc[0] and "park" in esc[0], esc)
+    check("the escalation brings the owner the merge-or-one-more-round decision",
+          bool(esc) and "ACTION: decide claude/widget: merge now" in esc[0] and "one more round" in esc[0], esc)
 
     git(tree, "checkout", "-q", "-b", "wip-elsewhere")
     (tree / "src" / "widget.py").write_text("def widget():\n    return 9\n", encoding="utf-8")

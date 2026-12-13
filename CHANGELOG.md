@@ -9,6 +9,14 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.75
+
+- Review rounds are capped at 2 per pull request (`[slice] max_review_rounds`, default 2). The second must-fix
+  verdict prints `ESCALATE:` and `status` adds the same action: the coordinator brings the owner one decision,
+  merge now plus a follow-up slice for the open findings, or one more round, instead of re-slicing or parking
+  on its own. Re-reviews look only at the diff since the last reviewed sha.
+- Upgrade: a project that wants escalation at the third round sets `max_review_rounds = 3` under `[slice]`.
+
 ## 0.2.74
 
 - Installs no longer include the repository's internals. The marketplace entry's plugin source is now

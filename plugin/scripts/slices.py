@@ -19,7 +19,7 @@ from nonslop_config import attribution_lines, git_out, read_json, state_dir, wri
 
 REQUIRED_SECTIONS = ("task", "branch", "scope", "done means")
 OPEN = ("open", "blocked", "released")
-REVIEW_CAP = 3
+DEFAULT_REVIEW_CAP = 2
 SLOP = Path(__file__).resolve().parent.parent / "tools" / "slopstop" / "slop.py"
 
 

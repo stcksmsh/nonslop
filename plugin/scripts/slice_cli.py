@@ -75,6 +75,20 @@ def max_in_flight(config: dict) -> int:
     print(f"nonslop: [slice] max_in_flight must be an integer of 1 or more, got {value!r}; using {DEFAULT_MAX_IN_FLIGHT}")
     return DEFAULT_MAX_IN_FLIGHT
 
+def review_cap(config: dict) -> int:
+    section = config.get("slice", {})
+    value = section.get("max_review_rounds", slices.DEFAULT_REVIEW_CAP) if isinstance(section, dict) else None
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 1:
+        return value
+    print(f"nonslop: [slice] max_review_rounds must be an integer of 1 or more, got {value!r}; using {slices.DEFAULT_REVIEW_CAP}")
+    return slices.DEFAULT_REVIEW_CAP
+
+
+def decide_text(ref: str) -> str:
+    return (f"ACTION: decide {ref}: merge now (owner merges on GitHub) + follow-up slice for the open findings, "
+            "or one more round")
+
+
 def cmd_new(args: list[str]) -> int:
     force = "--force" in args
     paths = [a for a in args if not a.startswith("--")]
@@ -315,9 +329,9 @@ def cmd_review(args: list[str]) -> int:
     slices.save(config, main, record)
     rounds = slices.must_fix_rounds(record)
     print(f"ok  {branch} at {head[:9]}: {verdict} (must-fix rounds so far: {rounds})")
-    if verdict == "must-fix" and rounds >= slices.REVIEW_CAP:
-        print(f"ESCALATE: {rounds} review rounds have not converged. Stop sending it back; "
-              "re-slice or rescope it, send a fresh builder (opus if it was sonnet), or park it and take the next ready slice.")
+    if verdict == "must-fix" and rounds >= review_cap(config):
+        print(f"ESCALATE: {rounds} must-fix rounds have not converged. Stop sending it back and bring the owner one decision. "
+              + decide_text(branch))
     return 0
 
 
@@ -454,6 +468,7 @@ def slice_lines(config: dict, root: Path, remote: bool) -> tuple[list[str], str]
     main = main_root(root) or root
     prefix = prefix_of(config)
     default = default_branch(main)
+    cap = review_cap(config)
     if remote:
         git_out(["fetch", "--quiet", "--prune", "origin"], main, timeout=120)
     records = {r["branch"]: r for r in slices.all_records(config, main)}
@@ -501,8 +516,8 @@ def slice_lines(config: dict, root: Path, remote: bool) -> tuple[list[str], str]
             parts.append("verify " + ("none" if not verify else ("stale" if verify.get("sha") != head else
                                                                  "ok" if verify.get("ok") else "FAILED")))
             parts.append("review " + ("none" if not review else ("stale" if review.get("sha") != head else review["verdict"])))
-            if slices.must_fix_rounds(record) >= slices.REVIEW_CAP:
-                actions.append(f"{slices.must_fix_rounds(record)} must-fix rounds: re-slice or rescope, fresh builder, or park and take the next slice")
+            if slices.must_fix_rounds(record) >= cap:
+                actions.append(f"{slices.must_fix_rounds(record)} must-fix rounds: " + decide_text(branch))
         if tree := trees.get(branch):
             unsaved = slices.unsaved(tree, (prs or {}).get(branch))
             parts.append(f"worktree {tree}" + "".join(f" {word}" for word in unsaved))

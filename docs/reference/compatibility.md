@@ -58,7 +58,7 @@ These are printed on stdout. Other lines around them are for people and may chan
 
 - `ok  <text>`: success of `slice new`, `slice verify`, `slice review` and `slice close` (two spaces after `ok`).
 - `FAIL <text>`: one per failure of `slice verify`, then a summary `FAIL <branch> at <sha9>: <n> failure(s)`. The text of a gate failure ([scripts/gates.py](../../plugin/scripts/gates.py) `run_gate`) and of a slop-check failure spans several lines, so a `FAIL` line can be followed by continuation lines without the prefix. Count failures from the verdict line, not by counting `FAIL` lines.
-- `ESCALATE: <text>`: `slice review` recorded the third must-fix round or more.
+- `ESCALATE: <text>`: `slice review` recorded a must-fix round at or past `[slice] max_review_rounds` (default 2, so the second); the text carries `ACTION: decide <branch>: merge now ... or one more round`.
 - The last line of `slice verify` when it reached a verdict: one JSON object, `{"type": "verdict", "slice": <branch>, "sha": <full sha>, "ok": <bool>, "failures": <int>}` (`slice_cli.py` `cmd_verify`).
 - `slice show`: the slice record as one JSON object (see [Slice records](#slice-records)).
 - `nonslop check --json`: slopstop's findings as a JSON array of objects with `rule`, `file`, `line`, `msg`, `sev` (`block` or `warn`), `tool` and `hint` (`slop.py` `cmd_check`). With `--json`, stdout holds only that array; the gate lines go to stderr (`cli/nonslop` `cmd_check`).
@@ -87,6 +87,7 @@ Every table and key the code reads. This is the reference; [docs/workflow.md, Co
 | `[slop]` | `stop_retries` | `2` | Times Stop blocks on the same findings before letting go | stable |
 | `[slop]` | `warn` | `[]` | Rule ids forced to warn | stable |
 | `[slice]` | `max_in_flight` | `1` | Most open slices; `slice new` refuses another | stable |
+| `[slice]` | `max_review_rounds` | `2` | Must-fix review rounds before `slice review` prints `ESCALATE:` and `status` asks for an owner decision | stable |
 | `[done]` | `branch_prefix` | `"claude/"` | Branches the finish checks and the merge guard treat as slices | stable |
 | `[done]` | `require` | `["clean_tree", "pushed", "pr"]` | Finish checks a slice must pass | stable |
 | `[done]` | `run` | `[]` | `[commands]` keys run as gates before a slice may end | stable |
