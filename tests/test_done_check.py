@@ -2,6 +2,7 @@
 
 Run: python3 tests/test_done_check.py
 """
+import importlib
 import json
 import os
 import subprocess
@@ -11,6 +12,8 @@ from pathlib import Path
 import test_stop_hooks
 from harness import PLUGIN, run
 from test_stop_hooks import CONFIG, check, git, make_repo, stop, worktree
+
+done_check = importlib.import_module("done_check")
 
 # Lists an open pull request only for the head branch named in FAKE_HEAD.
 FAKE_GH = """\
@@ -99,11 +102,25 @@ def interleaved_agents(work: Path) -> None:
           code == 2 and entry == {"agents": {"a1": {digest: 1}}, "failures": entry["failures"]}, (code, entry))
 
 
+def quoted_paths(work: Path) -> None:
+    """git quotes non-ASCII paths unless told not to; the changed-file list must hold the real names."""
+    repo = make_repo(work / "qp")
+    tree = worktree(repo, "qp")
+    for name in ("é.py", "a b.py"):
+        (tree / name).write_text("U = 1\n", encoding="utf-8")
+        git(tree, "add", name)
+    git(tree, "commit", "-qm", "u")
+    changed = sorted(done_check.changed_files(tree))
+    check("done-check lists é.py and `a b.py` by their names, unquoted", changed == ["a b.py", "é.py"], changed)
+
+
 def body(work: Path) -> None:
     (work / "up").mkdir()
     (work / "il").mkdir()
+    (work / "qp").mkdir()
     upstream_pr(work)
     interleaved_agents(work)
+    quoted_paths(work)
 
 
 if __name__ == "__main__":

@@ -198,6 +198,17 @@ def test_verify_bad_table(work: Path) -> None:
               and "Traceback" not in result.stderr, result.stdout + result.stderr)
 
 
+def test_verify_non_ascii_scope(work: Path) -> None:
+    """git quotes `é.py` as `"src/\\303\\251.py"` unless told not to; the scope check must see the real name."""
+    repo = make_repo(work)
+    cli(repo, "slice", "new", str(brief(repo, "uni", "src/é.py")))
+    commit(worktree(repo, "uni"), "src/é.py", "print(1)\n")
+    result = cli(repo, "slice", "verify", "claude/uni")
+    check("slice verify: a change to src/é.py is inside a scope that names it",
+          "outside the slice's scope" not in result.stdout and "ok  claude/uni verified" in result.stdout,
+          result.stdout + result.stderr)
+
+
 def stop(session: str, cwd: Path) -> subprocess.CompletedProcess:
     payload = {"cwd": str(cwd), "session_id": session, "hook_event_name": "SubagentStop", "agent_id": session,
                "stop_hook_active": False, "last_assistant_message": "DONE 1 abc"}
@@ -252,6 +263,7 @@ def body(work: Path) -> None:
     test_review_cap(work / "cap")
     test_verify_waits_on_gate(work / "gate")
     test_verify_bad_table(work / "table")
+    test_verify_non_ascii_scope(work / "uni")
     test_handback_approved_gate(work / "handback")
     test_handback_unwired_main(work / "unwired")
 

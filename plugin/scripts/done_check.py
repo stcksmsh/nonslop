@@ -152,7 +152,8 @@ def changed_files(cwd: Path) -> list[str]:
     code, base = git_out(["merge-base", f"origin/{default_branch(cwd)}", "HEAD"], cwd)
     if code != 0:
         return []
-    code, out = git_out(["diff", "--name-only", "--no-renames", f"{base}..HEAD"], cwd)
+    # core.quotePath=false: git would list é.py as "\303\251.py", outside any scope
+    code, out = git_out(["-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", f"{base}..HEAD"], cwd)
     return out.splitlines() if code == 0 else []
 
 
