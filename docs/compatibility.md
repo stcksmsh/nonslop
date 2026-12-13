@@ -104,6 +104,7 @@ Every table and key the code reads. This is the reference; [docs/workflow.md, Co
 | `[env]` | `scratch` | `".claude/tmp"` | Project-relative, git-ignored scratch root | stable |
 | `[env]` | `audio_sink` | none | A null audio sink agents must use | **experimental**: written for one project's audio tests; no other use seen |
 | `[rules]` | `notes` | `[]` | Extra one-line rules shown to every agent | stable |
+| `[rules]` | `no_attribution` | `true` | Fail verify and refuse a merge when a slice commit or the PR title or body credits Claude; `false` turns both off | stable |
 | `[profile.cloud]` | `<table>` | none | Tables laid over the rest of the file, key by key, in a cloud session ([scripts/nonslop_config.py](../scripts/nonslop_config.py) `apply_profile`) | **experimental**: new; the cloud and laptop split is used only in the author's own setup |
 | `[profile.laptop]` | `<table>` | none | The same, outside a cloud session | **experimental**: as `[profile.cloud]` |
 
