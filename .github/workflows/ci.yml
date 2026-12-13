@@ -27,12 +27,12 @@ jobs:
 
       - name: Manifests are valid JSON
         run: |
-          python -m json.tool .claude-plugin/plugin.json > /dev/null
+          python -m json.tool plugin/.claude-plugin/plugin.json > /dev/null
           python -m json.tool .claude-plugin/marketplace.json > /dev/null
-          python -m json.tool hooks/hooks.json > /dev/null
-          python -m json.tool templates/settings.json > /dev/null
+          python -m json.tool plugin/hooks/hooks.json > /dev/null
+          python -m json.tool plugin/templates/settings.json > /dev/null
 
       - name: Gates from .nonslop.toml
         # [verify].run: every tests/test_*.py, the slopstop selftest and the compile checks.
         # The tests commit in throwaway repositories and set their own identity there.
-        run: python cli/nonslop gates
+        run: python plugin/cli/nonslop gates
