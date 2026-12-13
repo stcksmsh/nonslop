@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+PLUGIN = ROOT / "plugin"
 SUBS = r"(view|diff|checks|list|merge|create|ready|edit|status|close|comment|review)\b"
 BAD = re.compile(r"gh (?:(?:-R|--repo)[ =]\S+ )?pr " + SUBS)
 DRAFT = re.compile(r"\bdraft (pull request|PR)\b|\*\*draft\*\* pull request|draft=true", re.I)
@@ -29,13 +30,13 @@ def frontmatter_problems() -> list[str]:
     problems = []
     for agent, peak in PEAK_CALLS.items():
         path = f"agents/{agent}.md"
-        fields = frontmatter(ROOT / path)
+        fields = frontmatter(PLUGIN / path)
         if "effort" in fields:
             problems.append(f"{path}: sets effort; leave it unset so the owner's /effort and the per-spawn effort apply")
         turns = fields.get("maxTurns", "")
         if not turns.isdigit() or not 3 * peak <= int(turns) <= 1000:
             problems.append(f"{path}: maxTurns {turns!r} is not an integer from {3 * peak} to 1000")
-    step9 = next((line for line in (ROOT / "agents/builder.md").read_text().splitlines() if line.startswith("9. ")), "")
+    step9 = next((line for line in (PLUGIN / "agents/builder.md").read_text().splitlines() if line.startswith("9. ")), "")
     if NO_WATCH not in step9:
         problems.append(f"agents/builder.md: step 9 lacks {NO_WATCH!r}")
     return problems
@@ -43,21 +44,21 @@ def frontmatter_problems() -> list[str]:
 
 def merge_text_problems() -> list[str]:
     stale = re.compile(r"never merge a pull request|you decide and merge|the owner merges|owner merges it|ACTION: merge", re.I)
-    return [f"{rel}: says the coordinator never merges" for rel in ("rules/core.md", "skills/coordinator/SKILL.md")
+    return [f"{rel}: says the coordinator never merges" for rel in ("plugin/rules/core.md", "plugin/skills/coordinator/SKILL.md")
             if stale.search((ROOT / rel).read_text())]
 
 
 def no_stop_text_problems() -> list[str]:
     stale = re.compile(r"give the owner `ACTION: decide` with the open findings|stop and give the owner|ACTION: mark|stop and report Blocked|or ask the owner|escalate to the owner", re.I)
     return [f"{rel}: stops on a problem the coordinator should handle" for rel in
-            ("rules/core.md", "skills/coordinator/SKILL.md", "docs/cloud-coordinator.md") if stale.search((ROOT / rel).read_text())]
+            ("plugin/rules/core.md", "plugin/skills/coordinator/SKILL.md", "docs/cloud-coordinator.md") if stale.search((ROOT / rel).read_text())]
 
 
 def defaults_text_problems() -> list[str]:
     problems = []
-    if not re.search(r"^model: sonnet$", (ROOT / "agents/builder.md").read_text(), re.M):
+    if not re.search(r"^model: sonnet$", (PLUGIN / "agents/builder.md").read_text(), re.M):
         problems.append("agents/builder.md: model is not sonnet")
-    skill = (ROOT / "skills/coordinator/SKILL.md").read_text()
+    skill = (PLUGIN / "skills/coordinator/SKILL.md").read_text()
     if "- default (`sonnet`)" not in skill:
         problems.append("skills/coordinator/SKILL.md: Choosing the model does not default to sonnet")
     if not re.search(r"came back partial.*SendMessage", skill):
@@ -71,8 +72,8 @@ def defaults_text_problems() -> list[str]:
 
 def lows_text_problems() -> list[str]:
     problems = []
-    skill = (ROOT / "skills/coordinator/SKILL.md").read_text()
-    wire = (ROOT / "skills/wire/SKILL.md").read_text()
+    skill = (PLUGIN / "skills/coordinator/SKILL.md").read_text()
+    wire = (PLUGIN / "skills/wire/SKILL.md").read_text()
     if "/autocompact 250k" in skill:
         problems.append("skills/coordinator/SKILL.md: still tells the owner to run /autocompact")
     if "/autocompact 250k" not in (ROOT / "README.md").read_text():
@@ -83,21 +84,21 @@ def lows_text_problems() -> list[str]:
         problems.append("skills/coordinator/SKILL.md: Start asks the owner what is needed from them")
     if "Infer whether the project has a user interface" not in wire:
         problems.append("skills/wire/SKILL.md: step 4.4 does not infer the user interface")
-    if "report `BLOCKED`" not in (ROOT / "rules/core.md").read_text():
+    if "report `BLOCKED`" not in (PLUGIN / "rules/core.md").read_text():
         problems.append("rules/core.md: no longer tells builders to report BLOCKED")
     return problems
 
 
 def texts_setup_problems() -> list[str]:
     problems = []
-    skill = (ROOT / "skills/coordinator/SKILL.md").read_text()
+    skill = (PLUGIN / "skills/coordinator/SKILL.md").read_text()
     if "run `NONSLOP status`; stop only if the project has no `.nonslop.toml`" not in skill:
         problems.append("skills/coordinator/SKILL.md: Start stops when # nonslop is missing instead of running `NONSLOP status`")
     if "`git -C <dead worktree> push -u origin <branch>`. Then send a builder" not in skill:
         problems.append("skills/coordinator/SKILL.md: DIRTY/UNPUSHED does not commit and push the leftovers before dispatching")
-    if "continue from the pushed commits" not in (ROOT / "agents/builder.md").read_text():
+    if "continue from the pushed commits" not in (PLUGIN / "agents/builder.md").read_text():
         problems.append("agents/builder.md: does not continue from the pushed branch")
-    for path in sorted((ROOT / "scripts").glob("*.py")):
+    for path in sorted((PLUGIN / "scripts").glob("*.py")):
         for n, line in enumerate(path.read_text().splitlines(), 1):
             if DRAFT.search(line) or "gh pr ready" in line:
                 problems.append(f"{path.relative_to(ROOT)}:{n}: {line.strip()[:100]}")
@@ -107,48 +108,48 @@ def texts_setup_problems() -> list[str]:
 def deep_pass_text_problems() -> list[str]:
     """Texts the 2026-12-12 deep pass found contradicting the code or the rules."""
     problems = []
-    skill = (ROOT / "skills/coordinator/SKILL.md").read_text()
+    skill = (PLUGIN / "skills/coordinator/SKILL.md").read_text()
     if "wait for the answer" in skill or "under Owner only in the state file" not in skill:
         problems.append("skills/coordinator/SKILL.md: a decision for the owner must be recorded under Owner only, not waited for")
     if re.search(r"fifteen files|over 8 files", skill):
         problems.append("skills/coordinator/SKILL.md: states a file limit other than the enforced one")
-    if "one at a time" not in (ROOT / "agents/builder.md").read_text():
+    if "one at a time" not in (PLUGIN / "agents/builder.md").read_text():
         problems.append("agents/builder.md: haiku delegates must run one at a time")
-    if "owner merges the wiring PR" not in (ROOT / "skills/wire/SKILL.md").read_text():
+    if "owner merges the wiring PR" not in (PLUGIN / "skills/wire/SKILL.md").read_text():
         problems.append("skills/wire/SKILL.md: the owner merges the wiring PR")
-    if "commit both to the default branch" in (ROOT / "cli" / "nonslop").read_text():
+    if "commit both to the default branch" in (PLUGIN / "cli" / "nonslop").read_text():
         problems.append("cli init: tells the owner to commit to the default branch")
-    if "over 8 files" in (ROOT / "scripts/slice_cli.py").read_text():
+    if "over 8 files" in (PLUGIN / "scripts/slice_cli.py").read_text():
         problems.append("scripts/slice_cli.py: refusal text hardcodes a file limit")
     return problems
 
 
 def ci_wait_text_problems() -> list[str]:
     """CI is waited on with `nonslop ci`, not hand-written polling or `gh pr checks --watch` (which exits 1 before checks exist)."""
-    step10 = next((line for line in (ROOT / "skills/coordinator/SKILL.md").read_text().splitlines() if line.startswith("10. ")), "")
+    step10 = next((line for line in (PLUGIN / "skills/coordinator/SKILL.md").read_text().splitlines() if line.startswith("10. ")), "")
     problems = [] if "`NONSLOP ci <n>`" in step10 else ["skills/coordinator/SKILL.md: step 10 does not wait with `NONSLOP ci <n>`"]
     return problems + [f"{p.relative_to(ROOT)}: names `checks --watch`" for d in ("skills", "agents")
-                       for p in sorted((ROOT / d).rglob("*")) if p.is_file() and "checks --watch" in p.read_text()]
+                       for p in sorted((PLUGIN / d).rglob("*")) if p.is_file() and "checks --watch" in p.read_text()]
 
 
 def reviewer_text_problems() -> list[str]:
     """A reviewer that checks out another commit in the main checkout moves the coordinator's tree under it."""
-    text = (ROOT / "agents/reviewer.md").read_text()
+    text = (PLUGIN / "agents/reviewer.md").read_text()
     return [] if "Never `git checkout` or `git switch` in the main checkout" in text else [
         "agents/reviewer.md: does not forbid `git checkout`/`git switch` in the main checkout"]
 
 
 def attribution_text_problems() -> list[str]:
     """The owner's rule: no agent credits Claude anywhere, whatever the harness asks for."""
-    paths = ("agents/builder.md", "agents/reviewer.md", "skills/coordinator/SKILL.md", "rules/core.md")
+    paths = ("plugin/agents/builder.md", "plugin/agents/reviewer.md", "plugin/skills/coordinator/SKILL.md", "plugin/rules/core.md")
     problems = [f"{rel}: does not forbid Claude attribution" for rel in paths if NO_ATTRIBUTION not in (ROOT / rel).read_text()]
-    if "attribution lines from your system reminder" in (ROOT / "agents/builder.md").read_text():
+    if "attribution lines from your system reminder" in (PLUGIN / "agents/builder.md").read_text():
         problems.append("agents/builder.md: still tells the builder to add the attribution lines")
     return problems
 
 
 def main() -> int:
-    files = [p for d in ("agents", "skills", "rules") for p in sorted((ROOT / d).rglob("*.md"))] + [ROOT / "docs/workflow.md"]
+    files = [p for d in ("agents", "skills", "rules") for p in sorted((PLUGIN / d).rglob("*.md"))] + [ROOT / "docs/workflow.md"]
     hits = [
         f"{p.relative_to(ROOT)}:{n}: {line.strip()[:100]}"
         for p in files

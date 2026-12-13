@@ -7,9 +7,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-from harness import ROOT, run
+from harness import PLUGIN, run
 
-sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(PLUGIN / "scripts"))
 import test_verify_trust as trust
 from nonslop_config import ConfigError, attribution_lines, no_attribution
 from test_verify_trust import CONFIG, PY, check, git, nonslop
@@ -150,7 +150,7 @@ def merge_guard(work: Path) -> None:
         pr_file.write_text(json.dumps({"title": title, "body": body}), encoding="utf-8")
         payload = {"cwd": str(repo), "session_id": "m", "tool_name": "Bash",
                    "tool_input": {"command": "gh pr merge 5 --squash"}}
-        return subprocess.run([PY, str(ROOT / "scripts" / "guard.py")], input=json.dumps(payload), capture_output=True,
+        return subprocess.run([PY, str(PLUGIN / "scripts" / "guard.py")], input=json.dumps(payload), capture_output=True,
                               text=True, check=False, env=env).stdout
 
     body = f"Adds the parser.\n\n{GENERATED}\n"

@@ -8,7 +8,8 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-BIN = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT / "cli" / "nonslop"
+PLUGIN = ROOT / "plugin"
+BIN = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else PLUGIN / "cli" / "nonslop"
 
 
 def init(repo: Path, source: Path, home: Path) -> subprocess.CompletedProcess:
@@ -222,7 +223,7 @@ def main() -> None:
 
         script = ("import sys; sys.modules['fcntl'] = None; sys.path.insert(0, sys.argv[1]); import dispatch\n"
                   "with open(sys.argv[2], 'rb') as h:\n    dispatch.lock(h); dispatch.lock(h)\n")
-        result = subprocess.run([sys.executable, "-c", script, str(ROOT / "scripts"), str(work / "a.toml")],
+        result = subprocess.run([sys.executable, "-c", script, str(PLUGIN / "scripts"), str(work / "a.toml")],
                                 capture_output=True, text=True, check=False)
         assert result.returncode == 0 and result.stderr.count("no fcntl") == 1, result.stderr
     finally:

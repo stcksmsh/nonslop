@@ -10,7 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from harness import ROOT, run
+from harness import PLUGIN, ROOT, run
 
 passed = failed = 0
 CONFIG = "[slice]\nmax_in_flight = 9\n[done]\nbranch_prefix = \"claude/\"\n[env]\nscratch = \".claude/tmp\"\n"
@@ -41,13 +41,13 @@ def hook(script: Path, cwd: Path, tool: str, tool_input: dict, agent: str = "a1"
                           text=True, check=False, env={**os.environ, **(env or {})})
 
 
-def guard(cwd: Path, command: str, agent: str = "a1", script: Path = ROOT / "scripts" / "guard.py",
+def guard(cwd: Path, command: str, agent: str = "a1", script: Path = PLUGIN / "scripts" / "guard.py",
           env: dict | None = None) -> str:
     return hook(script, cwd, "Bash", {"command": command}, agent, env).stdout
 
 
 def slop_pre(cwd: Path, command: str) -> str:
-    return hook(ROOT / "tools" / "slopstop" / "slop.py", cwd, "Bash", {"command": command}, args=("hook", "pre")).stdout
+    return hook(PLUGIN / "tools" / "slopstop" / "slop.py", cwd, "Bash", {"command": command}, args=("hook", "pre")).stdout
 
 
 def verdict(name: str, out: str, deny: bool) -> None:
@@ -90,7 +90,7 @@ def test_config(repo: Path) -> None:
     main_config.write_text("[slice\n", encoding="utf-8")
     try:
         verdict("the coordinator's Bash call with a malformed .nonslop.toml", guard(repo, "ls", agent=""), True)
-        script = ROOT / "scripts" / "guard.py"
+        script = PLUGIN / "scripts" / "guard.py"
         for tool, tool_input in [("Read", {"file_path": str(main_config)}),
                                  ("Edit", {"file_path": str(main_config), "old_string": "[slice\n", "new_string": "[slice]\n"})]:
             out = hook(script, repo, tool, tool_input, agent="").stdout
@@ -155,7 +155,7 @@ def test_patch_files(repo: Path) -> None:
                     encoding="utf-8")
     plain = repo / "src.patch"
     plain.write_text("--- a/src/a.py\n+++ b/src/a.py\n@@ -1 +1 @@\n-a\n+b\n", encoding="utf-8")
-    script = ROOT / "tools" / "slopstop" / "slop.py"
+    script = PLUGIN / "tools" / "slopstop" / "slop.py"
     for command in ["git apply fix.patch", "git am fix.patch", "git apply -p 1 fix.patch", "git apply missing.patch"]:
         verdict(f"a subagent: `{command}`", slop_pre(repo, command), True)
     out = hook(script, repo, "Bash", {"command": "git apply fix.patch"}, agent="", args=("hook", "pre")).stdout
@@ -192,8 +192,8 @@ def test_plugin_home(repo: Path, work: Path) -> None:
     """G6: `~`, $HOME and symlinks into the installed plugin are resolved before the check."""
     home = work / "home"
     installed = home / ".claude" / "plugins" / "cache" / "nonslop" / "x"
-    shutil.copytree(ROOT / "scripts", installed / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
-    shutil.copytree(ROOT / "tools" / "slopstop", installed / "tools" / "slopstop", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(PLUGIN / "scripts", installed / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(PLUGIN / "tools" / "slopstop", installed / "tools" / "slopstop", ignore=shutil.ignore_patterns("__pycache__"))
     script, env = installed / "scripts" / "guard.py", {"HOME": str(home)}
     target = ".claude/plugins/cache/nonslop/x/scripts/guard.py"
     (repo / "plugin-link").symlink_to(installed / "scripts")
@@ -278,13 +278,13 @@ def test_old_python(repo: Path, work: Path) -> None:
     out = guard(repo, "ls", env=env)
     verdict("the guard in a wired repo without tomllib", out, True)
     check("the deny is the Python 3.11 line", line in out and "Traceback" not in out, out)
-    scripts = ROOT / "scripts"
+    scripts = PLUGIN / "scripts"
     for script, args in [(scripts / "guard.py", ()), (scripts / "session_start.py", ()), (scripts / "session_start.py", ("--subagent",)),
                          (scripts / "session_start.py", ("--late",)), (scripts / "pre_compact.py", ()),
                          (scripts / "slop_stop.py", ()), (scripts / "done_check.py", ()), (scripts / "context_budget.py", ()),
                          (scripts / "log_event.py", ("permission-denied",)),
-                         (ROOT / "tools" / "slopstop" / "slop.py", ("hook", "pre")),
-                         (ROOT / "tools" / "slopstop" / "slop.py", ("hook", "post"))]:
+                         (PLUGIN / "tools" / "slopstop" / "slop.py", ("hook", "pre")),
+                         (PLUGIN / "tools" / "slopstop" / "slop.py", ("hook", "post"))]:
         result = hook(script, plain, "Bash", {"command": "ls"}, env=env, args=args)
         check(f"{script.name} {' '.join(args)} exits 0 silently in an unwired repo without tomllib",
               result.returncode == 0 and not result.stdout.strip() and not result.stderr.strip(),
@@ -306,8 +306,8 @@ def test_old_syntax() -> None:
     """D1 on a real Python older than 3.10: annotations like `X | None` are evaluated when a function is
     defined unless the module defers them, so every module a hook loads before it can say "too old" does."""
     import ast
-    modules = [ROOT / "scripts" / name for name in ("guard.py", "nonslop_config.py", "session_start.py")]
-    modules += [ROOT / "tools" / "slopstop" / name for name in ("slop.py", "shellcmd.py", "semantic.py")]
+    modules = [PLUGIN / "scripts" / name for name in ("guard.py", "nonslop_config.py", "session_start.py")]
+    modules += [PLUGIN / "tools" / "slopstop" / name for name in ("slop.py", "shellcmd.py", "semantic.py")]
     for path in modules:
         tree = ast.parse(path.read_text(encoding="utf-8"), feature_version=(3, 8))
         deferred = any(isinstance(node, ast.ImportFrom) and node.module == "__future__"
@@ -329,12 +329,12 @@ def test_python310(repo: Path, work: Path) -> None:
                          ("scripts/pre_compact.py", ()), ("scripts/slop_stop.py", ()), ("scripts/done_check.py", ()),
                          ("scripts/context_budget.py", ()), ("scripts/log_event.py", ("permission-denied",)),
                          ("tools/slopstop/slop.py", ("hook", "pre")), ("tools/slopstop/slop.py", ("hook", "post"))]:
-        result = subprocess.run([old, str(ROOT / script), *args], input=payload, capture_output=True, text=True, check=False)
+        result = subprocess.run([old, str(PLUGIN / script), *args], input=payload, capture_output=True, text=True, check=False)
         check(f"{Path(old).name} {script} {' '.join(args)} exits 0 silently in an unwired repo",
               result.returncode == 0 and not result.stdout.strip() and not result.stderr.strip(),
               (result.returncode, result.stdout, result.stderr[-300:]))
     payload = json.dumps({"cwd": str(repo), "session_id": "w", "tool_name": "Bash", "tool_input": {"command": "ls"}})
-    result = subprocess.run([old, str(ROOT / "scripts" / "guard.py")], input=payload, capture_output=True, text=True, check=False)
+    result = subprocess.run([old, str(PLUGIN / "scripts" / "guard.py")], input=payload, capture_output=True, text=True, check=False)
     check(f"{Path(old).name} guard denies in a wired repo with the Python 3.11 line",
           '"deny"' in result.stdout and "nonslop needs Python 3.11+, found 3." in result.stdout and not result.stderr,
           (result.stdout, result.stderr[-300:]))

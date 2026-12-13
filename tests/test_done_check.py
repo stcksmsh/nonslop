@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 import test_stop_hooks
-from harness import ROOT, run
+from harness import PLUGIN, run
 from test_stop_hooks import CONFIG, check, git, make_repo, stop, worktree
 
 # Lists an open pull request only for the head branch named in FAKE_HEAD.
@@ -47,7 +47,7 @@ def upstream_pr(work: Path) -> None:
                "FAKE_SHA": git(tree, "rev-parse", "HEAD")}
         payload = {"cwd": str(tree), "session_id": tree.name, "agent_id": "u1", "hook_event_name": "SubagentStop",
                    "stop_hook_active": False, "last_assistant_message": "DONE 1 abc"}
-        result = subprocess.run([sys.executable, str(ROOT / "scripts" / "done_check.py")], input=json.dumps(payload),
+        result = subprocess.run([sys.executable, str(PLUGIN / "scripts" / "done_check.py")], input=json.dumps(payload),
                                 capture_output=True, text=True, check=False, env=env)
         return result.returncode, result.stderr
 

@@ -11,6 +11,7 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+PLUGIN = ROOT / "plugin"
 DOC = (ROOT / "docs" / "compatibility.md").read_text(encoding="utf-8")
 failures: list[str] = []
 
@@ -72,10 +73,10 @@ def dict_keys(node: ast.AST, name: str) -> set[str]:
 
 
 # ---------------------------------------------------------------- commands
-cli = parse(ROOT / "cli" / "nonslop")
+cli = parse(PLUGIN / "cli" / "nonslop")
 code_commands = {(c,) for c in dict_keys(function(cli, "main"), "commands")}
-code_commands |= {("slice", c) for c in dict_keys(function(parse(ROOT / "scripts" / "slice_cli.py"), "cmd_slice"), "commands")}
-dispatch = function(parse(ROOT / "scripts" / "dispatch.py"), "cmd_dispatch")
+code_commands |= {("slice", c) for c in dict_keys(function(parse(PLUGIN / "scripts" / "slice_cli.py"), "cmd_slice"), "commands")}
+dispatch = function(parse(PLUGIN / "scripts" / "dispatch.py"), "cmd_dispatch")
 code_commands |= {("dispatch", n.comparators[0].value) for n in ast.walk(dispatch)
                   if isinstance(n, ast.Compare) and isinstance(n.left, ast.Name) and n.left.id == "command"
                   and isinstance(n.comparators[0], ast.Constant)}
@@ -93,7 +94,7 @@ compare("command", code_commands, doc_commands)
 check_status("commands", command_rows)
 
 # ---------------------------------------------------------------- hooks
-hooks = json.loads((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
 code_hooks = {(event, group.get("matcher", ""), hook["command"].replace('python3 "${CLAUDE_PLUGIN_ROOT}"/', ""))
               for event, groups in hooks.items() for group in groups for hook in group["hooks"]}
 hook_rows = table_rows(section("### Hooks"))
@@ -108,8 +109,8 @@ def frontmatter_name(path: Path) -> str:
     return match.group(1) if match else f"<no name in {path.name}>"
 
 
-code_named = {("skill", f"nonslop:{frontmatter_name(p)}") for p in (ROOT / "skills").glob("*/SKILL.md")}
-code_named |= {("agent", f"nonslop:{frontmatter_name(p)}") for p in (ROOT / "agents").glob("*.md")}
+code_named = {("skill", f"nonslop:{frontmatter_name(p)}") for p in (PLUGIN / "skills").glob("*/SKILL.md")}
+code_named |= {("agent", f"nonslop:{frontmatter_name(p)}") for p in (PLUGIN / "agents").glob("*.md")}
 named_rows = table_rows(section("### Skills and agents"))
 compare("skill or agent", code_named, {(r[0], r[1]) for r in named_rows if len(r) == 3})
 check_status("skills and agents", named_rows)
@@ -167,13 +168,13 @@ def config_reads(path: Path) -> set[tuple[str, str]]:
 
 
 code_keys: set[tuple[str, str]] = set()
-for path in [ROOT / "cli" / "nonslop", *sorted((ROOT / "scripts").glob("*.py"))]:
+for path in [PLUGIN / "cli" / "nonslop", *sorted((PLUGIN / "scripts").glob("*.py"))]:
     code_keys |= config_reads(path)
-slop = parse(ROOT / "tools" / "slopstop" / "slop.py")
+slop = parse(PLUGIN / "tools" / "slopstop" / "slop.py")
 defaults = next(n.value for n in slop.body if isinstance(n, ast.Assign)
                 and any(isinstance(t, ast.Name) and t.id == "DEFAULTS" for t in n.targets))
 code_keys |= {("", "slop")} | {("slop", k.value) for k in defaults.keys}
-template_text = (ROOT / "templates" / "nonslop.toml").read_text(encoding="utf-8")
+template_text = (PLUGIN / "templates" / "nonslop.toml").read_text(encoding="utf-8")
 template = tomllib.loads(template_text)
 code_keys |= {("", table) for table in template}
 code_keys |= {(table, key) for table, keys in template.items() for key in keys}
@@ -205,8 +206,8 @@ compare(".nonslop.toml key", code_pairs, {(t, k) for t, k in doc_pairs if t not 
 check_status(".nonslop.toml", key_rows)
 
 # ---------------------------------------------------------------- environment variables
-sources = [ROOT / "cli" / "nonslop", *sorted((ROOT / "scripts").glob("*.py")),
-           *sorted(p for p in (ROOT / "tools" / "slopstop").glob("*.py") if p.name != "selftest.py")]
+sources = [PLUGIN / "cli" / "nonslop", *sorted((PLUGIN / "scripts").glob("*.py")),
+           *sorted(p for p in (PLUGIN / "tools" / "slopstop").glob("*.py") if p.name != "selftest.py")]
 env_pattern = re.compile(r'os\.environ(?:\.get\(|\[)\s*"([A-Z][A-Z0-9_]*)"|getenv\(\s*"([A-Z][A-Z0-9_]*)"'
                          r'|"([A-Z][A-Z0-9_]*)"\s+in\s+os\.environ')
 # `k in os.environ ... for k in ("A", "B")` and the `.get(k)` form: names given as a literal tuple

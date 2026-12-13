@@ -4,13 +4,13 @@ import subprocess
 import sys
 from pathlib import Path
 
-from harness import ROOT, run
+from harness import PLUGIN, run
 
-sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(PLUGIN / "scripts"))
 import slices
 from nonslop_config import load_config, state_dir
 
-BIN = ROOT / "cli" / "nonslop"
+BIN = PLUGIN / "cli" / "nonslop"
 PY = sys.executable
 passed = failed = 0
 

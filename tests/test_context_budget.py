@@ -11,7 +11,8 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-HOOK = ROOT / "scripts" / "context_budget.py"
+PLUGIN = ROOT / "plugin"
+HOOK = PLUGIN / "scripts" / "context_budget.py"
 
 
 def assistant(tokens: int, sidechain: bool = False) -> dict:
@@ -182,7 +183,7 @@ def main() -> None:
 
         def session_start(source: str) -> None:
             payload = {"hook_event_name": "SessionStart", "cwd": str(repo), "source": source, "session_id": "cloud-5"}
-            started = subprocess.run([sys.executable, str(ROOT / "scripts" / "session_start.py")],
+            started = subprocess.run([sys.executable, str(PLUGIN / "scripts" / "session_start.py")],
                                      input=json.dumps(payload), capture_output=True, text=True, check=False)
             assert started.returncode == 0, started.stderr
 

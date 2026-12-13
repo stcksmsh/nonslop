@@ -1,6 +1,6 @@
 # Changelog
 
-Each release bumps `version` in `.claude-plugin/plugin.json`; Claude Code only installs an update when that
+Each release bumps `version` in `plugin/.claude-plugin/plugin.json`; Claude Code only installs an update when that
 number changes. Tag a release with `claude plugin tag --push` (creates `nonslop--vX.Y.Z`).
 
 "Upgrade" lists what a wired project must change by hand after updating, if anything.
@@ -8,6 +8,18 @@ number changes. Tag a release with `claude plugin tag --push` (creates `nonslop-
 Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record fields count as the
 stable surface, and the semantic versioning policy for them, are in [docs/compatibility.md](docs/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
+
+## 0.2.74
+
+- Installs no longer include the repository's internals. The marketplace entry's plugin source is now
+  `./plugin`, which holds only what a running plugin reads: the manifest, agents, skills, rules, hooks,
+  scripts, the CLI, templates, the example config, slopstop and the licences. `eval/`, `tests/`, `docs/`
+  (the state file, audits, handovers) and `tools/cloud/` stay in the repository and are no longer copied
+  into `~/.claude/plugins/cache`. The agents, skills, hooks and `nonslop` command are the same.
+- A nonslop clone beside the project in a cloud session is recognised by `plugin/.claude-plugin/plugin.json`
+  as well as the old root manifest.
+- Upgrade: nothing to do; `claude plugin update` fetches the new source. A shell function or symlink that
+  points into a nonslop checkout (not the installed plugin) must add `plugin/`, e.g. `plugin/cli/nonslop`.
 
 ## 0.2.73
 

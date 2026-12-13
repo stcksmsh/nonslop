@@ -7,9 +7,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-from harness import ROOT, run
+from harness import PLUGIN, run
 
-BIN = ROOT / "cli" / "nonslop"
+BIN = PLUGIN / "cli" / "nonslop"
 passed = failed = 0
 
 FAKE_PYRIGHT = """#!/bin/sh

@@ -12,14 +12,14 @@ import sys
 import time
 from pathlib import Path
 
-from harness import ROOT, run
+from harness import PLUGIN, run
 
-sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(PLUGIN / "scripts"))
 gates = importlib.import_module("gates")
 nonslop_config = importlib.import_module("nonslop_config")
 slop_stop = importlib.import_module("slop_stop")
 
-BIN = ROOT / "cli" / "nonslop"
+BIN = PLUGIN / "cli" / "nonslop"
 PY = sys.executable
 passed = failed = 0
 
@@ -103,7 +103,7 @@ def nonslop(repo: Path, patch: str, *args: str, background: bool = False):
     code = ("import runpy, sys; sys.path.insert(0, sys.argv[1]); import gate, slices, slice_cli; "
             f"gate.evaluate = lambda path: 0; {patch}; sys.argv = sys.argv[2:]; "
             "runpy.run_path(sys.argv[0], run_name='__main__')")
-    command = [PY, "-c", code, str(ROOT / "scripts"), str(BIN), *args]
+    command = [PY, "-c", code, str(PLUGIN / "scripts"), str(BIN), *args]
     if background:
         return subprocess.Popen(command, cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     return subprocess.run(command, cwd=repo, capture_output=True, text=True, timeout=300, check=False)

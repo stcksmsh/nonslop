@@ -12,7 +12,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from harness import ROOT, run
+from harness import PLUGIN, ROOT, run
 
 CONFIG = """\
 [state]
@@ -26,7 +26,7 @@ STATE = ("# State 2026-12-02\n## Goal\nShip the widget.\n## In flight (2026-12-0
 RESUME = "You are the coordinator. Continue where you were"
 WARNING = "WARNING: "
 POINTER = "Full rules, project commands and project rules: run `nonslop rules`. State file: docs/STATE.md."
-CORE = (ROOT / "rules" / "core.md").read_text(encoding="utf-8")
+CORE = (PLUGIN / "rules" / "core.md").read_text(encoding="utf-8")
 # What main (56ea414) printed for this fixture after the rules, on startup and /clear: the compaction
 # handover must leave every other start byte-identical.
 MAIN_TAIL = """\
@@ -73,7 +73,7 @@ def git(cwd: Path, *args: str) -> str:
 
 
 def hook(script: str, payload: dict, *args: str) -> tuple[int, str]:
-    result = subprocess.run([sys.executable, str(ROOT / "scripts" / script), *args], input=json.dumps(payload),
+    result = subprocess.run([sys.executable, str(PLUGIN / "scripts" / script), *args], input=json.dumps(payload),
                             capture_output=True, text=True, check=False)
     return result.returncode, result.stdout
 
@@ -249,7 +249,7 @@ def test_compact_git_cost(work: Path, repo: Path) -> None:
                           "transcript_path": coordinator_transcripts(work)["typed"]})
     env = fake_git(work)
     log = work / "git-calls.log"
-    subprocess.run([sys.executable, str(ROOT / "scripts" / "session_start.py")], input=payload, text=True,
+    subprocess.run([sys.executable, str(PLUGIN / "scripts" / "session_start.py")], input=payload, text=True,
                    capture_output=True, check=False, env={**env, "FAKE_GIT_LOG": str(log)})
     calls = log.read_text(encoding="utf-8").splitlines() if log.is_file() else []
     skipped = [str(path.resolve()) for path in (repo, work / "wt-old", work / "wt-feature")]
@@ -259,7 +259,7 @@ def test_compact_git_cost(work: Path, repo: Path) -> None:
     # Every git call hangs: the hook is killed at a short timeout, as Claude Code kills it at ten seconds.
     out_path = work / "killed.out"
     with out_path.open("w", encoding="utf-8") as out:
-        proc = subprocess.Popen([sys.executable, str(ROOT / "scripts" / "session_start.py")], stdin=subprocess.PIPE,
+        proc = subprocess.Popen([sys.executable, str(PLUGIN / "scripts" / "session_start.py")], stdin=subprocess.PIPE,
                                 stdout=out, stderr=subprocess.DEVNULL, text=True, start_new_session=True,
                                 env={**env, "FAKE_GIT_SLEEP": "30"})
         proc.stdin.write(payload)

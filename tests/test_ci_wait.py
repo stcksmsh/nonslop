@@ -10,9 +10,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-from harness import ROOT, run
+from harness import PLUGIN, run
 
-sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(PLUGIN / "scripts"))
 ci_wait = importlib.import_module("ci_wait")
 guard = importlib.import_module("guard")
 
@@ -104,7 +104,7 @@ PASSED_TWO = runs((1, "build", "completed", "success"), (2, "lint", "completed",
 
 def cli_cases(fake: Fake) -> None:
     fake.plan([pull()], {A: ([PENDING_TWO, PASSED_TWO], [statuses(("legacy", "pending")), statuses(("legacy", "success"))])})
-    done = subprocess.run([sys.executable, str(ROOT / "cli" / "nonslop"), "ci", "7", "--interval", "5"],
+    done = subprocess.run([sys.executable, str(PLUGIN / "cli" / "nonslop"), "ci", "7", "--interval", "5"],
                           capture_output=True, text=True, timeout=120, check=False)
     lines = done.stdout.splitlines()
     check("cli: pending then success for two check runs and one status exits 0, each check printed once",
@@ -115,7 +115,7 @@ def cli_cases(fake: Fake) -> None:
 
     fake.plan([pull()], {A: ([runs((1, "build", "completed", "success"), (2, "lint", "completed", "failure"))],
                              [statuses(("legacy", "error"))])})
-    done = subprocess.run([sys.executable, str(ROOT / "cli" / "nonslop"), "ci", "7"],
+    done = subprocess.run([sys.executable, str(PLUGIN / "cli" / "nonslop"), "ci", "7"],
                           capture_output=True, text=True, timeout=60, check=False)
     check("cli: a failing run exits 1 with its name and URL, a failing status with its target URL",
           done.returncode == 1 and "FAIL  lint  https://ci/lint" in done.stdout

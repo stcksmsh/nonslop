@@ -11,8 +11,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-from harness import ROOT, run
-sys.path.insert(0, str(ROOT / "scripts"))
+from harness import PLUGIN, run
+sys.path.insert(0, str(PLUGIN / "scripts"))
 nonslop_config = importlib.import_module("nonslop_config")
 slices = importlib.import_module("slices")
 done_check = importlib.import_module("done_check")
@@ -71,7 +71,7 @@ def stop(script: str, cwd: Path, session: str, agent: str = "") -> tuple[int, st
                "stop_hook_active": False, "last_assistant_message": "DONE 1 abc"}
     if agent:
         payload["agent_id"] = agent
-    result = subprocess.run([sys.executable, str(ROOT / "scripts" / script)], input=json.dumps(payload),
+    result = subprocess.run([sys.executable, str(PLUGIN / "scripts" / script)], input=json.dumps(payload),
                             capture_output=True, text=True, check=False, env={**os.environ, "SLOP_ALL": "0"})
     return result.returncode, result.stderr
 

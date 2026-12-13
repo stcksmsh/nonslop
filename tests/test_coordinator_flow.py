@@ -5,7 +5,7 @@ import sys
 
 from harness import ROOT
 
-SKILL = "skills/coordinator/SKILL.md"
+SKILL = "plugin/skills/coordinator/SKILL.md"
 WORKFLOW = "docs/workflow.md"
 PRESENT = [
     (SKILL, "commit it through a state PR after each merged slice; it merges through the same auto path"),
@@ -26,12 +26,12 @@ PRESENT = [
     (SKILL, "never send minors as a separate round after a clean or minor verdict"),
     (SKILL, "it reviews only the slice's own changes since that sha, not code merged in from the default branch"),
     (SKILL, "ask for a full review only when those changes touch files outside the earlier findings or the builder's merge of the default branch resolved conflicts"),
-    ("agents/builder.md", "Right before the final push of every round, `git fetch origin` and `git merge origin/<default>`"),
-    ("agents/builder.md", "name a merge that resolved conflicts under `decisions:`"),
-    ("agents/reviewer.md", "review only the slice's own changes since the last reviewed sha your prompt gives"),
-    ("agents/reviewer.md", "compare `git diff origin/<default>...<last reviewed sha>` with `git diff origin/<default>...<head>`"),
-    ("agents/reviewer.md", "Code merged in from the default branch is out of scope"),
-    ("agents/reviewer.md", "review the whole pull request only when your prompt asks for a full review"),
+    ("plugin/agents/builder.md", "Right before the final push of every round, `git fetch origin` and `git merge origin/<default>`"),
+    ("plugin/agents/builder.md", "name a merge that resolved conflicts under `decisions:`"),
+    ("plugin/agents/reviewer.md", "review only the slice's own changes since the last reviewed sha your prompt gives"),
+    ("plugin/agents/reviewer.md", "compare `git diff origin/<default>...<last reviewed sha>` with `git diff origin/<default>...<head>`"),
+    ("plugin/agents/reviewer.md", "Code merged in from the default branch is out of scope"),
+    ("plugin/agents/reviewer.md", "review the whole pull request only when your prompt asks for a full review"),
 ]
 ABSENT = [
     (SKILL, 'whenever "In flight" or "Waiting on owner" changes'),
@@ -42,10 +42,10 @@ ABSENT = [
     (SKILL, "/autocompact 250k"),
     (SKILL, "say so to the owner"),
     (SKILL, "unless the WARNING says the main checkout is behind"),
-    ("agents/reviewer.md", "git diff <last reviewed sha>..<head>"),
+    ("plugin/agents/reviewer.md", "git diff <last reviewed sha>..<head>"),
     (SKILL, "merge both versions by hand"),
 ]
-FRONTMATTER = ["agents/builder.md", "agents/reviewer.md"]
+FRONTMATTER = ["plugin/agents/builder.md", "plugin/agents/reviewer.md"]
 failed = 0
 for path, text, want in [(*case, True) for case in PRESENT] + [(*case, False) for case in ABSENT]:
     ok = (text in (ROOT / path).read_text(encoding="utf-8")) == want
