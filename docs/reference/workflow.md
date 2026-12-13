@@ -139,9 +139,9 @@ If any fails, the merge is denied with the list of reasons. `[merge] guard = fal
 Agents may not edit what decides whether their work passes. The slop checks report a change to any of these as `gate-tampered`, and the `PreToolUse` hook denies the edit (also through Bash):
 
 - `.nonslop.toml`, `.slop.toml`, `.slop/**`, `.claude/settings.json`, `.claude/settings.local.json`, `.claude/hooks/**`;
-- lint, type-check, test-runner and formatter configuration (`ruff.toml`, `pyrightconfig.json`, `pytest.ini`, `setup.cfg`, `biome.json`, `eslint.config.*`, `jest.config.*`, `clippy.toml`, `rustfmt.toml`, `.golangci.yml` and others), and the lint sections of `Cargo.toml`, `pyproject.toml`, `package.json`, Gradle files and `tsconfig.json`;
+- lint, type-check, test-runner and formatter configuration (`ruff.toml`, `pyrightconfig.json`, `pytest.ini`, `conftest.py`, `setup.cfg`, `biome.json`, `eslint.config.*`, `jest.config.*`, `clippy.toml`, `rustfmt.toml`, `.golangci.yml` and others), and the lint sections of `Cargo.toml`, `pyproject.toml`, `package.json`, Gradle files and `tsconfig.json`;
 - CI and git hooks: `.github/workflows/**`, `.pre-commit-config.yaml`, `lefthook.yml`, `.husky/**`, `.git/hooks/**`;
-- scripts a `[commands]` entry runs (`.sh` and similar), and the `Makefile`, `justfile` or `Taskfile` of a `make`, `just` or `task` command;
+- shell scripts a `[commands]` entry names (`.sh` and similar; a Python or extensionless runner such as `tests/run_all.py` is not protected), and the `Makefile`, `justfile` or `Taskfile` of a `make`, `just` or `task` command;
 - anything in `[slop] protected`;
 - slopstop's own state: its hit log and retry counters.
 

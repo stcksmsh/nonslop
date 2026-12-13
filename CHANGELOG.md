@@ -12,7 +12,7 @@ From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:"
 ## 0.2.83
 
 - Slop checks (audit V5): `self.skipTest(...)`, `raise SkipTest` / `raise unittest.SkipTest`, Rust `#[cfg(any())]` and Go `//go:build ignore` are skips, so adding one is `suppression-added`. The weakened and removed test checks also run on files outside test paths whose removed lines hold a test definition, so deleting an inline Rust `#[test]` in `src/` is `test-removed`.
-- Gates (audit V6): `conftest.py` is a protected gate file, and so is any repo file named in a `[commands]` entry (a Python or extensionless runner such as `tests/run_all.py`, a sourced file), not only shell scripts. In this repository that makes `tests/run_all.py` and `plugin/cli/nonslop` gate files.
+- Gates (audit V6, part): `conftest.py` is a protected gate file. Protecting every repo file named in a `[commands]` entry (Python and extensionless runners, sourced files) is deferred to an owner decision; gate commands still protect only the shell scripts and task files they name.
 
 ## 0.2.82
 

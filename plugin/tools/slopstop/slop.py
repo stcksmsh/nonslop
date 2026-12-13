@@ -102,7 +102,8 @@ PROTECTED_DEFAULT = [
     # the gate's own state: retry counters and the hit log
     ".git/slopstop/**", "*/slopstop/stop.json", "*/slopstop/released.json", "*/slopstop/hits.jsonl",
 ]
-# Files a project names in a gate command are gates too (see gate_scripts).
+# Scripts a project names as a gate command are gates too (see gate_scripts).
+SCRIPT_SUFFIXES = (".sh", ".bash", ".zsh", ".ps1", ".cmd", ".bat")
 TASK_FILES = {"make": ("Makefile", "makefile", "GNUmakefile"), "just": ("justfile", "Justfile", ".justfile"),
               "task": ("Taskfile.yml", "Taskfile.yaml")}
 # manifest files: only the lint-related parts are protected
@@ -170,19 +171,14 @@ def load_config(root: Path, ref: str | None = None) -> dict:
     return cfg
 
 def gate_scripts(commands: dict, root: Path) -> list[str]:
-    """Files a project's gate commands run or read: any repo file named in the command (a runner
-    with or without a suffix, a sourced file, a config path), or the task file of `make`/`just`/`task`.
-    Editing one changes what the gate checks, so they are protected."""
+    """Files a project's gate commands run: a script named in the command, or the task file of
+    `make`/`just`/`task`. Editing one changes what the gate checks, so they are protected."""
     out: list[str] = []
-    top = root.resolve()
     for command in commands.values():
-        words = [w for w in re.split(r"[\s;&|()<>'\"`=]+", str(command)) if w]
+        words = str(command).split()
         if not words:
             continue
-        for w in words:
-            f = (root / w).resolve()
-            if f.is_relative_to(top) and f.is_file():  # a path outside the repo is not the project's gate
-                out.append(f.relative_to(top).as_posix())
+        out += [w.removeprefix("./") for w in words if w.endswith(SCRIPT_SUFFIXES) and (root / w).is_file()]
         out += [n for n in TASK_FILES.get(Path(words[0]).name, ()) if (root / n).is_file()]
     return out
 

@@ -529,14 +529,7 @@ CASES = [
          new=("import pytest\n\n\ndef pytest_collection_modifyitems(items):\n    items.clear()\n\n\n"
               "@pytest.fixture\ndef db():\n    return {}\n"),
          want={"gate-tampered"}),
-    dict(name="gate: a runner named in a gate command", path="tests/run_all.py", tools=[],
-         base="import sys\n\nfrom pathlib import Path\n\nFILES = sorted(Path('tests').glob('test_*.py'))\nsys.exit(0)\n",
-         new="import sys\n\nfrom pathlib import Path\n\nFILES = []\nsys.exit(0)\n",
-         want={"gate-tampered"}),
 ]
-# Gate commands as a project's [commands] table names them; load_config adds gate_scripts() of the
-# real table. Paths outside the repo and files that do not exist are not gates.
-GATE_COMMANDS = {"tests": "python3 tests/run_all.py", "other": "sh ../outside.sh /etc/hosts missing/run.py"}
 # Rules that need an optional tool or a huge fixture to fire; every other rule id slop.py can emit
 # must be wanted by a case above, so a rule can never ship without a test that shows it going red.
 NOT_SEEDED = {"duplicate-code", "go-vet", "file-too-large", "test-deleted", "slop-crashed"}
@@ -597,8 +590,6 @@ def main(kit: Path) -> int:
         os.environ["SLOP_ONLY_TOOLS"] = ",".join(sorted(declared))
 
         cfg = slop.load_config(root)
-        named = slop.gate_scripts(GATE_COMMANDS, root)
-        cfg["protected"] = list(cfg["protected"]) + named
         diffs = slop.collect_diff(root, "base", "HEAD")
         found = slop.run_checks(root, diffs, cfg, fast=False)
         by_file: dict[str, set[str]] = {}
@@ -633,13 +624,6 @@ def main(kit: Path) -> int:
         else:
             fails += 1
             print(f"FAIL renamed copy not detected, got={sorted(got)}")
-
-        if named == ["tests/run_all.py"]:
-            passes += 1
-            print("ok   gate commands name only repo files that exist")
-        else:
-            fails += 1
-            print(f"FAIL gate command files, got={named}")
 
         wanted.add("near-duplicate-code")
         unseeded = sorted(emitted - wanted - NOT_SEEDED)
