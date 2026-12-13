@@ -43,9 +43,9 @@ PLUGIN_ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(PLUGIN_ROOT / "tools" / "slopstop"))
 
-from nonslop_config import (TOO_OLD, ConfigError, branch_pulls_path, default_branch, find_config, git_out,  # noqa: E402
-                            load_config, main_root, pull_from_rest, read_hook_input, start_dir, wired_elsewhere,
-                            worktree_root)
+from nonslop_config import (TOO_OLD, ConfigError, attribution_problem, branch_pulls_path, default_branch,  # noqa: E402
+                            find_config, git_out, load_config, main_root, pull_from_rest, read_hook_input, start_dir,
+                            wired_elsewhere, worktree_root)
 
 if TOO_OLD and __name__ == "__main__":  # the modules below may not load on this Python; only a wired project gets here
     print(json.dumps({"hookSpecificOutput": {
@@ -1593,14 +1593,15 @@ class Guard:
                 return (f"{repo}'s .nonslop.toml sets `{bad}` to something other than a [{bad}] table, so its merge "
                         f"settings cannot be read. Fix that file in {repo} and retry.")
             merge, done = config.get("merge", {}), config.get("done", {})
-            return self.unready_reason(pr, merge, repo, done, note)
+            return self.unready_reason(pr, merge, repo, done, note, config)
         merge = self.config.get("merge", {})
         if merge.get("guard", True) is False:
             self.merges[(pr, "")] = {"repo": "", "pr": pr, "head": "", "passed": [], "note": "[merge] guard = false"}
             return None
         return self.unready_reason(pr, merge)
 
-    def unready_reason(self, pr: str, merge: dict, repo: str = "", done: dict | None = None, note: str = "") -> str | None:
+    def unready_reason(self, pr: str, merge: dict, repo: str = "", done: dict | None = None, note: str = "",
+                       config: dict | None = None) -> str | None:
         if repo and merge.get("guard", True) is False:
             self.merges[(pr, "")] = {"repo": repo, "pr": pr, "head": "", "passed": [], "note": f"[merge] guard = false in {repo}"}
             return None
@@ -1609,6 +1610,8 @@ class Guard:
         if not info:
             return ("could not look this pull request up over the GitHub REST API (`gh api`), so its readiness is "
                     "unknown. Check `gh auth status`, fix it and retry.")
+        if problem := attribution_problem(info, base, self.config if config is None else config, repo):
+            return problem
         branch, head = info["headRefName"], info["headRefOid"]
         prefix = (self.config.get("done", {}) if done is None else done).get("branch_prefix", "claude/")
         allowed = {"repo": repo, "pr": str(info["number"]), "branch": branch, "head": head}

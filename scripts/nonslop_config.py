@@ -166,6 +166,43 @@ def apply_profile(config: dict) -> dict:
     return config
 
 
+# A Co-Authored-By trailer naming Claude or Anthropic's noreply address, or a "Generated with Claude Code" line.
+# The words "Claude Code" in ordinary prose are not attribution.
+ATTRIBUTION = re.compile(r"^[ \t]*(?:co-authored-by:[^\n]*(?:\bclaude\b|noreply@anthropic\.com)[^\n]*"
+                         r"|[^\n]*\bgenerated\s+with\s+\[?claude\s+code\b[^\n]*)$", re.IGNORECASE | re.MULTILINE)
+
+
+def attribution_lines(text: str) -> list[str]:
+    """The lines of `text` that attribute the work to Claude."""
+    return [hit.group(0).strip() for hit in ATTRIBUTION.finditer(text)]
+
+
+def no_attribution(config: dict) -> bool:
+    """`[rules] no_attribution`: true unless the project sets it to false. ConfigError when it is not a boolean."""
+    rules = config.get("rules", {})
+    value = rules.get("no_attribution", True) if isinstance(rules, dict) else True
+    if not isinstance(value, bool):
+        raise ConfigError(f"[rules].no_attribution must be true or false, got {value!r}")
+    return value
+
+
+def attribution_problem(info: dict, base: str, config: dict, repo: str) -> str | None:
+    """Why a pull request whose title or body credits Claude may not merge, unless the project opts out."""
+    try:
+        if not no_attribution(config):
+            return None
+    except ConfigError as error:
+        where = f"{repo}'s" if repo else "this project's"
+        return f"{where} .nonslop.toml: {error}. Fix it and retry the merge."
+    lines = attribution_lines(f"{info['title']}\n{info['body']}")
+    if not lines:
+        return None
+    return (f"pull request #{info['number']} credits Claude in its title or body:\n- " + "\n- ".join(lines)
+            + "\nRemove those lines: write the body without them to a file, run "
+            f"`gh api -X PATCH {base}/pulls/{info['number']} -F body=@<file>` (or `-f title=...` for the title), "
+            "and retry the merge.")
+
+
 def scratch_dir(config: dict, root: Path) -> Path:
     """Project-local scratch. Never the home directory or the plugin data dir."""
     relative = config.get("env", {}).get("scratch", ".claude/tmp")
@@ -446,8 +483,8 @@ def branch_pulls_path(base: str, owner: str, branch: str) -> str:
 
 
 def pull_from_rest(found: object) -> dict | None:
-    """number, headRefName, headRefOid and state (OPEN, CLOSED or MERGED) of a REST pull request, or a REST
-    list of a branch's pull requests (its open one first, else the newest). None when the shape is off."""
+    """number, headRefName, headRefOid, state (OPEN, CLOSED or MERGED), title and body of a REST pull request,
+    or a REST list of a branch's pull requests (its open one first, else the newest). None when the shape is off."""
     if isinstance(found, list):
         pulls = [p for p in found if isinstance(p, dict)]
         found = next((p for p in pulls if p.get("state") == "open"), pulls[0] if pulls else None)
@@ -456,7 +493,8 @@ def pull_from_rest(found: object) -> dict | None:
     try:
         head, number = found["head"], int(found["number"])
         info = {"number": number, "headRefName": head["ref"], "headRefOid": head["sha"],
-                "state": "MERGED" if found.get("merged_at") else str(found["state"]).upper()}
+                "state": "MERGED" if found.get("merged_at") else str(found["state"]).upper(),
+                **{key: text if isinstance(text := found.get(key), str) else "" for key in ("title", "body")}}
     except (KeyError, TypeError, ValueError):
         return None
     ok = isinstance(info["headRefName"], str) and isinstance(info["headRefOid"], str)

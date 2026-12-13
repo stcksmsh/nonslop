@@ -34,8 +34,8 @@ from pathlib import Path
 import gate
 import slices
 from gates import config_error, run_gates
-from nonslop_config import (apply_profile, default_branch, git_out, load_config, main_root, pull_from_rest,
-                            read_json, state_dir, usage_error)
+from nonslop_config import (ConfigError, apply_profile, default_branch, git_out, load_config, main_root,
+                            no_attribution, pull_from_rest, read_json, state_dir, usage_error)
 
 VERDICTS = ("clean", "minor", "must-fix")
 
@@ -232,6 +232,11 @@ def cmd_verify(args: list[str]) -> int:
         if tree_config is None:  # the head's config is read only when the default branch has none
             loaded = load_config(tree)
             tree_config = loaded[0] if loaded else config
+        try:
+            if no_attribution(tree_config):
+                failures.extend(slices.attribution_failures(main, f"origin/{default}", head))
+        except ConfigError as error:
+            failures.append(f".nonslop.toml: {error}")
         if base:
             changed = git_out(["diff", "--name-only", "--no-renames", f"{base}..{head}"], main)[1].splitlines()
             if stray := slices.outside_scope(record, changed):
