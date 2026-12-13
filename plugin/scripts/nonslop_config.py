@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import NoReturn
 from urllib.parse import quote
@@ -124,6 +125,52 @@ def load_config(start: Path) -> tuple[dict, Path] | None:
     if path is None:
         return None
     return parse_config(path), path.parent
+
+
+def load_checked_config(start: Path) -> tuple[dict, Path] | None:
+    """load_config, then check_types: for the hooks that read the tables it covers. The slice commands
+    tolerate a mistyped [done] or [commands] and report it themselves, so they keep load_config."""
+    loaded = load_config(start)
+    if loaded is not None:
+        check_types(loaded[0])
+    return loaded
+
+
+def _whole_number(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _strings(value: object) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+# [table] -> key -> (what it must be, test): the keys the hooks read, outside the [commands], [done].run
+# and [verify].run checks that gates.py makes itself.
+TABLE_KEYS: dict[str, dict[str, tuple[str, Callable[[object], bool]]]] = {
+    "commands": {},
+    "merge": {},
+    "env": {"scratch": ("a path string", lambda v: isinstance(v, str)),
+            "audio_sink": ("a string", lambda v: isinstance(v, str))},
+    "done": {"branch_prefix": ("a string", lambda v: isinstance(v, str)),
+             "min_free_gb": ("a number", lambda v: _whole_number(v) or isinstance(v, float)),
+             "require": ("a list of check names", _strings),
+             "auto_clean": ("true or false", lambda v: isinstance(v, bool)),
+             "stop_retries": ("a whole number", _whole_number)},
+    "rules": {"notes": ("a list of strings", _strings)},
+    "state": {"file": ("a path string", lambda v: isinstance(v, str))},
+}
+
+
+def check_types(config: dict) -> None:
+    """ConfigError naming `[table]` or `[table].key` and what it must be, for a wrong type in a table the
+    hooks read. An absent table or key is fine, and so is an empty table."""
+    for table, keys in TABLE_KEYS.items():
+        section = config.get(table, {})
+        if not isinstance(section, dict):
+            raise ConfigError(f"[{table}] must be a table")
+        for key, (expected, valid) in keys.items():
+            if key in section and not valid(section[key]):
+                raise ConfigError(f"[{table}].{key} must be {expected}, got {section[key]!r}")
 
 
 def parse_config(path: Path) -> dict:
