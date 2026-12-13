@@ -9,6 +9,21 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.80
+
+- SessionStart always gets the rules into the context (audit 2026-12-12b H1, H5, H6, H7, H10):
+  - H1: startup and /clear output is capped at 8000 bytes, like the compaction handover. The state is cut at a
+    line and ends with a line pointing to `nonslop status` and the state file. `nonslop rules` still prints it whole.
+  - H5: an unwritable scratch dir no longer stops the hook: the rules are printed, nothing raises, and `--late`
+    stays silent instead of failing every call.
+  - H6: the rules are printed before any git call, and every git call of a hook run ends within 6 seconds, so a
+    hook killed at its 10 second timeout keeps them. `--late` prints before it records the start, so a run killed
+    in between is retried.
+  - H7: a subagent's compaction (`agent_id` in the input) leaves its parent's `.context`, `.late` and `.sent`
+    markers and start record alone and prints no coordinator state.
+  - H10: hook input on stdin that is JSON but not an object (`[]`, `"x"`) reads as empty instead of exiting 1.
+- Upgrade: none.
+
 ## 0.2.79
 
 - `nonslop docs <words>` finds the doc for a topic: the indexed docs whose index row holds every word, then those

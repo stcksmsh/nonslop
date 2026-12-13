@@ -58,9 +58,10 @@ def read_hook_input() -> dict:
     if not raw.strip():
         return {}
     try:
-        return json.loads(raw)
+        data = json.loads(raw)
     except json.JSONDecodeError:
         return {"_unparsed": raw}
+    return data if isinstance(data, dict) else {}  # `[]` or `"x"` is no hook input; callers call .get on it
 
 
 def start_dir(hook_input: dict) -> Path:
@@ -212,12 +213,14 @@ def scratch_dir(config: dict, root: Path) -> Path:
 
 
 def tree_state(cwd: Path) -> str:
-    """Fingerprint of HEAD, uncommitted changes and untracked files (by size and mtime)."""
+    """Fingerprint of HEAD, uncommitted changes and untracked files (by size and mtime).
+
+    Raises subprocess.TimeoutExpired once the git deadline passes (see git_deadline)."""
     digest = hashlib.sha256()
     for args in (["git", "rev-parse", "HEAD"], ["git", "diff", "HEAD", "--binary"]):
-        digest.update(subprocess.run(args, cwd=cwd, capture_output=True, check=False).stdout)
+        digest.update(subprocess.run(args, cwd=cwd, capture_output=True, check=False, timeout=_git_timeout(None)).stdout)
     untracked = subprocess.run(["git", "ls-files", "--others", "--exclude-standard", "-z"],
-                               cwd=cwd, capture_output=True, check=False).stdout
+                               cwd=cwd, capture_output=True, check=False, timeout=_git_timeout(None)).stdout
     for name in sorted(filter(None, untracked.split(b"\0"))):
         try:
             stat = (cwd / os.fsdecode(name)).stat()
@@ -245,11 +248,20 @@ def remote_session() -> bool:
 def record_session_start(config: dict, root: Path, cwd: Path, session_id: str) -> None:
     if not session_id:
         return
-    path = _start_file(config, root, session_id)
-    if path.exists():  # SessionStart fires again on compaction; keep the state from the real start
+    try:
+        path = _start_file(config, root, session_id)
+        if path.exists():  # SessionStart fires again on compaction; keep the state from the real start
+            return
+        try:
+            state = tree_state(cwd)
+        except (OSError, subprocess.TimeoutExpired):
+            # no git, or out of time: the start is still recorded, and Stop, finding no fingerprint that
+            # matches, checks the session as it would without a record
+            state = ""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(state, encoding="utf-8")
+    except OSError:  # an unwritable scratch dir: the session goes on without a start record
         return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(tree_state(cwd), encoding="utf-8")
 
 
 def started_here(config: dict, root: Path, session_id: str) -> bool:
@@ -268,8 +280,28 @@ def unchanged_since_start(config: dict, root: Path, cwd: Path, session_id: str) 
     return recorded == tree_state(cwd)
 
 
-def git_out(args: list[str], cwd: Path, timeout: int = 20) -> tuple[int, str]:
-    """Run git, return (exit code, stripped stdout). A git that cannot run reads as exit 1."""
+_GIT_DEADLINE: list[float] = []  # time.monotonic() by which this process's git calls must end
+
+
+def git_deadline(seconds: float) -> None:
+    """End every later git call of this process within `seconds` from now. A hook killed at its timeout
+    loses all it has not printed, so a hook sets this to fit its git calls inside its own timeout."""
+    _GIT_DEADLINE[:] = [time.monotonic() + seconds]
+
+
+def _git_timeout(timeout: float | None) -> float | None:
+    if not _GIT_DEADLINE:
+        return timeout
+    left = max(_GIT_DEADLINE[0] - time.monotonic(), 0.0)
+    return left if timeout is None else min(timeout, left)
+
+
+def git_out(args: list[str], cwd: Path, timeout: float = 20) -> tuple[int, str]:
+    """Run git, return (exit code, stripped stdout). A git that cannot run, or runs past the git
+    deadline, reads as exit 1."""
+    timeout = _git_timeout(timeout)
+    if timeout <= 0:
+        return 1, ""
     try:
         result = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False)
     except (OSError, subprocess.TimeoutExpired):
