@@ -112,6 +112,9 @@ Every table and key the code reads. This is the reference; [docs/workflow.md, Co
 | `[docs]` | `check` | `true` | `false` turns the docs gate in `slice verify` off; a value that is not a boolean fails verify as a config error | stable |
 | `[docs]` | `header_exempt` | `["CHANGELOG.md", "THIRD_PARTY.md"]` | Globs of indexed docs that need no `> **Covers:** ... **Read when:** ...` header; a list replaces the default, it does not extend it. The `[state] file`, docs under `plugin/` and docs outside the repository are always exempt; a value that is not a list of globs fails verify as a config error | stable |
 | `[docs]` | `uncovered_ignore` | `[]` | Globs `nonslop docs uncovered` leaves out, besides `*.md` and `eval/`; a value that is not a list of globs is a config error | stable |
+| `[commits]` | `check` | `true` | `false` turns the commit message check in `slice verify` off; a value that is not a boolean fails verify as a config error | stable |
+| `[commits]` | `subject_max` | `72` | Longest allowed commit subject; a whole number of at least 20, else a config error | stable |
+| `[commits]` | `body` | `true` | Require a body line besides trailers; `false` drops that rule. The subject rule treats a digit or backtick first character as fine and leaves a non-ASCII first letter to `str.isupper()` | stable |
 | `[rules]` | `notes` | `[]` | Extra one-line rules shown to every agent | stable |
 | `[rules]` | `no_attribution` | `true` | Fail verify and refuse a merge when a slice commit or the PR title or body credits Claude; `false` turns both off | stable |
 | `[profile.cloud]` | `<table>` | none | Tables laid over the rest of the file, key by key, in a cloud session ([scripts/nonslop_config.py](../../plugin/scripts/nonslop_config.py) `apply_profile`) | **experimental**: new; the cloud and laptop split is used only in the author's own setup |

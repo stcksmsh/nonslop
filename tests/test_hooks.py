@@ -103,7 +103,7 @@ def make_repo(work: Path) -> Path:
     git(work, "clone", "-q", str(origin), str(repo))
     git(repo, "config", "user.email", "t@example.invalid")
     git(repo, "config", "user.name", "t")
-    (repo / ".nonslop.toml").write_text(CONFIG, encoding="utf-8")
+    (repo / ".nonslop.toml").write_text(CONFIG + "\n[commits]\ncheck = false\n", encoding="utf-8")
     (repo / ".gitignore").write_text(".claude/tmp/\n.claude/worktrees/\n.env\n", encoding="utf-8")
     (repo / "check.py").write_text("print('3 passed')\n", encoding="utf-8")
     (repo / "src").mkdir()

@@ -16,7 +16,7 @@ BIN = PLUGIN / "cli" / "nonslop"
 PY = sys.executable
 passed = failed = 0
 
-CONFIG = f"[slice]\nmax_in_flight = 9\n[commands]\ntest = '{PY} -c pass'\n[verify]\nrun = ['test']\n"
+CONFIG = f"[slice]\nmax_in_flight = 9\n[commands]\ntest = '{PY} -c pass'\n[verify]\nrun = ['test']\n[commits]\ncheck = false\n"
 
 
 def check(name: str, condition: bool, detail: object = "") -> None:
