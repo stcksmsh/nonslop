@@ -1,5 +1,7 @@
 # Install test
 
+> **Covers:** tests/install/clean_install.sh, which checks the README's install in a clean container. **Read when:** you change the install steps or the plugin layout and need to run the clean-install check.
+
 `clean_install.sh` checks the README's install on a clean machine: a fresh `node:22-bookworm-slim` container with no host config, no `~/.claude` and no credentials. In it, it installs Python 3, git and Claude Code from npm, runs the README's step 1 command, prints `claude plugin list`, then wires a toy repository whose `origin` is a local bare repository the way `/nonslop:wire` does without a model: `cli/nonslop init --from <draft>` and `doctor` from the installed plugin copy, commit, push the `nonslop-wire` branch, and `gates`.
 
 Run it from the repository root:

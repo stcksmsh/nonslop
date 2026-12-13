@@ -1,5 +1,7 @@
 # UI dev workflow (planned, not built)
 
+> **Covers:** a planned, unbuilt workflow for UI projects: baselines, structure diffs, PRECEPTS.md and DESIGN.md, and the owner's 2026-12-06 decisions. **Read when:** you plan UI slices or touch the wiring of UI projects (aegis, Overgrown).
+
 Agreed 2026-12-06 between the web planner and the coordinator, from the planner's plan (at `f98f431`) and its reply to the coordinator's corrections. Owner decisions made 2026-12-06 (end of file). Phase 0 is done (#40, eval/usage/REPORT.md "UI work (Phase 0)"); every later phase is gated on an owner decision.
 
 ## Principles

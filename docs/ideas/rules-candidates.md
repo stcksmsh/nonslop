@@ -1,5 +1,7 @@
 # nonslop rules candidates (2026-12-12)
 
+> **Covers:** the project-agnostic rules R0 onward that are enforced or planned, with their `[rules]` opt-out keys, cost and wire behavior. **Read when:** you add, change or opt out of a rule, or ask why a rule exists.
+
 Purpose: project-agnostic rules that avoid recurring, costly problems seen in nonslop, kabl, aegis and Overgrown. Merged from the four rules-mine-*.md files plus the owner's seed list.
 On by default for every wired project. Each rule has an opt-out key under `[rules]` in `.nonslop.toml` (set `<key> = false`). `/nonslop:wire` infers what it can and asks only what it cannot, including "does this project even need CI?" (answer no turns off every CI rule: R1, R2 CI half, R3a, R5, R6, R22).
 Sources use short names: nonslop-N, kabl-N, aegis-N, OG-N = item N in rules-mine-<repo>.md. Order is value over build cost, best first. Cost: S under a day, M a few days, L a week or more. Existing components referred to: guard (scripts/guard.py PreToolUse, with tools/slopstop/shellcmd.py parser), slop (tools/slopstop/slop.py), gate (scripts/gate.py: mem/load/power/disk), gates (scripts/gates.py, `nonslop gates`), verify/review/status (scripts/slice_cli.py), done-check (scripts/done_check.py), SessionStart (scripts/session_start.py), dispatch (scripts/dispatch.py), merge guard (`[merge] guard`, `require`, `allow_no_ci` in templates/nonslop.toml), wire (skills/wire/SKILL.md), `nonslop doctor`. "Wire" lines say what /nonslop:wire infers or asks.

@@ -6,7 +6,7 @@ import sys
 from harness import ROOT
 
 SKILL = "plugin/skills/coordinator/SKILL.md"
-WORKFLOW = "docs/workflow.md"
+WORKFLOW = "docs/reference/workflow.md"
 PRESENT = [
     (SKILL, "commit it through a state PR after each merged slice; it merges through the same auto path"),
     (SKILL, "do not commit it defensively"),

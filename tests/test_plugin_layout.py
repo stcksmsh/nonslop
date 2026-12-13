@@ -18,7 +18,7 @@ listed = subprocess.run(["git", "ls-files", "--", "plugin"], cwd=ROOT, capture_o
 files = [line.removeprefix("plugin/") for line in listed.stdout.splitlines()]
 if listed.returncode != 0 or not files:
     failures.append(f"`git ls-files plugin` listed nothing: {listed.stderr.strip()}")
-internal = re.compile(r"^(eval/|tests/|tools/cloud/|docs/STATE\.md$|docs/audit)")
+internal = re.compile(r"^(eval/|tests/|tools/cloud/|docs/STATE\.md$|docs/history/)")
 failures += [f"plugin/{f} is a repository internal and would be installed" for f in files if internal.match(f)]
 
 for required in (".claude-plugin/plugin.json", "hooks/hooks.json", "cli/nonslop", "rules/core.md", "templates/nonslop.toml",

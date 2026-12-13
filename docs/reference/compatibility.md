@@ -1,14 +1,16 @@
 # Compatibility
 
-This page lists what nonslop keeps stable for scripts, CI and wired projects, and how version numbers say when that changes. It is the complete list of nonslop's surface for 1.0: every command, hook, skill, agent, `.nonslop.toml` key and environment variable a user can reach. It is read off the code at 0.2.48, and [tests/test_surface.py](../tests/test_surface.py) fails when the code has an entry this page lacks, or this page names one the code no longer has. Each exit code names the file and function it comes from.
+> **Covers:** the complete list of the stable and experimental surface (commands, hooks, skills, agents, `.nonslop.toml` keys, environment variables, exit codes) and the versioning policy; tests/test_surface.py checks it against the code. **Read when:** you add, rename or remove a command, hook, config key or environment variable, or need to know whether a behavior may change in a release.
+
+This page lists what nonslop keeps stable for scripts, CI and wired projects, and how version numbers say when that changes. It is the complete list of nonslop's surface for 1.0: every command, hook, skill, agent, `.nonslop.toml` key and environment variable a user can reach. It is read off the code at 0.2.48, and [tests/test_surface.py](../../tests/test_surface.py) fails when the code has an entry this page lacks, or this page names one the code no longer has. Each exit code names the file and function it comes from.
 
 Every entry is **stable** or **experimental**. An experimental entry may change or go in a minor release, before and after 1.0.0, and says why it is experimental. Anything not listed here is not part of the surface.
 
 ## Versioning policy
 
-The version is `version` in [plugin/.claude-plugin/plugin.json](../plugin/.claude-plugin/plugin.json), and it follows semantic versioning.
+The version is `version` in [plugin/.claude-plugin/plugin.json](../../plugin/.claude-plugin/plugin.json), and it follows semantic versioning.
 
-- From 1.0.0, a change that breaks a stable entry under [Surface](#surface) needs a major bump. Its [CHANGELOG.md](../CHANGELOG.md) entry has an `Upgrade:` line that says what a wired project or script must change.
+- From 1.0.0, a change that breaks a stable entry under [Surface](#surface) needs a major bump. Its [CHANGELOG.md](../../CHANGELOG.md) entry has an `Upgrade:` line that says what a wired project or script must change.
 - A new command, argument, key, record field or output field is a minor bump. Scripts should ignore fields and keys they do not know.
 - A fix that leaves the listed surface as it is, is a patch bump.
 - An entry marked **experimental** may change or be removed in a minor release; its `CHANGELOG.md` entry still has an `Upgrade:` line.
@@ -18,19 +20,19 @@ The version is `version` in [plugin/.claude-plugin/plugin.json](../plugin/.claud
 
 ### Commands and exit codes
 
-`nonslop --help`, `-h` or `help` prints the usage and exits 0. No command, or an unknown one, prints the same usage and exits 2 ([cli/nonslop](../plugin/cli/nonslop) `main`).
+`nonslop --help`, `-h` or `help` prints the usage and exits 0. No command, or an unknown one, prints the same usage and exits 2 ([cli/nonslop](../../plugin/cli/nonslop) `main`).
 
-Every command below that reads `.nonslop.toml` exits 1 with a message when the current directory is not in a git repository or the project has no `.nonslop.toml` (`cli/nonslop` `project_root`, `load_project`; [scripts/slice_cli.py](../plugin/scripts/slice_cli.py) `project`; [scripts/stats.py](../plugin/scripts/stats.py) `cmd_stats`). When `.nonslop.toml` is not valid TOML, every command that reads it, `rules` included, prints one line `nonslop: .nonslop.toml: <error>` on stderr and exits 1 ([scripts/nonslop_config.py](../plugin/scripts/nonslop_config.py) `parse_config`, `ConfigError`).
+Every command below that reads `.nonslop.toml` exits 1 with a message when the current directory is not in a git repository or the project has no `.nonslop.toml` (`cli/nonslop` `project_root`, `load_project`; [scripts/slice_cli.py](../../plugin/scripts/slice_cli.py) `project`; [scripts/stats.py](../../plugin/scripts/stats.py) `cmd_stats`). When `.nonslop.toml` is not valid TOML, every command that reads it, `rules` included, prints one line `nonslop: .nonslop.toml: <error>` on stderr and exits 1 ([scripts/nonslop_config.py](../../plugin/scripts/nonslop_config.py) `parse_config`, `ConfigError`).
 
 A usage error, which includes an argument the table does not list, prints the command's usage line on stderr and exits 2, except `nonslop gate` and `nonslop ci`, where 2 means park or timeout and a usage error exits 64 (`nonslop_config.py` `usage_error`). It runs nothing.
 
 | Command | Exit codes | Read from | Status |
 |---|---|---|---|
 | `nonslop init [--from <file.toml>]` | 0 wired; 1 unreadable or invalid `--from` file, `.claude/settings.json` that is not valid JSON, or not in a git repository; 2 usage error | `cli/nonslop` `cmd_init`, `merge_settings` | stable |
-| `nonslop doctor` | the exit code of `slop doctor`, which is 0 ([tools/slopstop/slop.py](../plugin/tools/slopstop/slop.py) `cmd_doctor`); 1 when not wired; 2 any argument | `cli/nonslop` `cmd_doctor` | stable |
+| `nonslop doctor` | the exit code of `slop doctor`, which is 0 ([tools/slopstop/slop.py](../../plugin/tools/slopstop/slop.py) `cmd_doctor`); 1 when not wired; 2 any argument | `cli/nonslop` `cmd_doctor` | stable |
 | `nonslop check [--all \| --staged \| --base <ref>] [--fast] [--json]` | 0 no blocking slop finding and every `[done].run` gate passed; 1 otherwise; 2 usage error, also `--base` without a ref. The arguments go to `slop check` | `cli/nonslop` `cmd_check`; `slop.py` `cmd_check` | stable |
-| `nonslop gates` | 0 every gate in `[verify].run` (else `[done].run`) passed; 1 a gate failed, timed out or could not start, or no gates are configured; 2 any argument | `cli/nonslop` `cmd_gates`; [scripts/gates.py](../plugin/scripts/gates.py) `run_gates` | stable |
-| `nonslop rules` | 0; 1 not in a git repository, no `.nonslop.toml` or invalid `.nonslop.toml`; 2 any argument | `cli/nonslop` `cmd_rules`; [scripts/session_start.py](../plugin/scripts/session_start.py) `main` | stable |
+| `nonslop gates` | 0 every gate in `[verify].run` (else `[done].run`) passed; 1 a gate failed, timed out or could not start, or no gates are configured; 2 any argument | `cli/nonslop` `cmd_gates`; [scripts/gates.py](../../plugin/scripts/gates.py) `run_gates` | stable |
+| `nonslop rules` | 0; 1 not in a git repository, no `.nonslop.toml` or invalid `.nonslop.toml`; 2 any argument | `cli/nonslop` `cmd_rules`; [scripts/session_start.py](../../plugin/scripts/session_start.py) `main` | stable |
 | `nonslop slice new <brief.md> [--force]` | 0 record written; 1 brief not ready, a record for the branch already open (without `--force`), `[slice] max_in_flight` reached (`--force` does not pass it), scope overlaps an open slice or covers more than 12 files (without `--force`), unreadable brief; 2 usage error, also an option other than `--force` | `slice_cli.py` `cmd_new` | stable |
 | `nonslop slice verify <branch>` | 0 verified; 1 a check failed. Also 1, with no verdict line, when the branch is not on origin, is missing, has no slice record (or none with `Scope In`), or its worktree cannot be created; 2 usage error | `slice_cli.py` `cmd_verify` | stable |
 | `nonslop slice review <branch> <clean\|minor\|must-fix> --sha <sha>` | 0 verdict recorded; 1 `--sha` does not match the branch head (stale verdict), branch missing; 2 usage error, also `--sha` missing or not 7 to 40 hex characters | `slice_cli.py` `cmd_review` | stable |
@@ -41,9 +43,9 @@ A usage error, which includes an argument the table does not list, prints the co
 | `nonslop clean [--apply]` | 0; 1 GitHub unreadable: the REST pulls list (`gh api repos/{owner}/{repo}/pulls`) failed or gh is missing (nothing removed); 2 usage error | `slice_cli.py` `cmd_clean` | stable |
 | `nonslop stats [--json] [--since <days>]` | 0; 2 usage error, also `--since` without a number after it | `stats.py` `cmd_stats` | **experimental**: built on the hook logs, whose formats are not covered; what it counts is still being worked out |
 | `nonslop slop <args>` | the exit code of `tools/slopstop/slop.py <args>`, passed through | `cli/nonslop` `cmd_slop`; `slop.py` `main` | stable |
-| `nonslop gate [--wait] [--interval <s>] [--path <dir>]` | 0 every check passed; 1 a check failed; 2 park (on battery below 20%); 64 usage error. `--wait` repeats on 1 only | [scripts/gate.py](../plugin/scripts/gate.py) `cmd_gate`, `evaluate` | **experimental**: new, written for the author's own machines, and used by nobody else yet |
-| `nonslop ci <pr> [--timeout <s>] [--interval <s>]` | 0 every check run and commit status on the pull request's head passed; 1 a check failed (each failing name and its URL printed, and again at the end for the checks failing now); 2 `--timeout` (default 1800) passed with checks still running (each printed); 3 no check appeared within 120 s of the head; 4 GitHub could not be read in 3 polls in a row (a `GitHub unreadable, retrying` line for the first two, `GitHub unreadable, giving up` for the third; a good poll resets the count; the timeout still applies; a 404 on the head's checks counts as an unreadable poll), also at once a pull request that does not exist (404 on the pull request), gh not installed, or gh not logged in (HTTP 401 or `gh auth login`) (gh's error printed); 5 closed without merging; 6 merged (whatever its checks did); 64 usage error, also an `--interval` (default 30) below 5 or not finite; 130 Ctrl-C. Waits on the new head when the head moves | [scripts/ci_wait.py](../plugin/scripts/ci_wait.py) `cmd_ci`, `wait` | stable |
-| `nonslop dispatch next <queue.toml> --owner <id> --pid <pid>` | 0 a job claimed; 1 nothing can be claimed now, the gate failed, invalid queue or state file; 2 park or usage error | [scripts/dispatch.py](../plugin/scripts/dispatch.py) `cmd_next`, `cmd_dispatch` | **experimental**: new; the queue file format and claim rules are proven only on the author's own machines |
+| `nonslop gate [--wait] [--interval <s>] [--path <dir>]` | 0 every check passed; 1 a check failed; 2 park (on battery below 20%); 64 usage error. `--wait` repeats on 1 only | [scripts/gate.py](../../plugin/scripts/gate.py) `cmd_gate`, `evaluate` | **experimental**: new, written for the author's own machines, and used by nobody else yet |
+| `nonslop ci <pr> [--timeout <s>] [--interval <s>]` | 0 every check run and commit status on the pull request's head passed; 1 a check failed (each failing name and its URL printed, and again at the end for the checks failing now); 2 `--timeout` (default 1800) passed with checks still running (each printed); 3 no check appeared within 120 s of the head; 4 GitHub could not be read in 3 polls in a row (a `GitHub unreadable, retrying` line for the first two, `GitHub unreadable, giving up` for the third; a good poll resets the count; the timeout still applies; a 404 on the head's checks counts as an unreadable poll), also at once a pull request that does not exist (404 on the pull request), gh not installed, or gh not logged in (HTTP 401 or `gh auth login`) (gh's error printed); 5 closed without merging; 6 merged (whatever its checks did); 64 usage error, also an `--interval` (default 30) below 5 or not finite; 130 Ctrl-C. Waits on the new head when the head moves | [scripts/ci_wait.py](../../plugin/scripts/ci_wait.py) `cmd_ci`, `wait` | stable |
+| `nonslop dispatch next <queue.toml> --owner <id> --pid <pid>` | 0 a job claimed; 1 nothing can be claimed now, the gate failed, invalid queue or state file; 2 park or usage error | [scripts/dispatch.py](../../plugin/scripts/dispatch.py) `cmd_next`, `cmd_dispatch` | **experimental**: new; the queue file format and claim rules are proven only on the author's own machines |
 | `nonslop dispatch done <queue.toml> <n>` | 0 marked done; 1 no job `n`, invalid queue or state file; 2 usage error | `dispatch.py` `cmd_done` | **experimental**: new; the queue file format and claim rules are proven only on the author's own machines |
 | `nonslop dispatch show <queue.toml>` | 0; 1 invalid queue or state file; 2 usage error | `dispatch.py` `cmd_show` | **experimental**: new; the queue file format and claim rules are proven only on the author's own machines |
 | `nonslop dispatch label <repo-dir> <pr> needs-device\|cloud-ok` | 0 label set and the other removed; 1 a GitHub call failed, gh is missing, not a directory; 2 usage error | `dispatch.py` `cmd_label` | **experimental**: new; the queue file format and claim rules are proven only on the author's own machines |
@@ -55,7 +57,7 @@ A command name, an argument listed here, or the meaning of one of these exit cod
 These are printed on stdout. Other lines around them are for people and may change.
 
 - `ok  <text>`: success of `slice new`, `slice verify`, `slice review` and `slice close` (two spaces after `ok`).
-- `FAIL <text>`: one per failure of `slice verify`, then a summary `FAIL <branch> at <sha9>: <n> failure(s)`. The text of a gate failure ([scripts/gates.py](../plugin/scripts/gates.py) `run_gate`) and of a slop-check failure spans several lines, so a `FAIL` line can be followed by continuation lines without the prefix. Count failures from the verdict line, not by counting `FAIL` lines.
+- `FAIL <text>`: one per failure of `slice verify`, then a summary `FAIL <branch> at <sha9>: <n> failure(s)`. The text of a gate failure ([scripts/gates.py](../../plugin/scripts/gates.py) `run_gate`) and of a slop-check failure spans several lines, so a `FAIL` line can be followed by continuation lines without the prefix. Count failures from the verdict line, not by counting `FAIL` lines.
 - `ESCALATE: <text>`: `slice review` recorded the third must-fix round or more.
 - The last line of `slice verify` when it reached a verdict: one JSON object, `{"type": "verdict", "slice": <branch>, "sha": <full sha>, "ok": <bool>, "failures": <int>}` (`slice_cli.py` `cmd_verify`).
 - `slice show`: the slice record as one JSON object (see [Slice records](#slice-records)).
@@ -65,7 +67,7 @@ These are printed on stdout. Other lines around them are for people and may chan
 
 ### `.nonslop.toml`
 
-Every table and key the code reads. This is the reference; [docs/workflow.md, Configuration](workflow.md#configuration) points here. The default is what the code uses when the key is missing; [templates/nonslop.toml](../plugin/templates/nonslop.toml), which `nonslop init` copies, sets some keys to other values and leaves some out. `[slop]` defaults are `DEFAULTS` in [tools/slopstop/slop.py](../plugin/tools/slopstop/slop.py). Removing or renaming a stable key, or changing what a value means, is a breaking change. A key `<name>` means the project names the keys itself.
+Every table and key the code reads. This is the reference; [docs/workflow.md, Configuration](workflow.md#configuration) points here. The default is what the code uses when the key is missing; [templates/nonslop.toml](../../plugin/templates/nonslop.toml), which `nonslop init` copies, sets some keys to other values and leaves some out. `[slop]` defaults are `DEFAULTS` in [tools/slopstop/slop.py](../../plugin/tools/slopstop/slop.py). Removing or renaming a stable key, or changing what a value means, is a breaking change. A key `<name>` means the project names the keys itself.
 
 | Table | Key | Default | Meaning | Status |
 |---|---|---|---|---|
@@ -105,7 +107,7 @@ Every table and key the code reads. This is the reference; [docs/workflow.md, Co
 | `[env]` | `audio_sink` | none | A null audio sink agents must use | **experimental**: written for one project's audio tests; no other use seen |
 | `[rules]` | `notes` | `[]` | Extra one-line rules shown to every agent | stable |
 | `[rules]` | `no_attribution` | `true` | Fail verify and refuse a merge when a slice commit or the PR title or body credits Claude; `false` turns both off | stable |
-| `[profile.cloud]` | `<table>` | none | Tables laid over the rest of the file, key by key, in a cloud session ([scripts/nonslop_config.py](../plugin/scripts/nonslop_config.py) `apply_profile`) | **experimental**: new; the cloud and laptop split is used only in the author's own setup |
+| `[profile.cloud]` | `<table>` | none | Tables laid over the rest of the file, key by key, in a cloud session ([scripts/nonslop_config.py](../../plugin/scripts/nonslop_config.py) `apply_profile`) | **experimental**: new; the cloud and laptop split is used only in the author's own setup |
 | `[profile.laptop]` | `<table>` | none | The same, outside a cloud session | **experimental**: as `[profile.cloud]` |
 
 ### Environment variables
@@ -114,14 +116,14 @@ Variables a user may set. Variables nonslop only reads from Claude Code or the s
 
 | Variable | Read by | Meaning | Status |
 |---|---|---|---|
-| `NONSLOP_BUDGET_TOKENS` | [scripts/context_budget.py](../plugin/scripts/context_budget.py) `budget` | Replaces `[context] budget_tokens`; a value that is not a number is ignored | stable |
-| `NONSLOP_SIDE` | [scripts/nonslop_config.py](../plugin/scripts/nonslop_config.py) `side` | `cloud` or `laptop`: which `[profile.*]` applies; unset, `cloud` when `CLAUDE_CODE_REMOTE=true`, else `laptop` | **experimental**: as `[profile.cloud]` |
-| `SLOP_ALL` | [tools/slopstop/slop.py](../plugin/tools/slopstop/slop.py) `opted_in` | `1`: slopstop's edit hooks act in a project without `.nonslop.toml` or `.slop.toml` | stable |
-| `SLOP_FAIL_OPEN` | `slop.py` `hook_crashed`; [scripts/guard.py](../plugin/scripts/guard.py) | `1`: a denying hook that crashes lets the call through instead of denying it | stable |
+| `NONSLOP_BUDGET_TOKENS` | [scripts/context_budget.py](../../plugin/scripts/context_budget.py) `budget` | Replaces `[context] budget_tokens`; a value that is not a number is ignored | stable |
+| `NONSLOP_SIDE` | [scripts/nonslop_config.py](../../plugin/scripts/nonslop_config.py) `side` | `cloud` or `laptop`: which `[profile.*]` applies; unset, `cloud` when `CLAUDE_CODE_REMOTE=true`, else `laptop` | **experimental**: as `[profile.cloud]` |
+| `SLOP_ALL` | [tools/slopstop/slop.py](../../plugin/tools/slopstop/slop.py) `opted_in` | `1`: slopstop's edit hooks act in a project without `.nonslop.toml` or `.slop.toml` | stable |
+| `SLOP_FAIL_OPEN` | `slop.py` `hook_crashed`; [scripts/guard.py](../../plugin/scripts/guard.py) | `1`: a denying hook that crashes lets the call through instead of denying it | stable |
 
 ### Briefs
 
-`nonslop slice new` reads a brief with `## Task`, `## Branch`, `## Scope` (with `In:` paths and optional `Out:` text), `## Done means` (one item per line, numbered or bulleted) and optional `## Gate files` ([scripts/slices.py](../plugin/scripts/slices.py) `parse_brief`). Making a brief that passes today fail is a breaking change.
+`nonslop slice new` reads a brief with `## Task`, `## Branch`, `## Scope` (with `In:` paths and optional `Out:` text), `## Done means` (one item per line, numbered or bulleted) and optional `## Gate files` ([scripts/slices.py](../../plugin/scripts/slices.py) `parse_brief`). Making a brief that passes today fail is a breaking change.
 
 ### Slice records
 
@@ -134,17 +136,17 @@ One JSON file per slice branch under `<scratch>/nonslop/slices/` in the main che
 | `updated` | every save |
 | `reviews`: list of `{sha, verdict, ts}` | `slice review` |
 | `verify`: `{sha, ok, failures, notes, ts}` | `slice verify` |
-| `done_check`: `{sha, ok}`, with `failures` when `ok` is false | the finish check ([scripts/done_check.py](../plugin/scripts/done_check.py)) |
+| `done_check`: `{sha, ok}`, with `failures` when `ok` is false | the finish check ([scripts/done_check.py](../../plugin/scripts/done_check.py)) |
 | `blocked`: `{sha, uncommitted, worktree}` | the finish check, when a builder stops to ask |
-| `slop_released`: `{ts, session, sha, output}` or slopstop's own release entry | the slop-stop hook ([scripts/slop_stop.py](../plugin/scripts/slop_stop.py)) |
+| `slop_released`: `{ts, session, sha, output}` or slopstop's own release entry | the slop-stop hook ([scripts/slop_stop.py](../../plugin/scripts/slop_stop.py)) |
 
 ### What `nonslop init` sets up
 
-`nonslop init` writes no hooks. It copies the template to `.nonslop.toml` when that file is missing, merges `env` (`CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH`), writes no auto-compact window (a project `autoCompactWindow` or `CLAUDE_CODE_AUTO_COMPACT_WINDOW` would override the user's `/autocompact`), removes `env.CLAUDE_CODE_AUTO_COMPACT_WINDOW` left by older runs only when it is exactly `"200000"` (any other value stays, with a printed note), `extraKnownMarketplaces.nonslop`, `enabledPlugins["nonslop@nonslop"]` (keeping any value already set) and the `permissions` lists of [templates/settings.json](../plugin/templates/settings.json) into `.claude/settings.json`, removes the retired allow rules in `RETIRED_ALLOW`, and adds `.claude/tmp/` to `.gitignore` (`cli/nonslop` `cmd_init`, `merge_settings`). Which files it touches is stable; the rules inside the permission lists are not (see [Not covered](#not-covered)).
+`nonslop init` writes no hooks. It copies the template to `.nonslop.toml` when that file is missing, merges `env` (`CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH`), writes no auto-compact window (a project `autoCompactWindow` or `CLAUDE_CODE_AUTO_COMPACT_WINDOW` would override the user's `/autocompact`), removes `env.CLAUDE_CODE_AUTO_COMPACT_WINDOW` left by older runs only when it is exactly `"200000"` (any other value stays, with a printed note), `extraKnownMarketplaces.nonslop`, `enabledPlugins["nonslop@nonslop"]` (keeping any value already set) and the `permissions` lists of [templates/settings.json](../../plugin/templates/settings.json) into `.claude/settings.json`, removes the retired allow rules in `RETIRED_ALLOW`, and adds `.claude/tmp/` to `.gitignore` (`cli/nonslop` `cmd_init`, `merge_settings`). Which files it touches is stable; the rules inside the permission lists are not (see [Not covered](#not-covered)).
 
 ### Hooks
 
-The hooks come from the plugin itself, [hooks/hooks.json](../plugin/hooks/hooks.json), for every project with the plugin enabled; `nonslop init` writes none. Every registration, with the script it runs under the plugin root. An event, its matcher and the script it runs are the surface; what a hook prints and which commands the guard denies are not (see [Not covered](#not-covered)).
+The hooks come from the plugin itself, [hooks/hooks.json](../../plugin/hooks/hooks.json), for every project with the plugin enabled; `nonslop init` writes none. Every registration, with the script it runs under the plugin root. An event, its matcher and the script it runs are the surface; what a hook prints and which commands the guard denies are not (see [Not covered](#not-covered)).
 
 | Event | Matcher | Runs | Status |
 |---|---|---|---|
@@ -166,7 +168,7 @@ The hooks come from the plugin itself, [hooks/hooks.json](../plugin/hooks/hooks.
 | `UserPromptSubmit` | (any) | `scripts/session_start.py --late` | **experimental**: as the `PostToolUse` `--late` hook |
 | `UserPromptSubmit` | (any) | `scripts/context_budget.py` | stable |
 
-The context budget's default follows `context_window.context_window_size` in hook input when Claude Code sends it (2.1.345 and later): three quarters of the window, capped at 200000; without it, 200000 ([scripts/context_budget.py](../plugin/scripts/context_budget.py) `budget`). At or over the budget the hook adds one `additionalContext` note per crossing and never blocks; the session carries on and auto-compaction follows. For `settings.json` the changelog says an unrecognized event name made the whole file ignored before 2.1.101.
+The context budget's default follows `context_window.context_window_size` in hook input when Claude Code sends it (2.1.345 and later): three quarters of the window, capped at 200000; without it, 200000 ([scripts/context_budget.py](../../plugin/scripts/context_budget.py) `budget`). At or over the budget the hook adds one `additionalContext` note per crossing and never blocks; the session carries on and auto-compaction follows. For `settings.json` the changelog says an unrecognized event name made the whole file ignored before 2.1.101.
 
 ### Skills and agents
 
@@ -204,7 +206,7 @@ The names are stable; their prompts are not (see [Not covered](#not-covered)).
 
 ### Network hosts
 
-`network.hosts` lists the hosts the plugin's own code reaches: `api.github.com`, through `gh api repos/...` in [scripts/done_check.py](../plugin/scripts/done_check.py), [scripts/guard.py](../plugin/scripts/guard.py), [scripts/dispatch.py](../plugin/scripts/dispatch.py), [scripts/ci_wait.py](../plugin/scripts/ci_wait.py) and [scripts/slice_cli.py](../plugin/scripts/slice_cli.py) (`pulls?state=all`, `pulls/<n>`, `commits/<sha>/check-runs` and `commits/<sha>/status`). Checked by grepping `scripts/`, `tools/`, `cli/` and `hooks/` for `gh`, `git fetch|push|clone|ls-remote`, `curl`, `wget`, `urllib`, `http.client`, `requests`, `socket` and `http(s)://`. `git fetch origin` in `scripts/session_start.py` and `scripts/slice_cli.py` goes to the project's own remote, which the plugin does not choose, so it is not listed. Not plugin runtime, so left out: `tools/cloud/setup.sh` (clones from github.com, the author's own setup) and `tools/slopstop/install.sh` (optional linter downloads). The field "doesn't allow or block any host"; it is what `claude plugin validate` lists.
+`network.hosts` lists the hosts the plugin's own code reaches: `api.github.com`, through `gh api repos/...` in [scripts/done_check.py](../../plugin/scripts/done_check.py), [scripts/guard.py](../../plugin/scripts/guard.py), [scripts/dispatch.py](../../plugin/scripts/dispatch.py), [scripts/ci_wait.py](../../plugin/scripts/ci_wait.py) and [scripts/slice_cli.py](../../plugin/scripts/slice_cli.py) (`pulls?state=all`, `pulls/<n>`, `commits/<sha>/check-runs` and `commits/<sha>/status`). Checked by grepping `scripts/`, `tools/`, `cli/` and `hooks/` for `gh`, `git fetch|push|clone|ls-remote`, `curl`, `wget`, `urllib`, `http.client`, `requests`, `socket` and `http(s)://`. `git fetch origin` in `scripts/session_start.py` and `scripts/slice_cli.py` goes to the project's own remote, which the plugin does not choose, so it is not listed. Not plugin runtime, so left out: `tools/cloud/setup.sh` (clones from github.com, the author's own setup) and `tools/slopstop/install.sh` (optional linter downloads). The field "doesn't allow or block any host"; it is what `claude plugin validate` lists.
 
 ## Not covered
 
@@ -213,7 +215,7 @@ The names are stable; their prompts are not (see [Not covered](#not-covered)).
 - slopstop's own rule set, rule ids, findings, messages and `selftest` output. A new rule can make `nonslop check` exit 1 on code that passed before.
 - The formats of the hook logs (`hits.jsonl`, `<scratch>/nonslop/*.jsonl`) and other state files.
 - `eval/`.
-- `tools/cloud/`, which is the author's setup for their own repositories ([tools/cloud/README.md](../tools/cloud/README.md)).
+- `tools/cloud/`, which is the author's setup for their own repositories ([tools/cloud/README.md](../../tools/cloud/README.md)).
 - The rules text agents receive (`rules/core.md`), the agent and skill prompts, and the guard's list of denied commands.
-- The `permissions` allow and deny lists in [templates/settings.json](../plugin/templates/settings.json) and `RETIRED_ALLOW` in `cli/nonslop`, which `nonslop init` merges into a project.
+- The `permissions` allow and deny lists in [templates/settings.json](../../plugin/templates/settings.json) and `RETIRED_ALLOW` in `cli/nonslop`, which `nonslop init` merges into a project.
 - Environment variables nonslop reads but does not own: `CLAUDE_CODE_REMOTE`, `CLAUDE_ENV_FILE` and `CLAUDE_CONFIG_DIR`, which Claude Code sets or reads itself, `CDPATH`, which the guard reads to judge `cd`, and `GH_REPO` and `GH_HOST`, which are `gh`'s own: the guard treats either one being set (in the environment, in an assignment or after `env`) as "cannot tell which repo a merge targets" and refuses the merge. `SLOP_ONLY_TOOLS` is set by slopstop's selftest only, to keep its verdict independent of the machine.

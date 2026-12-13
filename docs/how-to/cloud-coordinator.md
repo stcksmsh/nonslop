@@ -1,5 +1,7 @@
 # Cloud coordinator brief
 
+> **Covers:** the standing brief pasted into a cloud coordinator thread: cost rules, when to reply to the channel, merging, device work. **Read when:** you are setting up or changing a cloud coordinator thread for one repository.
+
 The standing brief for a cloud coordinator thread.
 
 # Standing brief: nonslop cloud coordinator (one repo per thread)

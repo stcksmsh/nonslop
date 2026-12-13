@@ -1,5 +1,7 @@
 # Quickstart: one slice on a toy project
 
+> **Covers:** a hands-on walkthrough on a ten-line toy project: install, `nonslop init`, `slice new`, a sloppy commit caught by the gates, `slice verify`, review and `slice status`. **Read when:** you are new to the plugin, or want to see real output of the gates and slice commands before wiring a project.
+
 This walks a stranger through nonslop end to end on a ten-line Python project: install, wire the project, write a slice brief, let a sloppy commit through, watch the gates catch it, fix it, verify, review, and read the status. It takes about five minutes and needs no GitHub account: the project's `origin` is a bare repository on your disk.
 
 In real use you do not type most of this. You tell the coordinator in Claude Code what you want; it writes the brief and runs `slice new`, a builder subagent writes the code in its own worktree and pushes it, and the coordinator runs `slice verify`, hands the diff to a reviewer and records the verdict. Here you play both parts by hand, in one checkout, so you can see what each gate does and what it prints.
@@ -8,7 +10,7 @@ Every command below comes from a scripted run of this walkthrough, and so does t
 
 ## 1. Install
 
-Python 3.11+, git and Claude Code. Then the two steps from the [README](../README.md#install):
+Python 3.11+, git and Claude Code. Then the two steps from the [README](../../README.md#install):
 
 1. Once per user, in your shell:
 
@@ -139,7 +141,7 @@ languages: python
 missing tools are skipped silently; install one-liners are in tools/slopstop/README.md.
 ```
 
-`side` is `cloud` in a Claude Code cloud session (`CLAUDE_CODE_REMOTE=true`), else `laptop`; see [workflow.md](workflow.md#cloud-and-laptop). `[--]` marks an optional checker that is not installed; its rules are skipped. This machine had `ast-grep` and `ruff` but not `pyright`. On the `plugin` line, `<installed>` and `<this copy>` stand for the installed version and the version of the copy you ran.
+`side` is `cloud` in a Claude Code cloud session (`CLAUDE_CODE_REMOTE=true`), else `laptop`; see [workflow.md](../reference/workflow.md#cloud-and-laptop). `[--]` marks an optional checker that is not installed; its rules are skipped. This machine had `ast-grep` and `ruff` but not `pyright`. On the `plugin` line, `<installed>` and `<this copy>` stand for the installed version and the version of the copy you ran.
 
 ```sh
 nonslop gates
@@ -349,4 +351,4 @@ Any new push makes both the verify and the review stale, and `status` says so.
 - The coordinator runs `slice verify`, spawns `nonslop:reviewer`, records the verdict, waits for CI, and merges the pull request itself once all three pass, and sends you one line only when you have something to do, such as a tag, a release or a decision.
 - With `[merge] coordinator = "ask"` it waits for you to say "merge 12" instead; `"auto"` is the default. Either way a hook checks the pull request first, and subagents never merge.
 
-The roles, the brief format, the merge policy and every hook are described in [workflow.md](workflow.md).
+The roles, the brief format, the merge policy and every hook are described in [workflow.md](../reference/workflow.md).
