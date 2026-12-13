@@ -5,9 +5,10 @@
 Reads the pull request and its head's check runs and commit statuses over the GitHub REST API
 (`gh api`; `gh pr` uses GraphQL, which cloud sessions refuse), every --interval seconds (default 30,
 at least 5). Prints one line when a check finishes or the number still running changes, not one per poll.
-Exit 0 every check passed, or the pull request is merged; 1 a check failed; 2 --timeout (default 1800)
-passed with checks still running; 3 no check appeared within GRACE seconds of the head; 4 GitHub could
-not be read; 5 the pull request is closed unmerged; 64 usage error (2 already means timeout); 130 Ctrl-C.
+Exit 0 every check passed; 1 a check failed; 2 --timeout (default 1800) passed with checks still running;
+3 no check appeared within GRACE seconds of the head; 4 GitHub could not be read in 3 polls in a row, or the
+pull request does not exist; 5 the pull request is closed unmerged; 6 it is merged; 64 usage error (2 already
+means timeout); 130 Ctrl-C.
 """
 
 import json
@@ -20,7 +21,7 @@ from nonslop_config import pull_from_rest, usage_error
 
 USAGE = "usage: nonslop ci <pr> [--timeout SECONDS] [--interval SECONDS]"
 GRACE = 120  # right after a push, GitHub has not created the check runs yet
-TRIES = 3
+POLL_FAILURES = 3  # consecutive unreadable polls before giving up; GitHub errors are common in long waits
 BASE = "repos/{owner}/{repo}"  # gh fills in the repository of the working directory
 
 # Module-level so the tests can run the loop on a fake clock; the command has no flag for them.
@@ -47,28 +48,19 @@ def classify(runs: list, statuses: list) -> list[tuple[str, str, str, str]]:
 
 
 def api(path: str) -> object:
-    """One REST answer, retried on failure; raises Unreadable with gh's error after the last try."""
-    error = ""
-    for attempt in range(TRIES):
-        if attempt:
-            sleep(5)
-        try:
-            result = subprocess.run(["gh", "api", path], capture_output=True, text=True, timeout=40, check=False)
-        except FileNotFoundError:
-            raise Unreadable("gh is not installed") from None
-        except subprocess.TimeoutExpired:
-            error = f"gh api {path} timed out"
-            continue
-        if result.returncode == 0:
-            try:
-                return json.loads(result.stdout)
-            except json.JSONDecodeError:
-                error = f"gh api {path} did not return JSON"
-                continue
-        error = result.stderr.strip() or f"gh api {path} exited {result.returncode}"
-        if "HTTP 404" in error:
-            break  # another try will not make it exist
-    raise Unreadable(error)
+    """One REST answer; raises Unreadable with gh's error."""
+    try:
+        result = subprocess.run(["gh", "api", path], capture_output=True, text=True, timeout=40, check=False)
+    except FileNotFoundError:
+        raise Unreadable("gh is not installed") from None
+    except subprocess.TimeoutExpired:
+        raise Unreadable(f"gh api {path} timed out") from None
+    if result.returncode != 0:
+        raise Unreadable(result.stderr.strip() or f"gh api {path} exited {result.returncode}")
+    try:
+        return json.loads(result.stdout)
+    except json.JSONDecodeError:
+        raise Unreadable(f"gh api {path} did not return JSON") from None
 
 
 def pages(path: str, key: str) -> list:
@@ -89,7 +81,7 @@ def closed(pr: int, pull: dict | None) -> int | None:
         raise Unreadable(f"#{pr}: the pull request answer has no head")
     if pull["state"] == "MERGED":
         print(f"nonslop ci: #{pr} is merged")
-        return 0
+        return 6
     if pull["state"] == "CLOSED":
         print(f"nonslop ci: #{pr} is closed without merging")
         return 5
@@ -108,24 +100,46 @@ def verdict(pr: int, head: str, checks: list) -> int:
     failed = sum(state == "fail" for _, _, state, _ in checks)
     if failed:
         print(f"nonslop ci: #{pr} at {head[:9]}: {failed} of {len(checks)} checks failed")
+        for _, name, state, url in checks:  # the FAIL lines above can be stale: a re-run may have passed since
+            if state == "fail":
+                print(f"  failing now: {name}  {url}".rstrip())
         return 1
     print(f"nonslop ci: #{pr} at {head[:9]}: all {len(checks)} checks passed")
     return 0
 
 
+def timed_out(pr: int, head: str, timeout: float, pending: list) -> int:
+    print(f"nonslop ci: #{pr} at {head[:9]}: timed out after {timeout:g}s; still running:")
+    print("\n".join(f"  {name}" for name in pending) or "  (no checks yet)")
+    return 2
+
+
 def wait(pr: int, timeout: float, interval: float, grace: float = GRACE) -> int:
     start = clock()
-    head, since, seen, running = "", start, {}, -1
+    head, since, seen, running, unreadable, pending = "", start, {}, -1, 0, []
     while True:
-        pull = pull_from_rest(api(f"{BASE}/pulls/{pr}"))
-        if (code := closed(pr, pull)) is not None:
-            return code
-        if pull["headRefOid"] != head:
-            word = "head moved to" if head else "waiting on"
-            head, since, seen, running = pull["headRefOid"], clock(), {}, -1
-            print(f"nonslop ci: #{pr} {word} {head[:9]}", flush=True)
-        checks = classify(pages(f"{BASE}/commits/{head}/check-runs", "check_runs"),
-                          pages(f"{BASE}/commits/{head}/status", "statuses"))
+        try:
+            pull = pull_from_rest(api(f"{BASE}/pulls/{pr}"))
+            if (code := closed(pr, pull)) is not None:
+                return code
+            if pull["headRefOid"] != head:
+                word = "head moved to" if head else "waiting on"
+                head, since, seen, running = pull["headRefOid"], clock(), {}, -1
+                print(f"nonslop ci: #{pr} {word} {head[:9]}", flush=True)
+            checks = classify(pages(f"{BASE}/commits/{head}/check-runs", "check_runs"),
+                              pages(f"{BASE}/commits/{head}/status", "statuses"))
+        except Unreadable as error:
+            unreadable += 1
+            if "HTTP 404" in str(error):
+                raise  # a pull request that does not exist will not appear by waiting
+            print(f"nonslop ci: GitHub unreadable, retrying: {error}", flush=True)
+            if unreadable >= POLL_FAILURES:
+                raise
+            if clock() - start >= timeout:
+                return timed_out(pr, head, timeout, pending)
+            sleep(interval)
+            continue
+        unreadable = 0
         report(checks, seen)
         pending = [name for _, name, state, _ in checks if state == "pending"]
         if checks and not pending:
@@ -134,9 +148,7 @@ def wait(pr: int, timeout: float, interval: float, grace: float = GRACE) -> int:
             print(f"nonslop ci: #{pr} at {head[:9]}: no checks ran within {grace:g}s")
             return 3
         if clock() - start >= timeout:
-            print(f"nonslop ci: #{pr} at {head[:9]}: timed out after {timeout:g}s; still running:")
-            print("\n".join(f"  {name}" for name in pending) or "  (no checks yet)")
-            return 2
+            return timed_out(pr, head, timeout, pending)
         if pending and len(pending) != running:
             running = len(pending)
             print(f"nonslop ci: {running} still running", flush=True)
