@@ -86,22 +86,37 @@ def check_pushed(cwd: Path) -> str | None:
     return f"{out} commit(s) not pushed" if out != "0" else None
 
 
+def upstream_branch(cwd: Path) -> str:
+    """The remote branch HEAD's branch tracks, or "" when it tracks none, a local branch, or the default branch
+    (a branch created off origin/<default> and pushed without -u still tracks it)."""
+    code, upstream = run(["git", "rev-parse", "--abbrev-ref", "@{upstream}"], cwd)
+    if code != 0:
+        return ""
+    remotes = [r for r in git_out(["remote"], cwd)[1].splitlines() if upstream.startswith(f"{r}/")]
+    if not remotes:
+        return ""
+    pushed = upstream[len(max(remotes, key=len)) + 1:]
+    return "" if pushed == default_branch(cwd) else pushed
+
+
 def check_pr(cwd: Path, branch: str) -> tuple[str | None, bool]:
     """(problem, merged): `merged` when the PR is merged and HEAD holds nothing it did not carry."""
     if shutil.which("gh") is None:
         return "gh not installed, cannot verify the pull request", False
-    # Named by the branch pushed to, so a worktree on another local branch still finds the slice's PR. Over
-    # REST, as the merge guard does: cloud sessions refuse the GraphQL that `gh pr view` uses.
-    code, upstream = run(["git", "rev-parse", "--abbrev-ref", "@{upstream}"], cwd)
-    remote, _, pushed = upstream.partition("/")
-    if code == 0 and pushed and remote in git_out(["remote"], cwd)[1].splitlines():  # not a local upstream
-        branch = pushed
-    code, out = run(["gh", "api", branch_pulls_path("repos/{owner}/{repo}", "{owner}", branch)], cwd)
-    try:
-        listed = json.loads(out) if code == 0 else None
-    except json.JSONDecodeError:
-        return None, False
-    pr = pull_from_rest(listed)
+    # Named by the branch pushed to, then the local name, so a worktree on another local branch still finds
+    # the slice's PR. Over REST, as the merge guard does: cloud sessions refuse the GraphQL that `gh pr view` uses.
+    names = [branch]
+    if (pushed := upstream_branch(cwd)) and pushed != branch:
+        names.insert(0, pushed)
+    for name in names:
+        code, out = run(["gh", "api", branch_pulls_path("repos/{owner}/{repo}", "{owner}", name)], cwd)
+        try:
+            listed = json.loads(out) if code == 0 else None
+        except json.JSONDecodeError:
+            return None, False
+        pr = pull_from_rest(listed)
+        if pr is not None or not (code == 0 and listed == []):
+            break
     if pr is None:
         return ("no pull request for this branch: open the pull request (ready, not draft): `gh api repos/{owner}/{repo}/pulls -f draft=false`" if code == 0 and listed == []
                 else "could not look the pull request up over the GitHub REST API (`gh api`)"), False

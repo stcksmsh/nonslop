@@ -206,10 +206,11 @@ def cmd_verify(args: list[str]) -> int:
     # The pid keeps two verifies of one head out of each other's tree.
     tree = state_dir(config, main) / "verify" / f"{head[:12]}-{os.getpid()}"
     # Each verify leaves its gate logs behind; only those per-run logs are pruned, never a gate-<name>.log.
-    for log in tree.parent.glob("gate-*.log"):
+    for log in tree.parent.iterdir() if tree.parent.is_dir() else ():
+        if not re.fullmatch(r"gate-.+-[0-9a-f]{12}-\d+\.log", log.name):
+            continue
         try:
-            old = time.time() - log.stat().st_mtime > GATE_LOG_MAX_AGE_S
-            if old and re.fullmatch(r"gate-.+-[0-9a-f]{12}-\d+\.log", log.name):
+            if time.time() - log.stat().st_mtime > GATE_LOG_MAX_AGE_S:
                 log.unlink()
         except OSError:  # another verify pruned it first
             continue
