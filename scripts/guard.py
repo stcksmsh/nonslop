@@ -1008,9 +1008,12 @@ def change_dir(own, place: Place) -> Place | None:
         return None
     target = expand_home(operands[0])
     if "$" in target:
-        parts = target.split("/")
-        below = [i for i, part in enumerate(parts) if "$" in part][-1] + 1
-        return Place(place.cwd, place.switched, True, os.path.normpath("/".join(parts[below:]) or "."))
+        # `${D:-/x/y}` and `$(...)` may hold a `/`: no literal tail can be told after them
+        tail = "."
+        if not re.search(r"\$[{(]", target):
+            parts = target.split("/")
+            tail = "/".join(parts[max(i for i, part in enumerate(parts) if "$" in part) + 1:]) or "."
+        return Place(place.cwd, place.switched, True, os.path.normpath(tail))
     if target.startswith("~"):
         return None  # `~-`, `~+`, `~user`: the shell's directory stack or a home we cannot name
     unknown = place.unknown and not os.path.isabs(target)

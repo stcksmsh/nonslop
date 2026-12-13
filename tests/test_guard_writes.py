@@ -214,8 +214,7 @@ def test_plugin_home(repo: Path, work: Path) -> None:
     verdict(f"`cd \"$D\" && echo x > {CI}`", slop_pre(repo, f"cd \"$D\" && echo x > {CI}"), True)
     # the literal part of a cd to a variable counts; every version under the cache is the installed plugin
     shutil.copy(ROOT / "README.md", installed / "README.md")
-    for command in ["cd \"$D/tools\" && cp x ../scripts/guard.py",
-                    "echo x > ~/.claude/plugins/cache/nonslop/y/scripts/new.py",
+    for command in ["cd \"$D/tools\" && cp x ../scripts/guard.py", "cd \"${D:-/x/y}\" && cp x scripts/guard.py",                    "echo x > ~/.claude/plugins/cache/nonslop/y/scripts/new.py",
                     "echo x > ~/.claude/plugins/cache/nonslop/x/scripts/new.py"]:
         verdict(f"`{command}` into the installed plugin", guard(repo, command, script=script, env=env), True)
     for command in ["cd \"$X\" && echo x > README.md", "cd \"$X\" && echo x > guard.py",
