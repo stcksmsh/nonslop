@@ -1,5 +1,7 @@
 # nonslop
 
+> **Covers:** what the plugin is, how to install it (`claude plugin install`, `/nonslop:wire`), what it checks and how the repository is laid out. **Read when:** you meet the project for the first time or need the install command.
+
 A Claude Code plugin that keeps agent-written code from shipping slop. Agents write most of the code; nonslop is the part around them that checks the result. Static checks, which spend no tokens, run on every edit and look only at the lines the agent added: new lint suppressions, skipped or weakened tests, stubs, silent fallbacks, narrating comments, renamed copies, edits to lint, test or CI configuration. A coordinator splits your goal into small slices, a builder subagent implements each one in its own worktree, and before anything is merged the pushed commit is checked again in a fresh worktree and read by a reviewer that did not write it. The coordinator merges once those checks pass and CI is green; you get tags, releases and decisions only you can make.
 
 It is for people who already let Claude Code agents write most of their code and want the same checks and the same way of working in every project, without reading every diff for the usual agent mistakes.
@@ -10,7 +12,7 @@ It is for people who already let Claude Code agents write most of their code and
 2. **Workflow.** A coordinator plans and dispatches. Each slice has a written brief with a list of checkable "Done means" items and a scope. A builder implements it and opens a pull request (ready, not draft), `nonslop slice verify` re-checks the pushed commit on its own, a reviewer judges the diff, and a hook refuses the coordinator's merge until all of that holds at the pull request's current head.
 3. **Wiring.** One tracked file per project, `.nonslop.toml`, names its commands, which gates run, rule tuning and merge policy. A project without the file is untouched, so the plugin can be enabled for your whole user. The one exception is slopstop's edit hooks, which also act in a project that has a standalone `.slop.toml`, or anywhere when `SLOP_ALL=1` is set.
 
-How the pieces fit: [docs/workflow.md](docs/workflow.md). A full example on a toy project, with real output: [docs/quickstart.md](docs/quickstart.md).
+How the pieces fit: [docs/reference/workflow.md](docs/reference/workflow.md). A full example on a toy project, with real output: [docs/how-to/quickstart.md](docs/how-to/quickstart.md).
 
 ## Requirements
 
@@ -77,7 +79,7 @@ Then start Claude Code in the repository, run `/nonslop:coordinator`, and tell i
 
 Two things trip people up. Commit `.nonslop.toml` and `.claude/settings.json` before you run `nonslop check`: until then they count as a changed gate and show as `gate-tampered`. And ignore build output (`__pycache__/`, `target/`, `node_modules/`) in `.gitignore`, or `nonslop status` reports the checkout `DIRTY`.
 
-[docs/quickstart.md](docs/quickstart.md) walks through all of it on a toy project, including a sloppy commit the gates catch, the fix, verify, review and status.
+[docs/how-to/quickstart.md](docs/how-to/quickstart.md) walks through all of it on a toy project, including a sloppy commit the gates catch, the fix, verify, review and status.
 
 ## Wire a project with Claude
 
@@ -125,7 +127,7 @@ nonslop gate [--wait]    # may this machine start a heavy job: memory, load, pow
 nonslop dispatch ...     # a job queue that runs one heavy job at a time
 ```
 
-What each one checks, and the slice lifecycle they belong to: [docs/workflow.md](docs/workflow.md).
+What each one checks, and the slice lifecycle they belong to: [docs/reference/workflow.md](docs/reference/workflow.md).
 
 ## Update
 
@@ -134,11 +136,11 @@ claude plugin marketplace update nonslop
 claude plugin update nonslop@nonslop
 ```
 
-Restart Claude Code afterwards. Updates reach every wired project at once. Changes that need a project's own files to change are listed in [CHANGELOG.md](CHANGELOG.md) under "Upgrade". What stays stable across versions, and when the version number says it changed: [docs/compatibility.md](docs/compatibility.md).
+Restart Claude Code afterwards. Updates reach every wired project at once. Changes that need a project's own files to change are listed in [CHANGELOG.md](CHANGELOG.md) under "Upgrade". What stays stable across versions, and when the version number says it changed: [docs/compatibility.md](docs/reference/compatibility.md).
 
 ## Status and limits
 
-Early. Every hook is tested with the payloads Claude Code sends, and the slice commands are tested end to end against a throwaway repository with a local `origin` (`tests/`, the slopstop selftest). What has not been checked in a live session is listed under [Not verified yet](docs/workflow.md#not-verified-yet).
+Early. Every hook is tested with the payloads Claude Code sends, and the slice commands are tested end to end against a throwaway repository with a local `origin` (`tests/`, the slopstop selftest). What has not been checked in a live session is listed under [Not verified yet](docs/reference/workflow.md#not-verified-yet).
 
 The static checks are heuristics. The aim is to block only on high-precision rules and keep the rest advisory, but they miss some slop and flag code that is fine, as the numbers below show; tune them per project in `[slop]`. `eval/` holds how they were measured when the kit was adopted: hand-written slop seeds wired into a real Rust project for recall, and every finding over nine real agent-written pull requests triaged for precision.
 
@@ -167,7 +169,7 @@ plugin/                   what the marketplace installs, and nothing else
 tests/                    hook payload tests and the slice commands end to end
 tools/cloud/              the author's cloud setup script, and what was measured there
 eval/                     how slopstop and a competitor were measured: reports, seeds, triage
-docs/                     quickstart, workflow, and this project's own state file
+docs/                     index, how-to, reference, decisions, ideas, history, and this project's own state file
 ```
 
 ## Contributing

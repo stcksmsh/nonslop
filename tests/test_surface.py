@@ -1,4 +1,4 @@
-"""Checks docs/compatibility.md lists the whole public surface the code has, and nothing it lacks:
+"""Checks docs/reference/compatibility.md lists the whole public surface the code has, and nothing it lacks:
 CLI commands and subcommands, hooks.json registrations, skills, agents, .nonslop.toml tables and keys,
 and the environment variables the code reads. Each listed entry is stable or marked experimental with
 a reason. Reads the code with ast, json, tomllib and regex; runs none of it.
@@ -12,7 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PLUGIN = ROOT / "plugin"
-DOC = (ROOT / "docs" / "compatibility.md").read_text(encoding="utf-8")
+DOC = (ROOT / "docs" / "reference" / "compatibility.md").read_text(encoding="utf-8")
 failures: list[str] = []
 
 # Tables whose keys a project names itself: any key goes, so only the table is checked.
@@ -24,7 +24,7 @@ def section(heading: str) -> str:
     level = heading.split(" ")[0]
     match = re.search(rf"^{re.escape(heading)}\n(.*?)(?=^#{{1,{len(level)}}} |\Z)", DOC, re.MULTILINE | re.DOTALL)
     if not match:
-        failures.append(f"docs/compatibility.md has no '{heading}' section")
+        failures.append(f"docs/reference/compatibility.md has no '{heading}' section")
         return ""
     return match.group(1)
 
@@ -50,9 +50,9 @@ def check_status(where: str, rows: list[list[str]]) -> None:
 
 def compare(what: str, code: set, doc: set) -> None:
     for item in sorted(code - doc, key=str):
-        failures.append(f"{what} {item} is in the code but not in docs/compatibility.md")
+        failures.append(f"{what} {item} is in the code but not in docs/reference/compatibility.md")
     for item in sorted(doc - code, key=str):
-        failures.append(f"{what} {item} is in docs/compatibility.md but not in the code")
+        failures.append(f"{what} {item} is in docs/reference/compatibility.md but not in the code")
 
 
 def parse(path: Path) -> ast.Module:
@@ -226,7 +226,7 @@ for name in sorted(code_env - doc_env):
         failures.append(f"environment variable {name} is read by the code but neither in the "
                         "'Environment variables' table nor under 'Not covered'")
 for name in sorted(doc_env - code_env):
-    failures.append(f"environment variable {name} is in docs/compatibility.md but the code does not read it")
+    failures.append(f"environment variable {name} is in docs/reference/compatibility.md but the code does not read it")
 check_status("environment variables", env_rows)
 
 # ---------------------------------------------------------------- template covers [slop] DEFAULTS
@@ -247,6 +247,6 @@ for key in sorted({k.value for k in defaults.keys} - set(INTERNAL_DEFAULTS) - te
 for line in failures:
     print(f"FAIL  {line}")
 if not failures:
-    print(f"pass  docs/compatibility.md lists {len(code_commands)} commands, {len(code_hooks)} hooks, "
+    print(f"pass  docs/reference/compatibility.md lists {len(code_commands)} commands, {len(code_hooks)} hooks, "
           f"{len(code_named)} skills and agents, {len(code_pairs)} config keys, {len(code_env)} environment variables")
 sys.exit(1 if failures else 0)

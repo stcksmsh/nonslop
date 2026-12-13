@@ -1,5 +1,7 @@
 # Idea: coordinator handover across compaction
 
+> **Covers:** an unbuilt idea for handing a coordinator's state across context compaction. **Read when:** you work on the coordinator's state file, compaction or session resume and want the earlier thinking.
+
 Not built. Raised by the owner on 2026-11-26 in an Overgrown coordinator session. He chose to park it here; nothing is set up in any project.
 
 ## Problem

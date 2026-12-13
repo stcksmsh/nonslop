@@ -1,5 +1,7 @@
 # Contributing
 
+> **Covers:** how to report bugs and false findings, run the tests (`python3 tests/run_all.py`) and send a pull request. **Read when:** you want to change the project or report a problem with it.
+
 Issues and pull requests are welcome. For a bug, say what you ran, what you expected and what happened; for a false finding from a slop rule, include the added lines that triggered it.
 
 ## Running the tests

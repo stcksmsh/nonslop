@@ -1,5 +1,7 @@
 # Cloud sessions: setup and what was measured
 
+> **Covers:** tools/cloud/setup.sh, the author's cloud-session setup script, and what was measured in Claude Code cloud sessions. **Read when:** you set up the plugin in a cloud session or wonder why cloud behaves differently from the laptop.
+
 `setup.sh` is the author's script for their own repositories: it makes project-a, project-b and project-c buildable in a
 Claude Code cloud session (a Claude Duet thread, or a claude.ai/code environment) and puts nonslop in place. It
 is kept as an example of what a cloud setup needs, not as a general installer. To adapt it, change the repository

@@ -1,5 +1,7 @@
 # nonslop 1.0: handover for the nonslop coordinator (2026-12-11)
 
+> **Covers:** the 2026-12-11 handover for the 1.0 push: goal, rules for the work, platform facts and phases. **Read when:** you need the original scope and constraints of the 1.0 work.
+
 Goal from Kosta: nonslop 1.0 = complete implementation, easy install, and real numbers that prove the harness. Order: finish the implementation first, then a smoke eval on the API key, then decide on a pilot.
 
 Platform facts below were read from Claude Code docs/changelog up to 2.1.345 on Dec 11; items marked (unverified) need a check before you build on them.

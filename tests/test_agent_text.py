@@ -51,7 +51,7 @@ def merge_text_problems() -> list[str]:
 def no_stop_text_problems() -> list[str]:
     stale = re.compile(r"give the owner `ACTION: decide` with the open findings|stop and give the owner|ACTION: mark|stop and report Blocked|or ask the owner|escalate to the owner", re.I)
     return [f"{rel}: stops on a problem the coordinator should handle" for rel in
-            ("plugin/rules/core.md", "plugin/skills/coordinator/SKILL.md", "docs/cloud-coordinator.md") if stale.search((ROOT / rel).read_text())]
+            ("plugin/rules/core.md", "plugin/skills/coordinator/SKILL.md", "docs/how-to/cloud-coordinator.md") if stale.search((ROOT / rel).read_text())]
 
 
 def defaults_text_problems() -> list[str]:
@@ -149,7 +149,7 @@ def attribution_text_problems() -> list[str]:
 
 
 def main() -> int:
-    files = [p for d in ("agents", "skills", "rules") for p in sorted((PLUGIN / d).rglob("*.md"))] + [ROOT / "docs/workflow.md"]
+    files = [p for d in ("agents", "skills", "rules") for p in sorted((PLUGIN / d).rglob("*.md"))] + [ROOT / "docs/reference/workflow.md"]
     hits = [
         f"{p.relative_to(ROOT)}:{n}: {line.strip()[:100]}"
         for p in files
