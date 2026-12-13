@@ -2,7 +2,7 @@
 
 The docs index (default docs/INDEX.md) has a **Code** column of path globs per doc. Every file a slice
 changes that a doc's globs match needs that doc changed in the same slice, or a commit trailer
-`Docs-unchanged: <doc as listed>: <reason of three words or more>`. The index is read from the head,
+`Docs-unchanged: <doc path from the repo root>: <reason of three words or more>`. The index is read from the head,
 so a slice that changes the index is judged by its own new map. Only git is read: no network.
 """
 
@@ -14,7 +14,7 @@ from nonslop_config import ConfigError, git_out
 from slices import glob_match
 
 DEFAULT_INDEX = "docs/INDEX.md"
-LINK = re.compile(r"\[([^\]]+)\]\(([^)\s]+)\)")
+LINK = re.compile(r"\[[^\]]+\]\(([^)\s]+)\)")
 GLOB = re.compile(r"`([^`]+)`")
 TRAILER = re.compile(r"^docs-unchanged:\s*(\S+?):\s+(.*\S)\s*$", re.IGNORECASE | re.MULTILINE)
 SHOWN = 3
@@ -38,8 +38,8 @@ def cells(line: str) -> list[str]:
     return [cell.strip() for cell in re.split(r"(?<!\\)\|", line.strip())[1:-1]]
 
 
-def parse_index(text: str, index: str) -> tuple[list[tuple[str, str, list[str]]], list[str]]:
-    """(listed doc, its path from the repo root, its Code globs) per row, and the rows that cannot be read."""
+def parse_index(text: str, index: str) -> tuple[list[tuple[str, list[str]]], list[str]]:
+    """(doc path from the repo root, its Code globs) per row, and the rows that cannot be read."""
     rows, failures = [], []
     code_col = None
     lines = text.splitlines()
@@ -64,23 +64,29 @@ def parse_index(text: str, index: str) -> tuple[list[tuple[str, str, list[str]]]
                 or (code != "-" and ", ".join(f"`{g}`" for g in globs) != code)):
             failures.append(f"docs: {index}:{number} cannot be read")
             continue
-        path = posixpath.normpath(posixpath.join(posixpath.dirname(index), link.group(2)))
-        rows.append((link.group(1), path, globs))
+        target = re.split(r"[#?]", link.group(1))[0]
+        path = posixpath.normpath(posixpath.join(posixpath.dirname(index), target))
+        rows.append((path, globs))
     return rows, failures
 
 
 def trailers(cwd: Path, base: str, head: str) -> set[str] | None:
-    """The docs named by a `Docs-unchanged:` trailer with a reason of three words or more in base..head."""
-    code, out = git_out(["log", "--format=%B%x1e", f"{base}..{head}"], cwd)
+    """The docs named by a `Docs-unchanged:` trailer with a reason of three words or more in base..head.
+    Only git's trailer block (the message's last paragraph) counts, not a line in the body."""
+    code, out = git_out(["log", "--format=%(trailers:key=Docs-unchanged,unfold)%x1e", f"{base}..{head}"], cwd)
     if code != 0:
         return None
     return {doc for doc, reason in TRAILER.findall(out) if len(reason.split()) >= 3}
 
 
-def docs_failures(cwd: Path, base: str, head: str, index: str = DEFAULT_INDEX) -> list[str]:
+def docs_failures(cwd: Path, base: str, head: str, index: str = DEFAULT_INDEX, default: str | None = None) -> list[str]:
     """One failure per doc that a changed file's Code glob points at and that the slice neither
-    updated nor excused, plus every dead Code glob and broken link in the head's index."""
+    updated nor excused, plus every dead Code glob and broken link in the head's index. An index
+    missing at head is skipped, unless `default` (the default branch's ref) has it: deleting the
+    index must not switch the check off."""
     if git_out(["cat-file", "-e", f"{head}:{index}"], cwd)[0] != 0:
+        if default and git_out(["cat-file", "-e", f"{default}:{index}"], cwd)[0] == 0:
+            return [f"docs: {index} exists on {default} but not at the slice head"]
         return []
     code, text = git_out(["show", f"{head}:{index}"], cwd)
     code_files, tracked = git_out(["ls-tree", "-r", "--full-tree", "--name-only", head], cwd)
@@ -91,23 +97,23 @@ def docs_failures(cwd: Path, base: str, head: str, index: str = DEFAULT_INDEX) -
     rows, failures = parse_index(text, index)
     present = set(tracked.splitlines())
     files = [path.split("/") for path in present]
-    for listed, path, globs in rows:
+    for path, globs in rows:
         if path not in present:
             failures.append(f"docs: {index} links to {path}, which does not exist")
-        failures += [f"docs: {listed} Code glob {glob} matches no file" for glob in globs
+        failures += [f"docs: {path} Code glob {glob} matches no file" for glob in globs
                      if not any(glob_match(parts, glob.split("/")) for parts in files)]
     changed = diff.splitlines()
-    doc_paths = {path for _, path, _ in rows}
+    doc_paths = {path for path, _ in rows}
     covered: dict[str, list[str]] = {}
     for file in changed:
         if file in doc_paths:
             continue
-        for listed, path, globs in rows:
+        for path, globs in rows:
             if (any(glob_match(file.split("/"), glob.split("/")) for glob in globs)
-                    and path not in changed and listed not in excused and file not in covered.get(listed, [])):
-                covered.setdefault(listed, []).append(file)
-    for listed, hits in covered.items():
+                    and path not in changed and path not in excused and file not in covered.get(path, [])):
+                covered.setdefault(path, []).append(file)
+    for path, hits in covered.items():
         named = ", ".join(hits[:SHOWN]) + (f" and {len(hits) - SHOWN} more" if len(hits) > SHOWN else "")
-        failures.append(f"docs: {named} is covered by {listed}: update {listed}, "
-                        f"or add a commit trailer `Docs-unchanged: {listed}: <reason>`")
+        failures.append(f"docs: {named} is covered by {path}: update {path}, "
+                        f"or add a commit trailer `Docs-unchanged: {path}: <reason>`")
     return failures

@@ -262,7 +262,7 @@ def cmd_verify(args: list[str]) -> int:
                 failures.append(f".nonslop.toml: {error}")
             else:
                 if check_docs:
-                    failures.extend(docs_check.docs_failures(main, base, head, index))
+                    failures.extend(docs_check.docs_failures(main, base, head, index, f"origin/{default}"))
             if record.get("gate_files"):
                 failures.extend(slices.slop_failures_with_approved_gates(tree, base, slop_args, record, notes))
             else:

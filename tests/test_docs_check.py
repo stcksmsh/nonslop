@@ -38,7 +38,7 @@ def unit(work: Path) -> None:
     git(repo, "commit", "-qm", "base")
     base = git(repo, "rev-parse", "HEAD")
 
-    def case(name: str, files: dict, *message: str, index: str = DEFAULT_INDEX) -> list[str]:
+    def case(name: str, files: dict, *message: str, index: str = DEFAULT_INDEX, default: str | None = None) -> list[str]:
         git(repo, "checkout", "-q", "-b", name, base)
         for path, text in files.items():
             if text is None:
@@ -48,7 +48,7 @@ def unit(work: Path) -> None:
             (repo / path).write_text(text, encoding="utf-8")
             git(repo, "add", path)
         git(repo, "commit", "-q", *[arg for text in message or (name,) for arg in ("-m", text)])
-        return docs_failures(repo, base, git(repo, "rev-parse", "HEAD"), index)
+        return docs_failures(repo, base, git(repo, "rev-parse", "HEAD"), index, default)
 
     out = case("nodoc", {"src/a.py": "a = 2\n"})
     check("covered code changed with no doc change and no trailer fails once, naming file and doc",
@@ -77,8 +77,25 @@ def unit(work: Path) -> None:
     out = case("nocode", {DEFAULT_INDEX: "# Index\n\n| Doc | Covers |\n|---|---|\n| [docs/a.md](a.md) | a |\n"})
     check("an index table without a Code column cannot be read",
           out == ["docs: docs/INDEX.md:3 cannot be read: the table has no Code column"], out)
-    out = case("noindex", {"src/a.py": "a = 2\n"}, index="docs/NONE.md")
-    check("a missing index skips the check", out == [], out)
+    out = case("noindex", {"src/a.py": "a = 2\n"}, index="docs/NONE.md", default=base)
+    check("an index missing at head and on the default branch skips the check", out == [], out)
+    out = case("delindex", {DEFAULT_INDEX: None, "src/a.py": "a = 2\n"}, default=base)
+    check("deleting the index the default branch has fails instead of switching the check off",
+          out == [f"docs: {DEFAULT_INDEX} exists on {base} but not at the slice head"], out)
+    out = case("midbody", {"src/a.py": "a = 2\n"}, "Rename a",
+               "Docs-unchanged: docs/a.md: refactor, no behaviour change\nand more body text after it", "Signed-off-by: t <t@t>")
+    check("a Docs-unchanged line in the body, outside the trailer block, does not excuse the doc",
+          out == [missing("docs/a.md", "src/a.py")], out)
+    out = case("fragment", {DEFAULT_INDEX: INDEX.replace("(plain.md)", "(plain.md#top)") + "| [q](a.md?x=1) | q | q | - |\n",
+                            "docs/plain.md": "# Plain\n\nMore.\n"})
+    check("#fragment and ?query are stripped from index links", out == [], out)
+    out = case("linktext", {"src/a.py": "a = 2\n", DEFAULT_INDEX: INDEX.replace("[docs/a.md]", "[the a doc]")},
+               "Rename a", "Docs-unchanged: the a doc: refactor with no change")
+    check("docs are named and excused by their repo-relative path, not the link text",
+          out == [missing("docs/a.md", "src/a.py")], out)
+    out = case("noheader", {DEFAULT_INDEX: "# Index\n\n| [docs/a.md](a.md) | a | a | `src/*.py` |\n"})
+    check("a table without a header row cannot be read",
+          out == ["docs: docs/INDEX.md:3 cannot be read: the table has no Code column"], out)
 
     check("the check is on with docs/INDEX.md by default", settings({}) == (True, DEFAULT_INDEX))
     check("[docs] check = false turns it off", settings({"docs": {"check": False}})[0] is False)
@@ -119,6 +136,12 @@ def verify(work: Path) -> None:
     result = nonslop(repo, "slice", "verify", "claude/withdoc")
     check("slice verify passes the same change with its doc updated",
           result.returncode == 0 and "docs:" not in result.stdout, result.stdout + result.stderr)
+
+    trust.branch(repo, "delindex", "src/, docs/", lambda tree: (change_app(tree), (tree / DEFAULT_INDEX).unlink()))
+    result = nonslop(repo, "slice", "verify", "claude/delindex")
+    check("slice verify fails a slice that deletes the index the default branch has",
+          result.returncode == 1 and f"FAIL docs: {DEFAULT_INDEX} exists on origin/main but not at the slice head" in result.stdout,
+          result.stdout + result.stderr)
 
     repo = wired(work, "off", CONFIG + "[docs]\ncheck = false\n")
     trust.branch(repo, "nodoc", "src/", change_app)

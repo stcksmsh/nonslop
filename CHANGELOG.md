@@ -13,7 +13,7 @@ From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:"
 
 - `slice verify` runs a docs gate. The **Code** column of `docs/INDEX.md` maps path globs to docs; a slice that
   changes a covered file must change that doc too, or carry a commit trailer
-  `Docs-unchanged: <doc as listed>: <reason>` with a reason of three words or more, which the reviewer judges.
+  `Docs-unchanged: <doc path from the repo root>: <reason>` with a reason of three words or more, which the reviewer judges.
   Dead Code globs, links to missing files and unreadable index rows fail. The index is read from the slice's head.
   New keys `[docs] index` (default `docs/INDEX.md`) and `[docs] check` (default `true`).
 - Upgrade: nothing to do for a project without `docs/INDEX.md`. A project with an index of another layout sets
