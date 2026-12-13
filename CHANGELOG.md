@@ -232,7 +232,7 @@ The builder and reviewer agents set `maxTurns` in their frontmatter (builder 200
 
 ## 0.2.45
 
-`plugin.json` now declares `engines: {"claude-code": ">=2.1.328"}` and `network: {"hosts": ["api.github.com"]}`. 2.1.328 is the first release whose changelog names `PostToolBatch`; every other feature the plugin needs is older. Claude Code 2.1.323 and later do not install, update or load the plugin outside that range; the per-feature table is in [docs/compatibility.md](docs/compatibility.md#claude-code-versions). `network.hosts` only lists hosts for `claude plugin validate`; it allows and blocks nothing. Upgrade: update Claude Code to 2.1.328 or later before updating the plugin; 2.0.15 through 2.1.75 reject a manifest with `engines`.
+`plugin.json` now declares `engines: {"claude-code": ">=2.1.328"}` and `network: {"hosts": ["api.github.com"]}`. 2.1.328 is the first release whose changelog names `PostToolBatch`; every other feature the plugin needs is older. Claude Code 2.1.323 and later do not install, update or load the plugin outside that range; the per-feature table is in [docs/compatibility.md](docs/reference/compatibility.md#claude-code-versions). `network.hosts` only lists hosts for `claude plugin validate`; it allows and blocks nothing. Upgrade: update Claude Code to 2.1.328 or later before updating the plugin; 2.0.15 through 2.1.75 reject a manifest with `engines`.
 
 ## 0.2.44
 
