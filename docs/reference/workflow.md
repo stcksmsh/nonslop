@@ -130,9 +130,13 @@ Anything else counts as `"ask"`, with a warning at session start. This is an ins
 
 - `verify`: the last `slice verify` passed at that sha;
 - `review`: the last recorded review is at that sha and is not `must-fix`;
-- `ci`: every check run and commit status on the head passed (read with `gh api`, which works in cloud sessions; skipped and neutral count as passed). Running checks are refused; a pull request with no checks at all is refused unless `[merge] allow_no_ci = true`.
+- `ci`: no check run or commit status on the head failed (read with `gh api`, which works in cloud sessions), and at least one succeeded: skipped and neutral do not fail, but a head whose checks are all skipped or neutral is refused. Running checks are refused; a pull request with no checks at all is refused unless `[merge] allow_no_ci = true`.
 
-If any fails, the merge is denied with the list of reasons. `[merge] guard = false` turns the check off. A pull request whose branch is not a slice branch is not checked. A merge in another repository takes its `[merge]` and `[done]` settings from that repository's own `.nonslop.toml`; its slice records are not loaded, so with the default `require` a slice-branch merge there is refused for missing verify and review.
+Whatever `require` says, a slice branch's head must contain the default branch's current head (the compare API's `behind_by` is 0); otherwise the default branch must be merged in and `slice verify` run again. An unreadable compare is refused.
+
+The merge must be pinned to the head the guard read: `-f sha=<head>` (or `-F`/`--field`/`--raw-field`) on the REST merge, `--match-head-commit <head>` on gh's own merge subcommand. An unpinned merge, a body from `--input`, a `sha` read from a file, or a sha that is not the current head is refused, naming the flag and head to use; this applies to every guarded merge, slice branch or not.
+
+If any fails, the merge is denied with the list of reasons. `[merge] guard = false` turns the check off, the pin included. A pull request whose branch is not a slice branch is checked only for CI and the pin. A merge in another repository takes its `[merge]` and `[done]` settings from that repository's own `.nonslop.toml`; its slice records are not loaded, so with the default `require` a slice-branch merge there is refused for missing verify and review.
 
 ## Gate files
 
