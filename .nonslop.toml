@@ -7,15 +7,15 @@
 # No shell syntax (pipes, &&, VAR=x): commands are run without a shell. Wrap anything complex in a script.
 # [verify].run lists the gates; CI and `nonslop slice verify` both run them via `nonslop gates`.
 tests = "python3 tests/run_all.py"
-test = "python3 cli/nonslop slop selftest"
-compile = "python3 -m compileall -q scripts tools"
-compile_cli = "python3 -m py_compile cli/nonslop"
-validate = "claude plugin validate ."
+test = "python3 plugin/cli/nonslop slop selftest"
+compile = "python3 -m compileall -q plugin/scripts plugin/tools"
+compile_cli = "python3 -m py_compile plugin/cli/nonslop"
+validate = "claude plugin validate plugin"
 
 [slop]
 # Seeded slop is the test data here: the eval seeds and the selftest cases must keep their slop.
-exclude = ["eval/**", "tools/slopstop/selftest.py"]
-# House pattern: scripts put their own directory on sys.path, then import (scripts/*.py, cli/nonslop).
+exclude = ["eval/**", "plugin/tools/slopstop/selftest.py"]
+# House pattern: scripts put their own directory on sys.path, then import (plugin/scripts/*.py, plugin/cli/nonslop).
 allow_suppress = ["noqa: E402"]
 
 [done]
@@ -48,9 +48,9 @@ scratch = ".claude/tmp"
 [rules]
 # Extra one-line rules for this project, shown to every agent.
 notes = [
-  "Scripts are stdlib-only Python 3.11+. tools/slopstop/ stays self-contained: nothing in it imports from the rest of nonslop.",
-  "Every edit under tools/slopstop/ gets an entry in tools/slopstop/NONSLOP-CHANGES.md; every rule change gets a selftest case that fails on the old code.",
-  "A change that installed copies must receive bumps `version` in .claude-plugin/plugin.json and adds a CHANGELOG.md entry in the same PR; the release steps are in docs/STATE.md.",
+  "Scripts are stdlib-only Python 3.11+. plugin/tools/slopstop/ stays self-contained: nothing in it imports from the rest of nonslop.",
+  "Every edit under plugin/tools/slopstop/ gets an entry in plugin/tools/slopstop/NONSLOP-CHANGES.md; every rule change gets a selftest case that fails on the old code.",
+  "A change that installed copies must receive bumps `version` in plugin/.claude-plugin/plugin.json and adds a CHANGELOG.md entry in the same PR; the release steps are in docs/STATE.md.",
   "Set PR bodies with `gh api -X PATCH repos/stcksmsh/nonslop/pulls/<n> -F body=@<file>`; `gh pr edit` fails on this machine.",
 ]
 
