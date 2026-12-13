@@ -306,3 +306,16 @@ subagent deny (pipe beside a heredoc), and three new allows (heredoc patch to `s
 a subagent's `git am --show-current-patch=diff`).
 
 Selftest after these: 149 passed, 0 failed, 3 skipped (detekt, biome, cppcheck missing).
+
+## 2026-12-13: the kit moves to plugin/tools/slopstop/; a checkout's manifest is found under plugin/
+
+The marketplace now installs only the repository's `plugin/` folder, so the kit lives at
+`plugin/tools/slopstop/` in the repository. Inside the installed plugin its path is unchanged.
+
+`slop.py`: `is_nonslop_checkout()` reads the manifest at `plugin/.claude-plugin/plugin.json` and, for a
+checkout from before the move, at `.claude-plugin/plugin.json`. Without this a nonslop clone beside the
+project (`tools/cloud/setup.sh`) counted as a second wired repository and the session found none.
+No rule changed; `tests/test_session_root.py` covers both layouts.
+
+`README.md`: "Measuring it" no longer names a `git checkout` of the seed branch, which the installed plugin
+does not ship; it links the benchmark's `eval/` folder in the source repository instead.

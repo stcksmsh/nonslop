@@ -9,9 +9,9 @@ import sys
 from collections import namedtuple
 from pathlib import Path
 
-from harness import ROOT, run
+from harness import PLUGIN, run
 
-sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(PLUGIN / "scripts"))
 gate = importlib.import_module("gate")
 
 Usage = namedtuple("Usage", "total used free")

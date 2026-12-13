@@ -10,9 +10,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-from harness import ROOT, run
+from harness import PLUGIN, ROOT, run
 
-sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(PLUGIN / "scripts"))
 nonslop_config = importlib.import_module("nonslop_config")
 
 SETUP = ROOT / "tools" / "cloud" / "setup.sh"
@@ -134,7 +134,7 @@ note = "whole value"
 def doctor(project: Path, **env: str) -> str:
     """`nonslop doctor` in project with only the given side variables set."""
     base = {k: v for k, v in os.environ.items() if k not in ("NONSLOP_SIDE", "CLAUDE_CODE_REMOTE")}
-    result = subprocess.run([sys.executable, str(ROOT / "cli" / "nonslop"), "doctor"], cwd=project,
+    result = subprocess.run([sys.executable, str(PLUGIN / "cli" / "nonslop"), "doctor"], cwd=project,
                             env={**base, **env}, capture_output=True, text=True, check=False)
     return result.stdout + result.stderr
 
@@ -238,7 +238,10 @@ def body(work: Path) -> None:
     check("a submodule that cannot be fetched is one skipped line", "setup: skipped data-repo:" in real, real)
     check("tools were called: rustup twice, apt-get, plugin", stubbed.count("rustup toolchain install") == 2
           and "apt-get install" in stubbed and "claude plugin install nonslop@nonslop --scope user" in stubbed, stubbed)
-    check("nonslop linked onto the bin dir", (work / "bin" / "nonslop").is_symlink(), real)
+    link = work / "bin" / "nonslop"
+    check("nonslop linked onto the bin dir, to the checkout's plugin/cli/nonslop",
+          link.is_symlink() and Path(os.readlink(link)) == root / "nonslop" / "plugin" / "cli" / "nonslop",
+          link.is_symlink() and os.readlink(link))
     status = subprocess.run(["git", "status", "--porcelain"], cwd=proj_a, capture_output=True, text=True, check=False).stdout
     check("generated cargo config leaves git status clean", status == "", status)
 

@@ -7,12 +7,12 @@ import subprocess
 import sys
 from pathlib import Path
 
-from harness import ROOT, run
+from harness import PLUGIN, run
 
-sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(PLUGIN / "scripts"))
 import slices
 
-BIN = ROOT / "cli" / "nonslop"
+BIN = PLUGIN / "cli" / "nonslop"
 PY = sys.executable
 passed = failed = 0
 
@@ -42,7 +42,7 @@ OPEN_GATE = ("import runpy, sys; sys.path.insert(0, sys.argv[1]); import gate; g
 
 
 def nonslop(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run([PY, "-c", OPEN_GATE, str(ROOT / "scripts"), str(BIN), *args], cwd=repo,
+    return subprocess.run([PY, "-c", OPEN_GATE, str(PLUGIN / "scripts"), str(BIN), *args], cwd=repo,
                           capture_output=True, text=True, check=False)
 
 
@@ -178,7 +178,7 @@ def crash_in_stop(work: Path) -> None:
                                                                                       encoding="utf-8"))
     codes, outputs = [], []
     for active in (False, True, True, True, True):
-        result = subprocess.run([PY, str(ROOT / "tools" / "slopstop" / "slop.py"), "hook", "stop"], cwd=tree,
+        result = subprocess.run([PY, str(PLUGIN / "tools" / "slopstop" / "slop.py"), "hook", "stop"], cwd=tree,
                                 input=f'{{"cwd": "{tree}", "session_id": "s1", "stop_hook_active": {str(active).lower()}}}',
                                 capture_output=True, text=True, check=False)
         codes.append(result.returncode)

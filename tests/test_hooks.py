@@ -12,9 +12,9 @@ import sys
 import time
 from pathlib import Path
 
-from harness import ROOT, run
-BIN = ROOT / "cli" / "nonslop"
-sys.path.insert(0, str(ROOT / "scripts"))
+from harness import PLUGIN, run
+BIN = PLUGIN / "cli" / "nonslop"
+sys.path.insert(0, str(PLUGIN / "scripts"))
 gates = importlib.import_module("gates")
 slices = importlib.import_module("slices")
 guard_module = importlib.import_module("guard")
@@ -81,7 +81,7 @@ def git(cwd: Path, *args: str) -> str:
 
 
 def hook(script: str, payload: dict, *args: str) -> tuple[int, str, str]:
-    result = subprocess.run([sys.executable, str(ROOT / "scripts" / script), *args], input=json.dumps(payload),
+    result = subprocess.run([sys.executable, str(PLUGIN / "scripts" / script), *args], input=json.dumps(payload),
                             capture_output=True, text=True, check=False)
     return result.returncode, result.stdout, result.stderr
 
@@ -94,7 +94,7 @@ def guard(cwd: Path, tool: str, tool_input: dict, agent: str = "") -> str:
 
 
 def nonslop(cwd: Path, *args: str) -> subprocess.CompletedProcess:
-    return sh([sys.executable, "-c", OPEN_GATE, str(ROOT / "scripts"), str(BIN), *args], cwd)
+    return sh([sys.executable, "-c", OPEN_GATE, str(PLUGIN / "scripts"), str(BIN), *args], cwd)
 
 
 def make_repo(work: Path) -> Path:
@@ -209,7 +209,7 @@ def test_guard(repo: Path) -> None:
         payload = {"cwd": str(repo), "session_id": "t", "tool_name": "Bash", "tool_input": {"command": command}}
         started = time.monotonic()
         try:
-            out = subprocess.run([sys.executable, str(ROOT / "scripts" / "guard.py")], input=json.dumps(payload),
+            out = subprocess.run([sys.executable, str(PLUGIN / "scripts" / "guard.py")], input=json.dumps(payload),
                                  capture_output=True, text=True, check=False, timeout=90).stdout
         except subprocess.TimeoutExpired:
             out = "timed out after 90 s"
@@ -606,7 +606,7 @@ def test_merge_log(repo: Path, work: Path) -> None:
 
     def merge(number: str) -> tuple[str, dict]:
         payload = {"cwd": str(repo), "session_id": "m", "tool_name": "Bash", "tool_input": {"command": f"gh pr merge {number} --squash"}}
-        out = subprocess.run([sys.executable, str(ROOT / "scripts" / "guard.py")], input=json.dumps(payload), capture_output=True,
+        out = subprocess.run([sys.executable, str(PLUGIN / "scripts" / "guard.py")], input=json.dumps(payload), capture_output=True,
                              text=True, check=False, env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}).stdout
         return out, json.loads(log.read_text(encoding="utf-8").splitlines()[-1])
 
@@ -621,7 +621,7 @@ def test_merge_log(repo: Path, work: Path) -> None:
     check("the merge log still records the refusal", last.get("decision") == "deny" and last.get("rule") == "merge-guard", last)
     payload = {"cwd": str(repo), "session_id": "m", "tool_name": "Bash",
                "tool_input": {"command": "gh api -X PUT repos/o/r/pulls/8/merge"}}
-    out = subprocess.run([sys.executable, str(ROOT / "scripts" / "guard.py")], input=json.dumps(payload), capture_output=True,
+    out = subprocess.run([sys.executable, str(PLUGIN / "scripts" / "guard.py")], input=json.dumps(payload), capture_output=True,
                          text=True, check=False, env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}).stdout
     check("guard refuses an unverified merge through gh api, so allowing gh api cannot bypass it", '"deny"' in out, out)
     out, last = merge("claude/ready")
@@ -700,7 +700,7 @@ def test_merge_other_repo(repo: Path, work: Path) -> None:
         if other is not None:
             env["OTHER_TOML"] = other
         payload = {"cwd": str(repo), "session_id": "o", "tool_name": "Bash", "tool_input": {"command": command}}
-        return subprocess.run([sys.executable, str(ROOT / "scripts" / "guard.py")], input=json.dumps(payload),
+        return subprocess.run([sys.executable, str(PLUGIN / "scripts" / "guard.py")], input=json.dumps(payload),
                               capture_output=True, text=True, check=False, env=env).stdout
 
     try:
@@ -782,7 +782,7 @@ def test_done_check_mapping(work: Path) -> None:
     def stop(cwd: Path, session: str, state: str, head: str) -> tuple[int, str]:
         pr_file.write_text(json.dumps({"number": 1, "state": state, "headRefOid": head}), encoding="utf-8")
         payload = {"cwd": str(cwd), "session_id": session, "agent_id": "a1", "last_assistant_message": "DONE 1 abc"}
-        result = subprocess.run([sys.executable, str(ROOT / "scripts" / "done_check.py")], input=json.dumps(payload),
+        result = subprocess.run([sys.executable, str(PLUGIN / "scripts" / "done_check.py")], input=json.dumps(payload),
                                 capture_output=True, text=True, check=False, env=env)
         return result.returncode, result.stderr
 
@@ -851,7 +851,7 @@ def test_handback(work: Path) -> None:
     state = nonslop_config.state_dir(config, tree)
 
     def script(name: str, payload: dict, **env: str) -> tuple[int, str, str]:
-        result = subprocess.run([sys.executable, str(ROOT / "scripts" / name)], input=json.dumps(payload),
+        result = subprocess.run([sys.executable, str(PLUGIN / "scripts" / name)], input=json.dumps(payload),
                                 capture_output=True, text=True, check=False, env={**os.environ, **env})
         return result.returncode, result.stdout, result.stderr
 
@@ -995,7 +995,7 @@ def test_handback(work: Path) -> None:
             open_file.write_text("unsaved\n", encoding="utf-8")
         (state / "done-check.json").unlink(missing_ok=True)  # so only the hand-back count can release
         env = {**os.environ, "SLOP_ALL": "1" if slop else "0"}
-        runs = [subprocess.Popen([sys.executable, str(ROOT / "scripts" / name)], stdin=subprocess.PIPE,
+        runs = [subprocess.Popen([sys.executable, str(PLUGIN / "scripts" / name)], stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
                 for name in ("slop_stop.py", "done_check.py")]
         results = [run.communicate(json.dumps(payload), timeout=300) for run in runs]
@@ -1214,7 +1214,7 @@ def test_chain_limits(repo: Path, tree: Path) -> None:
                    "tool_input": {"command": command}}
         began = time.monotonic()
         try:
-            out = subprocess.run([sys.executable, str(ROOT / "scripts" / "guard.py")], input=json.dumps(payload),
+            out = subprocess.run([sys.executable, str(PLUGIN / "scripts" / "guard.py")], input=json.dumps(payload),
                                  capture_output=True, text=True, check=False, timeout=90).stdout
         except subprocess.TimeoutExpired:
             out = "hung"
@@ -1460,7 +1460,7 @@ def test_chains(repo: Path) -> None:
                    "tool_input": {"command": command}}
         began = time.monotonic()
         try:
-            out = subprocess.run([sys.executable, str(ROOT / "scripts" / "guard.py")], input=json.dumps(payload),
+            out = subprocess.run([sys.executable, str(PLUGIN / "scripts" / "guard.py")], input=json.dumps(payload),
                                  capture_output=True, text=True, check=False, timeout=90).stdout
         except subprocess.TimeoutExpired:
             out = "hung"
@@ -1575,7 +1575,7 @@ def test_slop_pre_suppressions(repo: Path) -> None:
         target.write_text(unmask(base), encoding="utf-8")
         payload = {"cwd": str(repo), "session_id": "t", "tool_name": "Edit", "tool_input": {
             "file_path": str(target), "old_string": unmask(base), "new_string": unmask(new)}}
-        result = subprocess.run([sys.executable, str(ROOT / "tools" / "slopstop" / "slop.py"), "hook", "pre"],
+        result = subprocess.run([sys.executable, str(PLUGIN / "tools" / "slopstop" / "slop.py"), "hook", "pre"],
                                 input=json.dumps(payload), capture_output=True, text=True, check=False)
         target.unlink()
         return result.stdout
@@ -1609,7 +1609,7 @@ def test_slop_pre_asserts(repo: Path) -> None:
         target.write_text(base, encoding="utf-8")
         payload = {"cwd": str(repo), "session_id": "t", "tool_name": "Edit", "tool_input": {
             "file_path": str(target), "old_string": old, "new_string": new}}
-        result = subprocess.run([sys.executable, str(ROOT / "tools" / "slopstop" / "slop.py"), "hook", "pre"],
+        result = subprocess.run([sys.executable, str(PLUGIN / "tools" / "slopstop" / "slop.py"), "hook", "pre"],
                                 input=json.dumps(payload), capture_output=True, text=True, check=False)
         return result.stdout
 
@@ -1642,7 +1642,7 @@ def test_style() -> None:
     check("session start carries the Style block", "least that works" in out and "full sentences for warnings" in out, out[-400:])
 
 
-def test_on_failure_block(hooks_file: Path = ROOT / "hooks" / "hooks.json") -> None:
+def test_on_failure_block(hooks_file: Path = PLUGIN / "hooks" / "hooks.json") -> None:
     pre_tool = json.loads(hooks_file.read_text())["hooks"]["PreToolUse"]
     hooks = [h for entry in pre_tool for h in entry["hooks"]]
     gates = [h for h in hooks if "slop.py hook pre" in h["command"] or "scripts/guard.py" in h["command"]]

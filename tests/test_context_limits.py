@@ -4,17 +4,17 @@ import sys
 from harness import ROOT
 
 CASES = [
-    ("agents/builder.md", "The report is at most 40 lines."),
-    ("agents/builder.md", "never pasted output"),
-    ("agents/reviewer.md", "The report is at most 40 lines"),
-    ("agents/reviewer.md", "`file:line <rule broken> <input that shows it>`"),
-    ("agents/reviewer.md", "Never cut a must-fix finding"),
-    ("agents/reviewer.md", "`+N minor findings not listed`"),
-    ("rules/core.md", "Read files over ~300 lines with offset/limit or grep"),
-    ("rules/core.md", "read the tail or the failing part"),
-    ("skills/coordinator/SKILL.md", "spawn a fresh builder with the findings and the branch name instead of resuming it"),
-    ("skills/coordinator/SKILL.md", "Edit it with Edit, not by rewriting it through a script"),
-    ("skills/coordinator/SKILL.md", "send the findings to the same builder, unless its context is long"),
+    ("plugin/agents/builder.md", "The report is at most 40 lines."),
+    ("plugin/agents/builder.md", "never pasted output"),
+    ("plugin/agents/reviewer.md", "The report is at most 40 lines"),
+    ("plugin/agents/reviewer.md", "`file:line <rule broken> <input that shows it>`"),
+    ("plugin/agents/reviewer.md", "Never cut a must-fix finding"),
+    ("plugin/agents/reviewer.md", "`+N minor findings not listed`"),
+    ("plugin/rules/core.md", "Read files over ~300 lines with offset/limit or grep"),
+    ("plugin/rules/core.md", "read the tail or the failing part"),
+    ("plugin/skills/coordinator/SKILL.md", "spawn a fresh builder with the findings and the branch name instead of resuming it"),
+    ("plugin/skills/coordinator/SKILL.md", "Edit it with Edit, not by rewriting it through a script"),
+    ("plugin/skills/coordinator/SKILL.md", "send the findings to the same builder, unless its context is long"),
 ]
 failed = 0
 for path, text in CASES:

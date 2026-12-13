@@ -7,7 +7,8 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-BIN = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT / "cli" / "nonslop"
+PLUGIN = ROOT / "plugin"
+BIN = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else PLUGIN / "cli" / "nonslop"
 PY = sys.executable
 
 
@@ -72,7 +73,7 @@ def cli_contract(work: Path, ok: str) -> None:
         assert result.returncode == 1 and result.stderr.startswith("nonslop: .nonslop.toml: ") \
             and "Traceback" not in result.stderr, (args, result.returncode, result.stderr)
     hook_input = json.dumps({"session_id": "s", "cwd": str(repo), "hook_event_name": "SessionStart", "source": "startup"})
-    result = subprocess.run([PY, str(ROOT / "scripts" / "session_start.py")], input=hook_input, cwd=repo,
+    result = subprocess.run([PY, str(PLUGIN / "scripts" / "session_start.py")], input=hook_input, cwd=repo,
                             capture_output=True, text=True, check=False)
     assert result.returncode != 2 and "Traceback" not in result.stderr, (result.returncode, result.stderr)
 
@@ -86,7 +87,7 @@ def cli_contract(work: Path, ok: str) -> None:
         result = nonslop(ctx, "rules")
         assert expected.returncode == 1 and expected.stderr, (ctx, expected.stderr)
         assert result.returncode == 1 and result.stdout == "" and result.stderr == expected.stderr, (ctx, result.returncode, result.stderr)
-        hook = subprocess.run([PY, str(ROOT / "scripts" / "session_start.py")], input=json.dumps(
+        hook = subprocess.run([PY, str(PLUGIN / "scripts" / "session_start.py")], input=json.dumps(
             {"session_id": "s", "cwd": str(ctx), "hook_event_name": "SessionStart", "source": "startup"}),
             cwd=ctx, capture_output=True, text=True, check=False)
         assert hook.returncode == 0 and hook.stdout == "", (ctx, hook.returncode, hook.stdout, hook.stderr)

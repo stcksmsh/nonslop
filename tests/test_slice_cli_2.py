@@ -11,9 +11,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-from harness import ROOT, run
+from harness import PLUGIN, run
 
-sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(PLUGIN / "scripts"))
 slices = importlib.import_module("slices")
 slice_cli = importlib.import_module("slice_cli")
 gate = importlib.import_module("gate")
@@ -173,7 +173,7 @@ def test_verify_bad_table(work: Path) -> None:
 def stop(session: str, cwd: Path) -> subprocess.CompletedProcess:
     payload = {"cwd": str(cwd), "session_id": session, "hook_event_name": "SubagentStop", "agent_id": session,
                "stop_hook_active": False, "last_assistant_message": "DONE 1 abc"}
-    return subprocess.run([PY, str(ROOT / "scripts" / "slop_stop.py")], input=json.dumps(payload),
+    return subprocess.run([PY, str(PLUGIN / "scripts" / "slop_stop.py")], input=json.dumps(payload),
                           capture_output=True, text=True, check=False, env={**os.environ, "SLOP_ALL": "0"})
 
 

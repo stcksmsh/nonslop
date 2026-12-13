@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from harness import ROOT, run
+from harness import PLUGIN, run
 
 passed = failed = 0
 CONFIG = "[slice]\nmax_in_flight = 9\n[done]\nbranch_prefix = \"claude/\"\n[env]\nscratch = \".claude/tmp\"\n"
@@ -34,7 +34,7 @@ def guard(cwd: Path, command: str, agent: str = "a1", path: str = "") -> str:
     if agent:
         payload["agent_id"] = agent
     env = {**os.environ, "PATH": f"{path}{os.pathsep}{os.environ['PATH']}"} if path else None
-    return subprocess.run([sys.executable, str(ROOT / "scripts" / "guard.py")], input=json.dumps(payload),
+    return subprocess.run([sys.executable, str(PLUGIN / "scripts" / "guard.py")], input=json.dumps(payload),
                           capture_output=True, text=True, check=False, env=env).stdout
 
 

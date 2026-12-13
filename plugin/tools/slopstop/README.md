@@ -128,12 +128,8 @@ Project-specific ast-grep rules: put an `sgconfig.yml` + rules under `.slop/` in
 
 ## Measuring it
 
-kabl already has a benchmark: the 34 seeds on `eval/aislop-seeded`.
-
-```sh
-git checkout eval/aislop-seeded
-slop check --base master --json > slop-seeds.json   # compare with seeds.csv; aislop got 6/34
-```
+The benchmark lives in the source repository, not in the installed plugin: see
+[eval/](https://github.com/stcksmsh/nonslop/tree/main/eval).
 
 ## Known gaps / untested
 

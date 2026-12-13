@@ -13,12 +13,13 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "scripts"))
-sys.path.insert(0, str(ROOT / "tools" / "slopstop"))
+PLUGIN = ROOT / "plugin"
+sys.path.insert(0, str(PLUGIN / "scripts"))
+sys.path.insert(0, str(PLUGIN / "tools" / "slopstop"))
 start_dir = importlib.import_module("nonslop_config").start_dir
 hook_root = importlib.import_module("slop").hook_root
 
-BUDGET = ROOT / "scripts" / "context_budget.py"
+BUDGET = PLUGIN / "scripts" / "context_budget.py"
 
 
 def repo(path: Path, wired: bool) -> Path:
@@ -32,7 +33,7 @@ def run_late(payload: dict, remote: bool = False) -> str:
     env = {key: value for key, value in os.environ.items() if key != "CLAUDE_CODE_REMOTE"}
     if remote:
         env["CLAUDE_CODE_REMOTE"] = "true"
-    result = subprocess.run([sys.executable, str(ROOT / "scripts" / "session_start.py"), "--late"],
+    result = subprocess.run([sys.executable, str(PLUGIN / "scripts" / "session_start.py"), "--late"],
                             input=json.dumps(payload), capture_output=True, text=True, check=False, env=env)
     assert result.returncode == 0, result.stderr
     return result.stdout.strip()
@@ -64,10 +65,16 @@ def main() -> None:
         assert "additionalContext" in json.loads(budget.stdout)["hookSpecificOutput"], "the budget hook uses the repository below"
 
         clone = repo(home / "nonslop", wired=True)  # tools/cloud/setup.sh clones nonslop beside the project
-        (clone / ".claude-plugin").mkdir()
-        (clone / ".claude-plugin" / "plugin.json").write_text('{"name": "nonslop"}', encoding="utf-8")
+        (clone / "plugin" / ".claude-plugin").mkdir(parents=True)
+        (clone / "plugin" / ".claude-plugin" / "plugin.json").write_text('{"name": "nonslop"}', encoding="utf-8")
         assert start_dir({"cwd": str(home)}) == project_a, "a nonslop checkout beside the project does not count"
         assert hook_root({"cwd": str(home)}) == project_a, "slopstop: the nonslop checkout does not count either"
+        old = repo(home / "nonslop-old", wired=True)  # a checkout from before the manifest moved to plugin/
+        (old / ".claude-plugin").mkdir()
+        (old / ".claude-plugin" / "plugin.json").write_text('{"name": "nonslop"}', encoding="utf-8")
+        assert start_dir({"cwd": str(home)}) == project_a, "an older nonslop checkout does not count either"
+        assert hook_root({"cwd": str(home)}) == project_a, "slopstop: nor for slopstop"
+        shutil.rmtree(old)
 
         # SessionStart ran while the repository was still cloning: the first prompt or tool call after it
         # appears adds the start context, once per session.
@@ -81,7 +88,7 @@ def main() -> None:
 
         # a normal start: SessionStart wrote the record, so --late adds nothing
         start = {"hook_event_name": "SessionStart", "source": "startup", "cwd": str(project_a), "session_id": "s-normal"}
-        subprocess.run([sys.executable, str(ROOT / "scripts" / "session_start.py")], input=json.dumps(start),
+        subprocess.run([sys.executable, str(PLUGIN / "scripts" / "session_start.py")], input=json.dumps(start),
                        capture_output=True, text=True, check=True)
         assert run_late({**late, "cwd": str(project_a), "session_id": "s-normal"}) == "", "SessionStart already ran"
         # a cloud session drops SessionStart's context: its first tool call carries the rules once more
@@ -90,7 +97,7 @@ def main() -> None:
         assert "# nonslop" in run_late(cloud, remote=True), "the first cloud tool call carries the rules"
         assert run_late(cloud, remote=True) == "", "once"
         compact = {**start, "source": "compact"}
-        subprocess.run([sys.executable, str(ROOT / "scripts" / "session_start.py")], input=json.dumps(compact),
+        subprocess.run([sys.executable, str(PLUGIN / "scripts" / "session_start.py")], input=json.dumps(compact),
                        capture_output=True, text=True, check=True)
         assert "# nonslop" in run_late(cloud, remote=True), "after a compaction the first cloud tool call carries them again"
 
@@ -110,12 +117,12 @@ def main() -> None:
         env = {**os.environ, "CLAUDE_ENV_FILE": str(env_file)}
         payload = json.dumps({"hook_event_name": "SessionStart", "source": "startup", "cwd": str(home / "notes")})
         for _ in range(2):
-            result = subprocess.run([sys.executable, str(ROOT / "scripts" / "session_start.py")], input=payload,
+            result = subprocess.run([sys.executable, str(PLUGIN / "scripts" / "session_start.py")], input=payload,
                                     env=env, capture_output=True, text=True, check=False)
             assert result.returncode == 0, result.stderr
         lines = env_file.read_text(encoding="utf-8").splitlines()
-        assert len(lines) == 1 and lines[0].endswith(':"$PATH"') and str(ROOT / "cli") in lines[0], lines
-        assert (ROOT / "cli" / "nonslop").is_file() and not any((ROOT / "bin").glob("*")), "claude.ai refuses files in bin/"
+        assert len(lines) == 1 and lines[0].endswith(':"$PATH"') and str(PLUGIN / "cli") in lines[0], lines
+        assert (PLUGIN / "cli" / "nonslop").is_file() and not any((PLUGIN / "bin").glob("*")), "claude.ai refuses files in bin/"
     finally:
         shutil.rmtree(work, ignore_errors=True)
     print("session root: all passed")

@@ -56,7 +56,7 @@ Inside Claude Code, `nonslop` is on PATH in the Bash tool while the plugin is en
 nonslop() { "$(ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/nonslop/nonslop/*/ | sort -V | tail -1)cli/nonslop" "$@"; }
 ```
 
-`claude plugin list` shows the installed version. Or clone this repository and use `cli/nonslop` from the checkout; `nonslop doctor` shows the installed plugin's version next to the version of the copy it runs from. The rest of this README writes plain `nonslop`.
+`claude plugin list` shows the installed version. Or clone this repository and use `plugin/cli/nonslop` from the checkout; `nonslop doctor` shows the installed plugin's version next to the version of the copy it runs from. The rest of this README writes plain `nonslop`.
 
 ## Quickstart
 
@@ -99,7 +99,7 @@ run = ["test"]
 
 ## Only the static checks
 
-If you want slopstop without the coordinator, builders and reviewers: wire the project as above (`nonslop init`, fill in `[commands]`, commit) and run `nonslop check` from any shell or in CI. Inside Claude Code the plugin's edit hooks then check every agent's edits, whatever workflow you use; the finish checks run only on branches that start with `[done].branch_prefix` (default `claude/`). The checks, their settings and the standalone kit are described in [tools/slopstop/README.md](tools/slopstop/README.md); nonslop reads them from the `[slop]` table of `.nonslop.toml`.
+If you want slopstop without the coordinator, builders and reviewers: wire the project as above (`nonslop init`, fill in `[commands]`, commit) and run `nonslop check` from any shell or in CI. Inside Claude Code the plugin's edit hooks then check every agent's edits, whatever workflow you use; the finish checks run only on branches that start with `[done].branch_prefix` (default `claude/`). The checks, their settings and the standalone kit are described in [tools/slopstop/README.md](plugin/tools/slopstop/README.md); nonslop reads them from the `[slop]` table of `.nonslop.toml`.
 
 ## Commands
 
@@ -152,20 +152,22 @@ So on that project the checks found most seeded slop, but few of their findings 
 ## Layout
 
 ```
-cli/nonslop        CLI
-scripts/           hook entry points, the guard, the gate runner, slice records, stats (stdlib Python)
-tools/slopstop/    static slop checks and the shell-command reader, self-contained (see NONSLOP-CHANGES.md)
-tests/             hook payload tests and the slice commands end to end
-rules/core.md      the shared rules every agent receives
-agents/            builder, reviewer
-skills/            coordinator, wire
-hooks/hooks.json   Claude Code hook wiring
-templates/         what `nonslop init` puts in a project
-examples/          an example .nonslop.toml
-tools/cloud/       the author's cloud setup script, and what was measured there
-eval/              how slopstop and a competitor were measured: reports, seeds, triage
-docs/              quickstart, workflow, and this project's own state file
-.claude-plugin/    plugin manifest and marketplace entry
+plugin/                   what the marketplace installs, and nothing else
+  .claude-plugin/         plugin manifest
+  cli/nonslop             CLI
+  scripts/                hook entry points, the guard, the gate runner, slice records, stats (stdlib Python)
+  tools/slopstop/         static slop checks and the shell-command reader, self-contained (see NONSLOP-CHANGES.md)
+  rules/core.md           the shared rules every agent receives
+  agents/                 builder, reviewer
+  skills/                 coordinator, wire
+  hooks/hooks.json        Claude Code hook wiring
+  templates/              what `nonslop init` puts in a project
+  examples/               an example .nonslop.toml
+.claude-plugin/           marketplace entry (its plugin source is ./plugin)
+tests/                    hook payload tests and the slice commands end to end
+tools/cloud/              the author's cloud setup script, and what was measured there
+eval/                     how slopstop and a competitor were measured: reports, seeds, triage
+docs/                     quickstart, workflow, and this project's own state file
 ```
 
 ## Contributing

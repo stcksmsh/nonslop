@@ -1249,11 +1249,15 @@ def wired_child(cwd: Path) -> Path | None:
     return wired[0] if len(wired) == 1 else None
 
 def is_nonslop_checkout(path: Path) -> bool:
-    try:
-        manifest = json.loads((path / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return False
-    return isinstance(manifest, dict) and manifest.get("name") == "nonslop"
+    # the manifest sits under plugin/ since 0.2.74, at the root before
+    for manifest_path in (path / "plugin" / ".claude-plugin" / "plugin.json", path / ".claude-plugin" / "plugin.json"):
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(manifest, dict) and manifest.get("name") == "nonslop":
+            return True
+    return False
 
 def proposed_texts(inp: dict) -> tuple[str, str, str]:
     """(file_path, whole_file_before, whole_file_after) for Edit/Write/MultiEdit tool inputs."""

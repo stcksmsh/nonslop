@@ -8,7 +8,7 @@
   "plugins": [
     {
       "name": "nonslop",
-      "source": "./",
+      "source": "./plugin",
       "description": "Coordinator, builder and reviewer agents with static quality gates and per-project wiring."
     }
   ]

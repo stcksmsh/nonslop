@@ -13,10 +13,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-from harness import ROOT, run
+from harness import PLUGIN, run
 
-BIN = ROOT / "cli" / "nonslop"
-sys.path.insert(0, str(ROOT / "scripts"))
+BIN = PLUGIN / "cli" / "nonslop"
+sys.path.insert(0, str(PLUGIN / "scripts"))
 slices = importlib.import_module("slices")
 nonslop_config = importlib.import_module("nonslop_config")
 
@@ -127,7 +127,7 @@ class Fixture:
 
     def start(self, source: str) -> subprocess.CompletedProcess:
         payload = {"cwd": str(self.repo), "session_id": "s", "source": source}
-        return subprocess.run([sys.executable, str(ROOT / "scripts" / "session_start.py")], input=json.dumps(payload),
+        return subprocess.run([sys.executable, str(PLUGIN / "scripts" / "session_start.py")], input=json.dumps(payload),
                               capture_output=True, text=True, check=False)
 
     def branches(self) -> list[str]:
