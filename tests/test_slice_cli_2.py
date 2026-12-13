@@ -65,13 +65,28 @@ def test_redispatch_keeps_reviews(work: Path) -> None:
         cli(repo, "slice", "review", "claude/re", "must-fix", "--sha", sha)
     config = slice_cli.load_config(repo)[0]
     slices.touch(config, repo, "claude/re", verify={"sha": sha, "ok": False, "failures": ["x"], "notes": []})
+    refused = cli(repo, "slice", "new", str(brief(repo, "re", "src/re.py")))
+    check("slice new without --force on the open record: refused, --force named as a re-dispatch that keeps reviews",
+          refused.returncode == 1 and "--force to re-dispatch it with this brief (its reviews and must-fix count are kept)"
+          in refused.stdout, refused.stdout)
+    again = cli(repo, "slice", "new", str(brief(repo, "re", "src/re.py")), "--force")
+    record = slices.load(config, repo, "claude/re")
+    check("slice new --force, same scope: one line says the reviews and the verify result were kept",
+          again.returncode == 0 and "kept 2 review(s) (2 must-fix round(s)) and the verify result" in again.stdout,
+          again.stdout + again.stderr)
+    check("slice new --force, same scope: must-fix count, verify and dispatch count kept",
+          slices.must_fix_rounds(record) == 2 and record.get("verify", {}).get("sha") == sha
+          and record.get("dispatches") == 2, record)
     again = cli(repo, "slice", "new", str(brief(repo, "re", "src/re.py src/re_helper.py")), "--force")
     record = slices.load(config, repo, "claude/re")
-    check("slice new --force on the open record: one line says the reviews were kept",
-          again.returncode == 0 and "kept 2 review(s) (2 must-fix round(s))" in again.stdout, again.stdout + again.stderr)
-    check("slice new --force: must-fix count, verify and dispatch count kept, scope replaced",
-          slices.must_fix_rounds(record) == 2 and record.get("verify", {}).get("sha") == sha
-          and record.get("dispatches") == 2 and record.get("scope_in") == ["src/re.py", "src/re_helper.py"], record)
+    check("slice new --force, new scope: reviews and must-fix count kept, verify cleared, scope replaced",
+          again.returncode == 0 and "so its verify result is cleared" in again.stdout
+          and slices.must_fix_rounds(record) == 2 and "verify" not in record and record.get("dispatches") == 3
+          and record.get("scope_in") == ["src/re.py", "src/re_helper.py"], (again.stdout, record))
+    slices.touch(config, repo, "claude/re", verify={"sha": sha, "ok": True, "failures": [], "notes": []})
+    gated = cli(repo, "slice", "new", str(brief(repo, "re", "src/re.py src/re_helper.py", gate_files="src/re.py")), "--force")
+    check("slice new --force, new gate files only: verify cleared too", "so its verify result is cleared" in gated.stdout
+          and "verify" not in slices.load(config, repo, "claude/re"), gated.stdout + gated.stderr)
     sha = commit(tree, "src/re.py", "print(3)\n")
     third = cli(repo, "slice", "review", "claude/re", "must-fix", "--sha", sha)
     check("a third must-fix after the re-dispatch escalates", "ESCALATE" in third.stdout, third.stdout + third.stderr)
@@ -119,6 +134,14 @@ def test_verify_waits_on_gate(work: Path) -> None:
               code == 1 and "FAIL machine gate: memory  FAIL  MemAvailable 1.0 GB (need >= 8 GB)" in out, out)
     finally:
         gate.evaluate, slice_cli.GATE_INTERVAL_S, slice_cli.GATE_TIMEOUT_S = real
+    platform = sys.platform
+    try:
+        sys.platform = "darwin"  # the real gate reads /proc and /sys only on Linux
+        code, out = verify_in_process(repo, "claude/busy")
+    finally:
+        sys.platform = platform
+    check("off Linux the real gate does not limit: verify runs the gates without waiting",
+          code == 0 and "waiting for the machine gate" not in out and "ok  claude/busy verified" in out, out)
 
 
 def test_verify_bad_table(work: Path) -> None:
@@ -149,8 +172,8 @@ def test_handback_approved_gate(work: Path) -> None:
     tree = worktree(repo, "gates")
     commit(tree, ".nonslop.toml", CONFIG + "# approved\n", push=False)
 
-    def stop(session: str) -> subprocess.CompletedProcess:
-        payload = {"cwd": str(tree), "session_id": session, "hook_event_name": "SubagentStop", "agent_id": session,
+    def stop(session: str, cwd: Path = tree) -> subprocess.CompletedProcess:
+        payload = {"cwd": str(cwd), "session_id": session, "hook_event_name": "SubagentStop", "agent_id": session,
                    "stop_hook_active": False, "last_assistant_message": "DONE 1 abc"}
         return subprocess.run([PY, str(ROOT / "scripts" / "slop_stop.py")], input=json.dumps(payload),
                               capture_output=True, text=True, check=False, env={**os.environ, "SLOP_ALL": "0"})
@@ -163,6 +186,17 @@ def test_handback_approved_gate(work: Path) -> None:
     result = stop("g2")
     check("hand-back that also changes an unapproved gate path still blocks on it",
           result.returncode == 2 and ".github/workflows/ci.yml" in result.stderr, (result.returncode, result.stderr))
+
+    # The approved file is the config itself: the branch's copy must not judge the rest of the branch.
+    cli(repo, "slice", "new", str(brief(repo, "selfjudge", "tests/test_m.py .nonslop.toml", gate_files=".nonslop.toml")),
+        "--force")
+    judged = worktree(repo, "selfjudge")
+    commit(judged, ".nonslop.toml", CONFIG + "[slop]\ndisable = ['test-deleted']\n", push=False)
+    git(judged, "rm", "-q", "tests/test_m.py")
+    git(judged, "commit", "-qm", "drop the test")
+    result = stop("g3", judged)
+    check("hand-back whose approved config switches off the rule its other change breaks: origin/main's judges, blocks",
+          result.returncode == 2 and "owner-approved" not in result.stdout, (result.returncode, result.stdout, result.stderr))
 
 
 def body(work: Path) -> None:

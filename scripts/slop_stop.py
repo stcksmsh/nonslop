@@ -33,8 +33,6 @@ from nonslop_config import (BUILDER, HANDBACK_DENIALS, default_branch, git_out, 
                             handback_denials, handback_report, last_handback, load_config, note_handback,
                             read_hook_input, read_json, start_dir, unchanged_since_start)
 
-SLOP = Path(__file__).resolve().parent.parent / "tools" / "slopstop" / "slop.py"
-
 
 def main() -> int:
     started = time.time()
@@ -86,7 +84,7 @@ def check(hook_input: dict, on_handback: bool, config: dict, root: Path, release
     slop_input = hook_input
     if on_handback:
         slop_input = {**hook_input, "stop_hook_active": handback_denials(config, cwd, agent, ("slop-stop",)) > 0}
-    result = subprocess.run([sys.executable, str(SLOP), "hook", "stop"], input=json.dumps(slop_input), text=True,
+    result = subprocess.run([sys.executable, str(slices.SLOP), "hook", "stop"], input=json.dumps(slop_input), text=True,
                             capture_output=True, check=False)
     if result.returncode not in (0, 2):  # a crash ran no checks, so it must not read as a pass
         crash = f"nonslop: slopstop crashed (exit {result.returncode}): " + \
@@ -133,9 +131,12 @@ def approved_gates_only(config: dict, cwd: Path, branch: str) -> list[str]:
     record = slices.load(config, cwd, branch)
     if not record.get("gate_files"):
         return []
-    base = git_out(["merge-base", f"origin/{default_branch(cwd)}", "HEAD"], cwd)[1]
+    default = default_branch(cwd)
+    base = git_out(["merge-base", f"origin/{default}", "HEAD"], cwd)[1]
     notes: list[str] = []
-    if not base or slices.slop_failures_with_approved_gates(cwd, base, [], record, notes):
+    # The default branch's config judges, as in `slice verify`: the branch's own could approve itself.
+    config_ref = ["--config-ref", f"origin/{default}"]
+    if not base or slices.slop_failures_with_approved_gates(cwd, base, config_ref, record, notes):
         return []
     return notes
 

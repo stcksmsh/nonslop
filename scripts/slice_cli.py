@@ -34,10 +34,9 @@ from pathlib import Path
 import gate
 import slices
 from gates import config_error, run_gates
-from nonslop_config import (apply_profile, default_branch, git_out, load_config, main_root, pull_from_rest, read_json,
-                            state_dir, usage_error)
+from nonslop_config import (apply_profile, default_branch, git_out, load_config, main_root, pull_from_rest,
+                            read_json, state_dir, usage_error)
 
-SLOP = Path(__file__).resolve().parent.parent / "tools" / "slopstop" / "slop.py"
 VERDICTS = ("clean", "minor", "must-fix")
 
 
@@ -98,7 +97,8 @@ def cmd_new(args: list[str]) -> int:
     existing = slices.load(config, root, fields["branch"])
     if existing and existing.get("status") in slices.OPEN and not force:
         print(f"nonslop: a slice record for `{fields['branch']}` is already open (status {existing['status']}). "
-              "Use another branch name, close it with `nonslop slice close`, or pass --force to replace it.")
+              "Use another branch name, close it with `nonslop slice close`, or pass --force to re-dispatch it "
+              "with this brief (its reviews and must-fix count are kept).")
         return 1
     others = [r["branch"] for r in slices.all_records(config, root)
               if r.get("status") == "open" and r["branch"] != fields["branch"]]
@@ -130,8 +130,13 @@ def cmd_new(args: list[str]) -> int:
         # must-fix cap that escalates a slice that is not converging never fires.
         record = {**existing, **fields, "brief": record["brief"], "dispatches": record["dispatches"],
                   "status": "open" if existing["status"] == "blocked" else existing["status"]}
+        # A verify judged the old scope and gate files: it says nothing about the new ones.
+        rescoped = any(existing.get(key) != fields.get(key) for key in ("scope_in", "gate_files"))
+        if rescoped:
+            record.pop("verify", None)
         print(f"note: kept {len(existing.get('reviews') or [])} review(s) ({slices.must_fix_rounds(existing)} must-fix "
-              "round(s)) and the verify result of the open record; replaced its title, scope, done items and gate files")
+              f"round(s)){'' if rescoped else ' and the verify result'} of the open record; replaced its title, "
+              f"scope, done items and gate files{', so its verify result is cleared' if rescoped else ''}")
     slices.save(config, root, record)
     print(f"ok  {record['branch']}: {len(record['done'])} done item(s), scope {', '.join(record['scope_in'])}")
     return 0
@@ -213,7 +218,7 @@ def cmd_verify(args: list[str]) -> int:
             if record.get("gate_files"):
                 failures.extend(slices.slop_failures_with_approved_gates(tree, base, slop_args, record, notes))
             else:
-                result = subprocess.run([sys.executable, str(SLOP), "check", "--base", base, *slop_args], cwd=tree,
+                result = subprocess.run([sys.executable, str(slices.SLOP), "check", "--base", base, *slop_args], cwd=tree,
                                         capture_output=True, text=True, check=False)
                 if result.returncode != 0:
                     failures.append("slop checks: " + (result.stdout.strip() or result.stderr.strip())[:1500])
@@ -425,7 +430,7 @@ def slice_lines(config: dict, root: Path, remote: bool) -> tuple[list[str], str]
     branches = {ref.removeprefix("origin/") for ref in refs}
     names = sorted(b for b in branches | set(records) | set(trees) if b.startswith(prefix)
                    and (b in branches or b in trees or records.get(b, {}).get("status") in slices.OPEN))
-    lines = []
+    lines, detail_errors = [], []
     for branch in names:
         record = records.get(branch, {})
         if record.get("status") in ("merged", "closed") and branch not in trees and (prs or {}).get(branch, {}).get("state") != "OPEN":
@@ -439,9 +444,12 @@ def slice_lines(config: dict, root: Path, remote: bool) -> tuple[list[str], str]
                 parts.append("no PR")
                 actions.append("open the pull request, ready, not draft (or the builder died before it): reconcile before re-dispatching")
             else:
-                if pr["state"] == "OPEN" and "statusCheckRollup" not in pr and not unreadable:
-                    unreadable = open_pr_details(main, pr)
-                parts.append(f"PR #{pr['number']} {pr['state'].lower()}{' draft' if pr.get('isDraft') else ''} {ci_word(pr)}")
+                # One pull request GitHub will not describe leaves the others readable.
+                error = open_pr_details(main, pr) if pr["state"] == "OPEN" and "statusCheckRollup" not in pr else ""
+                if error:
+                    detail_errors.append(f"PR #{pr['number']}: {error}")
+                ci = "ci-unknown" if error else ci_word(pr)
+                parts.append(f"PR #{pr['number']} {pr['state'].lower()}{' draft' if pr.get('isDraft') else ''} {ci}")
                 if pr["state"] == "MERGED" and record.get("status") != "merged":
                     actions.append(f"merged: `nonslop slice close {branch} merged` (removes its worktree when nothing in it is unsaved)")
                 if pr["state"] == "OPEN" and pr.get("mergeable") == "CONFLICTING":
@@ -474,7 +482,7 @@ def slice_lines(config: dict, root: Path, remote: bool) -> tuple[list[str], str]
                 actions.append("worktree holds work that is nowhere else: do not remove it; resume or commit and push it")
         lines.append("- " + " | ".join(parts))
         lines.extend(f"    -> {action}" for action in actions)
-    return lines, unreadable
+    return lines, unreadable or "; ".join(detail_errors)
 
 
 def branch_exists(branch: str, root: Path) -> bool:

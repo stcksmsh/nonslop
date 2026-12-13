@@ -44,6 +44,8 @@ if path.startswith("repos/{owner}/{repo}/pulls?"):
                        "state": "open" if r["state"] == "OPEN" else "closed", "draft": r["isDraft"],
                        "merged_at": "2026-12-01T00:00:00Z" if r["state"] == "MERGED" else None} for r in rows]))
 elif re.fullmatch(r"repos/[{]owner[}]/[{]repo[}]/pulls/\\d+", path):
+    if path.endswith("/" + os.environ.get("FAKE_GH_FAIL_PULL", "none")):
+        sys.exit("HTTP 502: Bad Gateway")
     print(json.dumps({"mergeable": True}))
 elif path.endswith("/check-runs?per_page=100"):
     print(json.dumps({"check_runs": [{"status": "completed", "conclusion": "success"}]}))
@@ -155,6 +157,11 @@ def test_status(fx: Fixture) -> None:
     fx.tree("inreview", state="OPEN", delete_remote=False)
     out = fx.nonslop("status").stdout
     check("status: an open PR's check runs come from REST", "PR #4 open ci-green" in line_for(out, "claude/inreview"), out)
+    fx.tree("inreview2", state="OPEN", delete_remote=False)
+    out = fx.nonslop("status", FAKE_GH_FAIL_PULL="4").stdout
+    check("status: one open PR GitHub will not describe shows ci-unknown, the others stay readable, the line names it",
+          "PR #4 open ci-unknown" in line_for(out, "claude/inreview") and "PR #5 open ci-green" in line_for(out, "claude/inreview2")
+          and out.count("GitHub unreadable: PR #4: HTTP 502: Bad Gateway") == 1, out)
     out = fx.nonslop("status", FAKE_GH_FAIL="1").stdout
     check("status with gh failing: one GitHub unreadable line with gh's error",
           out.count("GitHub unreadable: HTTP 401: Bad credentials") == 1 and "PR #" not in out, out)
