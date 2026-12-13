@@ -45,10 +45,14 @@ def main() -> int:
     if loaded is None:
         return 0
     released: list[str] = []
-    code = check(hook_input, report is not None, *loaded, released)
-    if report is not None:
-        note_handback(loaded[0], cwd, "slop-stop", hook_input, denied=code == 2, started=started,
-                      released="\n".join(released))
+    code = 1
+    try:
+        code = check(hook_input, report is not None, *loaded, released)
+    finally:
+        # Even after a crash: done-check waits for this note on every hand-back until it appears.
+        if report is not None:
+            note_handback(loaded[0], cwd, "slop-stop", hook_input, denied=code == 2, started=started,
+                          released="\n".join(released))
     return code
 
 

@@ -146,6 +146,7 @@ def cmd_new(args: list[str]) -> int:
 
 GATE_INTERVAL_S = 60
 GATE_TIMEOUT_S = 600
+SLOP_TIMEOUT_S = 900  # the slop checks verify runs; a hung one must fail the verify, not hold it forever
 
 
 def machine_busy(path: Path) -> tuple[int, str]:
@@ -201,8 +202,12 @@ def cmd_verify(args: list[str]) -> int:
     base = git_out(["merge-base", f"origin/{default}", head], main)[1]
     if git_out(["merge-base", "--is-ancestor", f"origin/{default}", head], main)[0] != 0:
         failures.append(f"`{branch}` does not contain the current `origin/{default}`: merge it in and re-run the checks")
-    tree = state_dir(config, main) / "verify" / head[:12]
-    git_out(["worktree", "remove", "--force", str(tree)], main)  # a leftover of an interrupted verify, ours alone
+    # The pid keeps two verifies of one head out of each other's tree.
+    tree = state_dir(config, main) / "verify" / f"{head[:12]}-{os.getpid()}"
+    for left in tree.parent.glob(f"{head[:12]}*"):  # leftovers of interrupted verifies of this head
+        pid = left.name[13:]
+        if not (pid.isdigit() and pid_running(int(pid))):
+            git_out(["worktree", "remove", "--force", str(left)], main)
     code, _ = git_out(["worktree", "add", "--detach", str(tree), head], main, timeout=120)
     if code != 0:
         sys.exit(f"nonslop: could not create a worktree for {head[:9]} at {tree}")
@@ -218,10 +223,14 @@ def cmd_verify(args: list[str]) -> int:
             if record.get("gate_files"):
                 failures.extend(slices.slop_failures_with_approved_gates(tree, base, slop_args, record, notes))
             else:
-                result = subprocess.run([sys.executable, str(slices.SLOP), "check", "--base", base, *slop_args], cwd=tree,
-                                        capture_output=True, text=True, check=False)
-                if result.returncode != 0:
-                    failures.append("slop checks: " + (result.stdout.strip() or result.stderr.strip())[:1500])
+                try:
+                    result = subprocess.run([sys.executable, str(slices.SLOP), "check", "--base", base, *slop_args],
+                                            cwd=tree, capture_output=True, text=True, timeout=SLOP_TIMEOUT_S, check=False)
+                except subprocess.TimeoutExpired:
+                    failures.append(f"slop checks: timed out after {SLOP_TIMEOUT_S} s")
+                else:
+                    if result.returncode != 0:
+                        failures.append("slop checks: " + (result.stdout.strip() or result.stderr.strip())[:1500])
         log_dir = state_dir(config, main) / "verify"
         error = config_error(tree_config)
         gates = [] if error else tree_config.get("verify", {}).get("run") or tree_config.get("done", {}).get("run", [])

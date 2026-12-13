@@ -9,6 +9,10 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/compatibility.md](docs/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.68
+
+Gates and verify no longer hang or fail open on slow or concurrent runs. The gates of one run share an 1800 s deadline (below the done-check hook's 1900 s), and a gate cut off by it fails with a line naming it and the deadline. A gate pass is remembered per command, expect pattern and timeout, so changing either reruns it. `slice verify` runs in a tree named by head and pid, so two verifies of one head no longer remove each other's, and its slop checks fail the verify after 900 s instead of hanging. A slop-stop hook that crashes on a hand-back still records it, so done-check no longer waits 120 s for the note. `ci` exits 4 on the first poll when gh is missing or not logged in, retries a 404 on the head's checks (only a 404 on the pull request itself is fatal), and its third unreadable poll says `giving up` instead of `retrying`.
+
 ## 0.2.67
 
 The `ci` command's exit codes are settled before 1.0: a merged pull request now exits 6 (was 0, the same as all checks passed; it prints the same `is merged` line); a failing verdict ends with one `failing now: <name>  <url>` line per check failing at the end, since earlier FAIL lines can be stale after a re-run; GitHub unreadable is tolerated for up to 3 polls in a row (a `GitHub unreadable, retrying: <error>` line each, the count resets on a good poll) before exiting 4, and a pull request that does not exist (HTTP 404) still exits 4 at once. Upgrade: a caller that treated any exit 0 of `ci` as passed must also handle 6.
