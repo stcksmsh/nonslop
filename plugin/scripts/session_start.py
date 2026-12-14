@@ -359,13 +359,18 @@ def print_compact(config: dict, root: Path) -> None:
     """Prints part by part: if the hook is killed at its timeout while git runs, the resume line,
     flushed before any git call, has still reached the context."""
     print(RESUME_LINE, flush=True)
+    # Printed before the state, which is the part cut to fit: a coordinator that lost the merge rule
+    # to a compaction would merge without the owner's word.
+    merge_line = merge_policy_line(config)
+    print(merge_line, flush=True)
     relative = config.get("state", {}).get("file")
     pointer = ("Full rules, project commands and project rules: run `nonslop rules`."
                + (f" State file: {relative}." if relative else ""))
     open_slices = render_open_slices(config, root)
     print(open_slices, flush=True)
     # Each print adds a newline.
-    budget = MAX_BYTES - len(RESUME_LINE.encode()) - len(open_slices.encode()) - len(pointer.encode()) - 4
+    budget = (MAX_BYTES - len(RESUME_LINE.encode()) - len(merge_line.encode()) - len(open_slices.encode())
+              - len(pointer.encode()) - 5)
     if state := handover_state(config, root, budget):
         print(state)
     print(pointer)

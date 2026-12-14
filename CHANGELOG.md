@@ -9,6 +9,10 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.86
+
+- Compaction resume (audit T9): the handover printed after a compaction now carries the merge policy line, so a coordinator under `[merge] coordinator = "ask"` still knows it may merge only on the owner's word. The line is printed ahead of the state, so the 8000-byte cap never drops it.
+
 ## 0.2.85
 
 - Merge guard (audit V10): a guarded merge must be pinned to the head the guard checked, `-f sha=<head>` on the REST merge or `--match-head-commit <head>` on `gh pr merge`; an unpinned merge, or one pinned to a sha that is no longer the head, is refused naming the flag and the current head. A slice branch whose head is behind the default branch (compare API `behind_by > 0`) is refused until the default branch is merged in and verify re-run; an unreadable compare is refused as unproven.

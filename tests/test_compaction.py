@@ -219,6 +219,25 @@ def test_compact_budget(work: Path, repo: Path) -> None:
     state.write_text(STATE, encoding="utf-8")
 
 
+def test_compact_merge_policy(work: Path, repo: Path) -> None:
+    typed = coordinator_transcripts(work)["typed"]
+    config = repo / ".nonslop.toml"
+    original = config.read_text(encoding="utf-8")
+    ask = 'Merge policy: merges wait for the owner\'s "merge <n>".'
+    check("compact, merge coordinator unset: auto policy line",
+          "- Merge policy: the coordinator merges after verify" in start(repo, typed))
+    config.write_text(original + '\n[merge]\ncoordinator = "ask"\n', encoding="utf-8")
+    check("compact, merge coordinator ask: policy line printed", ask in start(repo, typed))
+    state = repo / "docs" / "STATE.md"
+    filler = "- filler line that keeps the Next section over the compact budget.\n" * 300
+    state.write_text(STATE.replace("## Next\n", "## Next\n" + filler, 1), encoding="utf-8")
+    out = start(repo, typed)
+    check("compact, state over budget: policy line kept, output within 8000 bytes",
+          ask in out and "[truncated:" in out and len(out.encode()) <= 8000, len(out.encode()))
+    state.write_text(STATE, encoding="utf-8")
+    config.write_text(original, encoding="utf-8")
+
+
 def test_compact_robust(work: Path, repo: Path) -> None:
     typed = coordinator_transcripts(work)["typed"]
     nonslop_dir = repo / ".claude" / "tmp" / "nonslop"
@@ -371,6 +390,7 @@ def run_tests(work: Path) -> None:
     test_session_start_compact(work, repo)
     test_owner_only_heading(work, repo)
     test_compact_budget(work, repo)
+    test_compact_merge_policy(work, repo)
     test_compact_robust(work, repo)
     test_compact_git_cost(work, repo)
     test_state_subheadings(work, repo)
