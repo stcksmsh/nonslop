@@ -12,8 +12,8 @@ One updateable Claude Code plugin that keeps agent-written code clean in all of 
 - draft/site: logo and site draft, not a PR, nothing live. Logo: big bold black SLOP with the red crossed circle; site: opening animation, the circle stamped on SLOP, then scroll. The owner reviews captures before anything goes live.
 - PR #13 static-corpus (draft, stale, behind main, unreviewed): rebase by merging main, or close; parked until after 2026-12-16 (trim).
 
-## Next (1.0 "tight" plan, owner 2026-12-14; one builder at a time)
-1. T9 (session_start print_compact omits merge_policy_line), sonnet.
+## Next
+1. 1.0 "tight" plan (owner 2026-12-14), one builder at a time: T9 (print_compact omits merge_policy_line), sonnet.
 2. Site: claude/site from main + site/ of draft/site (bf1982d): logo + opening animation + stamp, then sections: what is in 1.0, what is coming, ideas. Captures (desktop, mobile) to the owner; nothing live.
 3. G10 + G11 (guard secret-read gaps and the `.env` pattern false deny), opus.
 4. API smoke eval ($100 cap via --max-cost-usd) plus A/B numbers.
