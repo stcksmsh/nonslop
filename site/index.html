@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>nonslop: stop agent slop before it merges</title>
+<meta name="description" content="One Claude Code plugin that keeps agent-written code clean: a coordinator, builder and reviewer workflow, and static gates that stop agent slop before it merges.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script src="intro.js"></script>
+</head>
+<body>
+<header class="hero">
+  <h1 class="visually-hidden">nonslop</h1>
+  <svg class="logo" viewBox="0 0 2860 2860" role="img" aria-labelledby="logo-t"><title id="logo-t">SLOP, crossed out</title><g transform="matrix(0.88 0 0 0.88 171.6 171.6)"><g class="word" fill="currentColor"><path class="l l0" d="M771 1570Q771 1628 741.5 1680Q712 1732 650.5 1764.5Q589 1797 491 1797Q442 1797 405.5 1792.5Q369 1788 337 1778Q305 1768 271 1752V1580Q329 1609 388 1624.5Q447 1640 495 1640Q538 1640 558 1625Q578 1610 578 1587Q578 1559 548.5 1541.5Q519 1524 449 1493Q396 1468 357 1440.5Q318 1413 297 1373Q276 1333 276 1272Q276 1203 310 1156.5Q344 1110 404.5 1086.5Q465 1063 545 1063Q615 1063 671 1078.5Q727 1094 771 1114L712 1263Q666 1242 621.5 1229.5Q577 1217 539 1217Q502 1217 484.5 1230Q467 1243 467 1263Q467 1280 480 1293Q493 1306 523.5 1321.5Q554 1337 607 1361Q659 1384 695.5 1411.5Q732 1439 751.5 1476.5Q771 1514 771 1570Z"/><path class="l l1" d="M817 1787V1073H1010V1631H1285V1787Z"/><path class="l l2" d="M2025 1429Q2025 1540 1989.5 1622.5Q1954 1705 1877.5 1751Q1801 1797 1678 1797Q1558 1797 1481 1751Q1404 1705 1367.5 1622Q1331 1539 1331 1428Q1331 1317 1368 1234.5Q1405 1152 1482 1107Q1559 1062 1679 1062Q1801 1062 1877.5 1107.5Q1954 1153 1989.5 1235.5Q2025 1318 2025 1429ZM1534 1429Q1534 1526 1567.5 1581Q1601 1636 1678 1636Q1758 1636 1790 1581Q1822 1526 1822 1429Q1822 1332 1790 1276Q1758 1220 1679 1220Q1600 1220 1567 1276Q1534 1332 1534 1429Z"/><path class="l l3" d="M2318 1073Q2454 1073 2521.5 1132Q2589 1191 2589 1300Q2589 1349 2575 1393.5Q2561 1438 2529.5 1473.5Q2498 1509 2446 1529.5Q2394 1550 2318 1550H2264V1787H2071V1073ZM2314 1229H2264V1393H2302Q2340 1393 2368 1373.5Q2396 1354 2396 1305Q2396 1271 2376 1250Q2356 1229 2314 1229Z"/></g></g><g class="stamp" fill="#D70000"><circle cx="1430" cy="1430" r="1320" fill="none" stroke="#D70000" stroke-width="200"/><polygon points="461.3,602.7 2257.3,2398.7 2398.7,2257.3 602.7,461.3"/></g></svg>
+  <p class="tagline">A Claude Code plugin that stops agent slop before it merges.</p>
+  <a class="scroll-hint" href="#what">Scroll</a>
+</header>
+
+<main>
+  <section id="what">
+    <h2>What it is</h2>
+    <p class="lead">One Claude Code plugin that keeps agent-written code clean. Install it once for your user; it acts in every project that has a <code>.nonslop.toml</code> and stays silent everywhere else. An update reaches every wired project at once.</p>
+    <p>It has two halves.</p>
+    <ul class="points">
+      <li><strong>The workflow.</strong> A coordinator splits your goal into small slices, each with a written brief, a scope and a list of checkable "Done means" items. A builder implements one slice in its own worktree and opens a pull request. <code>slice verify</code> checks the pushed commit again from scratch, a reviewer that did not write it reads the diff, and review rounds are capped so a slice cannot loop forever.</li>
+      <li><strong>The gates.</strong> Static slop checks run on every edit and when an agent tries to finish, and spend no tokens. A guard refuses what the rules forbid outright. A merge guard refuses a merge until verify, review and CI all hold at the pull request's current head.</li>
+    </ul>
+  </section>
+
+  <section id="v1">
+    <h2>In 1.0</h2>
+    <p>Everything below is merged and has tests. It does not catch everything: the open gaps are tracked in the repository. The details are in <code>docs/reference/workflow.md</code> and <code>CHANGELOG.md</code> in the repository.</p>
+    <ul class="points">
+      <li><strong>Slop checks.</strong> They read only the lines an agent added: new lint suppressions, skipped or weakened tests, stubs, silent fallbacks, narrating comments, renamed copies, and edits to lint, test or CI configuration. A file with no extension gets its language from its shebang. <code>nonslop check</code> runs the same checks from any shell or in CI.</li>
+      <li><strong>Guard.</strong> Denies force pushes, pushes to the default branch, rewriting pushed commits, a subagent merging, and edits to nonslop's own state or to the installed plugin. It refuses reading secret files, also through globs, braces, variables and heredocs. Gate files (lint, test and CI configuration, <code>conftest.py</code>) are closed to agent edits unless the brief lists them as owner-approved.</li>
+      <li><strong>Merge guard.</strong> A merge must be pinned to the head the guard checked; an unpinned merge, or one pinned to a head that has moved, is refused. Skipped or neutral checks do not count as passing, and a branch behind the default branch is refused.</li>
+      <li><strong>Slices and <code>slice verify</code>.</strong> <code>slice new</code> lints a brief and refuses overlapping scope. <code>slice verify</code> checks the pushed head in a fresh worktree: scope, slop checks, the project's gates, the docs that cover changed code, commit messages, and no Claude attribution.</li>
+      <li><strong>Review rounds cap.</strong> At most two review rounds per pull request by default. The second must-fix verdict escalates one decision to the owner, and a re-review reads only the diff since the last reviewed commit.</li>
+      <li><strong><code>nonslop ci</code>.</strong> Waits until every check on a pull request's head has finished, follows the head when it moves and prints one line per state change, so agents do not poll by hand.</li>
+      <li><strong>Wire.</strong> <code>/nonslop:wire</code> drafts <code>.nonslop.toml</code> from the project's real commands, dry-runs the slop checks on recent merged pull requests and opens a pull request with the wiring.</li>
+      <li><strong>Session start and compaction handover.</strong> Every session starts with the rules and the project's wiring in its context. After a compaction the coordinator gets a short handover with its state and the merge policy, so it picks up where it left off.</li>
+    </ul>
+    <div id="numbers" class="slot">
+      <h3>Numbers</h3>
+      <p>Numbers coming with the 1.0 smoke run.</p>
+    </div>
+  </section>
+
+  <section id="next">
+    <h2>Coming next</h2>
+    <p>Planned after 1.0. The first five are new rules; each will be on by default, with a <code>[rules]</code> key to turn it off.</p>
+    <ul class="points">
+      <li><strong>No hand-written CI polling.</strong> No foreground sleeps, wait loops or <code>--watch</code>; agents wait through one background wait command.</li>
+      <li><strong>No merge or tag on red.</strong> No merge while the default branch is red, and no release tag on a commit whose CI did not pass.</li>
+      <li><strong>Timeouts for CI and tests.</strong> Every CI job and every test has a timeout, and a hang names the test that hung.</li>
+      <li><strong>One heavy-build slot.</strong> One heavy build at a time across all sessions on a machine, under a memory cap, and no killing another session's build daemon.</li>
+      <li><strong>CI trigger and cost hygiene.</strong> A workflow lint: no cancelled default-branch runs, no duplicate push and pull request runs, no full CI for docs-only changes.</li>
+      <li><strong>Pull request template check.</strong></li>
+      <li><strong>More gate-runner protection.</strong> Protect every repository file a gate command runs, not only the shell scripts and task files it names.</li>
+      <li><strong>Efficiency audit rerun.</strong> Run the efficiency audit again on the 1.0 workflow.</li>
+    </ul>
+  </section>
+
+  <section id="ideas">
+    <h2>Ideas</h2>
+    <p>Candidate rules from problems seen in real projects. Not planned yet.</p>
+    <dl class="ideas">
+      <dt>Flaky and slow CI</dt>
+      <dd>Record and report a flake instead of rerunning it away. Retry network fetches. One toolchain pin shared by CI and local commands. Run cheap gates before push even when CI repeats them.</dd>
+      <dt>Tests</dt>
+      <dd>Tests never touch the real user's config or data, do not read the wall clock, zone or locale, and wait on events, not sleeps. Snapshots change only on purpose. Before push, run every test that names a changed file, and the cross-target check for OS-gated code.</dd>
+      <dt>Honest hand-backs</dt>
+      <dd>A claim must match what ran and what changed. No live background task at hand-back. State notes come from git, not from stale hand-written lines. A builder holds at most one unpushed commit.</dd>
+      <dt>Hooks and agent text</dt>
+      <dd>Hooks fail closed, finish in time and never fail silently. Agent text never tells an agent to stop and wait. Every command the agent text requires is allowed.</dd>
+      <dt>Sharing a machine and a repository</dt>
+      <dd>No machine-specific values in shared wiring. Paths written by an outside tool are not edited by agents. Read-only agents do not move a shared checkout. Concurrent agents keep scratch under their own id.</dd>
+      <dt>Releases and size</dt>
+      <dd>Version fields match the tag, and published releases are never deleted. Caps on slice and file size.</dd>
+    </dl>
+  </section>
+
+  <section id="install">
+    <h2>Install</h2>
+    <p>Once per user, in your shell:</p>
+    <pre><code>claude plugin install nonslop --marketplace stcksmsh/nonslop --scope user</code></pre>
+    <p>Then start Claude Code. Once per project, in Claude Code inside the project's git repository:</p>
+    <pre><code>/nonslop:wire</code></pre>
+    <p>Merge the wiring pull request it opens, then restart Claude Code in that repository. Needs Claude Code, Python 3.11 or newer and git.</p>
+  </section>
+</main>
+
+<footer>
+  <a href="https://github.com/stcksmsh/nonslop">GitHub</a>
+  <span>MIT or Apache-2.0</span>
+</footer>
+</body>
+</html>
