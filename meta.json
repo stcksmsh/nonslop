@@ -1,0 +1,11 @@
+{
+  "slug": "nonslop",
+  "title": "nonslop",
+  "tagline": "A Claude Code plugin that stops agent slop before it merges: a coordinator, builder and reviewer workflow, plus slop checks and guards on every change.",
+  "status": "active",
+  "stack": ["Python", "Claude Code plugin", "GitHub Actions"],
+  "repo": "https://github.com/stcksmsh/nonslop",
+  "accent": [0.55, 0.22, 27],
+  "featured": true,
+  "order": 1
+}
