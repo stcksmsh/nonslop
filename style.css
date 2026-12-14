@@ -1,0 +1,181 @@
+:root {
+  --ink: #000;
+  --paper: #fff;
+  --red: #d70000; /* 5.4:1 on white */
+  --muted: #595959; /* 7:1 on white */
+  --heavy: "Arial Black", "Helvetica Neue", Helvetica, "Noto Sans", Arial, system-ui, sans-serif;
+  --body: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", Helvetica, Arial, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+}
+
+* { box-sizing: border-box; }
+
+html { color: var(--ink); background: var(--paper); scroll-behavior: smooth; }
+
+body {
+  margin: 0;
+  font: 1.0625rem/1.6 var(--body);
+}
+
+h2 {
+  font: 900 clamp(1.75rem, 6vw, 3rem)/1.05 var(--heavy);
+  letter-spacing: -0.02em;
+  margin: 0 0 1.5rem;
+}
+
+a { color: var(--ink); text-decoration-color: var(--red); text-underline-offset: 0.2em; }
+a:focus-visible { outline: 3px solid var(--red); outline-offset: 3px; }
+
+.visually-hidden {
+  position: absolute; width: 1px; height: 1px; overflow: hidden;
+  clip: rect(0 0 0 0); white-space: nowrap;
+}
+
+/* Hero */
+.hero {
+  min-height: 100vh;
+  min-height: 100svh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1.5rem;
+  padding: 2rem 1.25rem;
+  text-align: center;
+}
+
+.logo {
+  display: block;
+  width: min(86vw, 62vh, 620px);
+  height: auto;
+  overflow: visible;
+}
+
+.tagline {
+  margin: 0;
+  max-width: 28ch;
+  font: 900 clamp(1.125rem, 3.2vw, 1.5rem)/1.3 var(--heavy);
+}
+
+.scroll-hint {
+  font-size: 0.875rem;
+  text-transform: uppercase;
+  letter-spacing: 0.15em;
+  text-decoration: none;
+}
+.scroll-hint::after { content: " \2193"; color: var(--red); }
+
+/* Sections */
+main { max-width: 46rem; margin: 0 auto; padding: 0 1.25rem; }
+
+section { padding: 5rem 0; border-top: 4px solid var(--ink); }
+
+.points, .rules { padding: 0; margin: 0; list-style: none; display: grid; gap: 1.25rem; }
+.points strong { display: block; font: 900 1.25rem/1.3 var(--heavy); color: var(--ink); }
+.rules li { padding-left: 1.5em; text-indent: -1.5em; }
+.rules li::before { content: "\2715\00a0\00a0"; color: var(--red); font-weight: 900; }
+
+.flow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 0;
+  padding: 0;
+  margin: 0 0 1.5rem;
+  list-style: none;
+  font: 900 clamp(1rem, 3.4vw, 1.25rem)/1.2 var(--heavy);
+  color: var(--ink);
+}
+.flow li:not(:last-child)::after { content: "\2192"; color: var(--red); margin: 0 0.6rem; }
+
+pre {
+  margin: 0;
+  padding: 1rem 1.25rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--ink);
+  color: var(--paper);
+  font: 0.9375rem/1.5 var(--mono);
+}
+
+code { font: 0.9em var(--mono); overflow-wrap: anywhere; }
+pre code { font: inherit; }
+pre + p { margin-top: 1.5rem; }
+
+.lead { font-size: 1.1875rem; }
+
+.ideas { margin: 0; display: grid; gap: 0.25rem; }
+.ideas dt { font: 900 1.125rem/1.3 var(--heavy); margin-top: 1rem; }
+.ideas dt::before { content: "\2715\00a0\00a0"; color: var(--red); }
+.ideas dd { margin: 0; }
+
+.slot {
+  margin-top: 2.5rem;
+  padding: 1rem 1.25rem;
+  border: 3px dashed var(--red);
+}
+.slot h3 { margin: 0 0 0.25rem; font: 900 1.25rem/1.3 var(--heavy); }
+.slot p { margin: 0; font-style: italic; color: var(--muted); }
+
+footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 1rem;
+  width: calc(min(46rem, 100%) - 2.5rem);
+  margin: 0 auto;
+  padding: 2rem 0 3rem;
+  border-top: 4px solid var(--ink);
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+/* Intro (set by intro.js; total 1.4 s). Without the class the page is static. */
+html.intro { overflow: hidden; }
+
+.intro .logo .l,
+.intro .logo .stamp { transform-box: fill-box; transform-origin: 50% 50%; }
+
+.intro .logo .l { animation: slop 720ms cubic-bezier(.3, .7, .4, 1) both; }
+.intro .logo .l0 { --dx: -30%; --r: -14deg; --k: 10deg; animation-delay: 0ms; }
+.intro .logo .l1 { --dx: 20%; --r: 11deg; --k: -12deg; animation-delay: 70ms; }
+.intro .logo .l2 { --dx: -15%; --r: -9deg; --k: 8deg; animation-delay: 130ms; }
+.intro .logo .l3 { --dx: 25%; --r: 16deg; --k: -10deg; animation-delay: 40ms; }
+
+.intro .logo .stamp { animation: stamp 380ms cubic-bezier(.5, 0, .7, 1) 760ms both; }
+.intro .logo { animation: shake 280ms linear 1050ms both; }
+
+@keyframes slop {
+  0%   { opacity: 0; transform: translate(var(--dx), -70%) rotate(var(--r)) skewX(var(--k)) scale(1, 1.5); }
+  40%  { opacity: 1; transform: translate(calc(var(--dx) * -0.4), 10%) rotate(calc(var(--r) * -0.6)) scale(1.12, 0.8); }
+  65%  { transform: translate(calc(var(--dx) * 0.2), -4%) rotate(calc(var(--r) * 0.35)) skewX(calc(var(--k) * -0.4)) scale(0.95, 1.07); }
+  85%  { transform: rotate(calc(var(--r) * -0.12)) scale(1.02, 0.98); }
+  100% { opacity: 1; transform: none; }
+}
+
+@keyframes stamp {
+  0%   { opacity: 0; transform: scale(2.4) rotate(-10deg); }
+  70%  { opacity: 1; transform: scale(0.92) rotate(1deg); }
+  85%  { transform: scale(1.04); }
+  100% { opacity: 1; transform: none; }
+}
+
+@keyframes shake {
+  0%, 100% { transform: none; }
+  20% { transform: translate(-1.2%, 0.6%); }
+  40% { transform: translate(1%, -0.8%); }
+  60% { transform: translate(-0.6%, 0.4%); }
+  80% { transform: translate(0.3%, -0.2%); }
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ink: #f2f2f2;
+    --paper: #0d0d0d;
+    --red: #ff4d4d; /* 5.9:1 on #0d0d0d; the logo keeps #D70000 */
+    --muted: #a6a6a6; /* 8:1 on #0d0d0d */
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+}
