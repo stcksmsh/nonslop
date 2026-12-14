@@ -30,7 +30,7 @@
 
   <section id="v1">
     <h2>In 1.0</h2>
-    <p>Everything below is merged and tested. The details are in <code>docs/reference/workflow.md</code> and <code>CHANGELOG.md</code> in the repository.</p>
+    <p>Everything below is merged and has tests. It does not catch everything: the open gaps are tracked in the repository. The details are in <code>docs/reference/workflow.md</code> and <code>CHANGELOG.md</code> in the repository.</p>
     <ul class="points">
       <li><strong>Slop checks.</strong> They read only the lines an agent added: new lint suppressions, skipped or weakened tests, stubs, silent fallbacks, narrating comments, renamed copies, and edits to lint, test or CI configuration. A file with no extension gets its language from its shebang. <code>nonslop check</code> runs the same checks from any shell or in CI.</li>
       <li><strong>Guard.</strong> Denies force pushes, pushes to the default branch, rewriting pushed commits, a subagent merging, and edits to nonslop's own state or to the installed plugin. It refuses reading secret files, also through globs, braces, variables and heredocs. Gate files (lint, test and CI configuration, <code>conftest.py</code>) are closed to agent edits unless the brief lists them as owner-approved.</li>
@@ -49,7 +49,7 @@
 
   <section id="next">
     <h2>Coming next</h2>
-    <p>Planned after 1.0. Each rule will be on by default, with a <code>[rules]</code> key to turn it off.</p>
+    <p>Planned after 1.0. The first five are new rules; each will be on by default, with a <code>[rules]</code> key to turn it off.</p>
     <ul class="points">
       <li><strong>No hand-written CI polling.</strong> No foreground sleeps, wait loops or <code>--watch</code>; agents wait through one background wait command.</li>
       <li><strong>No merge or tag on red.</strong> No merge while the default branch is red, and no release tag on a commit whose CI did not pass.</li>
