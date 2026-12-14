@@ -5,28 +5,28 @@ One updateable Claude Code plugin that keeps agent-written code clean in all of 
 
 ## Done
 - 0.1.0-0.2.50 (#1-#93): see CHANGELOG. Wired: aegis, kabl, nonslop. Handover 1.0 Phase 1 done (#75-#89). 0.2.51-0.2.58 (#95-#105): purpose audit docs/history/audit-2026-12-12.md, all 25 findings fixed.
-- 0.2.59-0.2.79 (#106-#128): deep pass docs/history/audit-2026-12-12b.md fixes incl. S4 guard-writes #109; R0 no-attribution, D6 plugin subfolder, review cap, docs batch D-1..D-5. #131 state; #132 audit statuses re-checked; #133 session start capped and robust (H1 H5 H6 H7 H10, 0.2.80); #134 D7 rule line (0.2.81). #137 cloud coordinator marker + config type checks (H8 H13, 0.2.82; replaced #136). #138 slop skip forms, inline Rust tests, conftest.py (V5, V6 part, 0.2.83). Latest: #138 0.2.83.
+- 0.2.59-0.2.79 (#106-#128): deep pass docs/history/audit-2026-12-12b.md fixes incl. S4 guard-writes #109; R0 no-attribution, D6 plugin subfolder, review cap, docs batch D-1..D-5. #131 state; #132 audit statuses re-checked; #133 session start capped and robust (H1 H5 H6 H7 H10, 0.2.80); #134 D7 rule line (0.2.81). #137 cloud coordinator marker + config type checks (H8 H13, 0.2.82; replaced #136). #138 slop skip forms, inline Rust tests, conftest.py (V5, V6 part, 0.2.83). #140 odd paths + shebang languages (V8 V13, 0.2.84; 3 review rounds, owner OK'd the 3rd). #141 merge pinned to the checked head, behind-main and all-skipped CI refused (V10 V11, 0.2.85). Latest: #141 0.2.85.
 
-## In flight (2026-12-13)
+## In flight (2026-12-14)
 - No builder. Worktrees manifest-engines (DIRTY: index = reverse of its commit 7c7a2e1, nothing unique, kept as the owner asked) and guard-writes-r2 (local merge onto a #109 commit, nothing unique) stay.
 - draft/site: logo and site draft, not a PR, nothing live. Logo: big bold black SLOP with the red crossed circle; site: opening animation, the circle stamped on SLOP, then scroll. The owner reviews captures before anything goes live.
 - PR #13 static-corpus (draft, stale, behind main, unreviewed): rebase by merging main, or close; parked until after 2026-12-16 (trim).
 
-## Next
-0. After 2026-12-16 (trim): PR template check, D-6 wire, unknown-cd follow-up (design .claude/tmp/coord/docs-system.md; docs/ideas/rules-candidates.md).
-1. Open deep-pass findings (docs/history/audit-2026-12-12b.md, current at #138): med T9 V8 V10 D8 G10 G11; low H12 V11 V12 V13 G12 G14; partly T7 T12 T15 V15 G13 V6. Slices: V8 V10-V13 V15 -> H12 (hooks.json, coordinator applies via API) -> G10-G14 -> T7 T9 T12 T15 -> D8. #133 minors for later: cut() with rules over 8 KB prints over the cap; always-pass root check in tests/test_session_start.py; docs/reference/workflow.md lacks the cap. #137 minors: session_start does not catch ConfigError (bad config = traceback, no rules); COORDINATOR_PROMPT `\b` matches /nonslop:coordinator-foo. #138 minor: removed-TESTDEF trigger can flag test-weakened/removed on non-test code (def test_x helpers).
-2. After the trim, right after the audit fixes: logo + site from draft/site (owner 2026-12-13, ahead of the rules); captures to the owner, nothing live.
-3. Rules R1-R5 from docs/ideas/rules-candidates.md as slices, each on by default with a per-project opt-out the wire sets (value order): R1 no hand-written CI polling (guard denies sleep loops and `--watch`; one backgrounded wait command; opt-out `ci_polling = false`); R2 no merge or tag on a red or unverified commit (merge guard plus tag/release commands; opt-outs `no_red_merge`, `no_red_tag`); R3 every CI job and test has a timeout and a hang names its test (workflow and build-file lint; opt-out `timeouts = false`); R4 one machine-wide heavy-build slot with a memory cap and no daemon killing (guard wraps or denies heavy commands via the gate lock; opt-out `heavy_lock = false`); R5 CI trigger and cost hygiene (workflow lint for cancel-in-progress on the default branch, duplicate push and pull_request runs, docs-only builds; opt-out `ci_hygiene = false`). R6-R28 stay candidates until the owner picks them.
-4. API smoke eval ($100 cap via --max-cost-usd) plus A/B numbers, after #109 and the audit fixes (owner 2026-12-13).
-5. README and docs presentation (after the rules and the smoke numbers). Portfolio link replaces "deaf composition" only after v1.0.0 and the owner's yes. Rerun the efficiency audit around 2026-12-24.
+## Next (1.0 "tight" plan, owner 2026-12-14; one builder at a time)
+1. T9 (session_start print_compact omits merge_policy_line), sonnet.
+2. Site: claude/site from main + site/ of draft/site (bf1982d): logo + opening animation + stamp, then sections: what is in 1.0, what is coming, ideas. Captures (desktop, mobile) to the owner; nothing live.
+3. G10 + G11 (guard secret-read gaps and the `.env` pattern false deny), opus.
+4. API smoke eval ($100 cap via --max-cost-usd) plus A/B numbers.
+5. README pass with the smoke numbers (closes D8) + docs/known-issues.md: open low/partly audit findings (H12 V12 G12 G14; T7 T12 T15 V15 G13 V6) and the minors below.
+6. v1.0.0: owner's yes, then tag. Post-1.0 roadmap (also on the site): rules R1-R5 (docs/ideas/rules-candidates.md), PR template check, D-6 wire, unknown-cd follow-up, V6 gate runners, efficiency audit rerun.
+Minors for known-issues: #133 minors for later: cut() with rules over 8 KB prints over the cap; always-pass root check in tests/test_session_start.py; docs/reference/workflow.md lacks the cap. #137 minors: session_start does not catch ConfigError (bad config = traceback, no rules); COORDINATOR_PROMPT `\b` matches /nonslop:coordinator-foo. #138 minor: removed-TESTDEF trigger can flag test-weakened/removed on non-test code (def test_x helpers). #140 minor: docs_check.py:215 git diff lacks core.quotePath=false.
 ## Owner only (tags, releases, public)
 - Nothing public (tags 1.0, releases, marketplace, live site, portfolio) before v1.0.0 and the owner's yes.
 - Owner check #87: run /nonslop:wire interactively in a scratch repo and click through the claude.ai account-plugin steps in #87's body; report what happens.
 - `.claude/tmp/rv48` needs `rm -r` at the keyboard.
 - kabl: Caveman note at kabl .nonslop.toml line 35 (hook blocks agents): owner deletes it. Rust 1.100.0: install between slices, then edit the kabl lint toolchain.
-- Decide V6 rest: protect every repo file a gate command names? Yes = plugin/cli/nonslop and tests/run_all.py need owner-approved gate edits here; no = conftest.py only (shipped in claude/slop-tests-gates). Rec: opt-out key `[slop] gate_runners = false`.
 ## Decisions
-- 2026-12-13 owner: "Move site up": after the trim, logo + site come right after the remaining audit fixes, ahead of rules R1-R5. Still nothing live before v1.0.0 and his yes; captures first.
+- 2026-12-14 owner (after "Move site up" 2026-12-13): "Do the tight one, and make the site, explain whats in V1 and whats coming, ideas": 1.0 = T9, G10+G11, site, smoke, README; low/partly findings ship as known issues; R1-R5, PR template, D-6 wire, unknown-cd, V6 runners (conftest.py only) are post-1.0. Site shows 1.0 contents, roadmap, ideas; still nothing live before his yes.
 - 2026-12-13 owner: D7 wording OK'd: "On Remote Control, send results inline or as files, never as local paths." -> plugin/rules/core.md, slice claude/d7-rc-results (trim rules).
 - 2026-12-13 owner: trim nonslop until Wednesday evening 2026-12-16 (weekly usage ~80%). 1.0 items only: finish D-5, then the clean audit (Next 1), then the $100 smoke run. Site and logo stay drafts, no new work. One builder at a time, 2-round review cap, nothing exploratory. PR template check and D-6 wire wait until after. No restart: owner reloads plugins himself.
 - 2026-12-12 owner (relayed): "Rethink nonslop... if we made a mistake this bad we made others too." Purpose audit, then deep pass; findings in docs/history/audit-2026-12-12*.md; fixed as slices with regression tests.
