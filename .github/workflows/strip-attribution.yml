@@ -21,6 +21,11 @@ permissions:
   pull-requests: write
   issues: write
 
+# One run per item at a time; each run re-reads the current text, so a late run never writes back
+# an older body.
+concurrency:
+  group: strip-attribution-${{ github.event.pull_request.number || 'none' }}-${{ github.event.comment.id || github.event.review.id || 'sweep' }}
+
 jobs:
   strip:
     runs-on: ubuntu-latest
@@ -28,37 +33,72 @@ jobs:
       - uses: actions/github-script@v7
         with:
           script: |
-            const FOOTER = /(?:\n[ \t]*-{3,}[ \t]*)?\n*[ \t]*_?(?:🤖[ \t]*)?Generated (?:with|by) \[Claude Code\]\([^)\n]*\)_?[ \t]*(?=\n|$)/gu;
-            const COAUTHOR = /^[ \t]*Co-Authored-By:[^\n]*(?:Claude|noreply@anthropic\.com)[^\n]*(?:\n|$)/gim;
-            const trimEnd = (s) => s.replace(/\s+$/, '');
-            const strip = (s) => trimEnd(s.replace(COAUTHOR, '').replace(FOOTER, ''));
-            const { owner, repo } = context.repo;
-            const fix = async (old, update) => {
-              if (!old) return;
-              const cleaned = strip(old);
-              if (cleaned !== trimEnd(old)) await update(cleaned);
+            const FOOTER = /^[ \t]*_?(?:🤖[ \t]*)?Generated (?:with|by) \[Claude Code\]\([^)]*\)_?[ \t]*$/u;
+            const COAUTHOR = /^[ \t]*Co-Authored-By:.*(?:Claude|noreply@anthropic\.com)/i;
+            // Returns the cleaned text, or null when nothing should be written.
+            const strip = (s) => {
+              if (!s) return null;
+              const nl = s.includes('\r\n') ? '\r\n' : '\n';
+              const out = [];
+              let hit = false;
+              for (const line of s.split(/\r?\n/)) {
+                if (FOOTER.test(line)) {
+                  hit = true;
+                  // drop the blank lines and "---" rule the host puts before its footer
+                  while (out.length && /^[ \t]*(?:-{3,})?[ \t]*$/.test(out[out.length - 1])) out.pop();
+                  continue;
+                }
+                if (COAUTHOR.test(line)) { hit = true; continue; }
+                out.push(line);
+              }
+              if (!hit) return null;
+              const cleaned = out.join(nl).replace(/\s+$/, '');
+              // GitHub rejects an empty body; leave a footer-only item as it is
+              return cleaned === '' ? null : cleaned;
             };
+            const { owner, repo } = context.repo;
+            const fix = async (what, read, update) => {
+              try {
+                const cleaned = strip(await read());
+                if (cleaned !== null) await update(cleaned);
+              } catch (error) {
+                core.warning(`${what}: ${error.message}`);
+              }
+            };
+            const pr = (number) => fix(`PR #${number}`,
+              async () => (await github.rest.pulls.get({ owner, repo, pull_number: number })).data.body,
+              (body) => github.rest.pulls.update({ owner, repo, pull_number: number, body }));
+            const comment = (id) => fix(`comment ${id}`,
+              async () => (await github.rest.issues.getComment({ owner, repo, comment_id: id })).data.body,
+              (body) => github.rest.issues.updateComment({ owner, repo, comment_id: id, body }));
+            const reviewComment = (id) => fix(`review comment ${id}`,
+              async () => (await github.rest.pulls.getReviewComment({ owner, repo, comment_id: id })).data.body,
+              (body) => github.rest.pulls.updateReviewComment({ owner, repo, comment_id: id, body }));
             const p = context.payload;
             switch (context.eventName) {
               case 'pull_request_target':
-                await fix(p.pull_request.body, (body) => github.rest.pulls.update({ owner, repo, pull_number: p.pull_request.number, body }));
+                await pr(p.pull_request.number);
                 break;
               case 'issue_comment':
-                await fix(p.comment.body, (body) => github.rest.issues.updateComment({ owner, repo, comment_id: p.comment.id, body }));
+                await comment(p.comment.id);
                 break;
               case 'pull_request_review_comment':
-                await fix(p.comment.body, (body) => github.rest.pulls.updateReviewComment({ owner, repo, comment_id: p.comment.id, body }));
+                await reviewComment(p.comment.id);
                 break;
-              case 'pull_request_review':
-                await fix(p.review.body, (body) => github.rest.pulls.updateReview({ owner, repo, pull_number: p.pull_request.number, review_id: p.review.id, body }));
+              case 'pull_request_review': {
+                const args = { owner, repo, pull_number: p.pull_request.number, review_id: p.review.id };
+                await fix(`review ${p.review.id}`,
+                  async () => (await github.rest.pulls.getReview(args)).data.body,
+                  (body) => github.rest.pulls.updateReview({ ...args, body }));
                 break;
+              }
               default: {
                 // push of this file to main, or a manual run: sweep everything once
                 const prs = await github.paginate(github.rest.pulls.list, { owner, repo, state: 'all', per_page: 100 });
-                for (const pr of prs) await fix(pr.body, (body) => github.rest.pulls.update({ owner, repo, pull_number: pr.number, body }));
+                for (const item of prs) if (strip(item.body) !== null) await pr(item.number);
                 const comments = await github.paginate(github.rest.issues.listCommentsForRepo, { owner, repo, per_page: 100 });
-                for (const c of comments) await fix(c.body, (body) => github.rest.issues.updateComment({ owner, repo, comment_id: c.id, body }));
+                for (const item of comments) if (strip(item.body) !== null) await comment(item.id);
                 const reviewComments = await github.paginate(github.rest.pulls.listReviewCommentsForRepo, { owner, repo, per_page: 100 });
-                for (const c of reviewComments) await fix(c.body, (body) => github.rest.pulls.updateReviewComment({ owner, repo, comment_id: c.id, body }));
+                for (const item of reviewComments) if (strip(item.body) !== null) await reviewComment(item.id);
               }
             }
