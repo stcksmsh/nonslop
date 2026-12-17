@@ -237,7 +237,26 @@ def test_cloud_marker(work: Path) -> None:
     check("H8: a clear start still prints the full rules", has_rules(clear), clear[:200])
 
 
+def test_remote_once(work: Path) -> None:
+    """H9: a remote session gets the start context once, from whichever late hook runs first."""
+    repo = make_repo(work, "remote", "# State\n")
+    env = {**{k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_REMOTE"}, "CLAUDE_CODE_REMOTE": "true"}
+
+    def late(session: str, event: str) -> str:
+        out = hook({"cwd": str(repo), "session_id": session, "hook_event_name": event}, "--late", env=env).stdout
+        return json.loads(out)["hookSpecificOutput"]["additionalContext"] if out else ""
+
+    check("H9: the first prompt prints the rules", has_rules(late("prompt-first", "UserPromptSubmit")))
+    check("H9: the tool call after it stays silent", late("prompt-first", "PostToolUse") == "")
+    start = hook({"cwd": str(repo), "session_id": "started", "source": "startup"}, env=env).stdout
+    check("H9: a remote SessionStart prints the rules", has_rules(start), start[:200])
+    check("H9: the first prompt after a remote SessionStart prints them again",
+          has_rules(late("started", "UserPromptSubmit")))
+    check("H9: and the tool call after it stays silent", late("started", "PostToolUse") == "")
+
+
 def run_tests(work: Path) -> None:
+    test_remote_once(work)
     test_cloud_marker(work)
     test_cap(work)
     test_cap_many_slices(work)

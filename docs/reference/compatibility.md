@@ -105,7 +105,8 @@ Every table and key the code reads. This is the reference; [docs/workflow.md, Co
 | `[merge]` | `allow_no_ci` | `false` | Let the guard pass a pull request with no CI checks | stable |
 | `[merge]` | `coordinator` | `"auto"` | `auto`: the coordinator merges once the guard passes; `ask` (or anything else): only on the owner's word | stable |
 | `[guard]` | `secret_read` | `true` | Deny reading secret files into the conversation | stable |
-| `[context]` | `budget_tokens` | three quarters of the context window, at most 200000; 200000 when Claude Code sends no window | Main-session token budget; `0` turns it off | stable |
+| `[context]` | `budget_tokens` | three quarters of the context window, at most 200000; 200000 when Claude Code sends no window | Main-session token budget; `0` turns it off. In a cloud session it is capped at 90% of the host's auto-compaction point, `(CLAUDE_CODE_AUTO_COMPACT_WINDOW - 20000) * CLAUDE_AUTOCOMPACT_PCT_OVERRIDE / 100` (an unset percentage counts as 100) | stable |
+| `[context]` | `cloud_base_tokens` | `150000` | Starting figure of the token estimate in a cloud session whose transcript carries no usage, as measured on Duet threads 2026-12-17; a value that is not a positive whole number keeps the default | stable |
 | `[state]` | `file` | none (template: `docs/STATE.md`) | The coordinator's handover file, printed at session start | stable |
 | `[env]` | `scratch` | `".claude/tmp"` | Project-relative, git-ignored scratch root | stable |
 | `[env]` | `audio_sink` | none | A null audio sink agents must use | **experimental**: written for one project's audio tests; no other use seen |
@@ -127,7 +128,7 @@ Variables a user may set. Variables nonslop only reads from Claude Code or the s
 
 | Variable | Read by | Meaning | Status |
 |---|---|---|---|
-| `NONSLOP_BUDGET_TOKENS` | [scripts/context_budget.py](../../plugin/scripts/context_budget.py) `budget` | Replaces `[context] budget_tokens`; a value that is not a number is ignored | stable |
+| `NONSLOP_BUDGET_TOKENS` | [scripts/context_budget.py](../../plugin/scripts/context_budget.py) `budget` | Replaces `[context] budget_tokens`; a value that is not a number is ignored. Capped in a cloud session like the file's value | stable |
 | `NONSLOP_SIDE` | [scripts/nonslop_config.py](../../plugin/scripts/nonslop_config.py) `side` | `cloud` or `laptop`: which `[profile.*]` applies; unset, `cloud` when `CLAUDE_CODE_REMOTE=true`, else `laptop` | **experimental**: as `[profile.cloud]` |
 | `SLOP_ALL` | [tools/slopstop/slop.py](../../plugin/tools/slopstop/slop.py) `opted_in` | `1`: slopstop's edit hooks act in a project without `.nonslop.toml` or `.slop.toml` | stable |
 | `SLOP_FAIL_OPEN` | `slop.py` `hook_crashed`; [scripts/guard.py](../../plugin/scripts/guard.py) | `1`: a denying hook that crashes lets the call through instead of denying it | stable |
@@ -229,4 +230,4 @@ The names are stable; their prompts are not (see [Not covered](#not-covered)).
 - `tools/cloud/`, which is the author's setup for their own repositories ([tools/cloud/README.md](../../tools/cloud/README.md)).
 - The rules text agents receive (`rules/core.md`), the agent and skill prompts, and the guard's list of denied commands.
 - The `permissions` allow and deny lists in [templates/settings.json](../../plugin/templates/settings.json) and `RETIRED_ALLOW` in `cli/nonslop`, which `nonslop init` merges into a project.
-- Environment variables nonslop reads but does not own: `CLAUDE_CODE_REMOTE`, `CLAUDE_ENV_FILE` and `CLAUDE_CONFIG_DIR`, which Claude Code sets or reads itself, `CDPATH`, which the guard reads to judge `cd`, and `GH_REPO` and `GH_HOST`, which are `gh`'s own: the guard treats either one being set (in the environment, in an assignment or after `env`) as "cannot tell which repo a merge targets" and refuses the merge. `SLOP_ONLY_TOOLS` is set by slopstop's selftest only, to keep its verdict independent of the machine.
+- Environment variables nonslop reads but does not own: `CLAUDE_CODE_REMOTE`, `CLAUDE_ENV_FILE`, `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_AUTO_COMPACT_WINDOW` and `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`, which Claude Code sets or reads itself (the last two cap the context budget in a cloud session), `CDPATH`, which the guard reads to judge `cd`, and `GH_REPO` and `GH_HOST`, which are `gh`'s own: the guard treats either one being set (in the environment, in an assignment or after `env`) as "cannot tell which repo a merge targets" and refuses the merge. `SLOP_ONLY_TOOLS` is set by slopstop's selftest only, to keep its verdict independent of the machine.

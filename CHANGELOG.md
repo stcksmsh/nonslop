@@ -9,6 +9,15 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.87
+
+Every model call in a cloud thread reads the whole context, so a context that grows unchecked, or a start context printed twice, costs money on every turn. Measured on Duet threads 2026-12-17, the budget hook never fired: the transcript path is empty, so the estimate started from 30000 while real threads start at 67k to 226k and reached 322k.
+
+- Context budget: a cloud session whose transcript carries no usage estimates from `[context] cloud_base_tokens` (default 150000) instead of 30000, and the note says the figure is an estimate.
+- Context budget: in a cloud session the budget, including `NONSLOP_BUDGET_TOKENS`, is capped at 90% of the host's auto-compaction point, `(CLAUDE_CODE_AUTO_COMPACT_WINDOW - 20000) * CLAUDE_AUTOCOMPACT_PCT_OVERRIDE / 100` (345600 for 500000 and 80), so the hand-off fires before the host compacts; the note names that point. A missing, empty, non-numeric or zero value leaves the budget as configured; an unset percentage counts as 100. Laptop sessions are unchanged.
+- Session start: a cloud session prints the start context once. Whichever of the first prompt or the first tool call comes first prints it and writes `.late`; the other stays silent.
+- Upgrade: none.
+
 ## 0.2.86
 
 - Compaction resume (audit T9): the handover printed after a compaction now carries the merge policy line, so a coordinator under `[merge] coordinator = "ask"` still knows it may merge only on the owner's word. The line is printed ahead of the state, so the 8000-byte cap never drops it.

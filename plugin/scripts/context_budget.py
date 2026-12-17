@@ -29,10 +29,18 @@ budget (after a compaction), or SessionStart on compact or clear, clears that, s
 it again. If scratch is unwritable it is sent every time.
 
 A cloud session has no transcript on disk (`transcript_path` is empty), so there the hook estimates:
-a fixed allowance for the system prompt and tools, plus the characters of every prompt, tool input and
-tool result since the session started or last compacted, at four characters a token, kept per session in
-scratch. SessionStart (session_start.py) clears it on compaction. The estimate leaves out the model's own
-text, so it runs low; the message says it is an estimate.
+a fixed allowance for the system prompt, tools and start context, plus the characters of every prompt,
+tool input and tool result since the session started or last compacted, at four characters a token, kept
+per session in scratch. SessionStart (session_start.py) clears it on compaction. The estimate leaves out
+the model's own text, so it runs low; the message says it is an estimate. In a remote session the
+allowance is `[context] cloud_base_tokens` (default 150000): measured on Duet threads 2026-12-17, a fresh
+thread starts near 226k and a reviewer subagent with four tools at 67k, so the old 30000 never fired.
+
+A remote session's host also sets CLAUDE_CODE_AUTO_COMPACT_WINDOW and CLAUDE_AUTOCOMPACT_PCT_OVERRIDE
+(unset pct: 100); auto-compaction starts at (window - 20000) * pct / 100, 384000 on Duet (500000, 80).
+There the budget is clamped to 90% of that point, so the state is saved before compaction, and the message
+names the point. Missing, empty, non-numeric or zero values mean no clamp. This matters for cost: every
+model call in a cloud thread reads the whole context.
 
 Subagents are skipped (`agent_id` in the input): builders and reviewers set `autoCompactWindow` in
 their own frontmatter. Fails open: an unreadable transcript or config never blocks.
@@ -44,19 +52,22 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from nonslop_config import (find_config, load_config, parse_config, read_hook_input, session_file,  # noqa: E402
-                            start_dir)
+from nonslop_config import (find_config, load_config, parse_config, read_hook_input, remote_session,  # noqa: E402
+                            session_file, start_dir)
 
 DEFAULT_BUDGET = 200_000
 WINDOW_SHARE = (3, 4)  # of context_window_size; keeps a 200K window's budget under its ~167k compaction
 TAIL_BYTES = 4 * 1024 * 1024
 USAGE_FIELDS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
-ESTIMATE_BASE_TOKENS = 30_000  # system prompt, tool definitions and start context of a cloud session
+ESTIMATE_BASE_TOKENS = 30_000  # system prompt, tool definitions and start context outside a remote session
+CLOUD_BASE_TOKENS = 150_000  # the same in a remote session; [context] cloud_base_tokens replaces it
+COMPACT_HEADROOM = 20_000  # the host compacts at (window - this) * pct / 100
+CLAMP_SHARE = (9, 10)  # of that compaction point: a remote session's highest budget
 CHARS_PER_TOKEN = 4
 
 MESSAGE = """\
 nonslop context budget: this session's context is {estimate}{used:,} tokens, at or over the budget of {budget:,} \
-([context] budget_tokens in .nonslop.toml). Bring the state file up to date now (owner decisions, open \
+{source}. Bring the state file up to date now (owner decisions, open \
 findings, next step; a local edit, no commit or state PR needed), then carry on with the current work in \
 this same turn. Context is not a reason to pause or hand over: auto-compaction follows and SessionStart \
 restores the state."""
@@ -92,6 +103,39 @@ def session_window(hook_input: dict, start: Path) -> int | None:
     except (OSError, ValueError):
         return None
     return stored if stored > 0 else None
+
+
+def positive_int(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+def env_int(name: str) -> int | None:
+    """The environment variable as a positive integer, else None (missing, empty, non-numeric or not positive)."""
+    try:
+        return positive_int(int(os.environ.get(name, "").strip()))
+    except ValueError:
+        return None
+
+
+def compaction_point() -> int | None:
+    """Where the host's auto-compaction starts, from its environment, or None when that is not known."""
+    window = env_int("CLAUDE_CODE_AUTO_COMPACT_WINDOW")
+    pct = 100 if "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE" not in os.environ else env_int("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE")
+    if window is None or pct is None:
+        return None
+    return positive_int((window - COMPACT_HEADROOM) * pct // 100)
+
+
+def cloud_base(start: Path) -> int:
+    """`[context] cloud_base_tokens` when it is a positive integer, else CLOUD_BASE_TOKENS."""
+    path = find_config(start)
+    if path is None:
+        return CLOUD_BASE_TOKENS
+    try:
+        value = parse_config(path).get("context", {}).get("cloud_base_tokens")
+    except (OSError, ValueError, AttributeError):
+        return CLOUD_BASE_TOKENS
+    return positive_int(value) or CLOUD_BASE_TOKENS
 
 
 def budget(start: Path, window: int | None) -> int:
@@ -145,7 +189,7 @@ def context_tokens(transcript: str) -> int | None:
     return None
 
 
-def estimated_tokens(hook_input: dict, start: Path) -> int | None:
+def estimated_tokens(hook_input: dict, start: Path, base: int) -> int | None:
     """Add this prompt's or tool call's characters to the session's running count; the estimate, or None."""
     session_id = hook_input.get("session_id")
     loaded = load_config(start)
@@ -170,7 +214,7 @@ def estimated_tokens(hook_input: dict, start: Path) -> int | None:
         path.write_text(str(chars), encoding="utf-8")
     except OSError:
         pass  # unwritable scratch: the estimate covers this call only
-    return ESTIMATE_BASE_TOKENS + chars // CHARS_PER_TOKEN
+    return base + chars // CHARS_PER_TOKEN
 
 
 def sent_marker(hook_input: dict, start: Path) -> Path | None:
@@ -195,8 +239,15 @@ def check() -> int:
     limit = budget(start, session_window(hook_input, start))
     if not limit:
         return 0
+    remote = remote_session()
+    point = compaction_point() if remote else None
+    ceiling = max(point * CLAMP_SHARE[0] // CLAMP_SHARE[1], 1) if point else None
+    clamped = ceiling is not None and ceiling < limit
+    if clamped:
+        limit = ceiling
     transcript = hook_input.get("transcript_path", "")
-    used = context_tokens(transcript) if transcript else estimated_tokens(hook_input, start)
+    base = cloud_base(start) if remote else ESTIMATE_BASE_TOKENS
+    used = context_tokens(transcript) if transcript else estimated_tokens(hook_input, start, base)
     sent = sent_marker(hook_input, start)
     if used is None or used < limit:
         if sent:
@@ -210,7 +261,10 @@ def check() -> int:
             sent.write_text("1", encoding="utf-8")
         except OSError:
             pass  # unwritable scratch: tell every time
-    message = MESSAGE.format(used=used, budget=limit, estimate="" if transcript else "an estimated ")
+    source = (f"(90% of the host's auto-compaction point of {point:,})"
+              if clamped else "([context] budget_tokens in .nonslop.toml)")
+    message = MESSAGE.format(used=used, budget=limit, estimate="" if transcript else "an estimated ",
+                             source=source)
     event = hook_input.get("hook_event_name")
     output = {"hookSpecificOutput": {"hookEventName": event, "additionalContext": message}}
     print(json.dumps(output), flush=True)
