@@ -28,7 +28,9 @@ def write_transcript(path: Path, *entries: dict) -> None:
 
 def hook(cwd: Path, transcript: Path, event: str = "PostToolUse", env: dict | None = None, **extra) -> str:
     payload = {"hook_event_name": event, "cwd": str(cwd), "transcript_path": str(transcript), **extra}
-    environ = {key: value for key, value in os.environ.items() if key != "NONSLOP_BUDGET_TOKENS"}
+    host = {"NONSLOP_BUDGET_TOKENS", "CLAUDE_CODE_REMOTE", "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+            "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"}
+    environ = {key: value for key, value in os.environ.items() if key not in host}
     result = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(payload), capture_output=True,
                             text=True, check=False, env={**environ, **(env or {})})
     assert result.returncode == 0, result.stderr
@@ -199,6 +201,63 @@ def main() -> None:
         (sessions / "cloud-5.sent").write_text("", encoding="utf-8")
         session_start("clear")
         assert not (sessions / "cloud-5.sent").exists(), "SessionStart clear clears the marker"
+
+        # A remote session with no transcript starts its estimate at [context] cloud_base_tokens (150000):
+        # a fresh cloud thread already carries that much before the first prompt.
+        remote = {"CLAUDE_CODE_REMOTE": "true"}
+        config.write_text("[context]\nbudget_tokens = 120000\n", encoding="utf-8")
+        fresh = hook(repo, transcript, "UserPromptSubmit", env=remote, prompt="hi", session_id="remote-1",
+                     transcript_path="")
+        assert "an estimated 150,000 tokens" in context_of(fresh), f"cloud base fires a 120000 budget: {fresh!r}"
+        assert hook(repo, transcript, "UserPromptSubmit", prompt="hi", session_id="remote-2",
+                    transcript_path="") == "", "on a laptop the estimate still starts at 30000"
+        config.write_text("[context]\nbudget_tokens = 120000\ncloud_base_tokens = 10000\n", encoding="utf-8")
+        assert hook(repo, transcript, "UserPromptSubmit", env=remote, prompt="hi", session_id="remote-3",
+                    transcript_path="") == "", "cloud_base_tokens sets the base"
+
+        # In a remote session the budget is clamped to 90% of the host's compaction point:
+        # (500000 - 20000) * 80 / 100 = 384000, and 90% of that is 345600.
+        host = {**remote, "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "500000", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "80"}
+        config.write_text("[context]\nbudget_tokens = 400000\n", encoding="utf-8")
+
+        def at(sid: str, tokens: int, env: dict) -> str:
+            """One tool call in session `sid` whose estimate lands at about `tokens` (base 30000 or 150000)."""
+            base = 150_000 if env.get("CLAUDE_CODE_REMOTE") == "true" else 30_000
+            (sessions / f"{sid}.context").write_text(str(4 * (tokens - base)), encoding="utf-8")
+            return hook(repo, transcript, env=env, tool_input={}, tool_response="", session_id=sid,
+                        transcript_path="")
+
+        assert at("clamp-1", 340_000, host) == "", "under the clamped budget: nothing"
+        clamped = context_of(at("clamp-2", 350_000, host))
+        assert "budget of 345,600" in clamped and "384,000" in clamped, f"clamped budget fires: {clamped!r}"
+        assert "an estimated" in clamped, "the remote note says the figure is an estimate"
+        assert at("clamp-3", 350_000, {k: v for k, v in host.items() if k != "CLAUDE_CODE_REMOTE"}) == "", \
+            "on a laptop the host's compaction point does not clamp"
+        for label, env in (
+                ("no window", remote),
+                ("garbage window", {**host, "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "lots"}),
+                ("empty window", {**host, "CLAUDE_CODE_AUTO_COMPACT_WINDOW": ""}),
+                ("zero window", {**host, "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "0"}),
+                ("garbage pct", {**host, "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "most"}),
+                ("zero pct", {**host, "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "0"})):
+            assert at(f"noclamp-{label.replace(' ', '-')}", 350_000, env) == "", f"{label}: budget unclamped"
+        overridden = context_of(at("clamp-4", 350_000, {**host, "NONSLOP_BUDGET_TOKENS": "900000"}))
+        assert "budget of 345,600" in overridden, f"NONSLOP_BUDGET_TOKENS is clamped too: {overridden!r}"
+
+        # An unset percentage counts as 100: window 300000 compacts at 280000, so 300000 clamps to 252000.
+        config.write_text("[context]\nbudget_tokens = 300000\n", encoding="utf-8")
+        unset_pct = {**remote, "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "300000"}
+        assert at("unset-pct-1", 250_000, unset_pct) == "", "under 252000: nothing"
+        unset = context_of(at("unset-pct-2", 260_000, unset_pct))
+        assert "budget of 252,000" in unset and "280,000" in unset, f"unset pct clamps as 100: {unset!r}"
+
+        # A clamp below the cloud base fires once per crossing, not on every call.
+        small = {**remote, "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "100000", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "50"}
+        config.write_text("[context]\nbudget_tokens = 400000\n", encoding="utf-8")
+        first = context_of(at("clamp-5", 150_000, small))
+        assert "budget of 36,000" in first, f"(100000 - 20000) * 50% * 90% = 36000: {first!r}"
+        assert at("clamp-5", 150_000, small) == "", "the same crossing does not send it twice"
+        config.write_text("[commands]\n", encoding="utf-8")
 
         # UserPromptSubmit gets no window: it uses the one this session's last tool hook saw.
         write_transcript(transcript, assistant(160_000))
