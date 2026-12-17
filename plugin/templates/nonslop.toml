@@ -84,7 +84,14 @@ secret_read = true
 # compacts earlier, and the hook cannot see that.
 # Subagents are not counted: builders and reviewers set autoCompactWindow in their frontmatter.
 # NONSLOP_BUDGET_TOKENS in the environment replaces this value (for example to test the hook).
+# In a cloud session (CLAUDE_CODE_REMOTE=true) the budget, from either source, is clamped to 90% of the host's
+# auto-compaction point, (CLAUDE_CODE_AUTO_COMPACT_WINDOW - 20000) * CLAUDE_AUTOCOMPACT_PCT_OVERRIDE / 100,
+# when the window is set (an unset percentage counts as 100); with 500000 and 80 that is 345600.
 # budget_tokens = 200000
+# A cloud session has no transcript to read, so the hook estimates: this base plus a quarter of the characters
+# of prompts and tool calls since the start. A fresh Duet cloud thread measured about 226k (2026-12-11); the
+# default 150000 is deliberately below that, so the note errs early rather than never.
+# cloud_base_tokens = 150000
 
 [state]
 # The single handover file the coordinator keeps. Printed at every session start.

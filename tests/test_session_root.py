@@ -91,15 +91,16 @@ def main() -> None:
         subprocess.run([sys.executable, str(PLUGIN / "scripts" / "session_start.py")], input=json.dumps(start),
                        capture_output=True, text=True, check=True)
         assert run_late({**late, "cwd": str(project_a), "session_id": "s-normal"}) == "", "SessionStart already ran"
-        # a cloud session drops SessionStart's context: its first tool call carries the rules once more
+        # a cloud session drops SessionStart's context: the first prompt or tool call carries the rules once more
         cloud = {**late, "cwd": str(project_a), "session_id": "s-normal"}
-        assert run_late({**cloud, "hook_event_name": "UserPromptSubmit"}, remote=True) == "", "only a tool call redoes it"
-        assert "# nonslop" in run_late(cloud, remote=True), "the first cloud tool call carries the rules"
-        assert run_late(cloud, remote=True) == "", "once"
+        prompt = run_late({**cloud, "hook_event_name": "UserPromptSubmit"}, remote=True)
+        assert "# nonslop" in prompt, "the first cloud prompt carries the rules"
+        assert run_late(cloud, remote=True) == "", "once: the tool call after it stays silent"
         compact = {**start, "source": "compact"}
         subprocess.run([sys.executable, str(PLUGIN / "scripts" / "session_start.py")], input=json.dumps(compact),
                        capture_output=True, text=True, check=True)
         assert "# nonslop" in run_late(cloud, remote=True), "after a compaction the first cloud tool call carries them again"
+        assert run_late(cloud, remote=True) == "", "and once after it"
 
         # a session that moved into a linked worktree has its start record in the main checkout
         subprocess.run(["git", "-C", str(project_a), "add", ".nonslop.toml"], check=True)
