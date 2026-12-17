@@ -1,6 +1,6 @@
 # slopstop evaluation on kabl
 
-Tested the owner-supplied `~/Downloads/slopstop.tar.gz` (stdlib-Python script `slop.py`, 1114 lines, plus ast-grep rule pack; README, selftest, `install.sh`). No version string in the kit; evaluated as extracted. Same plan as `eval/aislop/REPORT.md`; aislop numbers are quoted for comparison.
+Tested the owner-supplied `slopstop.tar.gz` (stdlib-Python script `slop.py`, 1114 lines, plus ast-grep rule pack; README, selftest, `install.sh`). No version string in the kit; evaluated as extracted. Same plan as `eval/aislop/REPORT.md`; aislop numbers are quoted for comparison.
 
 **Setup.** Extracted to an empty scratch dir and read before running; `slop.py` makes no network calls and has no destructive operations. I did NOT run `install.sh` (global `pip --break-system-packages`, `npm -g`, symlink in `~/.local/bin`). Instead: a venv with `ast-grep-cli` + `ruff`, an npm prefix with `jscpd@4`, and a wrapper (`sh slop.sh`) that sets PATH. Clippy ran from the system cargo. Not installed, so skipped silently: `basedpyright`, `vulture`, `cppcheck`, `clang-tidy`, `selene`, `shellcheck`, `gitleaks`. Selftest: 31 passed, 0 failed, 4 skipped (README says "35 checks"; the 4 skips are tools I didn't install).
 

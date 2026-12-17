@@ -1,6 +1,6 @@
-diff -ruN '--exclude=.ruff_cache' '--exclude=__pycache__' /home/stcksmsh/.claude-alt/jobs/852551dd/tmp/slopstop/slopstop/README.md slopstop/README.md
---- /home/stcksmsh/.claude-alt/jobs/852551dd/tmp/slopstop/slopstop/README.md	2026-11-19 12:00:08.000000000 +0100
-+++ slopstop/README.md	2026-11-19 16:29:43.308226407 +0100
+diff -ruN '--exclude=.ruff_cache' '--exclude=__pycache__' a/slopstop/README.md b/slopstop/README.md
+--- a/slopstop/README.md	2026-11-19 12:00:08.000000000 +0100
++++ b/slopstop/README.md	2026-11-19 16:29:43.308226407 +0100
 @@ -30,6 +30,17 @@
  - `versioned-name`: `foo_v2`, `parse_fixed`, `enhanced_x`, `loadUpdated`
  - `debug-leftover` (`dbg!`, `breakpoint()`, `console.log`, `debugger`), `secret` (key patterns; gitleaks if installed), `file-too-large` (advisory)
@@ -62,9 +62,9 @@ diff -ruN '--exclude=.ruff_cache' '--exclude=__pycache__' /home/stcksmsh/.claude
 +- `near-duplicate-code` needs structurally identical code; a copy that was restructured is not found.
 +- Not detected: docstrings on non-Rust/Python languages, thin wrappers in Kotlin/TS, single-impl interfaces outside Rust.
  - Hooks use `cwd` from the hook input, so they work inside agent git worktrees.
-diff -ruN '--exclude=.ruff_cache' '--exclude=__pycache__' /home/stcksmsh/.claude-alt/jobs/852551dd/tmp/slopstop/slopstop/rules/rust/empty-fn.yml slopstop/rules/rust/empty-fn.yml
---- /home/stcksmsh/.claude-alt/jobs/852551dd/tmp/slopstop/slopstop/rules/rust/empty-fn.yml	2026-11-19 11:50:22.000000000 +0100
-+++ slopstop/rules/rust/empty-fn.yml	2026-11-19 12:50:50.708635088 +0100
+diff -ruN '--exclude=.ruff_cache' '--exclude=__pycache__' a/slopstop/rules/rust/empty-fn.yml b/slopstop/rules/rust/empty-fn.yml
+--- a/slopstop/rules/rust/empty-fn.yml	2026-11-19 11:50:22.000000000 +0100
++++ b/slopstop/rules/rust/empty-fn.yml	2026-11-19 12:50:50.708635088 +0100
 @@ -1,25 +1,25 @@
  id: rs-empty-fn
  language: rust
@@ -106,9 +106,9 @@ diff -ruN '--exclude=.ruff_cache' '--exclude=__pycache__' /home/stcksmsh/.claude
 +      - inside:
 +          kind: trait_item
 +          stopBy: end
-diff -ruN '--exclude=.ruff_cache' '--exclude=__pycache__' /home/stcksmsh/.claude-alt/jobs/852551dd/tmp/slopstop/slopstop/rules/rust/let-underscore-call.yml slopstop/rules/rust/let-underscore-call.yml
---- /home/stcksmsh/.claude-alt/jobs/852551dd/tmp/slopstop/slopstop/rules/rust/let-underscore-call.yml	2026-11-19 11:50:22.000000000 +0100
-+++ slopstop/rules/rust/let-underscore-call.yml	2026-11-19 12:49:26.027669370 +0100
+diff -ruN '--exclude=.ruff_cache' '--exclude=__pycache__' a/slopstop/rules/rust/let-underscore-call.yml b/slopstop/rules/rust/let-underscore-call.yml
+--- a/slopstop/rules/rust/let-underscore-call.yml	2026-11-19 11:50:22.000000000 +0100
++++ b/slopstop/rules/rust/let-underscore-call.yml	2026-11-19 12:49:26.027669370 +0100
 @@ -7,3 +7,10 @@
    any:
      - pattern: let _ = $C($$$);
@@ -120,9 +120,9 @@ diff -ruN '--exclude=.ruff_cache' '--exclude=__pycache__' /home/stcksmsh/.claude
 +  M:
 +    not:
 +      regex: '^(join|end_pass|take_\w+|remove_dir_all|remove_file|into_raw|clone)$'
-diff -ruN '--exclude=.ruff_cache' '--exclude=__pycache__' /home/stcksmsh/.claude-alt/jobs/852551dd/tmp/slopstop/slopstop/selftest.py slopstop/selftest.py
---- /home/stcksmsh/.claude-alt/jobs/852551dd/tmp/slopstop/slopstop/selftest.py	2026-11-19 11:57:11.000000000 +0100
-+++ slopstop/selftest.py	2026-11-19 16:29:43.186298285 +0100
+diff -ruN '--exclude=.ruff_cache' '--exclude=__pycache__' a/slopstop/selftest.py b/slopstop/selftest.py
+--- a/slopstop/selftest.py	2026-11-19 11:57:11.000000000 +0100
++++ b/slopstop/selftest.py	2026-11-19 16:29:43.186298285 +0100
 @@ -7,6 +7,7 @@
  from __future__ import annotations
  
@@ -256,9 +256,9 @@ diff -ruN '--exclude=.ruff_cache' '--exclude=__pycache__' /home/stcksmsh/.claude
              "file_path": str(root / "src/engine.rs"), "old_string": "pub fn gain",
              "new_string": "#[allow(dead_code)]\npub fn gain"}})
          check("pre denies added #[allow]", '"deny"' in out, out)
-diff -ruN '--exclude=.ruff_cache' '--exclude=__pycache__' /home/stcksmsh/.claude-alt/jobs/852551dd/tmp/slopstop/slopstop/semantic.py slopstop/semantic.py
---- /home/stcksmsh/.claude-alt/jobs/852551dd/tmp/slopstop/slopstop/semantic.py	1970-01-01 01:00:00.000000000 +0100
-+++ slopstop/semantic.py	2026-11-19 13:14:29.844928307 +0100
+diff -ruN '--exclude=.ruff_cache' '--exclude=__pycache__' a/slopstop/semantic.py b/slopstop/semantic.py
+--- a/slopstop/semantic.py	1970-01-01 01:00:00.000000000 +0100
++++ b/slopstop/semantic.py	2026-11-19 13:14:29.844928307 +0100
 @@ -0,0 +1,541 @@
 +"""slopstop semantic checks: slop patterns that need more than a regex on one line.
 +
@@ -801,9 +801,9 @@ diff -ruN '--exclude=.ruff_cache' '--exclude=__pycache__' /home/stcksmsh/.claude
 +                if ctl >= 4:  # logic, not a declarative table or a run of builder calls
 +                    out.append((rp, s, e, f"{e - s + 1} lines match {orp}:{os_} after renaming identifiers"))
 +    return out
-diff -ruN '--exclude=.ruff_cache' '--exclude=__pycache__' /home/stcksmsh/.claude-alt/jobs/852551dd/tmp/slopstop/slopstop/slop.py slopstop/slop.py
---- /home/stcksmsh/.claude-alt/jobs/852551dd/tmp/slopstop/slopstop/slop.py	2026-11-19 11:59:26.000000000 +0100
-+++ slopstop/slop.py	2026-11-19 16:29:43.186177350 +0100
+diff -ruN '--exclude=.ruff_cache' '--exclude=__pycache__' a/slopstop/slop.py b/slopstop/slop.py
+--- a/slopstop/slop.py	2026-11-19 11:59:26.000000000 +0100
++++ b/slopstop/slop.py	2026-11-19 16:29:43.186177350 +0100
 @@ -6,6 +6,7 @@
    slop check [--base REF | --staged | --all] [--fast] [--json]
    slop doctor                 which tools are available for this repo
