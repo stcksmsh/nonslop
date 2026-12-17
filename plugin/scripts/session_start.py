@@ -464,12 +464,14 @@ def late_start(config: dict, root: Path, hook_input: dict) -> int:
     # main checkout, so a session that moved into a worktree is not one that missed its start
     if (root / ".git").is_file():
         return 0
-    # In a cloud session the context SessionStart and the first prompt add never reaches the model, though
-    # the start record is written; the first tool call's context does, so it carries the rules once more.
+    # In a cloud session the context SessionStart adds does not reach the model, though the start record
+    # is written. So there the start record does not count: whichever of the first prompt or the first
+    # tool call comes first prints the context and writes the `.late` marker, and the other stays silent.
+    # Printing on both kept a second copy (about 5.5 KB) in every later model call.
+    cloud = remote_session()
     try:
         late_marker = session_file(config, root, session_id, ".late")
-        cloud_redo = remote_session() and event == "PostToolUse" and not late_marker.exists()
-        if started_here(config, root, session_id) and not cloud_redo:
+        if late_marker.exists() if cloud else started_here(config, root, session_id):
             return 0
     except OSError:  # no scratch to record the start in: this runs on every call, so it cannot add them once
         return 0
@@ -477,7 +479,7 @@ def late_start(config: dict, root: Path, hook_input: dict) -> int:
     # printed before the start is recorded: a run killed in between leaves the next call to print them
     print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}), flush=True)
     record_session_start(config, root, start_dir(hook_input), session_id)
-    if cloud_redo:
+    if cloud:
         with contextlib.suppress(OSError):
             late_marker.write_text("", encoding="utf-8")
     return 0
@@ -501,7 +503,7 @@ def main() -> int:
     if (mode == "" and hook_input.get("source") in ("compact", "clear") and hook_input.get("session_id")
             and not subagent):
         # the estimate and the sent marker in context_budget.py count from the last compaction, and a
-        # cloud session's first tool call after it carries the rules again (see late_start)
+        # cloud session's first prompt or tool call after it carries the rules again (see late_start)
         with contextlib.suppress(OSError):  # an unwritable scratch dir must not cost the session its rules
             for suffix in (".context", ".late", ".sent"):
                 session_file(config, root, hook_input["session_id"], suffix).unlink(missing_ok=True)
