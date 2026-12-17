@@ -1,6 +1,6 @@
 # slopstop, improved: what changed and what it measures
 
-Goal from Kosta: stop as much slop as possible. Your original kit is untouched. The improved copy is in `slopstop/` here (also `slopstop-improved.tar.gz`, and `slopstop-improved.patch` against the original). Changes are `semantic.py` (new, stdlib only), edits to `slop.py`, two ast-grep rules, 4 new selftest cases, README. Selftest: **35 passed, 0 failed, 4 skipped** (was 31/0/4 here).
+Goal from the owner: stop as much slop as possible. The original v1 kit is untouched. The improved copy is in `slopstop/` here (also `slopstop-improved.tar.gz`, and `slopstop-improved.patch` against the original). Changes are `semantic.py` (new, stdlib only), edits to `slop.py`, two ast-grep rules, 4 new selftest cases, README. Selftest: **35 passed, 0 failed, 4 skipped** (was 31/0/4 here).
 
 ## Where the original fell short, and the fix
 | Gap measured in `REPORT.md` | Fix |
