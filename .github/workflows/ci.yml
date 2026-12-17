@@ -23,7 +23,7 @@ jobs:
 
       # Optional tools slopstop uses when present; installed so their selftest cases run instead of skipping.
       - name: Install checkers
-        run: pip install ast-grep-cli ruff shellcheck-py
+        run: pip install ast-grep-cli==0.51.4 ruff==0.17.7 shellcheck-py==0.11.0.1
 
       - name: Manifests are valid JSON
         run: |
