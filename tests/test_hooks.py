@@ -3,7 +3,10 @@
 Builds a throwaway repository with a bare `origin`, wires it, and feeds each hook the JSON Claude
 Code would send. No model, no network. Run: python3 tests/test_hooks.py
 """
+import contextlib
+import functools
 import importlib
+import io
 import json
 import os
 import shlex
@@ -950,6 +953,25 @@ def test_handback(work: Path) -> None:
     third, _, _ = script("done_check.py", handback("DONE 1 abc", "b10", "toolu_b10c"))
     check("done-check does not count the other check's denial of the hand-back it is judging",
           (first, second, third) == (2, 2, 0), (first, second, third, out))
+    # slop-stop has noted b10's hand-backs, but never toolu_b10d: done-check waits for its verdict, then goes
+    # on without it. The wait is cut from RELEASE_WAIT to half a second so the suite does not sit it out.
+    done_check = importlib.import_module("done_check")
+    full_wait = done_check.released_by
+    done_check.released_by = functools.partial(nonslop_config.released_by, wait=0.5)
+    printed = io.StringIO()
+    began = time.monotonic()
+    try:
+        with contextlib.redirect_stdout(printed):
+            done_check.attach_findings(config, tree, handback("DONE 1 abc", "b10", "toolu_b10d"),
+                                       (time.time(), time.time() - 60), ["uncommitted changes"])
+    finally:
+        done_check.released_by = full_wait
+    waited = time.monotonic() - began
+    released = json.loads(printed.getvalue() or "{}").get("hookSpecificOutput", {})
+    report = released.get("updatedInput", {}).get("message", "")
+    check("done-check releases with its own findings when slop-stop noted nothing for the call within the wait",
+          waited >= 0.5 and released.get("permissionDecision") == "allow"
+          and "- done-check: uncommitted changes" in report and "slop-stop" not in report, (waited, printed.getvalue()))
     codes = []
     for _ in range(3):
         (state / "done-check.json").unlink(missing_ok=True)
