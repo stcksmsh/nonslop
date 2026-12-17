@@ -33,8 +33,8 @@ a fixed allowance for the system prompt, tools and start context, plus the chara
 tool input and tool result since the session started or last compacted, at four characters a token, kept
 per session in scratch. SessionStart (session_start.py) clears it on compaction. The estimate leaves out
 the model's own text, so it runs low; the message says it is an estimate. In a remote session the
-allowance is `[context] cloud_base_tokens` (default 150000): measured on Duet threads 2026-12-17, a fresh
-thread starts near 226k and a reviewer subagent with four tools at 67k, so the old 30000 never fired.
+allowance is `[context] cloud_base_tokens` (default 150000): a fresh Duet cloud thread measured
+~226k (2026-12-11), so the old 30000 never fired; 150000 sits below that on purpose, so the note errs early.
 
 A remote session's host also sets CLAUDE_CODE_AUTO_COMPACT_WINDOW and CLAUDE_AUTOCOMPACT_PCT_OVERRIDE
 (unset pct: 100); auto-compaction starts at (window - 20000) * pct / 100, 384000 on Duet (500000, 80).
@@ -154,7 +154,7 @@ def budget(start: Path, window: int | None) -> int:
         return 0
     if value is None:  # not in the file: derived from the window when Claude Code sends one
         return min(DEFAULT_BUDGET, window * WINDOW_SHARE[0] // WINDOW_SHARE[1]) if window else DEFAULT_BUDGET
-    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+    return positive_int(value) or 0
 
 
 def context_tokens(transcript: str) -> int | None:

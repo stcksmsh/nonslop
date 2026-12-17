@@ -239,11 +239,17 @@ def main() -> None:
                 ("empty window", {**host, "CLAUDE_CODE_AUTO_COMPACT_WINDOW": ""}),
                 ("zero window", {**host, "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "0"}),
                 ("garbage pct", {**host, "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "most"}),
-                ("zero pct", {**host, "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "0"}),
-                ("unset pct is 100", {k: v for k, v in host.items() if k != "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"})):
+                ("zero pct", {**host, "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "0"})):
             assert at(f"noclamp-{label.replace(' ', '-')}", 350_000, env) == "", f"{label}: budget unclamped"
         overridden = context_of(at("clamp-4", 350_000, {**host, "NONSLOP_BUDGET_TOKENS": "900000"}))
         assert "budget of 345,600" in overridden, f"NONSLOP_BUDGET_TOKENS is clamped too: {overridden!r}"
+
+        # An unset percentage counts as 100: window 300000 compacts at 280000, so 300000 clamps to 252000.
+        config.write_text("[context]\nbudget_tokens = 300000\n", encoding="utf-8")
+        unset_pct = {**remote, "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "300000"}
+        assert at("unset-pct-1", 250_000, unset_pct) == "", "under 252000: nothing"
+        unset = context_of(at("unset-pct-2", 260_000, unset_pct))
+        assert "budget of 252,000" in unset and "280,000" in unset, f"unset pct clamps as 100: {unset!r}"
 
         # A clamp below the cloud base fires once per crossing, not on every call.
         small = {**remote, "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "100000", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "50"}

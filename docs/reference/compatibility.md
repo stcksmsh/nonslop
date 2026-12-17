@@ -106,7 +106,7 @@ Every table and key the code reads. This is the reference; [docs/workflow.md, Co
 | `[merge]` | `coordinator` | `"auto"` | `auto`: the coordinator merges once the guard passes; `ask` (or anything else): only on the owner's word | stable |
 | `[guard]` | `secret_read` | `true` | Deny reading secret files into the conversation | stable |
 | `[context]` | `budget_tokens` | three quarters of the context window, at most 200000; 200000 when Claude Code sends no window | Main-session token budget; `0` turns it off. In a cloud session it is capped at 90% of the host's auto-compaction point, `(CLAUDE_CODE_AUTO_COMPACT_WINDOW - 20000) * CLAUDE_AUTOCOMPACT_PCT_OVERRIDE / 100` (an unset percentage counts as 100) | stable |
-| `[context]` | `cloud_base_tokens` | `150000` | Starting figure of the token estimate in a cloud session whose transcript carries no usage, as measured on Duet threads 2026-12-17; a value that is not a positive whole number keeps the default | stable |
+| `[context]` | `cloud_base_tokens` | `150000` | Starting figure of the token estimate in a cloud session whose transcript carries no usage, deliberately below the ~226k a fresh Duet cloud thread measured (2026-12-11); a value that is not a positive whole number keeps the default | stable |
 | `[state]` | `file` | none (template: `docs/STATE.md`) | The coordinator's handover file, printed at session start | stable |
 | `[env]` | `scratch` | `".claude/tmp"` | Project-relative, git-ignored scratch root | stable |
 | `[env]` | `audio_sink` | none | A null audio sink agents must use | **experimental**: written for one project's audio tests; no other use seen |

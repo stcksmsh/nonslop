@@ -248,6 +248,8 @@ def test_remote_once(work: Path) -> None:
 
     check("H9: the first prompt prints the rules", has_rules(late("prompt-first", "UserPromptSubmit")))
     check("H9: the tool call after it stays silent", late("prompt-first", "PostToolUse") == "")
+    check("H9: a first tool call prints the rules", has_rules(late("tool-first", "PostToolUse")))
+    check("H9: the prompt after it stays silent", late("tool-first", "UserPromptSubmit") == "")
     start = hook({"cwd": str(repo), "session_id": "started", "source": "startup"}, env=env).stdout
     check("H9: a remote SessionStart prints the rules", has_rules(start), start[:200])
     check("H9: the first prompt after a remote SessionStart prints them again",
