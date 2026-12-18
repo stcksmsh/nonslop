@@ -18,7 +18,8 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from nonslop_config import git_out, load_config, read_hook_input, read_json, start_dir, state_dir, write_json  # noqa: E402
+from nonslop_config import (git_out, load_config, read_hook_input, read_json, start_dir, state_dir,  # noqa: E402
+                            write_json)
 
 OWNERS = "worktree-owners.json"
 
@@ -59,6 +60,21 @@ def added_worktree_words(command: str) -> list[str]:
     return []
 
 
+def named_worktrees(cwd: Path, words: list[str]) -> list[tuple[str, str]]:
+    """(branch, path) of each worktree on a branch whose branch or path is one of `words`."""
+    code, out = git_out(["worktree", "list", "--porcelain"], cwd)
+    paths = {(cwd / word).resolve() for word in words if not word.startswith("-")}
+    named, path = [], ""
+    for line in out.splitlines() if code == 0 else []:
+        if line.startswith("worktree "):
+            path = line.removeprefix("worktree ")
+        elif line.startswith("branch refs/heads/"):
+            branch = line.removeprefix("branch refs/heads/")
+            if branch in words or Path(path).resolve() in paths:
+                named.append((branch, path))
+    return named
+
+
 def record_worktree_owner(hook_input: dict) -> None:
     """After a subagent's `git worktree add`, record it as the maker of each linked worktree whose branch or path
     the command names. The worktree list after the command is the truth, so `-b`, `-B`, quoting and `--detach`
@@ -69,21 +85,7 @@ def record_worktree_owner(hook_input: dict) -> None:
         return
     cwd = start_dir(hook_input)
     loaded = load_config(cwd)
-    if loaded is None:
-        return
-    code, out = git_out(["worktree", "list", "--porcelain"], cwd)
-    if code != 0:
-        return
-    paths = {(cwd / word).resolve() for word in words if not word.startswith("-")}
-    made, path = [], ""
-    for line in out.splitlines():
-        if line.startswith("worktree "):
-            path = line.removeprefix("worktree ")
-        elif line.startswith("branch refs/heads/"):
-            branch = line.removeprefix("branch refs/heads/")
-            if branch in words or Path(path).resolve() in paths:
-                made.append((branch, path))
-    if not made:
+    if loaded is None or not (made := named_worktrees(cwd, words)):
         return
     owners_file = state_dir(loaded[0], cwd) / OWNERS
     with owners_file.with_suffix(".lock").open("a") as handle:
@@ -112,7 +114,7 @@ def main() -> int:
         # A failed record must not fail the Bash call it follows: it is logged, not raised.
         try:
             record_worktree_owner(hook_input)
-        except Exception as error:
+        except (OSError, ValueError) as error:
             try:
                 loaded = load_config(start_dir(hook_input))
             except (OSError, ValueError):
