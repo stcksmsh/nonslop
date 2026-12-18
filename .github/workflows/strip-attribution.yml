@@ -4,7 +4,7 @@ name: Strip attribution
 # writes. The owner wants no attribution anywhere, so remove it after the fact. Edits made with
 # GITHUB_TOKEN do not trigger workflows, so this cannot loop.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, reopened]
   issue_comment:
     types: [created, edited]
@@ -76,7 +76,7 @@ jobs:
               (body) => github.rest.pulls.updateReviewComment({ owner, repo, comment_id: id, body }));
             const p = context.payload;
             switch (context.eventName) {
-              case 'pull_request_target':
+              case 'pull_request':
                 await pr(p.pull_request.number);
                 break;
               case 'issue_comment':
