@@ -118,6 +118,7 @@ Every table and key the code reads. This is the reference; [docs/workflow.md, Co
 | `[commits]` | `subject_max` | `72` | Longest allowed commit subject; a whole number of at least 20, else a config error | stable |
 | `[commits]` | `body` | `true` | Require a body line besides trailers; `false` drops that rule. The subject rule treats a digit or backtick first character as fine and leaves a non-ASCII first letter to `str.isupper()` | stable |
 | `[rules]` | `notes` | `[]` | Extra one-line rules shown to every agent | stable |
+| `[rules]` | `self_fix` | `true` | done-check refuses a builder's `BLOCKED` hand-back without `tried:`, exactly one `needs:` (`decision`, `secret`, `spend`, `public`, `irreversible`, `physical`, `scope`) and, when the owner must act, a `run:` command; `false` lets a bare `BLOCKED` through. A value that is not a boolean keeps the rule on there and is a config error for `self_fix()` | stable |
 | `[rules]` | `no_attribution` | `true` | Fail verify and refuse a merge when a slice commit or the PR title or body credits Claude; `false` turns both off | stable |
 | `[profile.cloud]` | `<table>` | none | Tables laid over the rest of the file, key by key, in a cloud session ([scripts/nonslop_config.py](../../plugin/scripts/nonslop_config.py) `apply_profile`) | **experimental**: new; the cloud and laptop split is used only in the author's own setup |
 | `[profile.laptop]` | `<table>` | none | The same, outside a cloud session | **experimental**: as `[profile.cloud]` |

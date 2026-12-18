@@ -13,7 +13,10 @@ free disk. When everything passes and [done].auto_clean is set, the hook runs
 the project's clean command itself, so agents do not have to remember it.
 
 An agent whose final message starts with BLOCKED is asking a question, not
-claiming to be done, and is let through.
+claiming to be done, and is let through. A BLOCKED SubagentHandback must first
+carry `tried:`, `needs:` and, when the owner has to act, `run:` (rule R29,
+`[rules] self_fix`, default true); one without them is refused, and let
+through after the same number of denials as a failing slice.
 
 Exit 2 with the failures on stderr keeps the agent working. Once the same set
 of failures has come back more than [done].stop_retries times on a branch (in
@@ -55,7 +58,7 @@ from gates import run_gates  # noqa: E402
 from log_event import append  # noqa: E402
 from nonslop_config import (BUILDER, HANDBACK_DENIALS, ConfigError, branch_pulls_path, default_branch, git_out,  # noqa: E402
                             handback_checked, handback_denials, handback_report, last_handback, load_checked_config,
-                            load_config, main_root, note_handback, pull_from_rest, read_hook_input, released_by, scratch_dir,
+                            load_config, main_root, note_handback, pull_from_rest, read_hook_input, released_by, scratch_dir, self_fix,
                             start_dir, state_dir, unchanged_since_start, with_findings, worktree_root, write_json)
 
 DEFAULT_REQUIRE = ["clean_tree", "pushed", "pr"]
@@ -310,6 +313,48 @@ def attach_findings(config: dict, cwd: Path, hook_input: dict, runs: tuple[float
     print(json.dumps(output))
 
 
+NEEDS = ("decision", "secret", "spend", "public", "irreversible", "physical", "scope")
+OWNER_RUNS = ("secret", "spend", "public", "irreversible", "physical")  # the owner acts: hand them a command
+
+
+def blocked_missing(config: dict, report: str) -> list[str]:
+    """What a BLOCKED hand-back lacks under `[rules] self_fix` (rule R29): a `tried:` line, one `needs:` value,
+    and for an owner action a `run:` line or fenced block. A mistyped self_fix keeps the rule on."""
+    try:
+        if not self_fix(config):
+            return []
+    except ConfigError:
+        pass
+    lines = report.splitlines()
+
+    def values(name: str) -> list[tuple[int, str]]:
+        return [(n, line.split(":", 1)[1].strip()) for n, line in enumerate(lines)
+                if line.lstrip().lower().startswith(f"{name}:")]
+
+    def followed_by(n: int, start: str) -> bool:
+        rest = [line.strip() for line in lines[n + 1:] if line.strip()]
+        return bool(rest) and rest[0].startswith(start)
+
+    missing = []
+    if not any(value or followed_by(n, "-") for n, value in values("tried")):
+        missing.append("`tried:` a line naming what you did to fix it yourself, or `tried: nothing applies` "
+                       "and why")
+    allowed = ", ".join(NEEDS)
+    needs = values("needs")
+    if not needs:
+        missing.append(f"`needs:` exactly one of {allowed}")
+        return missing
+    if len(needs) > 1 or needs[0][1].lower() not in NEEDS:
+        given = "; ".join(value for _, value in needs)
+        missing.append(f"`needs:` takes exactly one of {allowed}; got `{given}`")
+        return missing
+    need = needs[0][1].lower()
+    if need in OWNER_RUNS and not any(value or followed_by(n, "```") for n, value in values("run")):
+        missing.append(f"`run:` the ready-to-run command for the owner, on the line or in a fenced block "
+                       f"below it: `needs: {need}` means the owner acts, so hand them the command, not steps")
+    return missing
+
+
 def check(hook_input: dict, report: str | None, let_go: list[str] | None = None) -> int:
     """`report`: the SubagentHandback report this PreToolUse run is about; None on Stop and SubagentStop.
     `let_go` receives the failures of a hand-back this run lets through as a release; main reports them."""
@@ -319,11 +364,26 @@ def check(hook_input: dict, report: str | None, let_go: list[str] | None = None)
     cwd = start_dir(hook_input)
     message = report if report is not None else hook_input.get("last_assistant_message") or ""
     if message.lstrip().startswith("BLOCKED"):
-        # A BLOCKED report passes whatever the config says; the log and the slice record need it.
+        # A BLOCKED report passes whatever the slice's state; the log and the slice record need it.
         try:
             loaded = load_config(cwd)
         except (OSError, ValueError):
             loaded = None
+        if loaded is not None and report is not None and (missing := blocked_missing(loaded[0], report)):
+            current = hook_input.get("tool_use_id", "")
+            if handback_denials(loaded[0], cwd, agent, current=current) < HANDBACK_DENIALS:
+                append(*loaded, "done-check", {"session": session, "agent": agent,
+                                               "decision": "fail", "reason": "BLOCKED report", "failures": missing})
+                print("nonslop done-check: a BLOCKED report must show you tried to fix it yourself and say "
+                      "what it needs (rule R29). Missing:", file=sys.stderr)
+                for problem in missing:
+                    print(f"  - {problem}", file=sys.stderr)
+                print("Your report was not delivered. Add those lines and call SubagentHandback again.",
+                      file=sys.stderr)
+                return 2
+            # Claude Code drops a report whose hand-back keeps being denied: let this one go.
+            append(*loaded, "done-check", {"session": session, "agent": agent,
+                                           "decision": "released", "reason": "BLOCKED report", "failures": missing})
         if loaded is not None:
             append(*loaded, "done-check", {"session": session, "agent": agent,
                                            "decision": "skip", "reason": "BLOCKED report"})

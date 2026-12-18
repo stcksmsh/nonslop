@@ -268,6 +268,16 @@ Sources use short names: nonslop-N, kabl-N, aegis-N, OG-N = item N in rules-mine
 - Wire: infer N, M from `gh pr list --state merged --json additions,files` and L from the repo's p95 file length; ask only if under 20 merged PRs.
 - Cost: M. Value rank: 28.
 
+## R29. Agents fix their own problems before asking
+- Status: done, enforced (0.2.89).
+- Issue: agents stop and wait for the owner on problems they could fix themselves, and hand the owner manual steps where a command would do.
+- Seen: owner 2026-12-17: an Aegis runner sat blocked 2 h on `BASH_MAX_TIMEOUT_MS`, which it could have raised itself.
+- Rule: coordinators, builders and build runners fix their own timeouts, retries, config, restarts and log access before asking. The owner is asked only for secrets, money or spend, public or irreversible actions, physical-world actions, or a product or taste decision; when the owner must act, they get a ready-to-run command or script, never manual steps. A builder's `BLOCKED` report carries `tried:` (what it did, or `nothing applies` and why), `needs:` (exactly one of `decision`, `secret`, `spend`, `public`, `irreversible`, `physical`, `scope`) and, for `secret`, `spend`, `public`, `irreversible` or `physical`, a `run:` line or fenced block. Field names match case-insensitively at line start after optional indentation.
+- Enforced by: agent text (core rules, builder, coordinator Owner step); done-check refuses a `BLOCKED` SubagentHandback that lacks a field, naming what is missing and the allowed `needs:` values, and lets it through after the same number of denials as a failing slice.
+- Opt-out: `self_fix = false`.
+- Wire: nothing to infer or ask.
+- Cost: S. Value rank: owner rule.
+
 ## Not rules (nonslop bugs or features, with evidence)
 - Plugin version skew in a running session (nonslop-9): STATE.md:74 builders under 0.2.26 hooks denied `python3 cli/nonslop`; 1fc9863e "older hooks block" two checks; the mining run's guard denied `cd .../nonslop; wc` and `gh -R` that 0.2.56 (B8) fixed. Fix: SessionStart records loaded version, PreToolUse notes it once.
 - `slice verify` leaves the main checkout detached (aegis-14; STATE.md "`git switch master` after"; 12-10 night report; at least twice). Restore HEAD in a `finally`.

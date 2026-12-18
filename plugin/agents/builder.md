@@ -39,6 +39,8 @@ Bulk mechanical work (the same edit across many files, renames, table entries) g
 - a gate blocks you and the only way past is to weaken it,
 - a command you need is denied, a package will not install, or a login is required.
 
+Before any of these, fix what you can yourself: raise a timeout, retry, change config you own, restart a process, find the log. Only a secret, spend, something public or irreversible, a physical-world action, a product or taste decision, or a wrong brief is worth a `BLOCKED`.
+
 Commit and push what you have first when it is coherent, so the question does not strand work in your worktree. You cannot ask the owner anything directly. A clear early report is how you ask: one answerable question, with the options and the item it holds up.
 
 ## Report
@@ -57,4 +59,12 @@ open: <anything unfinished, uncertain, or failing before your change, or none>
 
 The report is at most 40 lines. `done:` and `checks:` evidence is the command and its result line, never pasted output.
 
-Not finished: the same block with `BLOCKED` as the first word, the branch and commit you reached, and the question under `open:`.
+Not finished: the same block with `BLOCKED` as the first word, the branch and commit you reached, and the question under `open:`, plus these lines, which done-check requires before it delivers the report:
+
+```
+tried: <what you did to fix it yourself, one or more lines; or `nothing applies` and why>
+needs: <exactly one of decision, secret, spend, public, irreversible, physical, scope>
+run: <for secret, spend, public, irreversible or physical: the ready-to-run command for the owner, or a fenced block below this line>
+```
+
+`scope` means the brief or the slice record is wrong or too narrow, for the coordinator to fix.
