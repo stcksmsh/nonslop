@@ -8,7 +8,7 @@ existing OSS tools, keeps only findings on lines the agent added, adds checks no
 
 | Hook | When | Budget | What |
 |---|---|---|---|
-| `PreToolUse` | before Edit/Write/Bash | ~50 ms | **Blocks** (deny): edits to lint/CI/hook config, lint sections of `Cargo.toml`/`pyproject.toml`/`package.json`/gradle/`tsconfig`, newly added suppressions/skips, removed test assertions, `--no-verify` and friends |
+| `PreToolUse` | before Edit/Write/Bash | ~50 ms | **Blocks** (deny; a gate edit asks the owner instead in an attended Manual-mode CLI session): edits to lint/CI/hook config, lint sections of `Cargo.toml`/`pyproject.toml`/`package.json`/gradle/`tsconfig`, newly added suppressions/skips, removed test assertions, `--no-verify` and friends |
 | `PostToolUse` | after each edit | ~150 ms | Diff checks + ast-grep + fast linters on the edited file → fed back as context |
 | `Stop` | agent tries to finish | 10 s – few min | Everything incl. clippy, type checkers, jscpd → **exit 2 keeps the agent working** until clean |
 | `pre-commit` (opt.) | `git commit` | same as Stop | `slop check --staged` |

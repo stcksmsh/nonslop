@@ -357,3 +357,19 @@ and bash shebangs, `env -u VAR python3`, an extensionless Python script reaching
 interpolation holding TODO and a hedge word staying quiet, a Ruby line starting with `{` and no `#`
 (which hung `comment_part()` before its `i >= 0` guard), an extension that wins over a shebang,
 Ruby and Swift; each case fails on the old code.
+
+## 2026-12-18: a gate edit asks the owner where a person answers the prompt
+
+`slop.py`:
+
+- `hook_pre()` turns a `gate-tampered` verdict (Edit, Write and Bash alike) into a permission `ask` when
+  `owner_answers()` holds: `permission_mode` is `default`, `CLAUDE_CODE_ENTRYPOINT` is `cli`,
+  `CLAUDE_CODE_REMOTE` is not `true` and `CLAUDE_CODE_SESSION_ATTENDED` is not `0`. Subagents count, since
+  their prompts reach the main session. Anywhere else it stays a deny, whose reason now says to hand the
+  owner a ready-to-run script or command for the change. `suppression-added`, `test-weakened` and
+  `test-removed` deny in every context. `hits.jsonl` logs `ask` for an ask.
+- `deny()` takes the decision to print; gate reasons say the owner approves a change, not "only the user
+  edits it" or "ask the user".
+
+`selftest.py`: a gate edit in an attended Manual-mode session prints `ask` and logs `ask`; both checks
+fail on the old code.

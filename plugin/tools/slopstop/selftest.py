@@ -738,6 +738,21 @@ def main(kit: Path) -> int:
         check("pre deny logs a timed call record",
               any(h["rule"] is None and h["decision"] == "deny" and isinstance(h.get("ms"), int) for h in recs),
               str(recs))
+        # an attended interactive session in Manual mode: the owner answers a prompt for the one edit
+        attended = {**{k: v for k, v in os.environ.items()
+                       if k not in ("CLAUDE_CODE_REMOTE", "CLAUDE_CODE_SESSION_ATTENDED")},
+                    "SLOP_ALL": "1", "CLAUDE_CODE_ENTRYPOINT": "cli"}
+        r = subprocess.run([sys.executable, str(kit / "slop.py"), "hook", "pre"], capture_output=True, text=True,
+                           cwd=root, env=attended, input=json.dumps({
+                               "cwd": str(root), "session_id": "ask1", "permission_mode": "default",
+                               "tool_name": "Edit", "tool_input": {
+                                   "file_path": str(root / "clippy.toml"), "old_string": "20", "new_string": "200"}}))
+        check("pre asks the owner about a gate edit in an attended Manual-mode session",
+              '"ask"' in r.stdout and '"deny"' not in r.stdout, r.stdout)
+        recs = [h for h in hits() if h.get("session") == "ask1"]
+        check("pre ask logs ask, not deny",
+              recs and all(h["decision"] == "ask" for h in recs) and any(h["rule"] == "gate-tampered" for h in recs),
+              str(recs))
         rc, out, _ = run_hook("pre", {"cwd": str(root), "tool_name": "Edit", "tool_input": {
             "file_path": str(root / "clippy.toml"), "old_string": "20", "new_string": "200"}}, optin=False)
         check("user-wide hooks stay silent in a repo without .slop.toml", out.strip() == "" and rc == 0, out)

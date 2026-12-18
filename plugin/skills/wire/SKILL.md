@@ -7,7 +7,7 @@ description: Wire the current repository to nonslop - draft .nonslop.toml from t
 
 Wire this repo to nonslop. You propose; the owner merges the wiring PR. Never commit to the default branch. Never merge. Never install anything without asking. Never add permission allow rules beyond what `init` merges. One plain command per shell call (no `&&`, `;`, pipes, `$(...)`). No `rm -rf`.
 
-Once `init` has run, the repo is opted in and hooks deny edits to `.nonslop.toml` and `.claude/settings.json`. After init, never touch either file. Any later change goes to the owner as a proposed diff. If a hook still blocks you or reports `gate-tampered` on them, stop and report; never revert or work around it.
+Once `init` has run, the repo is opted in and hooks guard `.nonslop.toml` and `.claude/settings.json`: in an attended interactive session in Manual mode an edit to either asks the owner to approve that one edit; everywhere else (cloud, Remote Control, `-p`, any other permission mode) it is denied. After init, never change either file on your own. Any later change goes to the owner as a proposed diff, with a ready-to-run script or command that applies it where no prompt can reach them. If a hook still blocks you or reports `gate-tampered` on them, stop and report; never revert or work around it.
 
 NONSLOP: this skill's base directory (given when it loaded) is `<plugin>/skills/wire`. Run `realpath <base>/../../cli/nonslop` once and use that absolute path. Run every NONSLOP call from the target repo root (or the dry-run worktree). Do not hard-code a user path.
 

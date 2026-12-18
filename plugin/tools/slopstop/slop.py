@@ -1331,9 +1331,9 @@ def proposed_texts(inp: dict) -> tuple[str, str, str]:
             old += "\n" + o
     return fp, old, new
 
-def deny(reason: str) -> int:
+def deny(reason: str, decision: str = "deny") -> int:
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
-                                             "permissionDecision": "deny",
+                                             "permissionDecision": decision,
                                              "permissionDecisionReason": f"slopstop: {reason}"}}))
     return 0
 
@@ -1547,7 +1547,7 @@ def patch_reason(c, g, root: Path, cfg: dict, bases: list[Path],
     files, stdin = patch_files(c, g)
     for body in c.heredocs:  # a heredoc's patch is in the command's text: read like a patch file
         if t := named_gate("\n".join(PATCH_PATHS.findall(body)), root, cfg, [root, *bases]):
-            return t, f"the patch in this heredoc changes the protected gate file `{t}`; ask the user"
+            return t, f"the patch in this heredoc changes the protected gate file `{t}`"
     if stdin and subagent and not c.heredocs:
         return "", (f"`{prog}` reads its patch from stdin here, which this hook cannot see, so the files it "
                     "changes are unknown; save the patch inside the repository and name the file")
@@ -1567,7 +1567,7 @@ def patch_reason(c, g, root: Path, cfg: dict, bases: list[Path],
             continue
         text = data.decode("utf-8", "replace")
         if t := named_gate("\n".join(PATCH_PATHS.findall(text)), root, cfg, [root, *bases]):
-            return t, f"the patch `{name}` changes the protected gate file `{t}`; ask the user"
+            return t, f"the patch `{name}` changes the protected gate file `{t}`"
     return None
 
 def bash_verdict(cmd: str, root: Path, cfg: dict, cwd: Path | None = None,
@@ -1588,18 +1588,17 @@ def bash_verdict(cmd: str, root: Path, cfg: dict, cwd: Path | None = None,
             if "$" in tok:
                 if t := named_gate(cmd, root, cfg, bases):
                     return "gate-tampered", t, (f"a write to `{tok}`, a variable this hook cannot resolve, in a command "
-                                                f"that names the protected gate file `{t}`; write to literal paths, "
-                                                "or ask the user")
+                                                f"that names the protected gate file `{t}`; write to literal paths")
                 continue
             if t := gate_path(tok, root, cfg, bases):
-                return "gate-tampered", t, f"shell write touching protected gate file `{t}`; ask the user"
+                return "gate-tampered", t, f"shell write touching protected gate file `{t}`"
         g = SH.git_call(c)
         if ((g and g.sub in ("apply", "am")) or c.prog == "patch") and (
                 hit := patch_reason(c, g if c.prog != "patch" else None, root, cfg, bases, subagent)):
             return "gate-tampered", hit[0], hit[1]
         if (text := opaque_text(c, cmd, SH)) is not None and (t := named_gate(text, root, cfg, bases)):
             return "gate-tampered", t, (f"`{c.prog}` here runs code or deletes files that this hook cannot follow, in a "
-                                        f"command that names the protected gate file `{t}`; ask the user")
+                                        f"command that names the protected gate file `{t}`")
     return None
 
 def opted_in(root: Path) -> bool:
@@ -1628,11 +1627,28 @@ def hook_pre(inp: dict) -> int:
     if not opted_in(root):
         return 0
     hit = pre_verdict(inp, root, load_config(root))
+    decision = "pass"
     if hit:
-        deny(hit[2])
-    log_hits(root, inp, "pre", t0, "deny" if hit else "pass",
-             [(hit[0], "block", "deny", hit[1])] if hit else [])
+        decision, reason = "deny", hit[2]
+        if hit[0] == "gate-tampered":
+            if owner_answers(inp):
+                decision, reason = "ask", f"{reason}. The owner approves or refuses this one change."
+            else:
+                reason += (". No one can answer a permission prompt here, so hand the owner a ready-to-run "
+                           "script or command that makes this change, and fix the code meanwhile.")
+        deny(reason, decision)
+    log_hits(root, inp, "pre", t0, decision, [(hit[0], "block", decision, hit[1])] if hit else [])
     return 0
+
+def owner_answers(inp: dict) -> bool:
+    """Whether a permission "ask" for a gate edit reaches a person who decides it. Only Manual mode
+    ("default") in an attended interactive CLI qualifies: the docs leave open whether acceptEdits, plan or
+    bypassPermissions approve a hook's ask on their own, dontAsk and `-p` refuse it unseen (where a
+    prompt tool or PermissionRequest hook may also approve it), and in auto mode it only "normally" reaches
+    the prompt. Subagents count: their prompts are passed through to the main session."""
+    if os.environ.get("CLAUDE_CODE_REMOTE") == "true" or os.environ.get("CLAUDE_CODE_SESSION_ATTENDED") == "0":
+        return False
+    return os.environ.get("CLAUDE_CODE_ENTRYPOINT") == "cli" and inp.get("permission_mode") == "default"
 
 def pre_verdict(inp: dict, root: Path, cfg: dict) -> tuple[str, str, str] | None:
     """(rule, file, reason) when the proposed tool call must be denied."""
@@ -1647,10 +1663,10 @@ def pre_verdict(inp: dict, root: Path, cfg: dict) -> tuple[str, str, str] | None
         return None
     p = rel(root, fp)
     if is_protected(p, cfg):
-        return "gate-tampered", p, f"`{p}` is a lint/CI/hook gate; only the user edits it. Fix the code instead."
+        return "gate-tampered", p, f"`{p}` is a lint/CI/hook gate; only the owner approves a change to it"
     name = Path(p).name
     if name in MANIFEST_LINT and lint_lines(name, old) != lint_lines(name, new):
-        return "gate-tampered", p, f"lint settings in `{name}` are a gate; only the user edits them"
+        return "gate-tampered", p, f"lint settings in `{name}` are a gate; only the owner approves a change to them"
     if not cfg["allow_suppressions"] and lang_of(p, root):
         allowed = tuple(cfg.get("allow_suppress", ()))
         fresh = new_suppressions(old.splitlines(), new.splitlines(), allowed)

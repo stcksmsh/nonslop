@@ -1,17 +1,84 @@
-"""Run test_hooks.test_guard as its own file so run_all.py can run it in parallel.
-
-The cases live in test_hooks.py; this file only gives them their own process.
+"""Run test_hooks.test_guard as its own file so run_all.py can run it in parallel, plus slopstop's
+ask-or-deny choice for gate edits.
 """
+import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 
 import test_hooks as t
-from harness import run
-from test_hooks import make_repo, test_guard
+from harness import PLUGIN, run
+from test_hooks import check, make_repo, test_guard
+
+
+def test_slop_pre_gate_ask(repo: Path) -> None:
+    """A gate edit asks the owner only where a person answers the prompt; elsewhere it is denied with a
+    pointer to a ready-to-run script. The other edit guards deny in every context."""
+    attended = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_CODE_REMOTE", "CLAUDE_CODE_SESSION_ATTENDED")}
+    attended["CLAUDE_CODE_ENTRYPOINT"] = "cli"
+
+    def run_pre(payload: dict, **env: str) -> str:
+        result = subprocess.run([sys.executable, str(PLUGIN / "tools" / "slopstop" / "slop.py"), "hook", "pre"],
+                                input=json.dumps({"cwd": str(repo), "session_id": "t", **payload}),
+                                capture_output=True, text=True, check=False, env={**attended, **env})
+        return result.stdout
+
+    def pre(path: Path, old: str, new: str, mode: str = "default", agent: str = "", **env: str) -> str:
+        payload = {"permission_mode": mode, "tool_name": "Edit",
+                   "tool_input": {"file_path": str(path), "old_string": old, "new_string": new}}
+        if agent:
+            payload["agent_id"] = agent
+        return run_pre(payload, **env)
+
+    def decision(out: str) -> str:
+        return json.loads(out)["hookSpecificOutput"]["permissionDecision"] if out.strip() else ""
+
+    gate = repo / ".nonslop.toml"
+    out = pre(gate, "stop_retries = 1", "stop_retries = 9")
+    check("slop pre asks the owner about a gate edit in an attended Manual-mode session",
+          decision(out) == "ask" and "owner approves" in out, out)
+    out = pre(gate, "stop_retries = 1", "stop_retries = 9", agent="a1")
+    check("slop pre asks about a subagent's gate edit: its prompt reaches the main session", decision(out) == "ask", out)
+    write = {"tool_name": "Bash", "tool_input": {"command": "echo x >> .nonslop.toml"}}
+    out = run_pre({"permission_mode": "default", **write})
+    check("slop pre asks about a shell write to a gate file the same way", decision(out) == "ask", out)
+    script = "ready-to-run script or command"
+    out = run_pre({"permission_mode": "default", **write}, CLAUDE_CODE_REMOTE="true")
+    check("slop pre denies a shell write to a gate file in the cloud with the script hint",
+          decision(out) == "deny" and script in out, out)
+    for name, mode, env in [("CLAUDE_CODE_REMOTE=true", "default", {"CLAUDE_CODE_REMOTE": "true"}),
+                            ("CLAUDE_CODE_SESSION_ATTENDED=0", "default", {"CLAUDE_CODE_SESSION_ATTENDED": "0"}),
+                            ("a -p run", "default", {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}),
+                            ("bypassPermissions", "bypassPermissions", {}), ("dontAsk", "dontAsk", {}),
+                            ("auto", "auto", {}), ("acceptEdits", "acceptEdits", {}), ("plan", "plan", {})]:
+        out = pre(gate, "stop_retries = 1", "stop_retries = 9", mode, **env)
+        check(f"slop pre denies a gate edit under {name} and says to hand the owner a script",
+              decision(out) == "deny" and script in out, out)
+    out = run_pre({"tool_name": "Edit", "tool_input": {
+        "file_path": str(gate), "old_string": "stop_retries = 1", "new_string": "stop_retries = 9"}})
+    check("slop pre denies a gate edit when the hook input names no permission mode", decision(out) == "deny", out)
+
+    src, test = repo / "src" / "ask.py", repo / "tests" / "test_ask.py"
+    test.parent.mkdir(exist_ok=True)
+    src.write_text("A = 1\n", encoding="utf-8")
+    test.write_text("from app import f\n\n\ndef test_a():\n    assert f() == 2\n\n\ndef test_b():\n    assert f()\n",
+                    encoding="utf-8")
+    marker = "#" + " noqa: F401"  # split: the installed PreToolUse hook refuses literal suppression text in edits
+    for mode in ("default", "bypassPermissions"):
+        for rule, args in [("suppression-added", (src, "A = 1", f"A = 1  {marker}")),
+                           ("test-weakened", (test, "    assert f() == 2\n", "    assert f() is not None\n")),
+                           ("test-removed", (test, "def test_b():\n    assert f()\n", ""))]:
+            out = pre(*args, mode=mode)
+            check(f"slop pre still denies {rule} under {mode}", decision(out) == "deny" and script not in out, out)
+    src.unlink()
+    test.unlink()
 
 
 def run_tests(work: Path):
-    test_guard(make_repo(work))
+    repo = make_repo(work)
+    test_guard(repo)
+    test_slop_pre_gate_ask(repo)
 
 
 def main():

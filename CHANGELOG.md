@@ -9,6 +9,15 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.88
+
+Agents may change any file but secrets with the owner's approval, and when the owner must act they get a ready-to-run script, not manual steps.
+
+- Gate guard: an edit or shell write to a protected gate file, or a lint-settings change in a manifest, now returns a permission `ask` where a person answers the prompt: an interactive CLI session in Manual mode (`permission_mode` `default`), not cloud, not Remote Control, subagents included. The owner approves or refuses that one change.
+- Everywhere else (cloud, Remote Control, `claude -p`, and the `acceptEdits`, `plan`, `auto`, `dontAsk` and `bypassPermissions` modes) the edit is still denied, and the reason says to hand the owner a ready-to-run script or command for it. Added suppressions and weakened or removed tests are still denied in every context. `hits.jsonl` logs `ask` for an ask.
+- Rules: the gate rule in the session rules says the same.
+- Upgrade: none.
+
 ## 0.2.87
 
 Every model call in a cloud thread reads the whole context, so a context that grows unchecked, or a start context printed twice, costs money on every turn. On a Duet cloud trial (2026-12-11) the budget hook never fired: the transcript path is empty, so the estimate started from 30000, while a fresh Duet cloud thread measured ~226k and the trial thread reached 322k.
