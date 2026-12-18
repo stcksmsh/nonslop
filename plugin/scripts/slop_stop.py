@@ -27,7 +27,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import slices  # noqa: E402
-from done_check import not_the_main_sessions_slice  # noqa: E402
+from done_check import handback_tree, not_the_main_sessions_slice  # noqa: E402
 from log_event import append  # noqa: E402
 from nonslop_config import (BUILDER, HANDBACK_DENIALS, default_branch, git_out, handback_checked,  # noqa: E402
                             handback_denials, handback_report, last_handback, load_config, note_handback,
@@ -78,8 +78,12 @@ def check(hook_input: dict, on_handback: bool, config: dict, root: Path, release
         log("skip", reason="hand-back already checked")
         return 0
     prefix = config.get("done", {}).get("branch_prefix", "claude/")
+    # Judge the folder done-check judges: in the cloud the clone sits on the default branch and the
+    # builder's worktree is named by its report. State below stays keyed by the session's cwd.
+    message = hand_back_message(hook_input, on_handback)
+    work = handback_tree(cwd, message, agent, session)[0] if agent else cwd
     branch = subprocess.run(
-        ["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=cwd, capture_output=True, text=True, check=False
+        ["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=work, capture_output=True, text=True, check=False
     ).stdout.strip()
     # Cheap checks before unchanged_since_start, which fingerprints the whole tree.
     if not branch.startswith(prefix):
@@ -88,12 +92,14 @@ def check(hook_input: dict, on_handback: bool, config: dict, root: Path, release
     if not agent and (reason := not_the_main_sessions_slice(config, cwd, branch)):
         log("skip", reason=reason, branch=branch)
         return 0
-    if unchanged_since_start(config, root, cwd, session):
+    if unchanged_since_start(config, root, work, session):
         log("skip", reason="unchanged")
         return 0
     slop_input = hook_input
     if on_handback:
         slop_input = {**hook_input, "stop_hook_active": handback_denials(config, cwd, agent, ("slop-stop",)) > 0}
+    if work != cwd:
+        slop_input = {**slop_input, "cwd": str(work)}
     result = subprocess.run([sys.executable, str(slices.SLOP), "hook", "stop"], input=json.dumps(slop_input), text=True,
                             capture_output=True, check=False)
     if result.returncode not in (0, 2):  # a crash ran no checks, so it must not read as a pass
@@ -106,10 +112,10 @@ def check(hook_input: dict, on_handback: bool, config: dict, root: Path, release
             print(json.dumps({"systemMessage": f"{crash}. This change was not slop-checked; check it by hand."}))
             return 0
         result = subprocess.CompletedProcess(result.args, 2, result.stdout, f"{crash}\n{result.stderr[-1500:]}")
-    if result.returncode == 2 and (notes := approved_gates_only(config, cwd, branch)):
+    if result.returncode == 2 and (notes := approved_gates_only(config, work, branch)):
         log("pass", branch=branch, code=0, reason="owner-approved gate change")
         print(json.dumps({"systemMessage": "nonslop: " + "; ".join(notes)}))
-        note_release(config, cwd, branch)
+        note_release(config, work, branch)
         return 0
     if result.returncode == 2 and handback:
         # The report went out before this SubagentStop: a block would reach nobody.
@@ -117,9 +123,9 @@ def check(hook_input: dict, on_handback: bool, config: dict, root: Path, release
         return 0
     earlier = handback_denials(config, cwd, agent, current=hook_input.get("tool_use_id", "")) if on_handback else 0
     if result.returncode == 2 and earlier >= HANDBACK_DENIALS:
-        slices.touch(config, cwd, branch, status="released",
+        slices.touch(config, work, branch, status="released",
                      slop_released={"ts": round(time.time()), "session": session,
-                                    "sha": git_out(["rev-parse", "HEAD"], cwd)[1], "output": result.stderr})
+                                    "sha": git_out(["rev-parse", "HEAD"], work)[1], "output": result.stderr})
         log("released", branch=branch, code=result.returncode)
         released.append(result.stderr)
         print(json.dumps({"systemMessage": "nonslop: slopstop findings were still open when the builder handed "
@@ -130,8 +136,14 @@ def check(hook_input: dict, on_handback: bool, config: dict, root: Path, release
     sys.stdout.write(result.stdout)
     sys.stderr.write(result.stderr)
     log("block" if result.returncode == 2 else "pass", branch=branch, code=result.returncode)
-    note_release(config, cwd, branch)
+    note_release(config, work, branch)
     return result.returncode
+
+
+def hand_back_message(hook_input: dict, on_handback: bool) -> str:
+    """The builder's report, as done-check reads it: the SubagentHandback call's, else the last message."""
+    report = handback_report(hook_input)
+    return report if on_handback and report is not None else hook_input.get("last_assistant_message") or ""
 
 
 def approved_gates_only(config: dict, cwd: Path, branch: str) -> list[str]:
