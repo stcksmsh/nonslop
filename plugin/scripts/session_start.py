@@ -13,6 +13,12 @@
                                 builders and reviewers start with them. No state file: a subagent
                                 gets its task from its prompt.
   session_start.py --print      Plain text for a human (`nonslop rules`).
+  session_start.py --subagent-stop
+                                SubagentStop hook: marks the agent's scratch directory finished, for
+                                `nonslop clean --apply` to remove. Prints nothing.
+
+The main session and each subagent get a scratch directory of their own, `<scratch>/main/` and
+`<scratch>/<agent id>/` in the main checkout; the scratch root is listed in .git/info/exclude.
 
 Silent in projects without .nonslop.toml.
 """
@@ -109,11 +115,12 @@ def render_project_rules(config: dict) -> str:
     env = config.get("env", {})
     prefix = config.get("done", {}).get("branch_prefix", "claude/")
     lines = [f"- Slice branches are named `{prefix}<slice>`; only those are checked as finished slices at Stop."]
-    if scratch := env.get("scratch"):
-        lines.append(
-            f"- All scratch (scripts, renders, logs, repo copies) goes under `{scratch}/<job-id>/`. "
-            "Never write to the home directory, `/tmp` or `~/.cache`. Delete your scratch before you stop."
-        )
+    scratch = slices.scratch_relative(config)
+    lines.append(
+        f"- Scratch: the main checkout's `{scratch}/<agent id>/` (main session: `main/`), not home, `/tmp`, `~/.cache`. "
+        "It holds only what can be deleted at any time without loss; what must survive goes in the repo or the "
+        "state file. Never commit it; delete with `nonslop scratch rm`."
+    )
     if sink := env.get("audio_sink"):
         lines.append(
             f"- Never play audio on the default output. Run anything that makes sound with "
@@ -450,6 +457,52 @@ def put_cli_on_path() -> None:
         return
 
 
+def exclude_scratch(root: Path, relative: str) -> None:
+    """List the scratch root in the main checkout's .git/info/exclude, which every worktree shares, once."""
+    code, common = git_out(["rev-parse", "--path-format=absolute", "--git-common-dir"], root)
+    if code != 0 or not common:
+        return
+    exclude, entry = Path(common) / "info" / "exclude", f"/{relative}/"
+    text = exclude.read_text(encoding="utf-8", errors="replace") if exclude.is_file() else ""
+    if {entry, f"{relative}/", f"/{relative}", relative} & {line.strip() for line in text.splitlines()}:
+        return
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    with open(exclude, "a", encoding="utf-8") as handle:
+        handle.write(("\n" if text and not text.endswith("\n") else "") + entry + "\n")
+
+
+def prepare_scratch(config: dict, root: Path, agent_id: str) -> str:
+    """Make this agent's scratch directory (the main session's without an agent id) and keep the scratch
+    root out of git. Returns what the start context says about it: for the main session only a warning."""
+    relative = slices.scratch_relative(config)
+    try:
+        scratch = slices.agent_scratch(config, root, agent_id)
+        if scratch is None:
+            return f"No scratch directory: the agent id {agent_id!r} is not a plain name. Use `{relative}/main/`."
+        scratch.mkdir(parents=True, exist_ok=True)
+        exclude_scratch(root, relative)
+        checkout = scratch.parent.parents[len(Path(relative).parts) - 1]  # scratch.parent is the scratch root
+        link = slices.linked_root(checkout, relative)
+    except OSError as error:  # an unwritable scratch must not cost the session its rules
+        return f"Could not prepare the scratch directory: {error}"
+    # the main session's path is in the rules; only a subagent, whose id it cannot know, is told
+    line = f"Your scratch directory: `{scratch}`." if agent_id else ""
+    if link:
+        line += (f"\nWARNING: the scratch directory goes through the symlink `{link}`, so `nonslop scratch rm` "
+                 "refuses every path in it and `nonslop clean` keeps every scratch. Make it a real directory.")
+    return line.strip()
+
+
+def mark_finished(config: dict, root: Path, agent_id: str) -> None:
+    """SubagentStop: mark the agent's scratch finished, for `nonslop clean --apply` to remove."""
+    if not agent_id:
+        return
+    with contextlib.suppress(OSError):
+        scratch = slices.agent_scratch(config, root, agent_id)
+        if scratch is not None and scratch.is_dir() and not scratch.is_symlink():
+            (scratch / slices.FINISHED).write_text("", encoding="utf-8")
+
+
 def late_start(config: dict, root: Path, hook_input: dict) -> int:
     """UserPromptSubmit and PostToolUse: give the session the start context once, when SessionStart missed it.
 
@@ -475,7 +528,8 @@ def late_start(config: dict, root: Path, hook_input: dict) -> int:
             return 0
     except OSError:  # no scratch to record the start in: this runs on every call, so it cannot add them once
         return 0
-    text = render(config, root, with_state=True, hook_input=hook_input)
+    text = "\n".join(filter(None, (render(config, root, with_state=True, hook_input=hook_input),
+                                    prepare_scratch(config, root, ""))))
     # printed before the start is recorded: a run killed in between leaves the next call to print them
     print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}), flush=True)
     record_session_start(config, root, start_dir(hook_input), session_id)
@@ -510,8 +564,13 @@ def main() -> int:
     if mode == "--late":
         mark_coordinator(config, root, hook_input)
         return late_start(config, root, hook_input)
+    if mode == "--subagent-stop":
+        mark_finished(config, root, hook_input.get("agent_id", ""))
+        return 0
     if mode == "--subagent":
         text = render(config, root, with_state=False)
+        if (agent_id := hook_input.get("agent_id", "")) and (scratch := prepare_scratch(config, root, agent_id)):
+            text += "\n" + section("Your scratch", scratch)
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "SubagentStart", "additionalContext": text}}))
     elif mode != "--print" and coordinator_compacted(config, root, hook_input):
         print_compact(config, root)
@@ -520,6 +579,9 @@ def main() -> int:
         # The rules go out before any git call: a hook killed at its timeout keeps what it printed.
         rules = render_rules(config)
         print(rules, flush=True)
+        if mode != "--print" and not subagent and (warning := prepare_scratch(config, root, "")):
+            print(warning, flush=True)
+            rules += "\n" + warning  # for the budget below
         budget = None if mode == "--print" else tail_budget(rules)
         if tail := render_tail(config, root, not subagent, hook_input, budget):
             print(tail, flush=True)

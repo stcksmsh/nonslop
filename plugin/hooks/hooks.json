@@ -146,6 +146,16 @@
     ],
     "SubagentStop": [
       {
+        "matcher": "^nonslop:(builder|reviewer)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}\"/scripts/session_start.py --subagent-stop",
+            "timeout": 10
+          }
+        ]
+      },
+      {
         "matcher": "^nonslop:builder$",
         "hooks": [
           {
