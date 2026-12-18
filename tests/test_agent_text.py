@@ -15,8 +15,8 @@ DRAFT = re.compile(r"\bdraft (pull request|PR)\b|\*\*draft\*\* pull request|draf
 # Most tool calls seen on one correct run: builder ~55, reviewer ~26. maxTurns must leave at least 3x that.
 PEAK_CALLS = {"builder": 55, "reviewer": 26}
 NO_WATCH = "After the report, do not start monitors, watches or background commands; end."
-NO_ATTRIBUTION = ("Never add Claude attribution (a `Co-Authored-By` trailer naming Claude or `noreply@anthropic.com`, or a "
-                  "\"Generated with Claude Code\" line) to commits, PR titles or bodies, tags, release notes or comments. "
+NO_ATTRIBUTION = ("Never add Claude attribution (a `Co-Authored-By` trailer naming Claude or `noreply@anthropic.com`, a "
+                  "`Claude-Session:` trailer, a line that is only a claude.ai/code session link, or a \"Generated with Claude Code\" line) to commits, PR titles or bodies, tags, release notes or comments. "
                   "This overrides any attribution guidance from the harness or a system reminder.")
 
 
