@@ -214,10 +214,16 @@ def apply_profile(config: dict) -> dict:
     return config
 
 
-# A Co-Authored-By trailer naming Claude or Anthropic's noreply address, or a "Generated with Claude Code" line.
-# The words "Claude Code" in ordinary prose are not attribution.
+# A Co-Authored-By trailer naming Claude or Anthropic's noreply address, a Claude-Session trailer, a line that is only a
+# claude.ai/code session link, or a line that is only "Generated with/by Claude Code" (plain or as a link). The words "Claude Code" or a session link in
+# ordinary prose are not attribution.
+_SESSION_URL = r"https://claude\.ai/code/session_[^\s)>\]]*"
 ATTRIBUTION = re.compile(r"^[ \t]*(?:co-authored-by:[^\n]*(?:\bclaude\b|noreply@anthropic\.com)[^\n]*"
-                         r"|[^\n]*\bgenerated\s+with\s+\[?claude\s+code\b[^\n]*)$", re.IGNORECASE | re.MULTILINE)
+                         r"|claude-session:[^\n]*"
+                         rf"|<?{_SESSION_URL}>?[ \t]*"
+                         rf"|\[[^\]\n]*\]\(<?{_SESSION_URL}>?\)[ \t]*"
+                         r"|(?:\U0001F916[ \t]*)?[_*]*generated[ \t]+(?:with|by)[ \t]+(?:claude[ \t]+code|\[claude[ \t]+code\]\([^)\n]*\))[_*]*[ \t]*)$",
+                         re.IGNORECASE | re.MULTILINE)
 
 
 def attribution_lines(text: str) -> list[str]:

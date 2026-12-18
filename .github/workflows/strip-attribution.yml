@@ -34,6 +34,8 @@ jobs:
         with:
           script: |
             const FOOTER = /^[ \t]*_?(?:🤖[ \t]*)?Generated (?:with|by) \[Claude Code\]\([^)]*\)_?[ \t]*$/u;
+            // a line that is only a claude.ai/code session link: bare, in <>, or as a markdown link
+            const SESSION = /^[ \t]*(?:<?https:\/\/claude\.ai\/code\/session_[^\s)>\]]*>?|\[[^\]]*\]\(<?https:\/\/claude\.ai\/code\/session_[^\s)>]*>?\))[ \t]*$/;
             const COAUTHOR = /^[ \t]*Co-Authored-By:.*(?:Claude|noreply@anthropic\.com)/i;
             // Returns the cleaned text, or null when nothing should be written.
             const strip = (s) => {
@@ -42,7 +44,7 @@ jobs:
               const out = [];
               let hit = false;
               for (const line of s.split(/\r?\n/)) {
-                if (FOOTER.test(line)) {
+                if (FOOTER.test(line) || SESSION.test(line)) {
                   hit = true;
                   // drop the blank lines and "---" rule the host puts before its footer
                   while (out.length && /^[ \t]*(?:-{3,})?[ \t]*$/.test(out[out.length - 1])) out.pop();
