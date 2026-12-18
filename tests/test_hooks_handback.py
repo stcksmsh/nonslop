@@ -6,6 +6,7 @@ The test_handback cases live in test_hooks.py; this file gives them their own pr
 import importlib
 import json
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -277,11 +278,126 @@ def test_slop_stop_worktree(work: Path) -> None:
     check("slop-stop does not judge a report naming no branch", code == 0, (code, err))
 
 
+def test_worktree_owner(work: Path) -> None:
+    """A cloud hand-back is redirected only to a worktree its own agent made, as the Bash hook recorded it."""
+    base = work / "own"
+    base.mkdir()
+    repo = t.make_repo(base)
+    config = t.nonslop_config.load_config(repo)[0]
+    owners_file = t.nonslop_config.state_dir(config, repo) / "worktree-owners.json"
+
+    def bash_hook(command: str, agent: str, tool_input: object = None) -> int:
+        payload = {"session_id": "own", "cwd": str(repo), "hook_event_name": "PostToolUse", "tool_name": "Bash",
+                   "tool_input": {"command": command} if tool_input is None else tool_input, "tool_response": {}}
+        if agent:
+            payload["agent_id"] = agent
+        return subprocess.run([sys.executable, str(PLUGIN / "scripts" / "log_event.py"), "worktree-owner"],
+                              input=json.dumps(payload), capture_output=True, text=True, check=False).returncode
+
+    def makers() -> dict:
+        owners = json.loads(owners_file.read_text(encoding="utf-8")) if owners_file.exists() else {}
+        return {branch: record.get("agent") for branch, record in owners.items()}
+
+    def run_as(agent: str, command: list[str]) -> None:
+        """Run a git command, failing or not, in the clone, then the Bash hook on it as `agent`."""
+        subprocess.run(command, cwd=repo, capture_output=True, check=False)
+        bash_hook(shlex.join(command), agent)
+
+    tree = base / "builder tree"
+    add = "cd repo && git worktree add -b claude/x '../builder tree' origin/main"
+    t.git(repo, "worktree", "add", "-q", "-b", "claude/x", str(tree), "origin/main")
+    check("a worktree the main session adds is not recorded", bash_hook(add, "") == 0 and makers() == {}, makers())
+    check("a subagent's `git worktree add` records it as the worktree's maker",
+          bash_hook(add, "A") == 0 and makers() == {"claude/x": "A"}, makers())
+    bash_hook("git worktree list", "B")
+    check("a Bash command that adds no worktree records nothing", makers() == {"claude/x": "A"}, makers())
+    check("a tool_input that is no object is ignored without an error",
+          bash_hook("", "B", tool_input="git worktree add ../x claude/x") == 0 and makers() == {"claude/x": "A"}
+          and not (owners_file.parent / "worktree-owner.jsonl").exists(), makers())
+
+    # A worktree made by hand an hour ago, with no record: its stamp is too old for any later command to claim it.
+    hand = base / "hand tree"
+    t.git(repo, "worktree", "add", "-q", "-b", "claude/h", str(hand), "origin/main")
+    old = time.time() - 3600
+    os.utime(Path(t.git(hand, "rev-parse", "--absolute-git-dir")) / "commondir", (old, old))
+    for target, path, expected in (("claude/x", tree, "A"), ("claude/h", hand, None)):
+        kind = "a recorded" if expected else "an unrecorded"
+        tag = target.removeprefix("claude/")
+        run_as("B", ["git", "worktree", "add", str(base / f"b-{tag}"), target])
+        check(f"a failed add naming the branch of {kind} worktree does not make B its maker",
+              makers().get(target) == expected, makers())
+        t.git(repo, "branch", f"claude/y-{tag}", "origin/main")
+        run_as("B", ["git", "worktree", "add", str(path), f"claude/y-{tag}"])
+        check(f"a failed add at the path of {kind} worktree does not make B its maker",
+              makers().get(target) == expected and f"claude/y-{tag}" not in makers(), makers())
+        run_as("B", ["git", "worktree", "add", "-b", f"claude/z-{tag}", str(base / f"z-{tag}"), target])
+        check(f"a new worktree started from the branch of {kind} worktree records B for the new branch only",
+              makers().get(target) == expected and makers().get(f"claude/z-{tag}") == "B", makers())
+        bash_hook(f"echo git worktree add ../x {target}", "B")
+        check(f"an echo of an add naming the branch of {kind} worktree does not make B its maker",
+              makers().get(target) == expected, makers())
+
+    # A recorded worktree moved keeps its stamp, so its record still holds and a later failed add takes nothing.
+    t.git(repo, "worktree", "add", "-q", "-b", "claude/m", str(base / "m"), "origin/main")
+    bash_hook(f"git worktree add -b claude/m {base / 'm'} origin/main", "A")
+    moved = base / "m moved"
+    t.git(repo, "worktree", "move", str(base / "m"), str(moved))
+    run_as("B", ["git", "worktree", "add", str(moved), "claude/x"])
+    done_check = importlib.import_module("done_check")
+    check("a moved worktree keeps its maker, and a failed add at its new path does not take it over",
+          makers().get("claude/m") == "A" and done_check.worktree_maker(repo, "claude/m", moved, "own") == "A",
+          makers())
+
+    (tree / "pyproject.toml").write_text('[tool.ruff.lint]\nignore = ["E501"]\n', encoding="utf-8")
+    t.git(tree, "add", "pyproject.toml")
+    t.git(tree, "commit", "-qm", "weaken lint")
+    t.git(tree, "push", "-q", "-u", "origin", "claude/x")
+    head = t.git(tree, "rev-parse", "HEAD")
+    done = f"DONE 1 {head[:7]}\nbranch: claude/x\ndone: 1 -> test\n"
+
+    def hook(script: str, agent: str, session: str = "own", n: int = 0) -> tuple[int, str]:
+        payload = {"session_id": session, "cwd": str(repo), "hook_event_name": "PreToolUse",
+                   "tool_name": "SubagentHandback", "tool_input": {"message": done},
+                   "tool_use_id": f"toolu_{agent}{script}{n}", "agent_id": agent, "agent_type": "nonslop:builder"}
+        result = subprocess.run([sys.executable, str(PLUGIN / "scripts" / script)], input=json.dumps(payload),
+                                capture_output=True, text=True, check=False, env={**os.environ, "SLOP_ALL": "1"})
+        return result.returncode, result.stderr
+
+    code, err = hook("done_check.py", "B")
+    check("done-check judges cwd when another agent made the worktree the report names",
+          code == 2 and "made by another builder (A)" in err and "not on a slice branch" in err, (code, err))
+    code, err = hook("slop_stop.py", "B")
+    check("slop-stop judges cwd when another agent made the worktree the report names", code == 0, (code, err))
+    code, err = hook("slop_stop.py", "A")
+    check("slop-stop judges the worktree its own agent made", code == 2 and "slopstop" in err, (code, err))
+    runs = [hook("done_check.py", "A", n=n) for n in range(2)]
+    record = t.slices.load(config, repo, "claude/x")
+    check("done-check judges the worktree its own agent made, at each hand-back",
+          [r[0] for r in runs] == [0, 0] and record.get("done_check", {}).get("sha") == head, (runs, record))
+    code, err = hook("done_check.py", "B", session="other")
+    check("a record from another session counts as none: the first hand-back holds the branch", code == 0, (code, err))
+
+    t.git(repo, "worktree", "remove", "--force", str(tree))
+    t.git(repo, "worktree", "add", "-q", str(tree), "claude/x")
+    code, err = hook("done_check.py", "B", n=1)
+    check("a recorded worktree removed and added again by hand drops the record: the hold applies",
+          code == 0, (code, err))
+    t.git(repo, "worktree", "remove", "--force", str(tree))
+    run_as("C", ["git", "worktree", "add", "-q", str(tree), "claude/x"])
+    check("a worktree added again by another agent is recorded for the latest maker",
+          makers().get("claude/x") == "C", makers())
+    code, err = hook("done_check.py", "A", n=2)
+    check("the earlier maker is refused once another agent added the worktree again",
+          code == 2 and "made by another builder (C)" in err, (code, err))
+    check("the latest maker's hand-back is judged in the worktree", hook("done_check.py", "C")[0] == 0)
+
+
 def run_tests(work: Path):
     test_handback(work)
     test_self_fix(work)
     test_handback_worktree(work)
     test_slop_stop_worktree(work)
+    test_worktree_owner(work)
 
 
 def main():

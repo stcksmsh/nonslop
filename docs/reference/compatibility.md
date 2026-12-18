@@ -171,6 +171,7 @@ The hooks come from the plugin itself, [hooks/hooks.json](../../plugin/hooks/hoo
 | `PreToolUse` | `^SubagentHandback$` | `scripts/slop_stop.py` | stable |
 | `PreToolUse` | `^SubagentHandback$` | `scripts/done_check.py` | stable |
 | `PostToolUse` | `Edit\|Write\|MultiEdit\|NotebookEdit` | `tools/slopstop/slop.py hook post` | stable |
+| `PostToolUse` | `^Bash$` | `scripts/log_event.py worktree-owner` | stable |
 | `PostToolUse` | (any) | `scripts/session_start.py --late` | **experimental**: works around cloud sessions that start before the repository is cloned; tied to how cloud sessions behave today |
 | `PostToolBatch` | (any) | `scripts/context_budget.py` | stable |
 | `PermissionDenied` | (any) | `scripts/log_event.py permission-denied` | stable |
