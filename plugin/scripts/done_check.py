@@ -31,9 +31,11 @@ exactly the tip of one remote slice branch (a worktree that pushed with
 `HEAD:<prefix><slice>`), in which case it is checked as that slice.
 
 A subagent's report names its branch (`branch: <name>`, or `BLOCKED <branch> <sha>`). When the hook's
-cwd is not on that branch, as in a cloud session whose builder made its own worktree, the worktree of
-the same repository checked out on it is judged instead. With no such worktree cwd is judged as before,
-and a refusal says no worktree was found for the branch.
+cwd is the main checkout on the default branch, as in a cloud session whose builder made its own
+worktree, the worktree of the same repository checked out on that branch is judged instead. With no
+such worktree cwd is judged as before, and a refusal says no worktree was found for the branch. A
+branch one agent handed back from the clone is held for it until its turn ends; another agent naming
+it is judged in cwd. In a linked worktree or on any other branch cwd is judged, whatever the report names.
 
 A builder that reports through the SubagentHandback tool has delivered its
 report before SubagentStop fires, so a block there reaches nobody. The same
@@ -64,7 +66,7 @@ from gates import run_gates  # noqa: E402
 from log_event import append  # noqa: E402
 from nonslop_config import (BUILDER, HANDBACK_DENIALS, ConfigError, branch_pulls_path, default_branch, git_out,  # noqa: E402
                             handback_checked, handback_denials, handback_report, last_handback, load_checked_config,
-                            load_config, main_root, note_handback, pull_from_rest, read_hook_input, released_by, scratch_dir, self_fix,
+                            load_config, main_root, note_handback, pull_from_rest, read_hook_input, read_json, released_by, scratch_dir, self_fix,
                             start_dir, state_dir, unchanged_since_start, with_findings, worktree_root, write_json)
 
 DEFAULT_REQUIRE = ["clean_tree", "pushed", "pr"]
@@ -277,6 +279,13 @@ def main() -> int:
         return 0
     released: list[str] = []
     code = check(hook_input, report, released)
+    if hook_input.get("hook_event_name") == "SubagentStop" and code != 2:
+        try:
+            loaded = load_config(start_dir(hook_input))
+        except (OSError, ValueError):
+            loaded = None
+        if loaded is not None:
+            release_branches(loaded[0], start_dir(hook_input), hook_input.get("agent_id", ""))
     if report is not None:
         cwd = start_dir(hook_input)
         try:
@@ -378,23 +387,62 @@ def report_branch(message: str) -> str:
     return words[1].strip("`") if len(words) > 1 and words[0] == "BLOCKED" and ":" not in words[1] else ""
 
 
-def handback_tree(cwd: Path, message: str) -> tuple[Path, str]:
+def handback_tree(cwd: Path, message: str, agent: str) -> tuple[Path, str]:
     """The folder a subagent's report is judged in, and why it is `cwd` when the report names another branch.
 
-    A cloud builder may work in a worktree it made itself while the hook's cwd stays the session's clone.
-    Only a worktree of cwd's own repository, checked out on the branch the report names, is taken."""
+    Only the cloud case is redirected: cwd is the main checkout on the default branch while the builder
+    worked in a worktree it made itself. A builder's own worktree, or any other branch, is judged as it is,
+    so a report cannot point the check at a sibling slice. The first agent to hand back a branch from the
+    clone holds it until its turn ends (see release_branches); another agent naming it is not redirected."""
     branch = report_branch(message)
-    if not branch or git_out(["rev-parse", "--abbrev-ref", "HEAD"], cwd) == (0, branch):
+    if not branch:
+        return cwd, ""
+    top, main = worktree_root(cwd), main_root(cwd)
+    current = git_out(["rev-parse", "--abbrev-ref", "HEAD"], cwd)
+    if not (top and main and top.resolve() == main.resolve()) or current != (0, default_branch(cwd)):
         return cwd, ""
     code, out = git_out(["worktree", "list", "--porcelain"], cwd)
-    path = ""
+    path, tree = "", None
     for line in out.splitlines() if code == 0 else []:
         if line.startswith("worktree "):
             path = line.removeprefix("worktree ")
         elif line == f"branch refs/heads/{branch}" and Path(path).is_dir():
-            return Path(path), ""
-    return cwd, (f"no worktree was found for `{branch}`, the branch your report names, in this repository, "
-                 f"so {cwd} was judged")
+            tree = Path(path)
+            break
+    if tree is None:
+        return cwd, (f"no worktree was found for `{branch}`, the branch your report names, in this repository, "
+                     f"so {cwd} was judged")
+    owner = claim_branch(cwd, branch, agent)
+    if owner:
+        return cwd, (f"`{branch}`, the branch your report names, is being handed back by another builder "
+                     f"({owner}), so {cwd} was judged: name the branch you worked on")
+    return tree, ""
+
+
+def claim_branch(cwd: Path, branch: str, agent: str) -> str:
+    """Hold `branch` for `agent`; the other agent that already holds it, or ""."""
+    try:
+        loaded = load_config(cwd)
+    except (OSError, ValueError):
+        loaded = None
+    if loaded is None:
+        return ""
+    owners_file = state_dir(loaded[0], cwd) / "handback-branches.json"
+    owners = read_json(owners_file)
+    owner = owners.get(branch)
+    if owner and owner != agent:
+        return str(owner)
+    if owner != agent:
+        write_json(owners_file, {**owners, branch: agent})
+    return ""
+
+
+def release_branches(config: dict, cwd: Path, agent: str) -> None:
+    """At an agent's SubagentStop: the branches it handed back from the clone are free for the next round."""
+    owners_file = state_dir(config, cwd) / "handback-branches.json"
+    owners = read_json(owners_file)
+    if agent and agent in owners.values():
+        write_json(owners_file, {branch: owner for branch, owner in owners.items() if owner != agent})
 
 
 def check(hook_input: dict, report: str | None, let_go: list[str] | None = None) -> int:
@@ -405,7 +453,7 @@ def check(hook_input: dict, report: str | None, let_go: list[str] | None = None)
     agent = hook_input.get("agent_id", "")
     cwd = start_dir(hook_input)
     message = report if report is not None else hook_input.get("last_assistant_message") or ""
-    cwd, not_found = handback_tree(cwd, message) if agent else (cwd, "")
+    cwd, not_found = handback_tree(cwd, message, agent) if agent else (cwd, "")
     if message.lstrip().startswith("BLOCKED"):
         # A BLOCKED report passes whatever the slice's state; the log and the slice record need it.
         try:

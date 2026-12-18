@@ -113,11 +113,22 @@ def test_handback_worktree(work: Path) -> None:
                                 input=json.dumps(payload), capture_output=True, text=True, check=False, env=env)
         return result.returncode, result.stdout, result.stderr
 
+    def turn_ends(agent: str, message: str) -> int:
+        payload = {"session_id": "hbw", "cwd": str(repo), "hook_event_name": "SubagentStop", "agent_id": agent,
+                   "agent_type": "nonslop:builder", "last_assistant_message": message}
+        return subprocess.run([sys.executable, str(PLUGIN / "scripts" / "done_check.py")], input=json.dumps(payload),
+                              capture_output=True, text=True, check=False, env=env).returncode
+
     done = f"DONE 1 {head[:7]}\nbranch: claude/x\ndone: 1 -> test\n"
     code, _, err = handback(done, "w1")
     record = t.slices.load(config, repo, "claude/x")
     check("done-check judges the worktree a DONE report names when cwd is the clone on main",
           code == 0 and record.get("done_check", {}).get("sha") == head, (code, err, record))
+    code, _, err = handback(done, "w8")
+    check("another agent naming a branch an agent in its turn handed back from the clone is not redirected",
+          code == 2 and "handed back by another builder (w1)" in err and "not on a slice branch" in err, (code, err))
+    check("the branch is free once its agent's turn ends", turn_ends("w1", done) == 0
+          and handback(done, "w8")[0] == 0 and turn_ends("w8", done) == 0)
     code, _, err = handback(done, "w2", cwd=tree)
     check("done-check judges cwd when it already is the named branch's worktree", code == 0, (code, err))
 
@@ -130,6 +141,22 @@ def test_handback_worktree(work: Path) -> None:
           and record.get("blocked", {}).get("worktree") == str(tree) and record["blocked"].get("uncommitted"),
           (code, err, record))
     (tree / "half.txt").unlink()
+    turn_ends("w3", blocked)
+
+    # A builder's own slice worktree is judged as it is, whatever branch its report names.
+    sibling = base / "sibling-tree"
+    t.git(repo, "worktree", "add", "-q", "-b", "claude/a", str(sibling), "origin/main")
+    (sibling / "half.txt").write_text("unsaved\n", encoding="utf-8")
+    before = t.slices.load(config, repo, "claude/x")
+    code, _, err = handback(done, "w9", cwd=sibling)
+    check("a slice worktree on claude/a naming claude/x is judged as claude/a",
+          code == 2 and "uncommitted" in err and t.slices.load(config, repo, "claude/x") == before, (code, err))
+    code, _, err = handback(blocked, "w10", cwd=sibling)
+    check("a BLOCKED report naming a sibling branch from a slice worktree leaves the sibling's record alone",
+          code == 0 and t.slices.load(config, repo, "claude/x") == before
+          and t.slices.load(config, repo, "claude/a").get("blocked", {}).get("worktree") == str(sibling),
+          (code, err))
+    (sibling / "half.txt").unlink()
 
     code, _, err = handback("DONE 1 abc\nbranch: claude/none\n", "w4")
     check("a report naming a branch with no worktree judges cwd and says no worktree was found",
@@ -148,6 +175,7 @@ def test_handback_worktree(work: Path) -> None:
           delivered.startswith("BLOCKED claude/x abc\nopen: which format?\n\nnonslop: released")
           and "- done-check: BLOCKED report let through without the rule R29 fields" in delivered
           and "`tried:`" in delivered and "`needs:`" in delivered, delivered)
+    turn_ends("w6", "BLOCKED claude/x abc")
 
     (tree / "half.txt").write_text("unsaved\n", encoding="utf-8")
     code, _, err = handback(done, "w7")
