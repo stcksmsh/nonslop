@@ -68,6 +68,16 @@ def run_tests(work: Path) -> None:
     directory = project(work, "typed", "[done]\nmin_free_gb = 1.5\nstop_retries = 2\nauto_clean = true\n"
                                        "require = ['pushed']\n[env]\nscratch = 'x'\n[rules]\nnotes = ['a']\n")
     check("H13: right-typed keys are accepted", nonslop_config.load_checked_config(directory) is not None)
+    check("R29: self_fix is on by default", nonslop_config.self_fix({}) is True
+          and nonslop_config.self_fix({"rules": {"notes": []}}) is True)
+    check("R29: self_fix = false turns it off", nonslop_config.self_fix({"rules": {"self_fix": False}}) is False)
+    try:
+        nonslop_config.self_fix({"rules": {"self_fix": "no"}})
+        raised = ""
+    except nonslop_config.ConfigError as error:
+        raised = str(error)
+    check("R29: a self_fix that is not a boolean is a ConfigError naming the key",
+          "[rules].self_fix must be true or false" in raised, raised)
 
 
 if __name__ == "__main__":

@@ -9,6 +9,15 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.89
+
+Agents fix their own problems before asking, and a builder that does stop says what it tried and what it needs (rule R29). An Aegis runner sat blocked for 2 h on a timeout it could have raised itself.
+
+- Done-check: a builder's `BLOCKED` SubagentHandback must carry `tried:` (what it did to fix it, or `nothing applies` and why) and `needs:` with exactly one of `decision`, `secret`, `spend`, `public`, `irreversible`, `physical`, `scope`; for `secret`, `spend`, `public`, `irreversible` and `physical` also a `run:` line or fenced block with the ready-to-run command for the owner. One without them is refused with the missing lines named, and let through after the same number of denials as a failing slice. Field names match case-insensitively after optional indentation. DONE reports are unchanged.
+- Config: `[rules] self_fix` (default `true`); `false` lets a bare `BLOCKED` through.
+- Rules: the session rules, the builder's BLOCKED format and the coordinator's Owner step say the same.
+- Upgrade: none.
+
 ## 0.2.88
 
 Agents may change any file but secrets with the owner's approval, and when the owner must act they get a ready-to-run script, not manual steps.
