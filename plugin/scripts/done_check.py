@@ -16,7 +16,8 @@ An agent whose final message starts with BLOCKED is asking a question, not
 claiming to be done, and is let through. A BLOCKED SubagentHandback must first
 carry `tried:`, `needs:` and, when the owner has to act, `run:` (rule R29,
 `[rules] self_fix`, default true); one without them is refused, and let
-through after the same number of denials as a failing slice.
+through after the same number of denials as a failing slice, with a line naming the
+missing fields appended to the report for the coordinator.
 
 Exit 2 with the failures on stderr keeps the agent working. Once the same set
 of failures has come back more than [done].stop_retries times on a branch (in
@@ -28,6 +29,14 @@ merge guard see it. A subagent that ends on a branch without the slice prefix
 is not skipped: it has left its slice, and that is a failure, unless HEAD is
 exactly the tip of one remote slice branch (a worktree that pushed with
 `HEAD:<prefix><slice>`), in which case it is checked as that slice.
+
+A subagent's report names its branch (`branch: <name>`, or `BLOCKED <branch> <sha>`). When the hook's
+cwd is the main checkout on the default branch, as in a cloud session whose builder made its own
+worktree, the worktree of the same repository checked out on that branch is judged instead. With no
+such worktree cwd is judged as before, and a refusal says no worktree was found for the branch. A
+branch one agent handed back from the clone is held for it until its turn ends, for at most two hours
+and only in its session; another agent naming
+it is judged in cwd. In a linked worktree or on any other branch cwd is judged, whatever the report names.
 
 A builder that reports through the SubagentHandback tool has delivered its
 report before SubagentStop fires, so a block there reaches nobody. The same
@@ -50,6 +59,7 @@ import shutil
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -58,7 +68,7 @@ from gates import run_gates  # noqa: E402
 from log_event import append  # noqa: E402
 from nonslop_config import (BUILDER, HANDBACK_DENIALS, ConfigError, branch_pulls_path, default_branch, git_out,  # noqa: E402
                             handback_checked, handback_denials, handback_report, last_handback, load_checked_config,
-                            load_config, main_root, note_handback, pull_from_rest, read_hook_input, released_by, scratch_dir, self_fix,
+                            load_config, main_root, note_handback, pull_from_rest, read_hook_input, read_json, released_by, scratch_dir, self_fix,
                             start_dir, state_dir, unchanged_since_start, with_findings, worktree_root, write_json)
 
 DEFAULT_REQUIRE = ["clean_tree", "pushed", "pr"]
@@ -271,6 +281,13 @@ def main() -> int:
         return 0
     released: list[str] = []
     code = check(hook_input, report, released)
+    if hook_input.get("hook_event_name") == "SubagentStop" and code != 2:
+        try:
+            loaded = load_config(start_dir(hook_input))
+        except (OSError, ValueError):
+            loaded = None
+        if loaded is not None:
+            release_branches(loaded[0], start_dir(hook_input), hook_input.get("agent_id", ""))
     if report is not None:
         cwd = start_dir(hook_input)
         try:
@@ -282,6 +299,13 @@ def main() -> int:
                                      released="\n".join(released))
             if code == 0 and not report.lstrip().startswith("BLOCKED"):
                 attach_findings(loaded[0], cwd, hook_input, (started, previous), released)
+            elif code == 0 and released:
+                # A BLOCKED report is not held to the slice's findings, so slop-stop's are not waited for
+                print(json.dumps({"hookSpecificOutput": {
+                    "hookEventName": "PreToolUse", "permissionDecision": "allow",
+                    "permissionDecisionReason": "nonslop: BLOCKED report released without its rule R29 fields",
+                    "updatedInput": with_findings(hook_input.get("tool_input") or {},
+                                                  [f"- done-check: {line}" for line in released])}}))
     return code
 
 
@@ -355,6 +379,95 @@ def blocked_missing(config: dict, report: str) -> list[str]:
     return missing
 
 
+def report_branch(message: str) -> str:
+    """The branch a builder's report names: its `branch:` line, else the second word of `BLOCKED <branch> <sha>`."""
+    lines = message.strip().splitlines()
+    for line in lines:
+        if line.strip().lower().startswith("branch:"):
+            return line.split(":", 1)[1].strip().strip("`")
+    words = lines[0].split() if lines else []
+    return words[1].strip("`") if len(words) > 1 and words[0] == "BLOCKED" and ":" not in words[1] else ""
+
+
+def handback_tree(cwd: Path, message: str, agent: str, session: str) -> tuple[Path, str]:
+    """The folder a subagent's report is judged in, and why it is `cwd` when the report names another branch.
+
+    Only the cloud case is redirected: cwd is the main checkout on the default branch while the builder
+    worked in a worktree it made itself. A builder's own worktree, or any other branch, is judged as it is,
+    so a report cannot point the check at a sibling slice. The first agent to hand back a branch from the
+    clone holds it until its turn ends (see release_branches) or the hold goes stale; another agent naming
+    it meanwhile is not redirected."""
+    branch = report_branch(message)
+    if not branch:
+        return cwd, ""
+    top, main = worktree_root(cwd), main_root(cwd)
+    current = git_out(["rev-parse", "--abbrev-ref", "HEAD"], cwd)
+    if not (top and main and top.resolve() == main.resolve()) or current != (0, default_branch(cwd)):
+        return cwd, ""
+    code, out = git_out(["worktree", "list", "--porcelain"], cwd)
+    path, tree = "", None
+    for line in out.splitlines() if code == 0 else []:
+        if line.startswith("worktree "):
+            path = line.removeprefix("worktree ")
+        elif line == f"branch refs/heads/{branch}" and Path(path).is_dir():
+            tree = Path(path)
+            break
+    if tree is None:
+        return cwd, (f"no worktree was found for `{branch}`, the branch your report names, in this repository, "
+                     f"so {cwd} was judged")
+    owner = claim_branch(cwd, branch, agent, session)
+    if owner:
+        return cwd, (f"`{branch}`, the branch your report names, is being handed back by another builder "
+                     f"({owner}), so {cwd} was judged: name the branch you worked on")
+    return tree, ""
+
+
+HOLD_SECONDS = 2 * 3600  # a hold older than this, or from another session, is stale: its holder never stopped
+
+
+@contextmanager
+def branch_holds(config: dict, cwd: Path):
+    """Yields the branch holds under an exclusive lock and writes them back, so concurrent hand-backs do not
+    lose each other's claims. Without fcntl (Windows) the file is not locked."""
+    holds_file = state_dir(config, cwd) / "handback-branches.json"
+    with (holds_file.parent / "handback-branches.lock").open("a") as handle:
+        try:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        except ImportError:
+            pass
+        holds = read_json(holds_file)
+        before = dict(holds)
+        yield holds
+        if holds != before:
+            write_json(holds_file, holds)
+
+
+def claim_branch(cwd: Path, branch: str, agent: str, session: str) -> str:
+    """Hold `branch` for `agent`; the other agent that holds it, or "". A stale hold is replaced."""
+    try:
+        loaded = load_config(cwd)
+    except (OSError, ValueError):
+        loaded = None
+    if loaded is None:
+        return ""
+    with branch_holds(loaded[0], cwd) as holds:
+        hold = holds.get(branch)
+        live = (isinstance(hold, dict) and hold.get("session") == session
+                and isinstance(hold.get("ts"), (int, float)) and time.time() - hold["ts"] < HOLD_SECONDS)
+        if live and hold.get("agent") != agent:
+            return str(hold.get("agent"))
+        holds[branch] = {"agent": agent, "session": session, "ts": round(time.time())}
+    return ""
+
+
+def release_branches(config: dict, cwd: Path, agent: str) -> None:
+    """At an agent's SubagentStop: the branches it handed back from the clone are free for the next round."""
+    with branch_holds(config, cwd) as holds:
+        for branch in [b for b, hold in holds.items() if isinstance(hold, dict) and hold.get("agent") == agent]:
+            del holds[branch]
+
+
 def check(hook_input: dict, report: str | None, let_go: list[str] | None = None) -> int:
     """`report`: the SubagentHandback report this PreToolUse run is about; None on Stop and SubagentStop.
     `let_go` receives the failures of a hand-back this run lets through as a release; main reports them."""
@@ -363,6 +476,7 @@ def check(hook_input: dict, report: str | None, let_go: list[str] | None = None)
     agent = hook_input.get("agent_id", "")
     cwd = start_dir(hook_input)
     message = report if report is not None else hook_input.get("last_assistant_message") or ""
+    cwd, not_found = handback_tree(cwd, message, agent, session) if agent else (cwd, "")
     if message.lstrip().startswith("BLOCKED"):
         # A BLOCKED report passes whatever the slice's state; the log and the slice record need it.
         try:
@@ -378,12 +492,17 @@ def check(hook_input: dict, report: str | None, let_go: list[str] | None = None)
                       "what it needs (rule R29). Missing:", file=sys.stderr)
                 for problem in missing:
                     print(f"  - {problem}", file=sys.stderr)
+                if not_found:
+                    print(f"  ({not_found})", file=sys.stderr)
                 print("Your report was not delivered. Add those lines and call SubagentHandback again.",
                       file=sys.stderr)
                 return 2
             # Claude Code drops a report whose hand-back keeps being denied: let this one go.
             append(*loaded, "done-check", {"session": session, "agent": agent,
                                            "decision": "released", "reason": "BLOCKED report", "failures": missing})
+            if let_go is not None:
+                let_go.append("BLOCKED report let through without the rule R29 fields it lacks: "
+                              + "; ".join(missing))
         if loaded is not None:
             append(*loaded, "done-check", {"session": session, "agent": agent,
                                            "decision": "skip", "reason": "BLOCKED report"})
@@ -445,6 +564,8 @@ def check(hook_input: dict, report: str | None, let_go: list[str] | None = None)
     else:
         key = branch
         failures = collect_failures(config, cwd, log_dir, branch)
+    if failures and not_found:
+        failures.append(not_found)
     sha = git_out(["rev-parse", "HEAD"], cwd)[1]
     if not failures:
         clear_state(state_file, key)
@@ -478,7 +599,8 @@ def check(hook_input: dict, report: str | None, let_go: list[str] | None = None)
         print(f"  - {problem}", file=sys.stderr)
     if report is not None:
         print("Your report was not delivered. Fix this and call SubagentHandback again; if you cannot, "
-              "hand back a report that starts with BLOCKED.", file=sys.stderr)
+              "hand back a report that starts with BLOCKED, with a `tried:` line (what you did to fix it "
+              "yourself) and a `needs:` line (what it needs).", file=sys.stderr)
     else:
         print("If you cannot resolve this, end with a report that starts with BLOCKED.", file=sys.stderr)
     return 2

@@ -9,6 +9,15 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.90
+
+In cloud sessions every builder hand-back was refused: done-check judged the session's clone, on the default branch, instead of the worktree the builder worked in.
+
+- Done-check: a subagent's report names its branch (`branch: <name>`, or `BLOCKED <branch> <sha>`); when the hook's cwd is the main checkout on the default branch, done-check judges the worktree of the same repository checked out on that branch. With no such worktree it judges cwd as before, and the refusal says no worktree was found for the branch. The first agent to hand back a branch from the clone holds it until its turn ends (at most 2 hours, in its own session); another agent naming it is judged in cwd. In a linked worktree or on any other branch, as locally, cwd is judged whatever the report names.
+- Done-check: a malformed `BLOCKED` hand-back let through after 2 denials now carries a line naming the missing rule R29 fields to the coordinator.
+- Done-check: the slice-failure refusal names the `tried:` and `needs:` lines a `BLOCKED` report needs, so a builder that gives up does not spend a denial on a bare `BLOCKED`.
+- Upgrade: none.
+
 ## 0.2.89
 
 Agents fix their own problems before asking, and a builder that does stop says what it tried and what it needs (rule R29). An Aegis runner sat blocked for 2 h on a timeout it could have raised itself.
