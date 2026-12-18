@@ -1,9 +1,85 @@
-"""Runs every tests/test_*.py as its own script. Run: python3 tests/run_all.py"""
+"""Runs every tests/test_*.py as its own script, several at once. Run: python3 tests/run_all.py
+
+Each file's output is held until that file ends and then printed whole, followed by `pass  <name>` or
+`FAIL  <name>`; any failure makes the exit code 1. Workers default to the CPU count; NONSLOP_TEST_JOBS
+sets it, and NONSLOP_TEST_JOBS=1 runs the files one after another.
+"""
+import os
+import shutil
+import signal
 import subprocess
 import sys
+import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+TIMEOUT = 600
+# The longest files start first so none is left to run alone at the end; the rest follow in name order.
+# test_hooks_chain_limits.py leads because its size-cap case has a 70 s budget and should get a core
+# before the others load the machine. A file missing from this list only costs wall time.
+SLOW_FIRST = ("test_hooks_chain_limits.py", "test_selftest_hermetic.py", "test_hooks_guard.py",
+              "test_hooks_handback.py", "test_verify_robust.py", "test_hooks.py", "test_guard_writes.py",
+              "test_hooks_chains.py", "test_docs_check.py", "test_guard_push.py", "test_session_start.py",
+              "test_slice_cli_2.py", "test_commit_format.py", "test_clean.py")
+PRINT = threading.Lock()
+
+
+def workers() -> int:
+    raw = os.environ.get("NONSLOP_TEST_JOBS", "").strip()
+    try:
+        count = int(raw) if raw else os.cpu_count() or 1
+    except ValueError:
+        print(f"run_all: NONSLOP_TEST_JOBS={raw!r} is not a number, using 1")
+        count = 1
+    return max(1, count)
+
+
+def text(stream: str | bytes | None) -> str:
+    return stream.decode(errors="replace") if isinstance(stream, bytes) else stream or ""
+
+
+def stop_group(proc: subprocess.Popen) -> tuple[str, str]:
+    """Interrupts the file's whole process group so its finally blocks run, then kills it if that is not enough."""
+    for signal_number, grace in ((signal.SIGINT, 10), (signal.SIGKILL, None)):
+        try:
+            os.killpg(proc.pid, signal_number)
+        except ProcessLookupError:
+            pass
+        try:
+            return proc.communicate(timeout=grace)
+        except subprocess.TimeoutExpired:
+            continue
+    return "", ""
+
+
+def run_file(file: Path) -> bool:
+    # Each file runs in a session of its own, so a timeout stops its grandchildren too, and with scratch dirs of
+    # its own (harness.run and tempfile use them), so what a stopped file leaves behind is removed with them.
+    scratch_root = ROOT / ".claude" / "tmp"
+    scratch_root.mkdir(parents=True, exist_ok=True)
+    scratch = tempfile.mkdtemp(dir=scratch_root, prefix=f"test-run-{file.stem}-")
+    temp = tempfile.mkdtemp(prefix=f"nonslop-{file.stem}-")
+    env = {**os.environ, "NONSLOP_TEST_SCRATCH": scratch, "TMPDIR": temp}
+    try:
+        proc = subprocess.Popen([sys.executable, str(file)], cwd=ROOT, env=env, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, start_new_session=True)
+        try:
+            stdout, stderr = proc.communicate(timeout=TIMEOUT)
+            ok = proc.returncode == 0
+        except subprocess.TimeoutExpired:
+            stdout, stderr = stop_group(proc)
+            ok = False
+            stderr = text(stderr) + f"\nrun_all: {file.name} timed out after {TIMEOUT} s\n"
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+        shutil.rmtree(temp, ignore_errors=True)
+    output = text(stdout) + text(stderr)
+    with PRINT:
+        sys.stdout.write(output if not output or output.endswith("\n") else output + "\n")
+        print(f"{'pass' if ok else 'FAIL'}  {file.name}", flush=True)
+    return ok
 
 
 def main() -> int:
@@ -11,12 +87,10 @@ def main() -> int:
     if not files:
         print("run_all: no tests/test_*.py found")
         return 1
-    failed = 0
-    for file in files:
-        ok = subprocess.run([sys.executable, str(file)], cwd=ROOT, check=False).returncode == 0
-        print(f"{'pass' if ok else 'FAIL'}  {file.name}", flush=True)
-        failed += not ok
-    return 1 if failed else 0
+    files.sort(key=lambda file: SLOW_FIRST.index(file.name) if file.name in SLOW_FIRST else len(SLOW_FIRST))
+    with ThreadPoolExecutor(max_workers=workers()) as pool:
+        results = list(pool.map(run_file, files))
+    return 0 if all(results) else 1
 
 
 sys.exit(main())
