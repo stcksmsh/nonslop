@@ -16,11 +16,18 @@ transcripts on this machine and writes nothing.
   split     guard denials, done-check failure kinds and slop-stop decisions per version (merge dates)
   ui        merged PRs touching the project's UI paths, with their slice records (cut at UI_UNTIL)
 
+Where the data lives comes from the environment, not from this file:
+  Q_REPOS   directory that holds the project checkouts side by side (default: the directory that holds
+            this checkout of nonslop)
+  Q_CLAUDE  Claude Code config directories whose projects/ hold the transcripts, joined with the path
+            separator (default: $CLAUDE_CONFIG_DIR, else .claude in the home directory)
+
 Only data stamped up to UNTIL is counted, so a rerun gives the same numbers while the logs grow.
 Hook-log lines from sessions whose id is not a UUID (test runs write `t`, `probe`, `rv`) are dropped.
 """
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -28,8 +35,9 @@ from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
 
-GITHUB = Path("/secondary/Programming/Github")
-HOMES = (Path.home() / ".claude", Path.home() / ".claude-alt")
+GITHUB = Path(os.environ.get("Q_REPOS") or Path(__file__).resolve().parents[3])
+HOMES = tuple(Path(d).expanduser() for d in (os.environ.get("Q_CLAUDE") or os.environ.get("CLAUDE_CONFIG_DIR")
+                                              or "~/.claude").split(os.pathsep) if d)
 RELEASES = (("2026-11-22T23:33:00+01:00", "0.1.4"), ("2026-11-23T11:53:00+01:00", "0.2.0"),
             ("2026-12-03T10:21:00+01:00", "0.2.4"), ("2026-12-03T16:09:00+01:00", "0.2.7"))
 UNTIL = datetime.fromisoformat("2026-12-05T13:30:00+01:00").timestamp()
@@ -705,6 +713,9 @@ QUERIES = {"stats": q_stats, "hooks": q_hooks, "stopwall": q_stopwall, "rules": 
            "ui": q_ui}
 
 if __name__ == "__main__":
+    if sys.argv[1:] in (["-h"], ["--help"]):
+        print(__doc__)
+        sys.exit(0)
     if len(sys.argv) != 3 or sys.argv[1] not in QUERIES or sys.argv[2] not in ("nonslop", "aegis", "kabl", "overgrown"):
         sys.exit(__doc__)
     QUERIES[sys.argv[1]](sys.argv[2])

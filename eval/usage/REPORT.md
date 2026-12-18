@@ -16,7 +16,7 @@ python3 eval/usage/q.py <query> <project>      # project: nonslop | aegis | kabl
 - slopstop hit logs: `<repo>/.git/slopstop/hits.jsonl` and `<repo>/.git/worktrees/*/slopstop/hits.jsonl`. The worktree logs are deleted along with their worktree.
 - nonslop hook logs: `<repo>/.claude/tmp/nonslop/{guard,merge-guard,slop-stop,done-check,permission-denied}.jsonl`. These survive worktree removal.
 - Slice records: `<repo>/.claude/tmp/nonslop/slices/*.json`.
-- Transcripts: `~/.claude/projects/<project>/` and `~/.claude-alt/projects/<project>/`, including `subagents/*.jsonl`.
+- Transcripts: `projects/<project>/` under each Claude Code config directory (two on the machine measured), including `subagents/*.jsonl`. `Q_CLAUDE` names the directories and `Q_REPOS` the directory holding the checkouts; `q.py --help` lists both.
 
 **Version boundaries.** These are merge times of the releases that changed what gets logged or decided:
 - 0.1.4 (hit logging): 2026-11-22 23:33
@@ -255,7 +255,7 @@ Everything in nonslop 8 applies. On top of that, aegis has no hook logs at all, 
 - Tokens: 31,928 requests, 16,709,630 output, 4.33 G cache read, across 96 branches.
 - Slices: 117 (merged 113, open 3, closed 1).
 
-Kabl transcripts are mostly in `~/.claude/projects/-secondary-Programming-Github-kabl` (360 files, up to 2026-12-05). `~/.claude-alt` only holds kabl data up to 11-21. `q.py` reads both.
+Kabl transcripts are mostly in the first config directory (360 files, up to 2026-12-05). The second one only holds kabl data up to 11-21. `q.py` reads both when `Q_CLAUDE` names both.
 
 ## kabl 2. hook calls and Stop wall time
 
