@@ -180,7 +180,6 @@ GH_REPO = re.compile(r"(?:https://[\w.-]+/|repos/)?\w[\w.-]*/nonslop(?:/[\w.-]+)
 GIT_URL = re.compile(r"(?:(?:https|ssh|git)://\w[\w.-]*(?::\d+)?/|\w[\w.-]*@\w[\w.-]*:)(?:[\w.-]+/)*nonslop(?:\.git)?/?")
 REPO_CALLS = {"gh": {"pr", "issue", "api", "run", "workflow", "search", "label"},
               "git": {"clone", "fetch", "ls-remote", "pull", "remote"}}
-REPO_RUNS = {"-u", "--upload-pack", "--receive-pack", "--exec", "-c", "--config", "--template"}
 # the programs a subagent may name nonslop to: they only read, and run nothing they are given
 SEARCHERS = {"grep", "egrep", "fgrep", "cat", "head", "tail", "wc"}
 NOT_LITERAL = re.compile(r"[$`*?\[{]")  # a word the shell may expand into other words
@@ -967,17 +966,20 @@ def plain_mentions(argv: list[str], command: str, lone: bool) -> int:
 
 
 def repo_names(words: list[str]) -> int:
-    """The `nonslop` words in a gh or git call (REPO_CALLS) that name a repository (GH_REPO, GIT_URL),
-    except as the value of an option that git runs or configures (REPO_RUNS). An option word counts only
-    as `--name=<value>`: an attached short value (`-u<prog>`, `-c<key>=<prog>`) never does."""
+    """The `nonslop` words in a gh or git call (REPO_CALLS) that name a repository (GH_REPO, GIT_URL).
+    For gh, also as an option's value (`-R o/nonslop`, `--repo=o/nonslop`). For git, only as an
+    argument after the subcommand, `--` or another argument: git takes clustered (`-vu <prog>`) and
+    abbreviated (`--upl <prog>`) options whose value it runs, so no word after an option counts."""
     if len(words) < 3 or words[1] not in REPO_CALLS.get(words[0], ()):
         return 0
-    pattern, count = GH_REPO if words[0] == "gh" else GIT_URL, 0
+    gh, count = words[0] == "gh", 0
     for prev, word in itertools.pairwise(words[1:]):
         name, eq, value = word.partition("=")
-        if prev in REPO_RUNS or name in REPO_RUNS or word.startswith("-") and not (eq and name.startswith("--")):
+        if gh and word.startswith("-") and not (eq and name.startswith("--")):
             continue
-        if pattern.fullmatch(value if word.startswith("-") else word):
+        if not gh and (word.startswith("-") or prev.startswith("-") and prev != "--"):
+            continue
+        if (GH_REPO if gh else GIT_URL).fullmatch(value if word.startswith("-") else word):
             count += len(NONSLOP.findall(word))
     return count
 

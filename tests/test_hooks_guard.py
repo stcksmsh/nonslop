@@ -161,6 +161,7 @@ def test_nonslop_words(repo: Path) -> None:
                     "gh pr list --repo=stcksmsh/nonslop", "gh api repos/stcksmsh/nonslop/pulls/5 -q .x",
                     "git clone https://github.com/stcksmsh/nonslop", "git ls-remote https://github.com/stcksmsh/nonslop",
                     "gh pr view https://github.com/stcksmsh/nonslop/pull/5",
+                    "git fetch git@h:x/nonslop", "git clone git@h:x/nonslop ./r", "git clone -- git@h:x/nonslop",
                     "echo nonslop", "printf '%s\\n' nonslop"]:
         out = bash(command)
         check(f"guard allows a subagent `{command}`", out.strip() == "", out)
@@ -180,6 +181,11 @@ def test_nonslop_words(repo: Path) -> None:
                     "git clone -c core.sshCommand=nonslop git@h:x/y",
                     "git clone --config=core.sshCommand=x/nonslop git@h:x/y",
                     "git clone --upload-pack=git@h:x/nonslop ./r",
+                    # git takes clustered and abbreviated options, so no word after an option is a repo name
+                    "git clone -vu git@h:x/nonslop ./r", "git clone -qu git@h:x/nonslop ./r",
+                    "git clone --upload-p git@h:x/nonslop ./r", "git clone --upl git@h:x/nonslop ./r",
+                    "git fetch --rec git@h:x/nonslop", "git clone --conf=core.sshCommand=x/nonslop git@h:x/y",
+                    "git clone --templ git@h:x/nonslop ./r", "git clone --upl=git@h:x/nonslop ./r",
                     "echo nonslop >> f", "echo nonslop |& sh", "echo nonslop \\\n| sh"]:
         out = bash(command)
         check(f"guard denies a subagent `{command}`", '"deny"' in out and "slice" in out, out)
