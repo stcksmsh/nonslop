@@ -106,6 +106,19 @@ def test_secret_gaps(repo: Path) -> None:
     for command in ["rg -T py --no-ignore foo", "git log | grep -r foo", "rg --no-ignore foo | head"]:
         out = bash(command)
         check(f"guard denies secret read `{command}`", '"deny"' in out and "secret" in out, out)
+    # ag's -t is a flag, and its -A/-B/-C take only a number; options are read where options stand;
+    # the same search run once fed and once not searches `.` the second time
+    for command in ["ag -u -t KEY", "ag -t -u KEY", "ag -tu KEY", "ag -U KEY", "rg -nu KEY", "ag -C KEY .env",
+                    "ag --context KEY .env", "rg -u -e --help .", "grep -d recurse KEY .",
+                    "echo | rg --no-ignore KEY; rg --no-ignore KEY"]:
+        out = bash(command)
+        check(f"guard denies secret read `{command}`", '"deny"' in out and "secret" in out, out)
+    check("guard reads ag's -C before a word that is no number as a flag",
+          t.guard_module.pattern_files(["ag", "-C", "KEY", "x"]) == ["x"], t.guard_module.pattern_files(["ag", "-C", "KEY", "x"]))
+    for command in ["rg -u foo <<< \"$x\"", "git log | (rg -u foo)", "rg -d 2 .env src", "ag -C 2 .env src",
+                    "ag -u --ignore .env KEY", "rg -u -g '!.env' KEY"]:
+        out = bash(command)
+        check(f"guard allows `{command}`", out.strip() == "", out)
     out = bash("grep -r foo \"$(pwd)\"")
     check("guard's recursive-search deny names a computed path as such",
           '"deny"' in out and "searches a computed path recursively" in out, out)
