@@ -95,6 +95,39 @@ def test_secret_gaps(repo: Path) -> None:
                     "sed -e s/.env/x/ src/a.py"]:
         out = bash(command)
         check(f"guard allows `{command}`", out.strip() == "", out)
+    # a search that reads no file, reads a pipe, or keeps to a file type; an option's value is not the pattern
+    for command in ["rg --no-ignore --version", "rg --no-ignore --help", "rg --no-ignore --type-list", "ag -u --version",
+                    "grep -r --help", "grep -r --version", "rg -u -h",
+                    "rg --no-ignore --files", "rg -t py --no-ignore foo", "rg -tpy --no-ignore foo",
+                    "rg --type py --no-ignore foo", "git log | rg --no-ignore foo", "git log | ag -u foo",
+                    "grep -rn -A 2 .env src/", "rg -t py .env src", "grep -rn --max-count 1 .env src/"]:
+        out = bash(command)
+        check(f"guard allows `{command}`", out.strip() == "", out)
+    for command in ["rg -T py --no-ignore foo", "git log | grep -r foo", "rg --no-ignore foo | head"]:
+        out = bash(command)
+        check(f"guard denies secret read `{command}`", '"deny"' in out and "secret" in out, out)
+    out = bash("grep -r foo \"$(pwd)\"")
+    check("guard's recursive-search deny names a computed path as such",
+          '"deny"' in out and "searches a computed path recursively" in out, out)
+    unreadable = repo / "unreadable"
+    unreadable.mkdir()
+    real_scandir = t.guard_module.os.scandir
+
+    class Entry:
+        name, path = "x", str(unreadable / "x")
+
+        def is_dir(self, **_options: bool) -> bool:
+            raise PermissionError("denied")
+
+    t.guard_module.os.scandir = lambda _folder: [Entry()]
+    try:
+        found = t.guard_module.secrets_below(unreadable)
+        check("guard's tree scan skips a directory whose entries cannot be read", found == [], found)
+    except OSError as error:
+        check("guard's tree scan skips a directory whose entries cannot be read", False, error)
+    finally:
+        t.guard_module.os.scandir = real_scandir
+        unreadable.rmdir()
     link = repo / "linked"
     link.symlink_to(".env")
     try:

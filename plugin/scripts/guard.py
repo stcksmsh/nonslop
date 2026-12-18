@@ -104,6 +104,17 @@ READERS = {"cat", "less", "more", "head", "tail", "grep", "egrep", "fgrep", "rg"
 GREPS = {"grep", "egrep", "fgrep"}
 # grep's short options that take a value: letters after one in a cluster are that value
 GREP_VALUED = set("efABCmdD")
+# short options that take a value, per pattern-first program; any other program's are `-e` and `-f`
+SHORT_VALUED = {**dict.fromkeys(GREPS, GREP_VALUED), "rg": set("efABCmtTgjMEr"), "ag": set("ABCmGg")}
+# long options of grep, rg and ag that take a value, as the next word when not given with `=`
+LONG_VALUED = {"--after-context", "--before-context", "--context", "--max-count", "--type", "--type-not", "--glob",
+               "--iglob", "--replace", "--max-depth", "--threads", "--max-columns", "--encoding", "--sort", "--sortr",
+               "--include", "--exclude", "--exclude-dir", "--file-search-regex", "--label", "--devices",
+               "--directories", "--binary-files", "--colors", "--type-add", "--pre", "--pre-glob"}
+# options with which a search tool reads no file's contents: it prints help, its version or file names
+NO_CONTENT = {"rg": {"--version", "-V", "--help", "-h", "--type-list", "--files"},
+              "ag": {"--version", "--help", "--list-file-types", "-g"}}
+NO_CONTENT.update(dict.fromkeys(GREPS, {"--version", "-V", "--help"}))
 # options that make rg or ag read files their ignore rules (.gitignore) would skip
 NO_IGNORE = re.compile(r"-u+|--no-ignore(-vcs)?|--unrestricted|--skip-vcs-ignores")
 SCAN_MAX = 2000  # entries a recursive search's tree is scanned for, at most (secrets_below)
@@ -429,24 +440,25 @@ def pattern_files(argv: list[str]) -> list[str]:
             break
         if not arg.startswith("-") or arg == "-":
             operands.append(arg)
-        elif option := pattern_option(arg):
+        elif option := pattern_option(arg, argv[0].rsplit("/", 1)[-1]):
             kind, value = option
             if value is None:
                 value, i = (argv[i] if i < len(argv) else ""), i + 1
             if kind == "f":
                 files.append(value)
-            given = True
+            given = given or kind in ("e", "f")
     return files + (operands if given else operands[1:])
 
 
-def pattern_option(arg: str) -> tuple[str, str | None] | None:
-    """For an option that gives a pattern (`-e`, `--regexp`) or a file of them (`-f`, `--file`): "e"
-    or "f", and its value when it is in the same word."""
+def pattern_option(arg: str, prog: str) -> tuple[str, str | None] | None:
+    """For an option of `prog` that takes a value: its letter ("e" for a pattern, `-e`/`--regexp`; "f"
+    for a file of them, `-f`/`--file`; "" for a long one) and its value when it is in the same word."""
     if long := PATTERN_OPTION.fullmatch(arg):
         return ("f" if "file" in long[1] else "e"), long[2]
     if arg.startswith("--"):
-        return None
-    k = next((k for k, c in enumerate(arg) if k and c in "ef"), None)
+        return ("", None) if arg in LONG_VALUED else None
+    valued = SHORT_VALUED.get(prog, "ef")
+    k = next((k for k, c in enumerate(arg) if k and c in valued), None)
     return None if k is None else (arg[k], arg[k + 1:] or None)
 
 
@@ -476,10 +488,13 @@ def substituted_secret(texts: list[str]) -> str | None:
     return None
 
 
-def recursive_search(simple, cwd: Path) -> tuple[list[str], str] | None:
+def recursive_search(simple, cwd: Path, piped: bool) -> tuple[list[str], str] | None:
     """The directories a recursive grep, rg or ag run in `cwd` searches, and the option that would
-    leave a file `{}` out of it; None for a call that searches no tree."""
+    leave a file `{}` out of it; None for a call that searches no tree. rg and ag given no path read
+    their input when it is `piped` (or redirected) instead of searching `.`; grep -r searches `.`."""
     argv = simple.argv
+    if NO_CONTENT.get(simple.prog, set()) & set(argv[1:]):
+        return None
     if simple.prog in GREPS:
         recursive = any(a in ("--recursive", "--dereference-recursive", "--directories=recurse")
                         or (a[:1] == "-" and a[1:2] != "-"
@@ -494,6 +509,8 @@ def recursive_search(simple, cwd: Path) -> tuple[list[str], str] | None:
     # an operand that is no path may be an option's value read as the pattern (`rg -m 1 TOKEN`)
     if any(GLOB_CHARS.search(a) or "/" in a or os.path.lexists(cwd / os.path.expanduser(a)) for a in operands):
         return [a for a in operands if os.path.isdir(cwd / os.path.expanduser(a))], flag
+    if simple.prog not in GREPS and (piped or simple.reads or simple.heredocs):
+        return None
     return ["."], flag
 
 
@@ -513,6 +530,9 @@ def search_skips(simple, name: str, relative: str) -> bool:
         return (any(hits(g) for g in values.get("--exclude", []))
                 or bool(includes) and not any(hits(g) for g in includes)
                 or any(relative.startswith(d.rstrip("/") + "/") for d in values.get("--exclude-dir", [])))
+    # a type filter keeps only files of that type, and no type is a secret file
+    if values.get("-t") or values.get("--type") or any(re.fullmatch(r"-t\w+", a) for a in argv[1:]):
+        return True
     globs = values.get("-g", []) + values.get("--glob", []) + values.get("--iglob", [])
     if any(g.startswith("!") and hits(g[1:]) for g in globs) or any(hits(g) for g in values.get("--ignore", [])):
         return True
@@ -526,18 +546,43 @@ def secrets_below(top: Path) -> list[Path]:
     while todo:
         folder, depth = todo.pop()
         try:
-            entries = sorted(os.scandir(folder), key=lambda e: e.name)
+            entries = [(e, e.is_dir(follow_symlinks=False)) for e in sorted(os.scandir(folder), key=lambda e: e.name)]
         except OSError:
             continue
-        for entry in entries:
+        for entry, is_dir in entries:
             seen += 1
             if seen > SCAN_MAX:
                 return found
-            if entry.is_dir(follow_symlinks=False):
+            if is_dir:
                 if depth == 0 and entry.name != ".git":
                     todo.append((Path(entry.path), 1))
             elif is_secret(os.path.relpath(entry.path, top)):
                 found.append(Path(entry.path))
+    return found
+
+
+def piped_argvs(texts: list[str]) -> set[tuple[str, ...]]:
+    """The words of each command in `texts` that reads a pipe: one after `|` or `|&`."""
+    found = set()
+    for text in texts:
+        try:
+            tokens = SH._lex(text)[0]
+        except ValueError:
+            continue
+        argv, piped, target = [], False, False
+        for kind, word in [*tokens, ("o", "\n")]:
+            if kind == "o":
+                if word in SH.SEPARATORS:
+                    while argv and SH.ASSIGN.match(argv[0]):
+                        argv.pop(0)
+                    if piped and argv:
+                        found.add(tuple(argv))
+                    argv, piped = [], word in ("|", "|&")
+                target = word not in SH.SEPARATORS  # a redirection: the next word is its target
+            elif target:
+                target = False
+            else:
+                argv.append(dequoted(word))
     return found
 
 
@@ -1272,6 +1317,7 @@ class Guard:
         self.texts: list[str] = []             # its text and the scripts it runs
         self.unknown = False                   # a `cd` in it went where this hook cannot tell (change_dir)
         self.tail = ""                         # the literal path walked below that cd (Place.tail)
+        self.piped: set | None = None          # the words of each command in it that reads a pipe (piped_argvs)
         self.unknown_from: dict = {}           # each such place -> index of the part whose cd led there
         self.final = self.start                # where its last cd leads (places)
         self.subagent = bool(hook_input.get("agent_id"))
@@ -2253,7 +2299,11 @@ class Guard:
     def recursive_reason(self, simple) -> str | None:
         """A recursive search over a directory that holds a secret file it does not leave out. rg and ag
         skip a file the repository ignores, unless told not to."""
-        search = recursive_search(simple, self.cwd)
+        if simple.prog not in GREPS and simple.prog not in ("rg", "ag"):
+            return None
+        if self.piped is None:  # lexed once per call, only when it holds a search
+            self.piped = piped_argvs(self.texts)
+        search = recursive_search(simple, self.cwd, tuple(simple.argv) in self.piped)
         if search is None:
             return None
         tops, flag = search
@@ -2267,7 +2317,8 @@ class Guard:
                 if ignores and self.run(["git", "-C", str(path.parent), "check-ignore", "-q", path.name])[0] == 0:
                     continue
                 shown = os.path.normpath(os.path.join(top, relative))
-                return (f"`{simple.prog}` searches `{top}` recursively and would read `{shown}`, which holds secrets. "
+                where = f"`{top}`" if top else "a computed path"  # a word made only by a substitution
+                return (f"`{simple.prog}` searches {where} recursively and would read `{shown}`, which holds secrets. "
                         f"Add `{flag.format(path.name)}`, or name only the directories you mean to search.")
         return None
 

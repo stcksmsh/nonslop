@@ -15,7 +15,8 @@ The secret-read guard closes the common ways around it (audit G10) and stops ref
 
 - Guard: `.envrc`, `.npmrc`, `.pypirc`, `.pgpass` and `.aws/credentials` are secret files too.
 - Guard: a Read or Grep of a link whose target is a secret file is refused, as are `cp <secret> <dest>`, `dd if=<secret>`, `paste` and other text filters, `git diff --no-index` naming a secret, a reader given a word built around a command substitution that can spell one (`cat "$(printf .e)nv"`), `gh auth token` and `gh auth status --show-token`. `ln -s` alone and `gh auth status` are allowed.
-- Guard: a recursive `grep -r`, `rg` or `ag` over a directory that holds a secret file in its top two levels is refused unless it leaves the file out (`--exclude=.env`, `--include`, rg `-g '!.env'`, ag `--ignore`; rg and ag skip a gitignored file unless given `--no-ignore` or `-u`). The refusal names the file and the option to add.
+- Guard: a recursive `grep -r`, `rg` or `ag` over a directory that holds a secret file in its top two levels is refused unless it leaves the file out (`--exclude=.env`, `--include`, rg `-g '!.env'` or `-t`/`--type`, ag `--ignore`; rg and ag skip a gitignored file unless given `--no-ignore` or `-u`). rg or ag with no path that reads a pipe, and `--help`, `--version`, `--type-list` or `rg --files`, are not refused. The refusal names the file and the option to add.
+- Guard: the values of grep's, rg's and ag's common options (`-A 2`, `-m 1`, `-t py`, `-g x`, `--max-count 1`) are not taken for the pattern.
 - Guard: for `grep`, `rg`, `ag`, `awk`, `sed`, `jq` and `yq` only the value of `-f`/`--file` and the operands after the pattern are files, so `grep -rn .env src/` and `jq .env package.json` are allowed; `grep -f .env x` is still refused.
 - Upgrade: none.
 
