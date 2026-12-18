@@ -13,7 +13,7 @@ From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:"
 
 A cloud builder's hand-back is judged in a worktree only when that builder made it.
 
-- A new `PostToolUse` hook on Bash (`log_event.py worktree-owner`) records, after a subagent's `git worktree add`, which agent in which session made the worktree, in `<scratch>/nonslop/worktree-owners.json`. It reads the worktree list after the command, so `-b`, `-B`, quoting and `--detach` need no parsing; a failed record is logged and never fails the call.
+- A new `PostToolUse` hook on Bash (`log_event.py worktree-owner`) records, after a subagent's `git worktree add`, which agent in which session made the worktree, in `<scratch>/nonslop/worktree-owners.json`. It reads the worktree list after the command, so `-b`, `-B`, quoting and `--detach` need no parsing, and counts only a worktree the command made: one whose creation stamp is at most 120 seconds old, so a failed add or a branch named as a start point takes nothing over. A moved worktree keeps its record. A failed record is logged and never fails the call.
 - done-check and slop-stop redirect a hand-back from the clone to the worktree its report names only for the agent recorded as its maker. Another agent naming that branch is judged in the clone and told the worktree was made by another builder. Before, a builder could name a sibling's unheld branch and pass on the sibling's work.
 - A worktree with no record (made by hand, by the main session, before this version, or recorded in another session) keeps the 0.2.90 hold: the first agent to hand it back holds it.
 

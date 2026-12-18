@@ -22,6 +22,8 @@ from nonslop_config import (git_out, load_config, read_hook_input, read_json, st
                             write_json)
 
 OWNERS = "worktree-owners.json"
+FRESH_NS = 120 * 10**9  # a worktree whose stamp is older than this when the hook runs was not made by its command
+SKEW_NS = 5 * 10**9  # a stamp this far ahead of the hook's clock still counts as just made
 
 
 def append(config: dict, root: Path, event: str, record: dict) -> None:
@@ -39,8 +41,8 @@ def append(config: dict, root: Path, event: str, record: dict) -> None:
 
 def worktree_stamp(tree: Path) -> int | None:
     """When the linked worktree at `tree` was added: the mtime of its admin dir's `commondir`, which git writes
-    once at `worktree add`. A worktree removed and added again at the same path gets a new stamp. None for the
-    main checkout or a folder that is no worktree."""
+    once at `worktree add` and `worktree move` keeps. A worktree removed and added again gets a new stamp. None
+    for the main checkout or a folder that is no worktree."""
     code, out = git_out(["rev-parse", "--absolute-git-dir"], tree)
     try:
         return (Path(out) / "commondir").stat().st_mtime_ns if code == 0 and out else None
@@ -50,6 +52,8 @@ def worktree_stamp(tree: Path) -> int | None:
 
 def added_worktree_words(command: str) -> list[str]:
     """The words after `worktree add` in a shell command, or [] when it adds no worktree."""
+    if "worktree" not in command:
+        return []
     try:
         words = shlex.split(command)
     except ValueError:
@@ -60,27 +64,34 @@ def added_worktree_words(command: str) -> list[str]:
     return []
 
 
-def named_worktrees(cwd: Path, words: list[str]) -> list[tuple[str, str]]:
-    """(branch, path) of each worktree on a branch whose branch or path is one of `words`."""
+def worktree_branches(cwd: Path) -> list[tuple[str, str]]:
+    """(branch, path) of each worktree of the repository at `cwd` that has a branch checked out."""
     code, out = git_out(["worktree", "list", "--porcelain"], cwd)
-    paths = {(cwd / word).resolve() for word in words if not word.startswith("-")}
-    named, path = [], ""
+    found, path = [], ""
     for line in out.splitlines() if code == 0 else []:
         if line.startswith("worktree "):
             path = line.removeprefix("worktree ")
         elif line.startswith("branch refs/heads/"):
-            branch = line.removeprefix("branch refs/heads/")
-            if branch in words or Path(path).resolve() in paths:
-                named.append((branch, path))
-    return named
+            found.append((line.removeprefix("branch refs/heads/"), path))
+    return found
+
+
+def named_worktrees(cwd: Path, words: list[str]) -> list[tuple[str, str]]:
+    """(branch, path) of each worktree on a branch whose branch or path is one of `words`."""
+    paths = {(cwd / word).resolve() for word in words if not word.startswith("-")}
+    return [(branch, path) for branch, path in worktree_branches(cwd)
+            if branch in words or Path(path).resolve() in paths]
 
 
 def record_worktree_owner(hook_input: dict) -> None:
     """After a subagent's `git worktree add`, record it as the maker of each linked worktree whose branch or path
-    the command names. The worktree list after the command is the truth, so `-b`, `-B`, quoting and `--detach`
-    need no parsing here. A worktree already recorded with the same stamp keeps its maker: a failed add naming an
-    existing branch does not take it over. A worktree added again gets a new stamp, so the latest maker wins."""
-    agent, command = hook_input.get("agent_id"), (hook_input.get("tool_input") or {}).get("command")
+    the command names and that the command made. The worktree list after the command is the truth, so `-b`, `-B`,
+    quoting and `--detach` need no parsing here. A worktree counts as made by the command only when its stamp is
+    at most FRESH_NS old by the hook's clock, so a failed add naming an existing branch or path, or a start point
+    `claude/x` in `-b claude/y ../y claude/x`, takes nothing over. A record is replaced only by a new, fresh
+    stamp: a worktree added again gets one, so the latest maker wins."""
+    tool_input = hook_input.get("tool_input")
+    agent, command = hook_input.get("agent_id"), tool_input.get("command") if isinstance(tool_input, dict) else None
     if not agent or not isinstance(command, str) or not (words := added_worktree_words(command)):
         return
     cwd = start_dir(hook_input)
@@ -95,11 +106,12 @@ def record_worktree_owner(hook_input: dict) -> None:
         except ImportError:
             pass
         owners = read_json(owners_file)
-        before = dict(owners)
+        before, now = dict(owners), time.time_ns()
         for branch, path in made:
             stamp = worktree_stamp(Path(path))
             known = owners.get(branch)
-            if stamp is None or (isinstance(known, dict) and known.get("path") == path and known.get("made") == stamp):
+            if (stamp is None or not -SKEW_NS <= now - stamp <= FRESH_NS
+                    or (isinstance(known, dict) and known.get("made") == stamp)):
                 continue
             owners[branch] = {"path": path, "made": stamp, "agent": agent,
                               "session": hook_input.get("session_id", ""), "ts": round(time.time())}

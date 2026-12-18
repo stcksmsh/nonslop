@@ -6,6 +6,7 @@ The test_handback cases live in test_hooks.py; this file gives them their own pr
 import importlib
 import json
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -285,9 +286,9 @@ def test_worktree_owner(work: Path) -> None:
     config = t.nonslop_config.load_config(repo)[0]
     owners_file = t.nonslop_config.state_dir(config, repo) / "worktree-owners.json"
 
-    def bash_hook(command: str, agent: str) -> int:
+    def bash_hook(command: str, agent: str, tool_input: object = None) -> int:
         payload = {"session_id": "own", "cwd": str(repo), "hook_event_name": "PostToolUse", "tool_name": "Bash",
-                   "tool_input": {"command": command}, "tool_response": {}}
+                   "tool_input": {"command": command} if tool_input is None else tool_input, "tool_response": {}}
         if agent:
             payload["agent_id"] = agent
         return subprocess.run([sys.executable, str(PLUGIN / "scripts" / "log_event.py"), "worktree-owner"],
@@ -297,17 +298,55 @@ def test_worktree_owner(work: Path) -> None:
         owners = json.loads(owners_file.read_text(encoding="utf-8")) if owners_file.exists() else {}
         return {branch: record.get("agent") for branch, record in owners.items()}
 
+    def run_as(agent: str, command: list[str]) -> None:
+        """Run a git command, failing or not, in the clone, then the Bash hook on it as `agent`."""
+        subprocess.run(command, cwd=repo, capture_output=True, check=False)
+        bash_hook(shlex.join(command), agent)
+
     tree = base / "builder tree"
     add = "cd repo && git worktree add -b claude/x '../builder tree' origin/main"
     t.git(repo, "worktree", "add", "-q", "-b", "claude/x", str(tree), "origin/main")
     check("a worktree the main session adds is not recorded", bash_hook(add, "") == 0 and makers() == {}, makers())
     check("a subagent's `git worktree add` records it as the worktree's maker",
           bash_hook(add, "A") == 0 and makers() == {"claude/x": "A"}, makers())
-    bash_hook("git worktree add ../elsewhere claude/x", "B")
-    check("a later add naming a branch another agent's worktree holds does not take it over",
-          makers() == {"claude/x": "A"}, makers())
     bash_hook("git worktree list", "B")
     check("a Bash command that adds no worktree records nothing", makers() == {"claude/x": "A"}, makers())
+    check("a tool_input that is no object is ignored without an error",
+          bash_hook("", "B", tool_input="git worktree add ../x claude/x") == 0 and makers() == {"claude/x": "A"}
+          and not (owners_file.parent / "worktree-owner.jsonl").exists(), makers())
+
+    # A worktree made by hand an hour ago, with no record: its stamp is too old for any later command to claim it.
+    hand = base / "hand tree"
+    t.git(repo, "worktree", "add", "-q", "-b", "claude/h", str(hand), "origin/main")
+    old = time.time() - 3600
+    os.utime(Path(t.git(hand, "rev-parse", "--absolute-git-dir")) / "commondir", (old, old))
+    for target, path, expected in (("claude/x", tree, "A"), ("claude/h", hand, None)):
+        kind = "a recorded" if expected else "an unrecorded"
+        tag = target.removeprefix("claude/")
+        run_as("B", ["git", "worktree", "add", str(base / f"b-{tag}"), target])
+        check(f"a failed add naming the branch of {kind} worktree does not make B its maker",
+              makers().get(target) == expected, makers())
+        t.git(repo, "branch", f"claude/y-{tag}", "origin/main")
+        run_as("B", ["git", "worktree", "add", str(path), f"claude/y-{tag}"])
+        check(f"a failed add at the path of {kind} worktree does not make B its maker",
+              makers().get(target) == expected and f"claude/y-{tag}" not in makers(), makers())
+        run_as("B", ["git", "worktree", "add", "-b", f"claude/z-{tag}", str(base / f"z-{tag}"), target])
+        check(f"a new worktree started from the branch of {kind} worktree records B for the new branch only",
+              makers().get(target) == expected and makers().get(f"claude/z-{tag}") == "B", makers())
+        bash_hook(f"echo git worktree add ../x {target}", "B")
+        check(f"an echo of an add naming the branch of {kind} worktree does not make B its maker",
+              makers().get(target) == expected, makers())
+
+    # A recorded worktree moved keeps its stamp, so its record still holds and a later failed add takes nothing.
+    t.git(repo, "worktree", "add", "-q", "-b", "claude/m", str(base / "m"), "origin/main")
+    bash_hook(f"git worktree add -b claude/m {base / 'm'} origin/main", "A")
+    moved = base / "m moved"
+    t.git(repo, "worktree", "move", str(base / "m"), str(moved))
+    run_as("B", ["git", "worktree", "add", str(moved), "claude/x"])
+    done_check = importlib.import_module("done_check")
+    check("a moved worktree keeps its maker, and a failed add at its new path does not take it over",
+          makers().get("claude/m") == "A" and done_check.worktree_maker(repo, "claude/m", moved, "own") == "A",
+          makers())
 
     (tree / "pyproject.toml").write_text('[tool.ruff.lint]\nignore = ["E501"]\n', encoding="utf-8")
     t.git(tree, "add", "pyproject.toml")
@@ -343,9 +382,10 @@ def test_worktree_owner(work: Path) -> None:
     code, err = hook("done_check.py", "B", n=1)
     check("a recorded worktree removed and added again by hand drops the record: the hold applies",
           code == 0, (code, err))
-    bash_hook("git worktree add '../builder tree' claude/x", "C")
+    t.git(repo, "worktree", "remove", "--force", str(tree))
+    run_as("C", ["git", "worktree", "add", "-q", str(tree), "claude/x"])
     check("a worktree added again by another agent is recorded for the latest maker",
-          makers() == {"claude/x": "C"}, makers())
+          makers().get("claude/x") == "C", makers())
     code, err = hook("done_check.py", "A", n=2)
     check("the earlier maker is refused once another agent added the worktree again",
           code == 2 and "made by another builder (C)" in err, (code, err))

@@ -65,7 +65,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import slices  # noqa: E402
 from gates import run_gates  # noqa: E402
-from log_event import OWNERS, append, worktree_stamp  # noqa: E402
+from log_event import OWNERS, append, worktree_branches, worktree_stamp  # noqa: E402
 from nonslop_config import (BUILDER, HANDBACK_DENIALS, ConfigError, branch_pulls_path, default_branch, git_out,  # noqa: E402
                             handback_checked, handback_denials, handback_report, last_handback, load_checked_config,
                             load_config, main_root, note_handback, pull_from_rest, read_hook_input, read_json, released_by, scratch_dir, self_fix,
@@ -405,14 +405,7 @@ def handback_tree(cwd: Path, message: str, agent: str, session: str) -> tuple[Pa
     current = git_out(["rev-parse", "--abbrev-ref", "HEAD"], cwd)
     if not (top and main and top.resolve() == main.resolve()) or current != (0, default_branch(cwd)):
         return cwd, ""
-    code, out = git_out(["worktree", "list", "--porcelain"], cwd)
-    path, tree = "", None
-    for line in out.splitlines() if code == 0 else []:
-        if line.startswith("worktree "):
-            path = line.removeprefix("worktree ")
-        elif line == f"branch refs/heads/{branch}" and Path(path).is_dir():
-            tree = Path(path)
-            break
+    tree = next((Path(path) for name, path in worktree_branches(cwd) if name == branch and Path(path).is_dir()), None)
     if tree is None:
         return cwd, (f"no worktree was found for `{branch}`, the branch your report names, in this repository, "
                      f"so {cwd} was judged")
@@ -430,8 +423,9 @@ def handback_tree(cwd: Path, message: str, agent: str, session: str) -> tuple[Pa
 
 
 def worktree_maker(cwd: Path, branch: str, tree: Path, session: str) -> str:
-    """The agent recorded as having made `tree` for `branch` in this session, or "". A record from another
-    session, or for a worktree since removed and added again by hand, does not count."""
+    """The agent recorded as having made `tree` for `branch` in this session, or "". The record is matched by
+    branch and stamp, not path, so a moved worktree keeps its maker. A record from another session, or for a
+    worktree since removed and added again by hand, does not count."""
     try:
         loaded = load_config(cwd)
     except (OSError, ValueError):
@@ -440,7 +434,6 @@ def worktree_maker(cwd: Path, branch: str, tree: Path, session: str) -> str:
         return ""
     record = read_json(state_dir(loaded[0], cwd) / OWNERS).get(branch)
     if not (isinstance(record, dict) and record.get("session") == session and record.get("agent")
-            and Path(str(record.get("path"))).resolve() == tree.resolve()
             and record.get("made") == worktree_stamp(tree)):
         return ""
     return str(record["agent"])
