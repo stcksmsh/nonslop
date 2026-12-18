@@ -123,7 +123,8 @@ nonslop docs <words>     # find the docs on a topic: index rows first, then full
 nonslop docs uncovered   # tracked files no Code glob in the docs index matches (advisory)
 nonslop ci <pr>          # wait until every check on the pull request's head finished
 nonslop status           # every slice branch and worktree: PR, CI, record, stale or unsaved work
-nonslop clean [--apply]  # list (remove, with --apply) worktrees of merged or closed PRs
+nonslop clean [--apply]  # list (remove, with --apply) worktrees of merged or closed PRs and finished agents' scratch
+nonslop scratch rm <path>...  # delete under the scratch directory; refuses outside it or through a symlink
 nonslop stats            # gate hits per rule, hook time, tokens per branch, review rounds
 
 nonslop gate [--wait]    # may this machine start a heavy job: memory, load, power, disk

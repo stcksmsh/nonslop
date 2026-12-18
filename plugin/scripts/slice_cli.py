@@ -15,7 +15,10 @@
   nonslop status [--no-remote]             every slice branch and worktree: PR, head, record,
                                            what is stale, what holds unsaved work
   nonslop clean [--apply]                  list (remove, with --apply) the worktrees of merged or
-                                           closed pull requests that hold no unsaved work
+                                           closed pull requests that hold no unsaved work, and the
+                                           scratch of agents that have finished
+  nonslop scratch rm <path>...             delete files or trees under the scratch directory;
+                                           refuses symlinks, the root and nonslop's own state
 
 No model is involved in any of these.
 """
@@ -264,6 +267,7 @@ def cmd_verify(args: list[str]) -> int:
                               main)[1].splitlines()
             if stray := slices.outside_scope(record, changed):
                 failures.append(f"changed outside the slice's scope: {', '.join(stray[:8])}")
+            failures.extend(slices.scratch_failures(main, base, head, slices.scratch_relative(tree_config)))
             try:
                 check_docs, index = docs_check.settings(tree_config)
             except ConfigError as error:
@@ -677,16 +681,81 @@ def clean_reason(entry: dict, pr: dict | None) -> str:
     return keep_reason(entry, pr)
 
 
+SCRATCH_SETTLE = 30 * 60  # seconds a finished marker must stand, unwritten after, before clean removes the scratch
+
+
+def scratch_config(main: Path) -> dict:
+    """The config whose `[env] scratch` says what `scratch rm` and `clean` may delete under: the default
+    branch's, as verify reads it, so a worktree's own .nonslop.toml cannot point them at the project's
+    files. Without one on the default branch, the main checkout's."""
+    code, text = git_out(["show", f"origin/{default_branch(main)}:.nonslop.toml"], main)
+    if code == 0:
+        try:
+            return apply_profile(tomllib.loads(text))
+        except tomllib.TOMLDecodeError as error:
+            sys.exit(f"nonslop: origin/{default_branch(main)}:.nonslop.toml: {error}")
+    loaded = load_config(main)
+    if loaded is None:
+        sys.exit("nonslop: no .nonslop.toml on the default branch or in the main checkout")
+    return loaded[0]
+
+
+def written_since_finished(folder: Path) -> bool:
+    """Whether the agent may still be running: its finished marker is younger than SCRATCH_SETTLE (a
+    builder whose stop the finish checks refused works on after it), or anything in its scratch changed
+    after the marker was written."""
+    try:
+        marked = (folder / slices.FINISHED).stat().st_mtime
+    except OSError:
+        return True
+    if time.time() - marked < SCRATCH_SETTLE:
+        return True
+    for top, dirs, files in os.walk(folder):  # does not follow symlinks
+        for name in (*dirs, *files):
+            with contextlib.suppress(OSError):  # gone meanwhile: nothing written there
+                if os.lstat(os.path.join(top, name)).st_mtime > marked:
+                    return True
+    return False
+
+
+def clean_scratch(main: Path, apply: bool) -> None:
+    """The scratch of agents that have finished: listed, or with `apply` removed through the checks of
+    `scratch rm`. A running agent's scratch has no finished marker and is not looked at."""
+    main = Path(os.path.realpath(main))  # remove_scratch opens every directory above it without following links
+    config = scratch_config(main)
+    if why := slices.scratch_setting_error(config, main):
+        print(f"keep    every scratch: {why}")
+        return
+    relative = slices.scratch_relative(config)
+    for folder in slices.finished_scratch(main / relative):
+        if written_since_finished(folder):
+            print(f"keep    scratch {folder}: its agent stopped less than {SCRATCH_SETTLE // 60} min ago or wrote "
+                  "to it since, so it may be running again")
+            continue
+        # read from the checkout down: what lies above it is not the scratch's to judge
+        path, why = slices.scratch_target(os.path.relpath(folder, main), main, [(main, relative)])
+        if path is None:
+            if why:
+                print(f"keep    scratch {folder}: {why}")
+            continue
+        if not apply:
+            print(f"remove  scratch {folder} (its agent has finished)")
+            continue
+        error = slices.remove_scratch(path)
+        print(f"keep    scratch {folder}: {error}" if error else f"removed scratch {folder}")
+
+
 def cmd_clean(args: list[str]) -> int:
     if any(arg != "--apply" for arg in args):
         usage_error("usage: nonslop clean [--apply]")
     apply = bool(args)
     config, root = project()
     main = main_root(root) or root
+    clean_scratch(main, apply)
     prs, unreadable = pull_requests(main, limit=CLEAN_PR_LIMIT)
     if prs is None:
         print(f"nonslop: GitHub unreadable ({unreadable}), so no pull request is known to be merged "
-              "or closed: nothing removed")
+              "or closed: no worktree removed")
         return 1
     removable = []
     for entry in worktree_entries(main)[1:]:  # the first is the main checkout
@@ -723,3 +792,43 @@ def cmd_clean(args: list[str]) -> int:
     else:
         print(f"{len(removable)} worktree(s), {human(freed)}, can go: `nonslop clean --apply`")
     return 0
+
+
+# ---------------------------------------------------------------- scratch
+
+def cmd_scratch(args: list[str]) -> int:
+    """`nonslop scratch rm <path>...`: delete files or trees under the scratch directory, never through a
+    symlink. Every path is checked before anything is deleted: one refusal deletes nothing."""
+    if len(args) < 2 or args[0] != "rm":
+        usage_error("usage: nonslop scratch rm <path>...")
+    root = project()[1]
+    main = main_root(root) or root
+    config = scratch_config(main)
+    if why := slices.scratch_setting_error(config, main):
+        print(f"nonslop: scratch rm: refused every path: {why}", file=sys.stderr)
+        return 1
+    relative = slices.scratch_relative(config)
+    # the main checkout's scratch, and a linked worktree's own
+    roots = list(dict.fromkeys((top, relative) for top in (main, root)))
+    cwd = Path.cwd()
+    targets, refused = [], False
+    for raw in args[1:]:
+        path, why = slices.scratch_target(raw, cwd, roots)
+        if why:
+            print(f"nonslop: scratch rm: refused `{raw}`: {why}", file=sys.stderr)
+            refused = True
+        elif path is None:
+            print(f"nothing to remove at `{raw}`")
+        else:
+            targets.append((raw, path))
+    if refused:
+        print("nonslop: scratch rm: nothing deleted", file=sys.stderr)
+        return 1
+    failed = False
+    for raw, path in targets:
+        if error := slices.remove_scratch(path):
+            print(f"nonslop: scratch rm: could not delete `{raw}`: {error}", file=sys.stderr)
+            failed = True
+        else:
+            print(f"removed {path}")
+    return 1 if failed else 0

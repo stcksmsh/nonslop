@@ -204,6 +204,60 @@ def test_piped_brace_group(repo: Path) -> None:
     check("guard denies a brace group that names the secret", '"deny"' in out and "secret" in out, out)
 
 
+def test_scratch_and_symlinks(repo: Path) -> None:
+    """Scratch stays out of git and holds no symlinks; no deletion anywhere follows a symlink."""
+    def bash(command: str) -> str:
+        return t.guard(repo, "Bash", {"command": command})
+
+    outside = repo.parent / "outside"
+    (outside / "keep").mkdir(parents=True)
+    (repo / "lnk").symlink_to(outside, target_is_directory=True)
+    (repo / ".claude" / "tmp").mkdir(parents=True, exist_ok=True)
+    (repo / ".claude" / "tmp" / "x").write_text("x\n", encoding="utf-8")
+    (repo / ".claude" / "tmp" / "sl").symlink_to(outside, target_is_directory=True)
+
+    for command in ["git add -f .claude/tmp/x", "git add .claude/tmp/x", "git add -- ./.claude/tmp/x",
+                    "git commit -m m .claude/tmp/x", "git commit -m m -- .claude/tmp/x"]:
+        out = bash(command)
+        check(f"guard denies `{command}` (scratch stays out of git)",
+              '"deny"' in out and "scratch directory" in out and "never goes into git" in out, out)
+    t.git(repo, "add", "-f", ".claude/tmp/x")
+    out = bash("git commit -m m")
+    check("guard denies a commit with a scratch file staged", '"deny"' in out and ".claude/tmp/x" in out, out)
+    t.git(repo, "rm", "-q", "--cached", ".claude/tmp/x")
+    out = bash("git commit -m m")
+    check("guard allows a commit with nothing from scratch staged", "scratch" not in out, out)
+
+    for command in ["ln -s /etc .claude/tmp/etc", "ln -s ../outside .claude/tmp/", "ln --symbolic /etc -t .claude/tmp",
+                    "cp -s src/a.py .claude/tmp/", "cp --symbolic-link src/a.py .claude/tmp/a.py"]:
+        out = bash(command)
+        check(f"guard denies `{command}` (a symlink in scratch)",
+              '"deny"' in out and "symlink in the scratch directory" in out, out)
+    for command in ["ln -s ../outside olink", "ln .claude/tmp/x .claude/tmp/y", "cp src/a.py .claude/tmp/"]:
+        out = bash(command)
+        check(f"guard allows `{command}`", "symlink" not in out, out)
+
+    for command in ["rm -r lnk/", "rm -rf lnk/.", "rm lnk/keep", "rmdir lnk/keep", "find lnk/ -delete",
+                    "find -L . -delete", "find . -follow -exec rm {} +", "rsync -aL --delete a/ b/",
+                    "rsync --copy-links --delete-after a/ b/", "rsync -a --copy-unsafe-links --del a/ b/",
+                    "rm -rf lnk/*", "rm -r lnk/k*", "rm -r ./lnk/sub/*.py", "find -H lnk -delete", "find -H . -delete",
+                    "rsync -a --delete a/ lnk", "rsync -aK --delete a/ b/", "rsync -a --keep-dirlinks --delete-after a/ b/"]:
+        out = bash(command)
+        check(f"guard denies `{command}` (a deletion through a symlink)",
+              '"deny"' in out and "follow a symlink" in out and "owner must run it themselves" in out, out)
+    out = bash("rm -r .claude/tmp/sl/")
+    check("guard's symlink deny under scratch names `scratch rm`",
+          '"deny"' in out and "nonslop scratch rm" in out, out)
+    for command in ["rm lnk", "unlink lnk", "rm -r src/", "find -L . -name '*.py'", "rsync -a --delete a/ b/",
+                    "rsync -aL a/ b/", "rsync -L --delay-updates a/ b/", "rm -f lnk*", "rm -r src/*",
+                    "rsync -aK a/ lnk", "find -P src -delete"]:
+        out = bash(command)
+        check(f"guard allows `{command}`", "symlink" not in out, out)
+    (repo / "lnk").unlink()
+    (repo / ".claude" / "tmp" / "sl").unlink()
+    (repo / ".claude" / "tmp" / "x").unlink()
+
+
 def run_tests(work: Path):
     repo = make_repo(work)
     test_guard(repo)
@@ -211,6 +265,7 @@ def run_tests(work: Path):
     test_secret_gaps(repo)
     test_nonslop_words(repo)
     test_piped_brace_group(repo)
+    test_scratch_and_symlinks(repo)
 
 
 def main():
