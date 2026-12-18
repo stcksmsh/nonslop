@@ -65,7 +65,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import slices  # noqa: E402
 from gates import run_gates  # noqa: E402
-from log_event import append  # noqa: E402
+from log_event import OWNERS, append, worktree_stamp  # noqa: E402
 from nonslop_config import (BUILDER, HANDBACK_DENIALS, ConfigError, branch_pulls_path, default_branch, git_out,  # noqa: E402
                             handback_checked, handback_denials, handback_report, last_handback, load_checked_config,
                             load_config, main_root, note_handback, pull_from_rest, read_hook_input, read_json, released_by, scratch_dir, self_fix,
@@ -394,9 +394,10 @@ def handback_tree(cwd: Path, message: str, agent: str, session: str) -> tuple[Pa
 
     Only the cloud case is redirected: cwd is the main checkout on the default branch while the builder
     worked in a worktree it made itself. A builder's own worktree, or any other branch, is judged as it is,
-    so a report cannot point the check at a sibling slice. The first agent to hand back a branch from the
-    clone holds it until its turn ends (see release_branches) or the hold goes stale; another agent naming
-    it meanwhile is not redirected."""
+    so a report cannot point the check at a sibling slice. A worktree that log_event recorded as made by an
+    agent in this session is judged only for that agent. One with no record (made by hand, by the main
+    session, or before 0.2.95) is held by the first agent to hand it back from the clone until its turn
+    ends (see release_branches) or the hold goes stale; another agent naming it meanwhile is not redirected."""
     branch = report_branch(message)
     if not branch:
         return cwd, ""
@@ -415,11 +416,34 @@ def handback_tree(cwd: Path, message: str, agent: str, session: str) -> tuple[Pa
     if tree is None:
         return cwd, (f"no worktree was found for `{branch}`, the branch your report names, in this repository, "
                      f"so {cwd} was judged")
+    maker = worktree_maker(cwd, branch, tree, session)
+    if maker == agent:
+        return tree, ""
+    if maker:
+        return cwd, (f"the worktree of `{branch}`, the branch your report names, was made by another builder "
+                     f"({maker}), so {cwd} was judged: name the branch you worked on")
     owner = claim_branch(cwd, branch, agent, session)
     if owner:
         return cwd, (f"`{branch}`, the branch your report names, is being handed back by another builder "
                      f"({owner}), so {cwd} was judged: name the branch you worked on")
     return tree, ""
+
+
+def worktree_maker(cwd: Path, branch: str, tree: Path, session: str) -> str:
+    """The agent recorded as having made `tree` for `branch` in this session, or "". A record from another
+    session, or for a worktree since removed and added again by hand, does not count."""
+    try:
+        loaded = load_config(cwd)
+    except (OSError, ValueError):
+        loaded = None
+    if loaded is None:
+        return ""
+    record = read_json(state_dir(loaded[0], cwd) / OWNERS).get(branch)
+    if not (isinstance(record, dict) and record.get("session") == session and record.get("agent")
+            and Path(str(record.get("path"))).resolve() == tree.resolve()
+            and record.get("made") == worktree_stamp(tree)):
+        return ""
+    return str(record["agent"])
 
 
 HOLD_SECONDS = 2 * 3600  # a hold older than this, or from another session, is stale: its holder never stopped

@@ -4,16 +4,23 @@
 Used for PermissionDenied: the log shows which calls auto mode refused, so the
 allow list can be extended from data instead of guesses. The gate scripts
 import `append` to log their own decisions the same way.
+
+`worktree-owner` runs after Bash instead: when a subagent's command was a
+`git worktree add`, it records which agent made which worktree, so a cloud
+hand-back is redirected only to a worktree its own builder made (done_check.handback_tree).
 Usage: log_event.py <event-name>   (hook JSON on stdin)
 """
 
 import json
+import shlex
 import sys
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from nonslop_config import load_config, read_hook_input, start_dir, state_dir  # noqa: E402
+from nonslop_config import git_out, load_config, read_hook_input, read_json, start_dir, state_dir, write_json  # noqa: E402
+
+OWNERS = "worktree-owners.json"
 
 
 def append(config: dict, root: Path, event: str, record: dict) -> None:
@@ -29,9 +36,90 @@ def append(config: dict, root: Path, event: str, record: dict) -> None:
         pass
 
 
+def worktree_stamp(tree: Path) -> int | None:
+    """When the linked worktree at `tree` was added: the mtime of its admin dir's `commondir`, which git writes
+    once at `worktree add`. A worktree removed and added again at the same path gets a new stamp. None for the
+    main checkout or a folder that is no worktree."""
+    code, out = git_out(["rev-parse", "--absolute-git-dir"], tree)
+    try:
+        return (Path(out) / "commondir").stat().st_mtime_ns if code == 0 and out else None
+    except OSError:
+        return None
+
+
+def added_worktree_words(command: str) -> list[str]:
+    """The words after `worktree add` in a shell command, or [] when it adds no worktree."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return []
+    for n in range(len(words) - 1):
+        if words[n] == "worktree" and words[n + 1] == "add":
+            return words[n + 2:]
+    return []
+
+
+def record_worktree_owner(hook_input: dict) -> None:
+    """After a subagent's `git worktree add`, record it as the maker of each linked worktree whose branch or path
+    the command names. The worktree list after the command is the truth, so `-b`, `-B`, quoting and `--detach`
+    need no parsing here. A worktree already recorded with the same stamp keeps its maker: a failed add naming an
+    existing branch does not take it over. A worktree added again gets a new stamp, so the latest maker wins."""
+    agent, command = hook_input.get("agent_id"), (hook_input.get("tool_input") or {}).get("command")
+    if not agent or not isinstance(command, str) or not (words := added_worktree_words(command)):
+        return
+    cwd = start_dir(hook_input)
+    loaded = load_config(cwd)
+    if loaded is None:
+        return
+    code, out = git_out(["worktree", "list", "--porcelain"], cwd)
+    if code != 0:
+        return
+    paths = {(cwd / word).resolve() for word in words if not word.startswith("-")}
+    made, path = [], ""
+    for line in out.splitlines():
+        if line.startswith("worktree "):
+            path = line.removeprefix("worktree ")
+        elif line.startswith("branch refs/heads/"):
+            branch = line.removeprefix("branch refs/heads/")
+            if branch in words or Path(path).resolve() in paths:
+                made.append((branch, path))
+    if not made:
+        return
+    owners_file = state_dir(loaded[0], cwd) / OWNERS
+    with owners_file.with_suffix(".lock").open("a") as handle:
+        try:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        except ImportError:
+            pass
+        owners = read_json(owners_file)
+        before = dict(owners)
+        for branch, path in made:
+            stamp = worktree_stamp(Path(path))
+            known = owners.get(branch)
+            if stamp is None or (isinstance(known, dict) and known.get("path") == path and known.get("made") == stamp):
+                continue
+            owners[branch] = {"path": path, "made": stamp, "agent": agent,
+                              "session": hook_input.get("session_id", ""), "ts": round(time.time())}
+        if owners != before:
+            write_json(owners_file, owners)
+
+
 def main() -> int:
     event = sys.argv[1] if len(sys.argv) > 1 else "event"
     hook_input = read_hook_input()
+    if event == "worktree-owner":
+        # A failed record must not fail the Bash call it follows: it is logged, not raised.
+        try:
+            record_worktree_owner(hook_input)
+        except Exception as error:
+            try:
+                loaded = load_config(start_dir(hook_input))
+            except (OSError, ValueError):
+                loaded = None
+            if loaded is not None:
+                append(*loaded, "worktree-owner", {"error": repr(error), "agent": hook_input.get("agent_id", "")})
+        return 0
     loaded = load_config(start_dir(hook_input))
     if loaded is None:
         return 0
