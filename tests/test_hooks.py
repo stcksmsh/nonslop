@@ -1084,7 +1084,15 @@ def test_handback(work: Path) -> None:
     for n in range(2):
         nonslop_config.note_handback(config, tree, "done-check", handback("x", "b20", f"toolu_b20{n}"), denied=True)
     denied, delivered, out = both(handback("BLOCKED\nopen: which format?", "b20", "toolu_b20c"), True, True)
-    check("a BLOCKED hand-back passes untouched", not denied and delivered == "BLOCKED\nopen: which format?"
+    check("a released malformed BLOCKED hand-back carries only the missing R29 fields, no slice findings",
+          not denied and delivered.startswith("BLOCKED\nopen: which format?\n\nnonslop: released")
+          and "`tried:`" in delivered and "`needs:`" in delivered and "uncommitted" not in delivered
+          and "slop-stop" not in delivered, (denied, out))
+    blocked = "BLOCKED\ntried: reran it\nneeds: decision\nopen: which format?"
+    for n in range(2):  # slop-stop holds this tree's gate edit, so it lets only a third hand-back through
+        nonslop_config.note_handback(config, tree, "done-check", handback("x", "b21", f"toolu_b21{n}"), denied=True)
+    denied, delivered, out = both(handback(blocked, "b21", "toolu_b21c"), True, True)
+    check("a BLOCKED hand-back with its R29 fields passes untouched", not denied and delivered == blocked
           and "updatedInput" not in out, (denied, out))
     for n in range(2):
         nonslop_config.note_handback(config, tree, "done-check", handback("x", "r3", f"toolu_r3{n}"), denied=True)

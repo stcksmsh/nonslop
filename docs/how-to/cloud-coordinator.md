@@ -1,6 +1,6 @@
 # Cloud coordinator brief
 
-> **Covers:** the standing brief pasted into a cloud coordinator thread: cost rules, when to reply to the channel, merging, device work. **Read when:** you are setting up or changing a cloud coordinator thread for one repository.
+> **Covers:** the standing brief pasted into a cloud coordinator thread: cost rules, when to reply to the channel, builder hand-backs, merging, device work. **Read when:** you are setting up or changing a cloud coordinator thread for one repository.
 
 The standing brief for a cloud coordinator thread.
 
@@ -20,6 +20,10 @@ Reply ONLY when one of these is true, one or two lines each:
 - **Blocked:** something only the owner can unblock (name it).
 - **Done:** the queue you were given is finished, or the owner ended the session (say where state is).
 No progress reports, no summaries of merged PRs beyond one line at Done.
+
+## Builder hand-backs
+- The session's clone stays on the default branch; a builder may make its own worktree with `git worktree add`. done-check reads the branch from the report (`branch: <name>`, or `BLOCKED <branch> <sha>`) and judges the worktree of this repository checked out on it, not the clone.
+- A refusal that says no worktree was found for a branch means the report names a branch no worktree here has checked out: the clone was judged instead. Have the builder fix its `branch:` line or check the branch out.
 
 ## Merging
 - Merge your own PRs after a clean/minor review at head and green CI, gate files included (the owner's rule).

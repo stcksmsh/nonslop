@@ -4,6 +4,7 @@ cases: a BLOCKED hand-back says what the builder tried and what it needs, and ha
 The test_handback cases live in test_hooks.py; this file gives them their own process.
 """
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -67,7 +68,7 @@ def test_self_fix(work: Path) -> None:
     code, err = handback(full + "needs: secret\n", n)
     check("R29: two `needs:` lines are refused", code == 2 and "exactly one of" in err, (code, err))
     code, err = handback("DONE 1 abc", n + 1)
-    check("R29: a DONE report is not held to the BLOCKED fields", "`tried:`" not in err and "`needs:`" not in err,
+    check("R29: a DONE report is not held to the BLOCKED fields", "rule R29" not in err and "Missing:" not in err,
           (code, err))
 
     config.write_text(CONFIG + "\n[rules]\nself_fix = false\n", encoding="utf-8")
@@ -78,9 +79,87 @@ def test_self_fix(work: Path) -> None:
     check("R29: a mistyped self_fix keeps the rule on", code == 2 and "`tried:`" in err, (code, err))
 
 
+def test_handback_worktree(work: Path) -> None:
+    """A cloud builder's hand-back is judged in the worktree its report names, not in the session's clone."""
+    base = work / "hbw"
+    base.mkdir()
+    repo = t.make_repo(base)
+    (repo / ".nonslop.toml").write_text(CONFIG.replace('["clean_tree", "pushed"]', '["clean_tree", "pushed", "pr"]'),
+                                        encoding="utf-8")
+    t.git(repo, "commit", "-qam", "require a PR")
+    t.git(repo, "push", "-q")
+    bin_dir = base / "fake-bin"
+    bin_dir.mkdir()
+    (bin_dir / "gh").write_text(f"#!{sys.executable}\n" + t.FAKE_GH_PR, encoding="utf-8")
+    (bin_dir / "gh").chmod(0o755)
+    pr_file = base / "pr.json"
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "FAKE_PR": str(pr_file)}
+    # A worktree the builder made itself, outside .claude/worktrees; the session's clone stays on main.
+    tree = base / "builder-tree"
+    t.git(repo, "worktree", "add", "-q", "-b", "claude/x", str(tree), "origin/main")
+    (tree / "src" / "x.py").write_text("X = 1\n", encoding="utf-8")
+    t.git(tree, "add", "src/x.py")
+    t.git(tree, "commit", "-qm", "x")
+    t.git(tree, "push", "-q", "-u", "origin", "claude/x")
+    head = t.git(tree, "rev-parse", "HEAD")
+    pr_file.write_text(json.dumps({"number": 1, "state": "OPEN", "headRefOid": head}), encoding="utf-8")
+    config = t.nonslop_config.load_config(repo)[0]
+
+    def handback(message: str, agent: str, cwd: Path = repo, n: int = 0) -> tuple[int, str, str]:
+        payload = {"session_id": "hbw", "cwd": str(cwd), "hook_event_name": "PreToolUse",
+                   "tool_name": "SubagentHandback", "tool_input": {"message": message},
+                   "tool_use_id": f"toolu_{agent}{n}", "agent_id": agent, "agent_type": "nonslop:builder"}
+        result = subprocess.run([sys.executable, str(PLUGIN / "scripts" / "done_check.py")],
+                                input=json.dumps(payload), capture_output=True, text=True, check=False, env=env)
+        return result.returncode, result.stdout, result.stderr
+
+    done = f"DONE 1 {head[:7]}\nbranch: claude/x\ndone: 1 -> test\n"
+    code, _, err = handback(done, "w1")
+    record = t.slices.load(config, repo, "claude/x")
+    check("done-check judges the worktree a DONE report names when cwd is the clone on main",
+          code == 0 and record.get("done_check", {}).get("sha") == head, (code, err, record))
+    code, _, err = handback(done, "w2", cwd=tree)
+    check("done-check judges cwd when it already is the named branch's worktree", code == 0, (code, err))
+
+    blocked = f"BLOCKED claude/x {head[:7]}\ntried: reran the gate\nneeds: decision\nopen: which format?\n"
+    (tree / "half.txt").write_text("unsaved\n", encoding="utf-8")
+    code, _, err = handback(blocked, "w3")
+    record = t.slices.load(config, repo, "claude/x")
+    check("a BLOCKED report naming a branch is recorded against that branch's worktree",
+          code == 0 and record.get("status") == "blocked"
+          and record.get("blocked", {}).get("worktree") == str(tree) and record["blocked"].get("uncommitted"),
+          (code, err, record))
+    (tree / "half.txt").unlink()
+
+    code, _, err = handback("DONE 1 abc\nbranch: claude/none\n", "w4")
+    check("a report naming a branch with no worktree judges cwd and says no worktree was found",
+          code == 2 and "not on a slice branch" in err and "no worktree was found for `claude/none`" in err,
+          (code, err))
+    code, _, err = handback("BLOCKED claude/none abc\nopen: which format?\n", "w5")
+    check("a malformed BLOCKED report naming a branch with no worktree says no worktree was found",
+          code == 2 and "`tried:`" in err and "no worktree was found for `claude/none`" in err, (code, err))
+
+    # The release after HANDBACK_DENIALS denied hand-backs of a malformed BLOCKED report tells the coordinator.
+    runs = [handback("BLOCKED claude/x abc\nopen: which format?\n", "w6", n=n) for n in range(3)]
+    delivered = json.loads(runs[2][1] or "{}").get("hookSpecificOutput", {}).get("updatedInput", {}).get("message", "")
+    check("the third malformed BLOCKED hand-back of one agent is let through",
+          [r[0] for r in runs] == [2, 2, 0], [r[0] for r in runs])
+    check("a released malformed BLOCKED report carries a line naming the missing R29 fields",
+          delivered.startswith("BLOCKED claude/x abc\nopen: which format?\n\nnonslop: released")
+          and "- done-check: BLOCKED report let through without the rule R29 fields" in delivered
+          and "`tried:`" in delivered and "`needs:`" in delivered, delivered)
+
+    (tree / "half.txt").write_text("unsaved\n", encoding="utf-8")
+    code, _, err = handback(done, "w7")
+    check("the slice-failure refusal names the `tried:` and `needs:` lines a BLOCKED report needs",
+          code == 2 and "uncommitted" in err and "`tried:`" in err and "`needs:`" in err, (code, err))
+    (tree / "half.txt").unlink()
+
+
 def run_tests(work: Path):
     test_handback(work)
     test_self_fix(work)
+    test_handback_worktree(work)
 
 
 def main():
