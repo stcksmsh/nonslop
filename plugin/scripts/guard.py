@@ -119,7 +119,7 @@ LONG_VALUED = {"--after-context", "--before-context", "--context", "--max-count"
 # options with which a search tool reads no file's contents: it prints help, its version or file names
 NO_CONTENT = {"rg": {"--version", "-V", "--help", "-h", "--type-list", "--files"},
               "ag": {"--version", "--help", "--list-file-types", "-g"}}
-NO_CONTENT.update(dict.fromkeys(GREPS, {"--version", "-V", "--help"}))
+NO_CONTENT.update({grep: {"--version", "-V", "--help"} for grep in GREPS})
 # options that make rg or ag read files their ignore rules (.gitignore) would skip, long and short
 NO_IGNORE = re.compile(r"--no-ignore(-vcs)?|--unrestricted|--skip-vcs-ignores|--all-types")
 NO_IGNORE_LETTERS = {"rg": {"u"}, "ag": {"u", "U", "a"}}
