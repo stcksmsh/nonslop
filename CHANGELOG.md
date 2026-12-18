@@ -9,6 +9,17 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.91
+
+The secret-read guard closes the common ways around it (audit G10) and stops refusing commands that only use `.env` as a search pattern (G11). It stays a speed bump, not a sandbox.
+
+- Guard: `.envrc`, `.npmrc`, `.pypirc`, `.pgpass` and `.aws/credentials` are secret files too.
+- Guard: a Read or Grep of a link whose target is a secret file is refused, as are `cp <secret> <dest>`, `dd if=<secret>`, `paste` and other text filters, `git diff --no-index` naming a secret, a reader given a word built around a command substitution that can spell one (`cat "$(printf .e)nv"`), `gh auth token` and `gh auth status --show-token`. `ln -s` alone and `gh auth status` are allowed.
+- Guard: a recursive `grep -r`, `rg` or `ag` over a directory that holds a secret file in its top two levels is refused unless it leaves the file out (`--exclude=.env`, `--include`, rg `-g '!.env'` or `-t`/`--type`, ag `--ignore`; rg and ag skip a gitignored file unless given `--no-ignore` or `-u`, also inside a cluster such as `-nu`, or ag `-U` or `-a`). `grep -d recurse` counts as recursive. rg or ag with no path that reads a pipe, a `( ... )` group fed by one or a `<<<` string, and `--help`, `--version`, `--type-list` or `rg --files` where an option stands, are not refused; the same search run again without the pipe is. The refusal names the file and the option to add.
+- Guard: the values of grep's, rg's and ag's common options (`-A 2`, `-m 1`, `-t py`, `-g x`, `-d 2`, `--max-count 1`) are not taken for the pattern; ag's `-A`/`-B`/`-C` take the next word only when it is a number, and its `--context` only with `=`.
+- Guard: for `grep`, `rg`, `ag`, `awk`, `sed`, `jq` and `yq` only the value of `-f`/`--file` and the operands after the pattern are files, so `grep -rn .env src/` and `jq .env package.json` are allowed; `grep -f .env x` is still refused.
+- Upgrade: none.
+
 ## 0.2.90
 
 In cloud sessions every builder hand-back was refused: done-check judged the session's clone, on the default branch, instead of the worktree the builder worked in.

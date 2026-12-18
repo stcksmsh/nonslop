@@ -81,7 +81,10 @@ SETS_VARIABLE = re.compile(r"\b(export|read|declare|env)\b|\bprintf\s+-v\b")
 # read-only filters a `gh api graphql` with an @file query may be piped into (see graphql_query)
 READ_FILTERS = frozenset({"jq", "head", "tail", "cat", "grep"})
 # Secret file names, written as globs so a glob in a command can be matched against them (glob_secret).
-SECRET_GLOBS = (".env", ".env.?*", ".secrets", ".netrc", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "?*.pem", "?*.key")
+SECRET_GLOBS = (".env", ".env.?*", ".envrc", ".secrets", ".netrc", ".npmrc", ".pypirc", ".pgpass", "id_rsa",
+               "id_dsa", "id_ecdsa", "id_ed25519", "?*.pem", "?*.key")
+# secret files known by their place, whose name alone is too common to refuse
+SECRET_PATH = re.compile(r"(?:^|/)\.aws/credentials$")
 SECRET_NAME = re.compile("|".join(fnmatch.translate(g) for g in SECRET_GLOBS), re.IGNORECASE)
 SECRET_EXEMPT_ENDS = (".example", ".sample", ".template", ".dist", ".defaults", ".pub")
 SECRET_EXEMPT = re.compile("(" + "|".join(re.escape(e) for e in SECRET_EXEMPT_ENDS) + ")$", re.IGNORECASE)
@@ -93,10 +96,36 @@ DECLARE = {"export", "declare", "typeset", "local", "readonly"}
 MAX_GLOB = 64  # longer globs are not walked (glob_secret)
 # programs whose first operand is a pattern or a program, not a file, unless one is given by option
 PATTERN_FIRST = {"grep", "egrep", "fgrep", "rg", "ag", "awk", "sed", "jq", "yq"}
-PATTERN_OPTION = re.compile(r"-[ef]|--(regexp|file|expression|from-file)(=.*)?")
+PATTERN_OPTION = re.compile(r"--(regexp|expression|file|from-file)(?:=(.*))?")
 READERS = {"cat", "less", "more", "head", "tail", "grep", "egrep", "fgrep", "rg", "ag", "awk", "sed", "cut", "sort",
            "uniq", "strings", "xxd", "od", "hexdump", "base64", "nl", "tac", "bat", "jq", "yq", "source", ".",
-           "diff", "cmp", "tee", "envsubst", "dotenv"}
+           "diff", "cmp", "tee", "envsubst", "dotenv", "paste", "column", "fold", "rev", "join", "comm", "expand",
+           "unexpand", "fmt", "pr", "iconv", "cp", "dd"}
+GREPS = {"grep", "egrep", "fgrep"}
+# grep's short options that take a value: letters after one in a cluster are that value
+GREP_VALUED = set("efABCmdD")
+# short options that take a value, per pattern-first program; any other program's are `-e` and `-f`
+SHORT_VALUED = {**dict.fromkeys(GREPS, GREP_VALUED), "rg": set("efABCmtTgjMErd"), "ag": set("ABCmGg")}
+# ag's -A, -B and -C take the next word only when it is a number; otherwise that word is the pattern
+AG_NUMERIC = set("ABC")
+# ag's long options that take a value only with `=`, and those that take the next word as one
+AG_LONG_OPTIONAL = {"--after", "--before", "--context"}
+AG_LONG_VALUED = {"--ignore", "--ignore-dir", "--depth", "--path-to-ignore"}
+# long options of grep, rg and ag that take a value, as the next word when not given with `=`
+LONG_VALUED = {"--after-context", "--before-context", "--context", "--max-count", "--type", "--type-not", "--glob",
+               "--iglob", "--replace", "--max-depth", "--threads", "--max-columns", "--encoding", "--sort", "--sortr",
+               "--include", "--exclude", "--exclude-dir", "--file-search-regex", "--label", "--devices",
+               "--directories", "--binary-files", "--colors", "--type-add", "--pre", "--pre-glob"}
+# options with which a search tool reads no file's contents: it prints help, its version or file names
+NO_CONTENT = {"rg": {"--version", "-V", "--help", "-h", "--type-list", "--files"},
+              "ag": {"--version", "--help", "--list-file-types", "-g"}}
+NO_CONTENT.update({grep: {"--version", "-V", "--help"} for grep in GREPS})
+# options that make rg or ag read files their ignore rules (.gitignore) would skip, long and short
+NO_IGNORE = re.compile(r"--no-ignore(-vcs)?|--unrestricted|--skip-vcs-ignores|--all-types")
+NO_IGNORE_LETTERS = {"rg": {"u"}, "ag": {"u", "U", "a"}}
+SCAN_MAX = 2000  # entries a recursive search's tree is scanned for, at most (secrets_below)
+SUBSTITUTION = re.compile(r"\$\([^()]*\)|`[^`]*`")
+SUBSTITUTED = "\x01"  # stands for a substitution's output in a word (substituted_secret)
 INTERPRETER = re.compile(r"python(3(\.\d+)?)?|node|deno|bun|ruby|perl|php|sh|bash|zsh|dash|fish")
 SHELLS = SH.SHELLS | {"fish"}
 BUSYBOX_SHELLS = {"sh", "ash", "hush"}  # `busybox sh ...` runs a shell
@@ -223,7 +252,7 @@ def shell_body(simple) -> str | None:
 
 def is_secret(path: str) -> bool:
     name = path.rstrip("/").rsplit("/", 1)[-1]
-    return bool(SECRET_NAME.match(name)) and not SECRET_EXEMPT.search(name)
+    return (bool(SECRET_NAME.match(name)) or bool(SECRET_PATH.search(path))) and not SECRET_EXEMPT.search(name)
 
 
 def names_secret(word: str) -> bool:
@@ -395,11 +424,201 @@ def reader_secret(simple, literal: frozenset = frozenset()) -> str | None:
     if simple.prog not in READERS and simple.argv:
         return None
     operands = [a for a in simple.argv[1:] if not a.startswith("-")]
-    if simple.prog in PATTERN_FIRST and operands and not any(PATTERN_OPTION.fullmatch(a) for a in simple.argv):
-        if is_secret(operands[0]):
-            return operands[0]
-        operands = operands[1:]
+    if simple.prog in PATTERN_FIRST:
+        operands = pattern_files(simple.argv)
+    elif simple.prog == "cp" and operands and not any(a.startswith(("-t", "--target-directory")) for a in simple.argv):
+        operands = operands[:-1]  # the last one is where it copies to
+    elif simple.prog == "dd":
+        operands = [a[3:] for a in simple.argv[1:] if a.startswith("if=")]
     return next((a for a in operands + simple.reads if (is_secret if a in literal else names_secret)(a)), None)
+
+
+def pattern_files(argv: list[str]) -> list[str]:
+    """The files a program whose first operand is a pattern or program (`grep`, `jq`, `sed`) reads:
+    the value of `-f`/`--file`, and the operands after the pattern. A pattern given by `-e` or `-f`
+    makes every operand a file. Other options' values count as operands, so a value can only make
+    the guard take a word for a file, never miss one."""
+    return search_words(argv)[0]
+
+
+def search_words(argv: list[str]) -> tuple[list[str], list[tuple[str, str | None, str | None]]]:
+    """pattern_files of `argv`, and its options in order as (word, letter, value): the letter of a
+    short option that takes a value ("" for a long one) and that value; None and None for a flag."""
+    prog = argv[0].rsplit("/", 1)[-1] if argv else ""
+    files, operands, options, given, i = [], [], [], False, 1
+    while i < len(argv):
+        arg, i = argv[i], i + 1
+        if arg == "--":
+            operands += argv[i:]
+            break
+        if not arg.startswith("-") or arg == "-":
+            operands.append(arg)
+            continue
+        kind, value = pattern_option(arg, prog) or (None, None)
+        if kind is not None and value is None:
+            following = argv[i] if i < len(argv) else ""
+            if not (prog == "ag" and kind in AG_NUMERIC and not following.isdigit()):
+                value, i = following, i + 1
+        if kind == "f":
+            files.append(value)
+        given = given or kind in ("e", "f")
+        options.append((arg, kind, value))
+    return files + (operands if given else operands[1:]), options
+
+
+def short_flags(arg: str, prog: str) -> set[str]:
+    """The letters of a short option cluster (`-rn`) that take no value: those before the first that does."""
+    if arg[:1] != "-" or arg[1:2] in ("", "-"):
+        return set()
+    valued = SHORT_VALUED.get(prog, "ef")
+    return set(arg[1:next((k for k, c in enumerate(arg) if k and c in valued), len(arg))])
+
+
+def pattern_option(arg: str, prog: str) -> tuple[str, str | None] | None:
+    """For an option of `prog` that takes a value: its letter ("e" for a pattern, `-e`/`--regexp`; "f"
+    for a file of them, `-f`/`--file`; "" for a long one) and its value when it is in the same word."""
+    if long := PATTERN_OPTION.fullmatch(arg):
+        return ("f" if "file" in long[1] else "e"), long[2]
+    if arg.startswith("--"):
+        if prog == "ag" and arg in AG_LONG_OPTIONAL:
+            return None
+        return ("", None) if arg in LONG_VALUED or prog == "ag" and arg in AG_LONG_VALUED else None
+    valued = SHORT_VALUED.get(prog, "ef")
+    k = next((k for k, c in enumerate(arg) if k and c in valued), None)
+    return None if k is None else (arg[k], arg[k + 1:] or None)
+
+
+def substituted_secret(texts: list[str]) -> str | None:
+    """A secret file a reader is given through a word built around a command substitution
+    (`cat "$(printf .e)nv"`): the substitution may print anything, so it is read as a glob, `*`
+    or, where it starts a name, `.*` too. A name that is only a substitution (`cat "$(ls)"`) is
+    the ordinary every-file case and passes."""
+    def readings(word: str) -> list[str]:
+        name = word.rsplit("/", 1)[-1]
+        if SUBSTITUTED not in word or not name.replace(SUBSTITUTED, ""):
+            return [word.replace(SUBSTITUTED, "*")]
+        dotted = word[:len(word) - len(name)] + "." + name if name.startswith(SUBSTITUTED) else word
+        return [word.replace(SUBSTITUTED, "*"), dotted.replace(SUBSTITUTED, "*")]
+
+    for text in texts:
+        masked, previous = text, None
+        while masked != previous:
+            previous, masked = masked, SUBSTITUTION.sub(SUBSTITUTED, masked)
+        if masked == text:
+            continue
+        for simple in SH.parse(masked):
+            argv = [list(w) for w in itertools.product(*(readings(a) for a in simple.argv))]
+            for words in argv[:MAX_BRACES]:
+                if hit := reader_secret(SH.Simple(words, reads=[r.replace(SUBSTITUTED, "*") for r in simple.reads])):
+                    return hit
+    return None
+
+
+def recursive_search(simple, cwd: Path, piped: bool) -> tuple[list[str], str] | None:
+    """The directories a recursive grep, rg or ag run in `cwd` searches, and the option that would
+    leave a file `{}` out of it; None for a call that searches no tree. rg and ag given no path read
+    their input when it is `piped` (or redirected) instead of searching `.`; grep -r searches `.`."""
+    prog = simple.prog
+    operands, options = search_words(simple.argv)
+    # a word counts as an option only where one stands, not as the value of -e and the like
+    if any(word in NO_CONTENT.get(prog, ()) for word, _, _ in options):
+        return None
+    if prog in GREPS:
+        recursive = any(word in ("--recursive", "--dereference-recursive", "--directories=recurse")
+                        or {"r", "R"} & short_flags(word, prog)
+                        or (value == "recurse" and (kind == "d" or word == "--directories"))
+                        for word, kind, value in options)
+        flag = "--exclude={}"
+    else:
+        recursive, flag = prog in ("rg", "ag"), "-g '!{}'" if prog == "rg" else "--ignore {}"
+    if not recursive:
+        return None
+    # an operand that is no path may be an option's value read as the pattern (`rg -m 1 TOKEN`)
+    if any(GLOB_CHARS.search(a) or "/" in a or os.path.lexists(cwd / os.path.expanduser(a)) for a in operands):
+        return [a for a in operands if os.path.isdir(cwd / os.path.expanduser(a))], flag
+    if simple.prog not in GREPS and (piped or simple.reads or simple.heredocs):
+        return None
+    return ["."], flag
+
+
+def search_skips(simple, name: str, relative: str) -> bool:
+    """`simple`'s own options leave the file `relative` (base name `name`) out of its search."""
+    def hits(pattern: str) -> bool:
+        return any(fnmatch.fnmatch(t, pattern) or fnmatch.fnmatch(t, pattern.removeprefix("**/"))
+                   for t in (name, relative))
+    values: dict[str, list[str]] = {}
+    for word, kind, value in search_words(simple.argv)[1]:
+        key, eq, attached = word.partition("=")
+        if kind:
+            key = "-" + kind
+        elif kind is None:
+            value = attached if eq else None
+        if value is not None:
+            values.setdefault(key, []).append(value)
+    if simple.prog in GREPS:
+        includes = values.get("--include", [])
+        return (any(hits(g) for g in values.get("--exclude", []))
+                or bool(includes) and not any(hits(g) for g in includes)
+                or any(relative.startswith(d.rstrip("/") + "/") for d in values.get("--exclude-dir", [])))
+    # rg's type filter keeps only files of that type, and no type is a secret file; ag's -t is a flag
+    if simple.prog == "rg" and (values.get("-t") or values.get("--type")):
+        return True
+    globs = values.get("-g", []) + values.get("--glob", []) + values.get("--iglob", [])
+    if any(g.startswith("!") and hits(g[1:]) for g in globs) or any(hits(g) for g in values.get("--ignore", [])):
+        return True
+    return any(not g.startswith("!") for g in globs) and not any(hits(g) for g in globs if not g.startswith("!"))
+
+
+def secrets_below(top: Path) -> list[Path]:
+    """Secret files in `top` and in its subdirectories, two levels down at most: a search deeper
+    than that is not followed, to keep the hook fast."""
+    found, todo, seen = [], [(top, 0)], 0
+    while todo:
+        folder, depth = todo.pop()
+        try:
+            entries = [(e, e.is_dir(follow_symlinks=False)) for e in sorted(os.scandir(folder), key=lambda e: e.name)]
+        except OSError:
+            continue
+        for entry, is_dir in entries:
+            seen += 1
+            if seen > SCAN_MAX:
+                return found
+            if is_dir:
+                if depth == 0 and entry.name != ".git":
+                    todo.append((Path(entry.path), 1))
+            elif is_secret(os.path.relpath(entry.path, top)):
+                found.append(Path(entry.path))
+    return found
+
+
+def piped_argvs(texts: list[str]) -> Counter:
+    """How often each command in `texts` (by its words) reads a stream on its stdin: one after `|`
+    or `|&`, also as the first command of a `( ... )` group there, or one given a `<<<` string."""
+    found: Counter = Counter()
+    texts = list(texts)
+    for text in texts:
+        try:
+            tokens, subs = SH._lex(text)
+        except ValueError:
+            continue
+        texts += subs  # appended while iterating, so substitutions within substitutions are read too
+        argv, piped, target = [], False, False
+        for kind, word in [*tokens, ("o", "\n")]:
+            if kind == "o":
+                if word in SH.SEPARATORS:
+                    while argv and SH.ASSIGN.match(argv[0]):
+                        argv.pop(0)
+                    if piped and argv:
+                        found[tuple(argv)] += 1
+                    piped = word in ("|", "|&") or (word == "(" and piped and not argv)
+                    argv = []
+                piped = piped or word == "<<<"
+                target = word not in SH.SEPARATORS  # a redirection: the next word is its target
+            elif target:
+                target = False
+            else:
+                argv.append(dequoted(word))
+    return found
 
 
 def assigned_secret(texts: list[str]) -> str | None:
@@ -1133,6 +1352,8 @@ class Guard:
         self.texts: list[str] = []             # its text and the scripts it runs
         self.unknown = False                   # a `cd` in it went where this hook cannot tell (change_dir)
         self.tail = ""                         # the literal path walked below that cd (Place.tail)
+        self.piped: Counter | None = None      # the words of each command in it that reads a pipe (piped_argvs)
+        self.searches: Counter = Counter()     # how often each command's words occur among self.simples
         self.unknown_from: dict = {}           # each such place -> index of the part whose cd led there
         self.final = self.start                # where its last cd leads (places)
         self.subagent = bool(hook_input.get("agent_id"))
@@ -1845,6 +2066,9 @@ class Guard:
             # Grep's glob and path are expanded as globs; a Read path is taken as written
             named = names_secret if tool == "Grep" else is_secret
             hit = next((n for n in names if isinstance(n, str) and named(n)), None)
+            # a link to a secret file reads the secret
+            hit = hit or next((real for n in names[:2] if isinstance(n, str) and n and not GLOB_CHARS.search(n)
+                               and is_secret(real := os.path.realpath(self.start / os.path.expanduser(n)))), None)
             if secrets and hit:
                 return "secret-read", self.secret_message(hit)
             return None
@@ -1874,7 +2098,8 @@ class Guard:
         if hit := self.heredoc_secret(docs, text_only) or (not text_only and self.heredoc_write(docs)):
             return hit
         self.literal = quoted_globs([command, *scripts])
-        if self.config.get("guard", {}).get("secret_read", True) and (hit := assigned_secret([command, *scripts])):
+        if self.config.get("guard", {}).get("secret_read", True) and (
+                hit := assigned_secret([command, *scripts]) or substituted_secret([command, *scripts])):
             return "secret-read", self.secret_message(hit)
         if self.subagent and hidden_nonslop(command, bodies):
             return "slice-guard", (f"`{matched_word(command)}` is not a plain nonslop call. Run nonslop as its own plain command (`nonslop status`, "
@@ -2086,11 +2311,56 @@ class Guard:
         for target in slop.write_targets(simple, SH) + target_dirs(simple):
             if reason := self.path_reason(target):
                 return "path-guard", reason
-        if secrets and (hit := reader_secret(simple, self.literal)):
-            return "secret-read", self.secret_message(hit)
-        if (secrets and (INTERPRETER.fullmatch(simple.prog) or shell_argv(simple))
-                and (hit := interpreter_secret(simple.argv[1:]))):
-            return "secret-read", self.secret_message(hit)
+        if secrets and (reason := self.secret_reason(simple, call)):
+            return "secret-read", reason
+        return None
+
+    def secret_reason(self, simple, call) -> str | None:
+        """Why `simple` (its git call `call`, if any) would put a secret into the conversation."""
+        if hit := reader_secret(simple, self.literal):
+            return self.secret_message(hit)
+        if call and call.sub == "diff" and "--no-index" in call.args and (
+                hit := next((a for a in call.args if not a.startswith("-") and names_secret(a)), None)):
+            return self.secret_message(hit)
+        if simple.prog == "gh" and simple.argv[1:2] == ["auth"] and (
+                simple.argv[2:3] == ["token"] or {"-t", "--show-token"} & set(simple.argv[3:])):
+            return ("`gh auth token` and `gh auth status --show-token` print the GitHub token, a secret; it must not "
+                    "enter the conversation. `gh auth status` shows who is logged in without it.")
+        if reason := self.recursive_reason(simple):
+            return reason
+        if (INTERPRETER.fullmatch(simple.prog) or shell_argv(simple)) and (hit := interpreter_secret(simple.argv[1:])):
+            return self.secret_message(hit)
+        return None
+
+    def recursive_reason(self, simple) -> str | None:
+        """A recursive search over a directory that holds a secret file it does not leave out. rg and ag
+        skip a file the repository ignores, unless told not to."""
+        if simple.prog not in GREPS and simple.prog not in ("rg", "ag"):
+            return None
+        if self.piped is None:  # lexed once per call, only when it holds a search
+            self.piped = piped_argvs(self.texts)
+            self.searches = Counter(tuple(s.argv) for s in self.simples)
+        # the same words run twice, once fed and once not, may search `.` the second time
+        words = tuple(simple.argv)
+        search = recursive_search(simple, self.cwd, 0 < self.piped[words] >= self.searches[words])
+        if search is None:
+            return None
+        tops, flag = search
+        letters = NO_IGNORE_LETTERS.get(simple.prog, set())
+        ignores = simple.prog not in GREPS and not any(NO_IGNORE.fullmatch(word) or letters & short_flags(word, simple.prog)
+                                                      for word, _, _ in search_words(simple.argv)[1])
+        for top in tops:
+            base = self.cwd / os.path.expanduser(top)
+            for path in secrets_below(base):
+                relative = os.path.relpath(path, base)
+                if search_skips(simple, path.name, relative):
+                    continue
+                if ignores and self.run(["git", "-C", str(path.parent), "check-ignore", "-q", path.name])[0] == 0:
+                    continue
+                shown = os.path.normpath(os.path.join(top, relative))
+                where = f"`{top}`" if top else "a computed path"  # a word made only by a substitution
+                return (f"`{simple.prog}` searches {where} recursively and would read `{shown}`, which holds secrets. "
+                        f"Add `{flag.format(path.name)}`, or name only the directories you mean to search.")
         return None
 
     @staticmethod
