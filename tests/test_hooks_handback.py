@@ -3,10 +3,12 @@ cases: a BLOCKED hand-back says what the builder tried and what it needs, and ha
 
 The test_handback cases live in test_hooks.py; this file gives them their own process.
 """
+import importlib
 import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import test_hooks as t
@@ -129,6 +131,52 @@ def test_handback_worktree(work: Path) -> None:
           code == 2 and "handed back by another builder (w1)" in err and "not on a slice branch" in err, (code, err))
     check("the branch is free once its agent's turn ends", turn_ends("w1", done) == 0
           and handback(done, "w8")[0] == 0 and turn_ends("w8", done) == 0)
+
+    holds_file = t.nonslop_config.state_dir(config, repo) / "handback-branches.json"
+
+    def held_by(agent: str, session: str, age: float) -> None:
+        holds_file.write_text(json.dumps({"claude/x": {"agent": agent, "session": session,
+                                                       "ts": time.time() - age}}), encoding="utf-8")
+
+    held_by("ghost", "other-session", 0)
+    code, _, err = handback(done, "w11")
+    check("a hold from another session is stale and does not refuse the next builder", code == 0, (code, err))
+    turn_ends("w11", done)
+    held_by("ghost", "hbw", 3 * 3600)
+    code, _, err = handback(done, "w12")
+    check("a hold older than two hours is stale and does not refuse the next builder", code == 0, (code, err))
+    turn_ends("w12", done)
+    held_by("ghost", "hbw", 60)
+    code, _, err = handback(done, "w13")
+    check("a fresh hold by another agent in the same session still refuses",
+          code == 2 and "another builder (ghost)" in err, (code, err))
+    holds_file.write_text("{}", encoding="utf-8")
+
+    # A release must not drop a claim made while it runs: the claim waits on the lock instead.
+    done_check = importlib.import_module("done_check")
+    holds_file.write_text(json.dumps({"claude/old": {"agent": "old", "session": "hbw", "ts": time.time()}}),
+                          encoding="utf-8")
+    claim = [sys.executable, "-c", "import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); "
+             "import done_check; done_check.claim_branch(Path(sys.argv[2]), 'claude/y', 'new', 'hbw')",
+             str(PLUGIN / "scripts"), str(repo)]
+    original, seen = done_check.write_json, []
+
+    def slow_write(path: Path, data: object) -> None:
+        running = subprocess.Popen(claim)
+        time.sleep(1)
+        seen.extend([running.poll(), running])
+        original(path, data)
+
+    done_check.write_json = slow_write
+    try:
+        done_check.release_branches(config, repo, "old")
+    finally:
+        done_check.write_json = original
+    seen[1].wait(timeout=30)
+    holds = json.loads(holds_file.read_text(encoding="utf-8"))
+    check("a claim made during a release waits for its lock and is kept",
+          seen[0] is None and "claude/y" in holds and "claude/old" not in holds, (seen[:1], holds))
+    holds_file.write_text("{}", encoding="utf-8")
     code, _, err = handback(done, "w2", cwd=tree)
     check("done-check judges cwd when it already is the named branch's worktree", code == 0, (code, err))
 

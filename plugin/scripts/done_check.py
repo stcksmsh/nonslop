@@ -34,7 +34,8 @@ A subagent's report names its branch (`branch: <name>`, or `BLOCKED <branch> <sh
 cwd is the main checkout on the default branch, as in a cloud session whose builder made its own
 worktree, the worktree of the same repository checked out on that branch is judged instead. With no
 such worktree cwd is judged as before, and a refusal says no worktree was found for the branch. A
-branch one agent handed back from the clone is held for it until its turn ends; another agent naming
+branch one agent handed back from the clone is held for it until its turn ends, for at most two hours
+and only in its session; another agent naming
 it is judged in cwd. In a linked worktree or on any other branch cwd is judged, whatever the report names.
 
 A builder that reports through the SubagentHandback tool has delivered its
@@ -58,6 +59,7 @@ import shutil
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -387,13 +389,14 @@ def report_branch(message: str) -> str:
     return words[1].strip("`") if len(words) > 1 and words[0] == "BLOCKED" and ":" not in words[1] else ""
 
 
-def handback_tree(cwd: Path, message: str, agent: str) -> tuple[Path, str]:
+def handback_tree(cwd: Path, message: str, agent: str, session: str) -> tuple[Path, str]:
     """The folder a subagent's report is judged in, and why it is `cwd` when the report names another branch.
 
     Only the cloud case is redirected: cwd is the main checkout on the default branch while the builder
     worked in a worktree it made itself. A builder's own worktree, or any other branch, is judged as it is,
     so a report cannot point the check at a sibling slice. The first agent to hand back a branch from the
-    clone holds it until its turn ends (see release_branches); another agent naming it is not redirected."""
+    clone holds it until its turn ends (see release_branches) or the hold goes stale; another agent naming
+    it meanwhile is not redirected."""
     branch = report_branch(message)
     if not branch:
         return cwd, ""
@@ -412,37 +415,57 @@ def handback_tree(cwd: Path, message: str, agent: str) -> tuple[Path, str]:
     if tree is None:
         return cwd, (f"no worktree was found for `{branch}`, the branch your report names, in this repository, "
                      f"so {cwd} was judged")
-    owner = claim_branch(cwd, branch, agent)
+    owner = claim_branch(cwd, branch, agent, session)
     if owner:
         return cwd, (f"`{branch}`, the branch your report names, is being handed back by another builder "
                      f"({owner}), so {cwd} was judged: name the branch you worked on")
     return tree, ""
 
 
-def claim_branch(cwd: Path, branch: str, agent: str) -> str:
-    """Hold `branch` for `agent`; the other agent that already holds it, or ""."""
+HOLD_SECONDS = 2 * 3600  # a hold older than this, or from another session, is stale: its holder never stopped
+
+
+@contextmanager
+def branch_holds(config: dict, cwd: Path):
+    """Yields the branch holds under an exclusive lock and writes them back, so concurrent hand-backs do not
+    lose each other's claims. Without fcntl (Windows) the file is not locked."""
+    holds_file = state_dir(config, cwd) / "handback-branches.json"
+    with (holds_file.parent / "handback-branches.lock").open("a") as handle:
+        try:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        except ImportError:
+            pass
+        holds = read_json(holds_file)
+        before = dict(holds)
+        yield holds
+        if holds != before:
+            write_json(holds_file, holds)
+
+
+def claim_branch(cwd: Path, branch: str, agent: str, session: str) -> str:
+    """Hold `branch` for `agent`; the other agent that holds it, or "". A stale hold is replaced."""
     try:
         loaded = load_config(cwd)
     except (OSError, ValueError):
         loaded = None
     if loaded is None:
         return ""
-    owners_file = state_dir(loaded[0], cwd) / "handback-branches.json"
-    owners = read_json(owners_file)
-    owner = owners.get(branch)
-    if owner and owner != agent:
-        return str(owner)
-    if owner != agent:
-        write_json(owners_file, {**owners, branch: agent})
+    with branch_holds(loaded[0], cwd) as holds:
+        hold = holds.get(branch)
+        live = (isinstance(hold, dict) and hold.get("session") == session
+                and isinstance(hold.get("ts"), (int, float)) and time.time() - hold["ts"] < HOLD_SECONDS)
+        if live and hold.get("agent") != agent:
+            return str(hold.get("agent"))
+        holds[branch] = {"agent": agent, "session": session, "ts": round(time.time())}
     return ""
 
 
 def release_branches(config: dict, cwd: Path, agent: str) -> None:
     """At an agent's SubagentStop: the branches it handed back from the clone are free for the next round."""
-    owners_file = state_dir(config, cwd) / "handback-branches.json"
-    owners = read_json(owners_file)
-    if agent and agent in owners.values():
-        write_json(owners_file, {branch: owner for branch, owner in owners.items() if owner != agent})
+    with branch_holds(config, cwd) as holds:
+        for branch in [b for b, hold in holds.items() if isinstance(hold, dict) and hold.get("agent") == agent]:
+            del holds[branch]
 
 
 def check(hook_input: dict, report: str | None, let_go: list[str] | None = None) -> int:
@@ -453,7 +476,7 @@ def check(hook_input: dict, report: str | None, let_go: list[str] | None = None)
     agent = hook_input.get("agent_id", "")
     cwd = start_dir(hook_input)
     message = report if report is not None else hook_input.get("last_assistant_message") or ""
-    cwd, not_found = handback_tree(cwd, message, agent) if agent else (cwd, "")
+    cwd, not_found = handback_tree(cwd, message, agent, session) if agent else (cwd, "")
     if message.lstrip().startswith("BLOCKED"):
         # A BLOCKED report passes whatever the slice's state; the log and the slice record need it.
         try:
