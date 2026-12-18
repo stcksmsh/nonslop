@@ -173,6 +173,13 @@ TEXT_ONLY = {"cat", "tee", "echo", "printf", "gh", "git", "cd", "pushd", "popd",
 # `nonslop` as a word or a path's last part; not `.nonslop.toml`, `nonslop_config` or `tmp/nonslop/`
 NONSLOP = re.compile(r"(?<![\w.-])nonslop(?![\w./-])")
 NONSLOP_PROG = re.compile(r"(?:.*/)?(?:bin|cli)/nonslop|nonslop")
+NONSLOP_WORD = re.compile(r"[^\s\"'`;&|()]*" + NONSLOP.pattern + r"[^\s\"'`;&|()]*")  # for the deny text
+# a GitHub repo slug or path given to gh (`--repo o/nonslop`, `repos/o/nonslop/pulls/5`, a URL), and a
+# remote URL with its host given to git: names of a repository, which gh and git do not run
+GH_REPO = re.compile(r"(?:https://[\w.-]+/|repos/)?\w[\w.-]*/nonslop(?:/[\w.-]+)*/?")
+GIT_URL = re.compile(r"(?:(?:https|ssh|git)://\w[\w.-]*(?::\d+)?/|\w[\w.-]*@\w[\w.-]*:)(?:[\w.-]+/)*nonslop(?:\.git)?/?")
+REPO_CALLS = {"gh": {"pr", "issue", "api", "run", "workflow", "search", "label"},
+              "git": {"clone", "fetch", "ls-remote", "pull", "remote"}}
 # the programs a subagent may name nonslop to: they only read, and run nothing they are given
 SEARCHERS = {"grep", "egrep", "fgrep", "cat", "head", "tail", "wc"}
 NOT_LITERAL = re.compile(r"[$`*?\[{]")  # a word the shell may expand into other words
@@ -593,7 +600,8 @@ def secrets_below(top: Path) -> list[Path]:
 
 def piped_argvs(texts: list[str]) -> Counter:
     """How often each command in `texts` (by its words) reads a stream on its stdin: one after `|`
-    or `|&`, also as the first command of a `( ... )` group there, or one given a `<<<` string."""
+    or `|&`, also as the first command of a `( ... )` or `{ ...; }` group there, or one given a `<<<`
+    string."""
     found: Counter = Counter()
     texts = list(texts)
     for text in texts:
@@ -616,7 +624,7 @@ def piped_argvs(texts: list[str]) -> Counter:
                 target = word not in SH.SEPARATORS  # a redirection: the next word is its target
             elif target:
                 target = False
-            else:
+            elif not (word == "{" and piped and not argv):
                 argv.append(dequoted(word))
     return found
 
@@ -951,7 +959,29 @@ def plain_mentions(argv: list[str], command: str, lone: bool) -> int:
         return named
     if lone and file_call(words) and sum(len(NONSLOP.findall(w)) for w in words[1:] if "/" in w) == named:
         return named
+    if lone and (repo_names(words) == named
+                 or words[0] in ("echo", "printf") and not any(w.startswith("-v") for w in words)):
+        return named
     return 0
+
+
+def repo_names(words: list[str]) -> int:
+    """The `nonslop` words in a gh or git call (REPO_CALLS) that name a repository (GH_REPO, GIT_URL).
+    For gh, also as an option's value (`-R o/nonslop`, `--repo=o/nonslop`). For git, only as an
+    argument after the subcommand, `--` or another argument: git takes clustered (`-vu <prog>`) and
+    abbreviated (`--upl <prog>`) options whose value it runs, so no word after an option counts."""
+    if len(words) < 3 or words[1] not in REPO_CALLS.get(words[0], ()):
+        return 0
+    gh, count = words[0] == "gh", 0
+    for prev, word in itertools.pairwise(words[1:]):
+        name, eq, value = word.partition("=")
+        if gh and word.startswith("-") and not (eq and name.startswith("--")):
+            continue
+        if not gh and (word.startswith("-") or prev.startswith("-") and prev != "--"):
+            continue
+        if (GH_REPO if gh else GIT_URL).fullmatch(value if word.startswith("-") else word):
+            count += len(NONSLOP.findall(word))
+    return count
 
 
 def without_directories(command: str) -> str:
@@ -981,25 +1011,22 @@ def without_directories(command: str) -> str:
     return command
 
 
-def matched_word(command: str) -> str:
-    """The word of `command` that names nonslop, for the deny text."""
-    for kind, raw in SH._lex(without_directories(command))[0]:
-        if kind == "w" and (hit := re.search(r"[^\s\"'`;&|()]*nonslop[^\s\"'`;&|()]*", dequoted(raw))):
-            return hit.group()
-    return "nonslop"
+def named_word(texts: list[str]) -> str | None:
+    """The first word in `texts` that names nonslop, for the deny text."""
+    return next((hit.group() for text in texts if (hit := NONSLOP_WORD.search(dequoted(text)))), None)
 
 
-def hidden_nonslop(command: str, bodies: list[str]) -> bool:
-    """Whether `command` names nonslop anywhere but in plain_mentions: in a substitution, a script, a
-    wrapper's or another program's words, a redirection, a comment. `bodies` are heredoc bodies read
-    only as text, where it may be named."""
+def hidden_nonslop(command: str, bodies: list[str]) -> str | None:
+    """The word where `command` names nonslop anywhere but in plain_mentions: in a substitution, a
+    script, a wrapper's or another program's words, a redirection, a comment; None if it does not.
+    `bodies` are heredoc bodies read only as text, where it may be named."""
     command = without_directories(command)
     named = len(NONSLOP.findall(dequoted(command))) - sum(len(NONSLOP.findall(dequoted(b))) for b in bodies)
     if named <= 0:
-        return False
+        return None
     tokens, subs = SH._lex(command)
     if subs:
-        return True
+        return named_word(subs) or "nonslop"
     groups, argv, target = [], [], False
     for kind, word in [*tokens, ("o", "\n")]:
         if kind == "o":
@@ -1023,7 +1050,13 @@ def hidden_nonslop(command: str, bodies: list[str]) -> bool:
         own = [dequoted(w) for w in groups[0] if w not in values]
         lone = not (any(w in SETTERS or "GIT_" in w or GIT_RUNS.fullmatch(w) for w in own)
                     or SH.ASSIGN.match(groups[0][0]))
-    return named > sum(plain_mentions(argv, command, lone) for argv in groups)
+    plain = [plain_mentions(argv, command, lone) for argv in groups]
+    if named <= sum(plain):
+        return None
+    # the first group with a mention not counted; else it is in a redirection target or a comment
+    word = next((named_word(argv) for argv, count in zip(groups, plain, strict=True)
+                 if count < sum(len(NONSLOP.findall(dequoted(w))) for w in argv)), None)
+    return word or named_word([command]) or "nonslop"
 
 
 def short_values(argv: list[str], letter: str, takes: str, old_style: bool = False) -> list[str]:
@@ -2101,8 +2134,8 @@ class Guard:
         if self.config.get("guard", {}).get("secret_read", True) and (
                 hit := assigned_secret([command, *scripts]) or substituted_secret([command, *scripts])):
             return "secret-read", self.secret_message(hit)
-        if self.subagent and hidden_nonslop(command, bodies):
-            return "slice-guard", (f"`{matched_word(command)}` is not a plain nonslop call. Run nonslop as its own plain command (`nonslop status`, "
+        if self.subagent and (word := hidden_nonslop(command, bodies)):
+            return "slice-guard", (f"`{word}` is not a plain nonslop call. Run nonslop as its own plain command (`nonslop status`, "
                                    "`python3 cli/nonslop slice verify claude/x`) with literal words: not through "
                                    "xargs, a shell, `eval`, a substitution, a variable or another program, and not "
                                    "named in its words except to search for it (`grep -rn nonslop scripts/`).")

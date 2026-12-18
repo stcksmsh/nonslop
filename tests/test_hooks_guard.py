@@ -150,11 +150,67 @@ def test_secret_gaps(repo: Path) -> None:
         link.unlink()
 
 
+def test_nonslop_words(repo: Path) -> None:
+    """A subagent's word that only ends in `nonslop` (a repo slug or URL given to gh or git) and a lone
+    echo of it run nothing; a path that may be run, or text that can reach a program, still counts."""
+    def bash(command: str) -> str:
+        return t.guard(repo, "Bash", {"command": command}, "a1")
+
+    for command in ["gh pr view 5 --repo stcksmsh/nonslop", "git clone git@github.com:stcksmsh/nonslop.git",
+                    "git clone git@github.com:stcksmsh/nonslop", "gh pr view 5 -R stcksmsh/nonslop",
+                    "gh pr list --repo=stcksmsh/nonslop", "gh api repos/stcksmsh/nonslop/pulls/5 -q .x",
+                    "git clone https://github.com/stcksmsh/nonslop", "git ls-remote https://github.com/stcksmsh/nonslop",
+                    "gh pr view https://github.com/stcksmsh/nonslop/pull/5",
+                    "git fetch git@h:x/nonslop", "git clone git@h:x/nonslop ./r", "git clone -- git@h:x/nonslop",
+                    "echo nonslop", "printf '%s\\n' nonslop"]:
+        out = bash(command)
+        check(f"guard allows a subagent `{command}`", out.strip() == "", out)
+    for command in ["echo nonslop | sh", "echo nonslop > f", "echo $(nonslop status)", "stcksmsh/nonslop status",
+                    "printf -v x nonslop", "echo nonslop; x",
+                    "gh pr view 5 --repo stcksmsh/nonslop --json title -q .title | xargs -I{} {} status",
+                    "gh pr view 5 --repo stcksmsh/nonslop && stcksmsh/nonslop status",
+                    "gh config set editor stcksmsh/nonslop", "gh alias set y '!stcksmsh/nonslop status'",
+                    "gh repo clone stcksmsh/nonslop -- --upload-pack=stcksmsh/nonslop",
+                    "git clone --upload-pack git@h:x/nonslop ./r", "git clone -u git@h:x/nonslop ./r",
+                    "git push --receive-pack=git@h:x/nonslop origin HEAD", "git clone stcksmsh/nonslop",
+                    "git config core.sshCommand git@h:x/nonslop", "git clone ext::stcksmsh/nonslop",
+                    "git clone ssh://-oProxyCommand=x/nonslop", "git -c x=y clone git@h:x/nonslop",
+                    # an option's attached value is what git runs, never a repo name
+                    "git clone -ugit@h:x/nonslop ./r", "git clone --upload-pack=nonslop ./r",
+                    "git clone -ccore.sshCommand=nonslop@h:x/nonslop git@h:x/y",
+                    "git clone -c core.sshCommand=nonslop git@h:x/y",
+                    "git clone --config=core.sshCommand=x/nonslop git@h:x/y",
+                    "git clone --upload-pack=git@h:x/nonslop ./r",
+                    # git takes clustered and abbreviated options, so no word after an option is a repo name
+                    "git clone -vu git@h:x/nonslop ./r", "git clone -qu git@h:x/nonslop ./r",
+                    "git clone --upload-p git@h:x/nonslop ./r", "git clone --upl git@h:x/nonslop ./r",
+                    "git fetch --rec git@h:x/nonslop", "git clone --conf=core.sshCommand=x/nonslop git@h:x/y",
+                    "git clone --templ git@h:x/nonslop ./r", "git clone --upl=git@h:x/nonslop ./r",
+                    "echo nonslop >> f", "echo nonslop |& sh", "echo nonslop \\\n| sh"]:
+        out = bash(command)
+        check(f"guard denies a subagent `{command}`", '"deny"' in out and "slice" in out, out)
+    out = bash('x=1; ls /tmp/nonslop-dir && bash -c "nonslop status"')
+    check("guard's nonslop deny quotes the word it did not count",
+          "`nonslop` is not a plain" in out and "nonslop-dir" not in out, out)
+    out = bash("nonslop status; bash -c 'tools/nonslop status'")
+    check("guard's nonslop deny skips a word that stands", "`tools/nonslop` is not a plain" in out, out)
+
+
+def test_piped_brace_group(repo: Path) -> None:
+    """A `{ ...; }` group after a pipe reads the pipe like a `( ... )` subshell does."""
+    out = t.guard(repo, "Bash", {"command": "cat a | { rg -u foo; }"})
+    check("guard allows a search in a brace group that reads a pipe", out.strip() == "", out)
+    out = t.guard(repo, "Bash", {"command": "cat a | { rg -u foo .env; }"})
+    check("guard denies a brace group that names the secret", '"deny"' in out and "secret" in out, out)
+
+
 def run_tests(work: Path):
     repo = make_repo(work)
     test_guard(repo)
     test_slop_pre_gate_ask(repo)
     test_secret_gaps(repo)
+    test_nonslop_words(repo)
+    test_piped_brace_group(repo)
 
 
 def main():
