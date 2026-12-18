@@ -9,6 +9,12 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.94
+
+The slop check at a cloud hand-back judges the builder's worktree.
+
+- `slop_stop.py` now works in the folder done-check judges: when a builder's hand-back comes from the main checkout on the default branch, the branch read, the unchanged-since-start test, the approved-gate and release records and the `slop hook stop` run all use the worktree the report names. Before, the cloud case skipped the hand-back as "not a slice branch" and the full slop check never ran on the builder's work. Local cases and the main session's Stop are unchanged.
+
 ## 0.2.93
 
 Fewer false denies from the guard's subagent nonslop check and its secret-read check.

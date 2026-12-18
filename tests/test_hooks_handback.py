@@ -232,10 +232,56 @@ def test_handback_worktree(work: Path) -> None:
     (tree / "half.txt").unlink()
 
 
+def test_slop_stop_worktree(work: Path) -> None:
+    """slop-stop judges the worktree a cloud hand-back's report names, as done-check does."""
+    base = work / "sst"
+    base.mkdir()
+    repo = t.make_repo(base)
+    tree = base / "builder-tree"
+    t.git(repo, "worktree", "add", "-q", "-b", "claude/x", str(tree), "origin/main")
+    (tree / "pyproject.toml").write_text('[tool.ruff.lint]\nignore = ["E501"]\n', encoding="utf-8")
+    t.git(tree, "add", "pyproject.toml")
+    t.git(tree, "commit", "-qm", "weaken lint")
+    t.git(tree, "push", "-q", "-u", "origin", "claude/x")
+    config = t.nonslop_config.load_config(repo)[0]
+    env = {**os.environ, "SLOP_ALL": "1"}
+
+    def slop_stop(message: str, agent: str, event: str = "SubagentHandback") -> tuple[int, str]:
+        payload = {"session_id": "sst", "cwd": str(repo), "agent_id": agent, "agent_type": t.nonslop_config.BUILDER,
+                   "tool_use_id": f"toolu_{agent}"}
+        if event == "SubagentHandback":
+            payload |= {"hook_event_name": "PreToolUse", "tool_name": event, "tool_input": {"message": message}}
+        else:
+            payload |= {"hook_event_name": event, "last_assistant_message": message}
+        result = subprocess.run([sys.executable, str(PLUGIN / "scripts" / "slop_stop.py")], input=json.dumps(payload),
+                                capture_output=True, text=True, check=False, env=env)
+        return result.returncode, result.stderr
+
+    done = "DONE 1 abc\nbranch: claude/x\n"
+    code, err = slop_stop(done, "s1")
+    check("slop-stop judges the worktree a report names when cwd is the clone on main",
+          code == 2 and "slopstop" in err, (code, err))
+    holds_file = t.nonslop_config.state_dir(config, repo) / "handback-branches.json"
+    holds_file.write_text("{}", encoding="utf-8")
+    check("slop-stop at SubagentStop reads the report from the last message",
+          slop_stop(done, "s2", "SubagentStop")[0] == 2)
+    holds_file.write_text("{}", encoding="utf-8")
+    holds_file.write_text(json.dumps({"claude/x": {"agent": "ghost", "session": "sst", "ts": time.time()}}),
+                          encoding="utf-8")
+    code, err = slop_stop(done, "s3")
+    check("slop-stop does not judge a worktree whose branch another agent holds", code == 0, (code, err))
+    holds_file.write_text("{}", encoding="utf-8")
+    code, err = slop_stop("DONE 1 abc\nbranch: claude/none\n", "s4")
+    check("slop-stop does not judge a report naming a branch with no worktree", code == 0, (code, err))
+    code, err = slop_stop("DONE 1 abc\n", "s5")
+    check("slop-stop does not judge a report naming no branch", code == 0, (code, err))
+
+
 def run_tests(work: Path):
     test_handback(work)
     test_self_fix(work)
     test_handback_worktree(work)
+    test_slop_stop_worktree(work)
 
 
 def main():
