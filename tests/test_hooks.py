@@ -932,7 +932,7 @@ def test_handback(work: Path) -> None:
     code, _, err = script("done_check.py", handback("DONE 1 abc", "r1", "toolu_r1", "nonslop:reviewer"))
     check("done-check leaves a reviewer's hand-back alone", code == 0, err)
     (state / "done-check.json").unlink(missing_ok=True)
-    code, _, err = script("done_check.py", handback("BLOCKED\nopen: which format?", "b2", "toolu_b2"))
+    code, _, err = script("done_check.py", handback("BLOCKED\ntried: x\nneeds: decision\nopen: which format?", "b2", "toolu_b2"))
     check("done-check lets a BLOCKED hand-back through", code == 0, err)
     (state / "done-check.json").unlink(missing_ok=True)
     code, _, err = script("done_check.py", subagent_stop("b3", "SubagentHandback", "toolu_b3"))
