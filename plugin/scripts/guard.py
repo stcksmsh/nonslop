@@ -176,8 +176,8 @@ NONSLOP_PROG = re.compile(r"(?:.*/)?(?:bin|cli)/nonslop|nonslop")
 NONSLOP_WORD = re.compile(r"[^\s\"'`;&|()]*" + NONSLOP.pattern + r"[^\s\"'`;&|()]*")  # for the deny text
 # a GitHub repo slug or path given to gh (`--repo o/nonslop`, `repos/o/nonslop/pulls/5`, a URL), and a
 # remote URL with its host given to git: names of a repository, which gh and git do not run
-GH_REPO = re.compile(r"(?:https://[\w.-]+/|repos/)?[\w.-]+/nonslop(?:/[^\s$`]*)?")
-GIT_URL = re.compile(r"(?:(?:https|ssh|git)://\w[\w.-]*(?::\d+)?/|[\w.-]+@\w[\w.-]*:)(?:[\w.-]+/)*nonslop(?:\.git)?/?")
+GH_REPO = re.compile(r"(?:https://[\w.-]+/|repos/)?\w[\w.-]*/nonslop(?:/[\w.-]+)*/?")
+GIT_URL = re.compile(r"(?:(?:https|ssh|git)://\w[\w.-]*(?::\d+)?/|\w[\w.-]*@\w[\w.-]*:)(?:[\w.-]+/)*nonslop(?:\.git)?/?")
 REPO_CALLS = {"gh": {"pr", "issue", "api", "run", "workflow", "search", "label"},
               "git": {"clone", "fetch", "ls-remote", "pull", "remote"}}
 REPO_RUNS = {"-u", "--upload-pack", "--receive-pack", "--exec", "-c", "--config", "--template"}
@@ -968,15 +968,16 @@ def plain_mentions(argv: list[str], command: str, lone: bool) -> int:
 
 def repo_names(words: list[str]) -> int:
     """The `nonslop` words in a gh or git call (REPO_CALLS) that name a repository (GH_REPO, GIT_URL),
-    except as the value of an option that git runs or configures (REPO_RUNS)."""
+    except as the value of an option that git runs or configures (REPO_RUNS). An option word counts only
+    as `--name=<value>`: an attached short value (`-u<prog>`, `-c<key>=<prog>`) never does."""
     if len(words) < 3 or words[1] not in REPO_CALLS.get(words[0], ()):
         return 0
     pattern, count = GH_REPO if words[0] == "gh" else GIT_URL, 0
     for prev, word in itertools.pairwise(words[1:]):
         name, eq, value = word.partition("=")
-        if prev in REPO_RUNS or eq and name in REPO_RUNS:
+        if prev in REPO_RUNS or name in REPO_RUNS or word.startswith("-") and not (eq and name.startswith("--")):
             continue
-        if pattern.fullmatch(value if eq and name.startswith("-") else word):
+        if pattern.fullmatch(value if word.startswith("-") else word):
             count += len(NONSLOP.findall(word))
     return count
 

@@ -173,7 +173,14 @@ def test_nonslop_words(repo: Path) -> None:
                     "git clone --upload-pack git@h:x/nonslop ./r", "git clone -u git@h:x/nonslop ./r",
                     "git push --receive-pack=git@h:x/nonslop origin HEAD", "git clone stcksmsh/nonslop",
                     "git config core.sshCommand git@h:x/nonslop", "git clone ext::stcksmsh/nonslop",
-                    "git clone ssh://-oProxyCommand=x/nonslop", "git -c x=y clone git@h:x/nonslop"]:
+                    "git clone ssh://-oProxyCommand=x/nonslop", "git -c x=y clone git@h:x/nonslop",
+                    # an option's attached value is what git runs, never a repo name
+                    "git clone -ugit@h:x/nonslop ./r", "git clone --upload-pack=nonslop ./r",
+                    "git clone -ccore.sshCommand=nonslop@h:x/nonslop git@h:x/y",
+                    "git clone -c core.sshCommand=nonslop git@h:x/y",
+                    "git clone --config=core.sshCommand=x/nonslop git@h:x/y",
+                    "git clone --upload-pack=git@h:x/nonslop ./r",
+                    "echo nonslop >> f", "echo nonslop |& sh", "echo nonslop \\\n| sh"]:
         out = bash(command)
         check(f"guard denies a subagent `{command}`", '"deny"' in out and "slice" in out, out)
     out = bash('x=1; ls /tmp/nonslop-dir && bash -c "nonslop status"')
