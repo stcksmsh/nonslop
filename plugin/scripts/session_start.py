@@ -117,9 +117,8 @@ def render_project_rules(config: dict) -> str:
     lines = [f"- Slice branches are named `{prefix}<slice>`; only those are checked as finished slices at Stop."]
     scratch = slices.scratch_relative(config)
     lines.append(
-        f"- Scratch: the main checkout's `{scratch}/<agent id>/` (main session: `main/`), not home, `/tmp`, `~/.cache`. "
-        "It holds only what can be deleted at any time without loss; what must survive goes in the repo or the "
-        "state file. Never commit it; delete with `nonslop scratch rm`."
+        f"- Scratch: `{scratch}/<agent id>/` in the main checkout (`main/` for the main session), not home or `/tmp`. "
+        "Only what can be deleted at any time without loss; what must survive goes in the repo or the state file."
     )
     if sink := env.get("audio_sink"):
         lines.append(
