@@ -75,10 +75,44 @@ def test_slop_pre_gate_ask(repo: Path) -> None:
     test.unlink()
 
 
+def test_secret_gaps(repo: Path) -> None:
+    """Secret reads that got past the guard (audit G10), and `.env` taken as a file where it is a pattern
+    (G11). The repo holds a gitignored `.env` at its root and none under src/."""
+    def bash(command: str) -> str:
+        return t.guard(repo, "Bash", {"command": command})
+
+    for command in ["grep -r API_KEY .", "git diff --no-index /dev/null .env", "cp .env x", "dd if=.env",
+                    "paste .env", "cat \"$(printf .e)nv\"", "gh auth token", "gh auth status --show-token",
+                    "cat .envrc", "cat ~/.aws/credentials", "cat .npmrc", "grep -f .env x", "grep -rn TOKEN",
+                    "rg --no-ignore TOKEN", "grep -e TOKEN -r ."]:
+        out = bash(command)
+        check(f"guard denies secret read `{command}`", '"deny"' in out and "secret" in out, out)
+    out = bash("grep -r API_KEY .")
+    check("guard's recursive-search deny names the secret file and the exclude flag",
+          "`.env`" in out and "--exclude=.env" in out, out)
+    for command in ["grep -rn .env src/", "jq .env package.json", "ln -s .env x", "gh auth status",
+                    "grep -r --exclude=.env API_KEY .", "rg TOKEN", "cp .env.example x", "grep -rn TOKEN src",
+                    "sed -e s/.env/x/ src/a.py"]:
+        out = bash(command)
+        check(f"guard allows `{command}`", out.strip() == "", out)
+    link = repo / "linked"
+    link.symlink_to(".env")
+    try:
+        out = t.guard(repo, "Read", {"file_path": str(link)})
+        check("guard denies Read of a link to .env", '"deny"' in out and "secret" in out, out)
+        out = t.guard(repo, "Grep", {"pattern": "TOKEN", "path": str(link)})
+        check("guard denies Grep of a link to .env", '"deny"' in out and "secret" in out, out)
+        out = t.guard(repo, "Read", {"file_path": str(repo / "src" / "a.py")})
+        check("guard allows Read of a plain file", out.strip() == "", out)
+    finally:
+        link.unlink()
+
+
 def run_tests(work: Path):
     repo = make_repo(work)
     test_guard(repo)
     test_slop_pre_gate_ask(repo)
+    test_secret_gaps(repo)
 
 
 def main():
