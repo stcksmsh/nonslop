@@ -140,7 +140,7 @@ If any fails, the merge is denied with the list of reasons. `[merge] guard = fal
 
 ## Gate files
 
-Agents may not edit what decides whether their work passes. The slop checks report a change to any of these as `gate-tampered`, and the `PreToolUse` hook denies the edit (also through Bash):
+Agents may not edit what decides whether their work passes without the owner's approval of that edit. The slop checks report a change to any of these as `gate-tampered`, and the `PreToolUse` hook stops the edit (also through Bash). In an attended interactive session in Manual mode (`permission_mode` `default`, `CLAUDE_CODE_ENTRYPOINT=cli`, not remote, not `CLAUDE_CODE_SESSION_ATTENDED=0`; subagents too, whose prompts reach the main session) it returns a permission `ask`, so the owner approves or refuses that one edit. Everywhere else (cloud, Remote Control, `claude -p`, and the `acceptEdits`, `plan`, `auto`, `dontAsk` and `bypassPermissions` modes, where an ask may be refused unseen or approved without the owner) it denies the edit and says to hand the owner a ready-to-run script or command for the change. `hits.jsonl` logs the decision as `ask` or `deny`. Added suppressions and weakened or removed tests are denied in every context. The protected files:
 
 - `.nonslop.toml`, `.slop.toml`, `.slop/**`, `.claude/settings.json`, `.claude/settings.local.json`, `.claude/hooks/**`;
 - lint, type-check, test-runner and formatter configuration (`ruff.toml`, `pyrightconfig.json`, `pytest.ini`, `conftest.py`, `setup.cfg`, `biome.json`, `eslint.config.*`, `jest.config.*`, `clippy.toml`, `rustfmt.toml`, `.golangci.yml` and others), and the lint sections of `Cargo.toml`, `pyproject.toml`, `package.json`, Gradle files and `tsconfig.json`;
@@ -151,7 +151,7 @@ Agents may not edit what decides whether their work passes. The slop checks repo
 
 The full list is `PROTECTED_DEFAULT` in [tools/slopstop/slop.py](../../plugin/tools/slopstop/slop.py). nonslop's own state, `<scratch>/nonslop/` (logs, slice records, retry counters), is not on that list: the guard denies edits and shell writes there as `path-guard` (see [Hooks](#hooks)).
 
-**An owner-approved gate change.** When you approve a change to a gate file for one slice, the coordinator adds a `## Gate files` section to the brief listing exactly those paths (globs stay inside one path segment). `slice verify` then passes `gate-tampered` on those paths and prints `owner-approved gate change: <path>`; any other gate path still fails. The hooks still keep the builder out of gate files, so the coordinator applies the approved change itself through the GitHub API.
+**An owner-approved gate change.** When you approve a change to a gate file for one slice, the coordinator adds a `## Gate files` section to the brief listing exactly those paths (globs stay inside one path segment). `slice verify` then passes `gate-tampered` on those paths and prints `owner-approved gate change: <path>`; any other gate path still fails. A builder's gate edit still needs the owner's answer to the prompt, or is denied where nobody can answer, so the coordinator applies the approved change itself through the GitHub API, or hands the owner a ready-to-run script for it.
 
 ## The state file
 
