@@ -148,11 +148,10 @@ def attribution_text_problems() -> list[str]:
     return problems
 
 
-
 def fix_first_text_problems() -> list[str]:
     """A failure in the slice's scope or a finding on the branch's own lines is fixed, not reported as BLOCKED."""
     return [f"{rel}: does not say in-scope failures are fixed, not reported" for rel in ("plugin/rules/core.md", "plugin/agents/builder.md")
-            if "are yours: fix them, do not report them." not in (ROOT / rel).read_text()]
+            if "is yours to fix, even if old; never work around it." not in (ROOT / rel).read_text()]
 
 
 def main() -> int:
