@@ -184,20 +184,27 @@ def check_scope(config: dict, cwd: Path, branch: str) -> str | None:
 
 
 GATE_FAILED = re.compile(r"gate '([^']+)' (?:failed \(exit|exited 0 but)")
-GATE_STALLED = re.compile(r"gate '[^']+' (?:timed out|cut off|could not start)")
+GATE_STALLED = re.compile(r"gate '([^']+)' (?:timed out|cut off|could not start)")
+
+
+def named_gates(gates: list[str]) -> str:
+    return ("Gate " if len(gates) == 1 else "Gates ") + ", ".join(f"`{gate}`" for gate in gates)
 
 
 def fix_first(failures: list[str], scope: list[str]) -> str:
-    """The sentence telling a builder that a failing gate's cause in its scope is its own to fix, or "".
-    A gate that timed out, was cut off or could not start gets none: a missing tool or a slow machine is
-    a fair BLOCKED, and this sentence would talk the builder out of it."""
+    """Tells a builder that a failing gate's cause in its scope is its own to fix, or "".
+    A gate that timed out, was cut off or could not start is not told so: a missing tool or a slow
+    machine is a fair BLOCKED. Next to a gate that failed, it is named with the old wording."""
     gates = [m.group(1) for problem in failures if (m := GATE_FAILED.match(problem))]
-    if not gates or not scope or any(GATE_STALLED.match(problem) for problem in failures):
+    if not gates or not scope:
         return ""
-    named = ", ".join(f"`{gate}`" for gate in gates)
-    lead = f"Gate {named} fails. If its cause" if len(gates) == 1 else f"Gates {named} fail. If a cause"
-    return (f"{lead} is in your scope ({', '.join(scope)}), fix it, even if it failed before your change. "
-            "Report BLOCKED only if the cause is outside that scope, and name the file.")
+    lead = "fails. If its cause" if len(gates) == 1 else "fail. If a cause"
+    advice = (f"{named_gates(gates)} {lead} is in your scope ({', '.join(scope)}), fix it, even if it failed "
+              "before your change. Report BLOCKED only if the cause is outside that scope, and name the file.")
+    if stalled := [m.group(1) for problem in failures if (m := GATE_STALLED.match(problem))]:
+        advice += (f" {named_gates(stalled)} did not run to the end. If you cannot resolve this, end with a "
+                   "report that starts with BLOCKED.")
+    return advice
 
 
 def collect_failures(config: dict, cwd: Path, log_dir: Path, branch: str, mapped: bool = False) -> list[str]:

@@ -481,13 +481,17 @@ def test_done_check_fix_first(work: Path) -> None:
     advice = done_check.fix_first(failed, scope)
     check("two failing gates are both named, with the scope instruction once",
           "`lint`" in advice and "`test`" in advice and advice.count("Report BLOCKED only if") == 1, (failed, advice))
-    stalled = {"could not start": t.gates.run_gate("lint", "no-such-tool-nonslop", repo, logs, 30),
-               "timed out": t.gates.run_gate("lint", "python3 -c 'import time; time.sleep(5)'", repo, logs, 1)}
+    stalled = {"could not start": t.gates.run_gate("build", "no-such-tool-nonslop", repo, logs, 30),
+               "timed out": t.gates.run_gate("build", "python3 -c 'import time; time.sleep(5)'", repo, logs, 1)}
     for kind, failure in stalled.items():
-        check(f"a gate that {kind} is not told BLOCKED is only for a cause outside the scope",
-              f"' {kind}" in failure and not done_check.fix_first([failure], scope)
-              and not done_check.fix_first(failed[:1] + [failure], scope), failure)
-
+        check(f"a gate that {kind} alone is not told BLOCKED is only for a cause outside the scope",
+              f"' {kind}" in failure and not done_check.fix_first([failure], scope), failure)
+        mixed = done_check.fix_first(failed[:1] + [failure], scope)
+        check(f"next to a failed gate, a gate that {kind} is named with the old wording and the failed one keeps "
+              "the fix-in-scope sentence",
+              "Gate `lint` fails. If its cause is in your scope" in mixed and mixed.count("Report BLOCKED only if") == 1
+              and "Gate `build` did not run to the end. If you cannot resolve this, end with a report that starts "
+              "with BLOCKED." in mixed and "`build` fail" not in mixed, mixed)
 
 def run_tests(work: Path):
     test_handback(work)

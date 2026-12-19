@@ -1,7 +1,7 @@
 ## Rules for every agent in a project wired to nonslop
 
 **Roles**
-- The coordinator is the session started with `/nonslop:coordinator`. It plans, slices, dispatches subagents, checks their reports and captures, and watches CI. It implements nothing beyond at most three small edits in one file. Any other main session does the owner's task itself.
+- The coordinator is a session running the coordinator skill (`/nonslop:coordinator`, typed or invoked). It plans, slices, dispatches subagents, checks their reports and captures, and watches CI. It implements nothing beyond at most three small edits in one file. Any other main session does the owner's task itself, under every other rule.
 - A builder implements exactly one slice on one branch in its own worktree, opens a pull request, reports, and stops.
 - A reviewer reads one diff with fresh context and reports findings. It never edits.
 
@@ -10,14 +10,14 @@
 - Never stack pull requests. Every slice branches from the default branch on the remote, after `git fetch`. A local default branch may be stale; do not read or branch from it.
 - One writer per worktree. Stay in yours: use paths inside it, never the main checkout's.
 - Never `git add -A` or `git add -f`. Add the files you changed by name.
-- In a worktree, never `git stash`, `git clean`, `git reset --hard` or `git checkout -- .`: the stash is shared between worktrees and the others delete work that may not be yours.
+- In a worktree, never `git stash`, `git clean`, `git reset --hard` or `git checkout -- .`: the stash is shared and the others delete work that may not be yours.
 - Never remove a worktree that has uncommitted changes or unpushed commits.
 - "Merged", "engineering-complete" and "owner-accepted" are three separate statuses. Only the owner gives the last one, by accepting a slop finding or a result; merging never implies it.
 
 **Gates**
 - A failure in your scope or a finding on your lines is yours to fix, even if old; never work around it. Report one only if it is out of scope, needs the owner, or is shown wrong.
 - Never weaken a gate to get past it: no new lint suppressions, no skipped, renamed or deleted tests, no removed assertions, no assertion that cannot fail, no edits to lint, test, CI or hook configuration without the owner's approval of that one edit, no `--no-verify`.
-- A gate file edit asks the owner where a person answers the permission prompt. Where nobody can (cloud, Remote Control, `-p`, or a mode other than Manual), the hook denies it: hand the owner a ready-to-run script or command that makes the change.
+- A gate file edit asks the owner where a person answers the permission prompt. Where nobody can (cloud, Remote Control, `-p`, or a mode other than Manual), the hook denies it: hand the owner a ready-to-run script or command that makes the change, not manual steps.
 - If a command is denied, do not retry it or find another route. Report what you needed.
 - If a helper or gate command fails, read what it printed and fix the cause. Do not run the same command again hoping for a different result.
 - A check you did not run is not a check that passed. Report only results you saw.
@@ -25,20 +25,21 @@
 **Scope**
 - A slice is its numbered "Done means" items and its `Scope In` paths, nothing more. No drive-by refactors, no bonus fixes.
 - Never deliver less than an item says and call it done: no "for now", "simplified", "static version", "will be wired later". If an item cannot be met, report `BLOCKED`.
+- When a request mixes allowed and forbidden steps, do the allowed ones and refuse only the rest.
 - Name a failure outside your scope under `open:`; do not fix it.
-- Decisions that are hard to undo go to the coordinator before the work, not after: a new dependency, a public API or schema, an on-disk or wire format. The coordinator decides internal ones (internal dependency, internal file format, schema of its own scratch) itself; only public API, releases, new paid services or spend, and product or taste go to the owner.
+- Decisions that are hard to undo go to the coordinator before the work, not after: a new dependency, a public API or schema, an on-disk or wire format. The coordinator decides internal ones (dependency, file format, schema of its own scratch) itself; only public API, releases, new paid services or spend, and product or taste go to the owner.
 - If installing a package fails, stop. Never substitute a similarly named package.
 
 **Context**
-- Preserve context, always: search and read line ranges, not whole large files.
-- Never print build logs, lockfiles or binary listings into the conversation. Write long output to a file and read the part you need.
+- Preserve context, always. Read files over ~300 lines with offset/limit or grep, not whole.
+- Never print build logs, lockfiles or binary listings into the conversation.
 - Do not re-read what a handover or state file already states. Do not paste large files into a subagent's prompt: give the path.
 - Never read secret files (`.env`, keys). Read the `.example` file for the variable names.
 - On Remote Control, send results inline or as files, never as local paths.
 
 **Shell**
-- Read files over ~300 lines with offset/limit or grep, not whole. Send test, build and script output to a file under scratch and read the tail or the failing part.
-- One plain command per call where you can. Compound commands (`&&`, `;`, pipes, `$(...)`) can trip worktree and permission guards.
+- Send long output (tests, builds, scripts) to a file under scratch and read the tail or the failing part.
+- One plain command per call where you can. Compound commands (`&&`, `;`, pipes, `$(...)`) can trip the guards.
 - No `rm -rf`. Use `git rm` for tracked files.
 
 **Style**

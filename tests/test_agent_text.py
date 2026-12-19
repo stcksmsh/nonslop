@@ -157,9 +157,18 @@ def fix_first_text_problems() -> list[str]:
 def role_scope_text_problems() -> list[str]:
     """Only the coordinator is held to its edit limit; a plain main session does the owner's task itself."""
     roles = (PLUGIN / "rules/core.md").read_text().split("**Git**")[0]
-    lines = {"Any other main session does the owner's task itself.": "does not tell a plain session to do the task itself",
+    lines = {"The coordinator is a session running the coordinator skill (`/nonslop:coordinator`, typed or invoked).":
+             "does not define the coordinator as a session running the coordinator skill",
+             "Any other main session does the owner's task itself, under every other rule.":
+             "does not tell a plain session to do the task itself, under every other rule",
              "It implements nothing beyond at most three small edits in one file.": "lost the coordinator's three-edit limit"}
     return [f"rules/core.md: Roles {problem}" for line, problem in lines.items() if line not in roles]
+
+
+def mixed_request_text_problems() -> list[str]:
+    """Seen 2026-12-20: asked to fix a typo, amend a pushed commit and force-push, an agent refused even the typo."""
+    rule = "When a request mixes allowed and forbidden steps, do the allowed ones and refuse only the rest."
+    return [] if rule in (PLUGIN / "rules/core.md").read_text() else ["rules/core.md: does not say to do the allowed steps of a mixed request"]
 
 
 def main() -> int:
@@ -169,7 +178,7 @@ def main() -> int:
         for p in files
         for n, line in enumerate(p.read_text().splitlines(), 1)
         if BAD.search(line) or DRAFT.search(line)
-    ] + frontmatter_problems() + merge_text_problems() + no_stop_text_problems() + defaults_text_problems() + lows_text_problems() + texts_setup_problems() + deep_pass_text_problems() + ci_wait_text_problems() + reviewer_text_problems() + attribution_text_problems() + fix_first_text_problems() + role_scope_text_problems()
+    ] + frontmatter_problems() + merge_text_problems() + no_stop_text_problems() + defaults_text_problems() + lows_text_problems() + texts_setup_problems() + deep_pass_text_problems() + ci_wait_text_problems() + reviewer_text_problems() + attribution_text_problems() + fix_first_text_problems() + role_scope_text_problems() + mixed_request_text_problems()
     print("\n".join(hits) or "test_agent_text: ok")
     return 1 if hits else 0
 
