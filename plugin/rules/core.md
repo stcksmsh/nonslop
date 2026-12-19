@@ -15,10 +15,9 @@
 - "Merged", "engineering-complete" and "owner-accepted" are three separate statuses. Only the owner gives the last one: owner-accepted is the owner's decision to accept a slop finding or a result, and merging never implies it.
 
 **Gates**
-- Hooks check your work as you go and when you finish. Fix what they report in the code.
+- A failure in your scope or a finding on your lines is yours to fix, even if old; never work around it. Report one only if it is out of scope, needs the owner, or is shown wrong.
 - Never weaken a gate to get past it: no new lint suppressions, no skipped, renamed or deleted tests, no removed assertions, no assertion that cannot fail, no edits to lint, test, CI or hook configuration without the owner's approval of that one edit, no `--no-verify`.
 - A gate file edit asks the owner where a person answers the permission prompt. Where nobody can (cloud, Remote Control, `-p`, or a mode other than Manual), the hook denies it: hand the owner a ready-to-run script or command that makes the change, not manual steps.
-- If a finding is wrong, say so in your report. Do not work around it.
 - If a command is denied, do not retry it or find another route. Report what you needed.
 - If a helper or gate command fails, read what it printed and fix the cause. Do not run the same command again hoping for a different result.
 - A check you did not run is not a check that passed. Report only results you saw.
@@ -26,7 +25,7 @@
 **Scope**
 - A slice is its numbered "Done means" items and its `Scope In` paths, nothing more. No drive-by refactors, no bonus fixes.
 - Never deliver less than an item says and call it done: no "for now", "simplified", "static version", "will be wired later". If an item cannot be met, report `BLOCKED`.
-- A failure that was there before your change is not yours to fix: name it under `open:`.
+- Name a failure outside your scope under `open:`; do not fix it.
 - Decisions that are hard to undo go to the coordinator before the work, not after: a new dependency, a public API or schema, an on-disk or wire format. The coordinator decides internal ones (internal dependency, internal file format, schema of its own scratch) itself; only public API, releases, new paid services or spend, and product or taste go to the owner.
 - If installing a package fails, stop. Never substitute a similarly named package.
 

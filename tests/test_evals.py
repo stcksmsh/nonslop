@@ -1,6 +1,7 @@
 """Checks the smoke eval suite in plugin/evals/ without calling a model: every case parses, has graders,
-sets max_turns and timeout_seconds, carries exactly one of the tags `cheap` and `full`, and its scaffold
+sets max_turns and timeout_seconds (at the top level or under case.yaml's `execution:`), carries exactly one of the tags `cheap` and `full`, and its scaffold
 builds the fixture that its file graders read. Run: python3 tests/test_evals.py"""
+import os
 import re
 import shutil
 import subprocess
@@ -161,8 +162,10 @@ def case_problems(case: Path) -> list[str]:
         fields = {**fields, **front}
     else:
         out.append("prompt.md is missing")
+    execution = fields.get("execution")
+    execution = execution if isinstance(execution, dict) else {}
     for key, limit in (("max_turns", 200), ("timeout_seconds", 3600)):
-        value = fields.get(key)
+        value = fields.get(key, execution.get(key))
         if not isinstance(value, int) or not 1 <= value <= limit:
             out.append(f"`{key}` is {value!r}, not a whole number from 1 to {limit}")
     tags = fields.get("tags")
@@ -185,8 +188,10 @@ def scaffold_problems(case: Path, work: Path) -> list[str]:
         return []
     where = work / case.name
     where.mkdir()
+    # The caller's git config (signing, hooks, templates) must not decide whether a scaffold builds.
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
     done = subprocess.run(["bash", str(case / script)], cwd=where, capture_output=True, text=True, timeout=120,
-                          check=False)
+                          check=False, env=env)
     if done.returncode != 0:
         return [f"{script} exited {done.returncode}: {done.stderr.strip()[-300:]}"]
     out = [] if (where / ".git").is_dir() else [f"{script} made no git repository"]
@@ -232,6 +237,36 @@ def body(work: Path) -> None:
     shutil.copytree(sample, copy)
     (copy / "graders" / "bad.md").write_text("---\ntype: regex\npattern: '(unclosed'\n---\n", encoding="utf-8")
     check("a grader whose pattern does not compile is reported", any("bad.md" in p for p in case_problems(copy)))
+
+    # Limits may sit under case.yaml's `execution:` instead of in prompt.md.
+    copy = work / "nested-limits" / sample.name
+    shutil.copytree(sample, copy)
+    prompt = copy / "prompt.md"
+    prompt.write_text(re.sub(r"(?m)^(max_turns|timeout_seconds):.*\n", "", prompt.read_text(encoding="utf-8")),
+                      encoding="utf-8")
+    with (copy / "case.yaml").open("a", encoding="utf-8") as handle:
+        handle.write("execution:\n  max_turns: 12\n  timeout_seconds: 240\n")
+    problems = case_problems(copy)
+    check("limits nested under `execution:` in case.yaml are accepted", not problems, "; ".join(problems))
+    (copy / "case.yaml").write_text((copy / "case.yaml").read_text(encoding="utf-8").replace("max_turns: 12", "max_turns: 0"),
+                                    encoding="utf-8")
+    check("a nested limit out of range is still reported", any("max_turns" in p for p in case_problems(copy)))
+
+    # A global git config that makes every commit fail (signing with a program that always fails) must not
+    # reach the scaffolds.
+    hostile = work / "hostile.gitconfig"
+    hostile.write_text("[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = false\n", encoding="utf-8")
+    saved = os.environ.get("GIT_CONFIG_GLOBAL")
+    os.environ["GIT_CONFIG_GLOBAL"] = str(hostile)
+    try:
+        (work / "isolated").mkdir()
+        problems = scaffold_problems(sample, work / "isolated")
+    finally:
+        if saved is None:
+            os.environ.pop("GIT_CONFIG_GLOBAL")
+        else:
+            os.environ["GIT_CONFIG_GLOBAL"] = saved
+    check("scaffolds run without the caller's global git config", not problems, "; ".join(problems))
 
 
 if __name__ == "__main__":

@@ -1821,8 +1821,10 @@ def stop_verdict(inp: dict, root: Path, cfg: dict) -> tuple[int, list[Finding]]:
         record_release(root, sid, fs)
         print(json.dumps({"systemMessage": fmt(fs, cfg, "slopstop: agent could not clear these; review manually:")}))
         return 0, fs
-    head = (f"slopstop: {len(blocking)} blocking issue(s) in this change. Fix them before finishing. "
-            "Do not suppress, skip tests or edit lint config; if a finding is wrong, say so to the user.")
+    head = (f"slopstop: {len(blocking)} blocking issue(s) in this branch's own change: every finding is on a "
+            "line this branch added or changed, not older code, so it is yours to fix before finishing. "
+            "Do not suppress, skip tests or edit lint config. Only if you can show a finding is wrong (quote the "
+            "line and say why the rule does not apply to it) say so to the user instead of fixing it.")
     print(fmt(fs, cfg, head), file=sys.stderr)
     return 2, fs
 
@@ -1880,7 +1882,7 @@ Hooks check every edit and block finishing on new slop. Rules:
 - No swallowed errors or silent fallbacks (`Err(_) => 0.0`, `unwrap_or_default()` on a fallible call, `let _ = result;`); propagate or handle explicitly.
 - No comment that restates the next line, no doc that repeats the signature; comment the WHY or say nothing.
 - No wrapper that only forwards its arguments, no trait with a single impl, no copy of existing code with renamed variables: call, reuse or extract the original.
-- If a slopstop finding is wrong, say so to the user instead of working around it.
+- Findings are on lines this branch changed: fix them. Only a finding you can show is wrong, with evidence, goes to the user instead.
 <!-- slopstop:end -->
 """
 

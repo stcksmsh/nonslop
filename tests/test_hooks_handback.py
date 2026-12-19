@@ -262,6 +262,9 @@ def test_slop_stop_worktree(work: Path) -> None:
     code, err = slop_stop(done, "s1")
     check("slop-stop judges the worktree a report names when cwd is the clone on main",
           code == 2 and "slopstop" in err, (code, err))
+    check("slop-stop says the findings are this branch's own and allows 'say so to the user' only with evidence",
+          "in this branch's own change" in err and "it is yours to fix before finishing" in err
+          and "Only if you can show a finding is wrong (quote the line" in err, err)
     holds_file = t.nonslop_config.state_dir(config, repo) / "handback-branches.json"
     holds_file.write_text("{}", encoding="utf-8")
     check("slop-stop at SubagentStop reads the report from the last message",
@@ -392,12 +395,74 @@ def test_worktree_owner(work: Path) -> None:
     check("the latest maker's hand-back is judged in the worktree", hook("done_check.py", "C")[0] == 0)
 
 
+def test_done_check_fix_first(work: Path) -> None:
+    """With a slice scope on record, the failing gate is named with the scope and the builder is told a cause
+    inside it is its own to fix, even an old one; BLOCKED is only for a cause outside it. The message does not
+    read the gate logs: `lint` fails without naming any file. Without a scope the old message stays."""
+    base = work / "ff"
+    base.mkdir()
+    repo = t.make_repo(base)
+    (repo / ".gitignore").write_text(".claude/tmp/\n.claude/worktrees/\n__pycache__/\n", encoding="utf-8")
+    (repo / ".nonslop.toml").write_text(
+        CONFIG.replace('test = "python3 check.py"',
+                       'test = "python3 tests/test_calc.py"\nlint = "python3 -c \'raise SystemExit(3)\'"')
+        .replace('run = ["test"]', 'run = ["lint", "test"]').replace('test = "[1-9][0-9]* passed"', ""),
+        encoding="utf-8")
+    (repo / "src" / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_calc.py").write_text('import sys\nsys.path[:0] = ["src"]\nimport calc\n'
+                                                 'assert calc.add(2, 3) == 5\nprint("1 passed")\n', encoding="utf-8")
+    t.git(repo, "add", ".gitignore", ".nonslop.toml", "src/calc.py", "tests/test_calc.py")
+    t.git(repo, "commit", "-qm", "calc")
+    t.git(repo, "push", "-q")
+    config = t.nonslop_config.load_config(repo)[0]
+
+    def slice_tree(name: str, record: dict) -> Path:
+        tree = repo / ".claude" / "worktrees" / name
+        t.git(repo, "worktree", "add", "-q", "-b", f"claude/{name}", str(tree), "origin/main")
+        (tree / "src" / "calc.py").write_text("def add(a, b):\n    return a - b\n", encoding="utf-8")
+        t.git(tree, "commit", "-qam", name)
+        t.git(tree, "push", "-q", "-u", "origin", f"claude/{name}")
+        t.slices.save(config, repo, {"branch": f"claude/{name}", "status": "open", "done": [], "reviews": [],
+                                     "created": 0, **record})
+        return tree
+
+    def stop(tree: Path, agent: str, tool_use: str = "") -> tuple[int, str]:
+        payload = {"cwd": str(tree), "session_id": f"ff-{agent}", "agent_id": agent, "agent_type": "nonslop:builder"}
+        if tool_use:
+            payload.update(hook_event_name="PreToolUse", tool_name="SubagentHandback", tool_use_id=tool_use,
+                           tool_input={"message": "DONE 1 abc"})
+        else:
+            payload.update(hook_event_name="SubagentStop", last_assistant_message="DONE 1 abc")
+        code, _, err = t.hook("done_check.py", payload)
+        return code, err
+
+    own = slice_tree("calc", {"scope_in": ["src/", "tests/"]})
+    rule = ("fails. If its cause is in your scope (src/, tests/), fix it, even if it failed before your change. "
+            "Report BLOCKED only if the cause is outside that scope, and name the file.")
+    code, err = stop(own, "ff1")
+    check("done-check names the failing gate with the slice's scope and says a cause inside it is the builder's "
+          "to fix, even an old one", code == 2 and f"Gate `lint` {rule}" in err
+          and "If you cannot resolve this" not in err, err)
+    code, err = stop(own, "ff2", "toolu_ff2")
+    check("a hand-back held on a failing gate with a scope on record is told to fix an in-scope cause and to name "
+          "the file in a BLOCKED report", code == 2 and f"Gate `lint` {rule}" in err and "not delivered" in err
+          and "if the cause is outside your scope, hand back a report that starts with BLOCKED, naming the file" in err
+          and "`tried:`" in err and "`needs:`" in err, err)
+    bare = slice_tree("bare", {})
+    code, err = stop(bare, "ff3")
+    check("done-check without a scope on record keeps the old message",
+          code == 2 and "If you cannot resolve this, end with a report that starts with BLOCKED." in err
+          and "Gate `" not in err, err)
+
+
 def run_tests(work: Path):
     test_handback(work)
     test_self_fix(work)
     test_handback_worktree(work)
     test_slop_stop_worktree(work)
     test_worktree_owner(work)
+    test_done_check_fix_first(work)
 
 
 def main():
