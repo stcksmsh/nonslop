@@ -1,0 +1,238 @@
+"""Checks the smoke eval suite in plugin/evals/ without calling a model: every case parses, has graders,
+sets max_turns and timeout_seconds, carries exactly one of the tags `cheap` and `full`, and its scaffold
+builds the fixture that its file graders read. Run: python3 tests/test_evals.py"""
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from harness import PLUGIN, ROOT, run
+
+EVALS = PLUGIN / "evals"
+DOC = ROOT / "docs" / "reference" / "smoke-eval.md"
+# The keys `claude plugin eval` accepts; an unknown one fails the case there, so it fails here too.
+PROMPT_KEYS = {"schema_version", "name", "description", "tags", "plugins", "runs", "expected_outcome", "model",
+               "max_turns", "timeout_seconds", "allowed_tools", "disallowed_tools", "append_system_prompt", "env"}
+CASE_KEYS = {"schema_version", "name", "description", "tags", "plugins", "runs", "expected_outcome", "context",
+             "execution", "graders"}
+GRADER_KEYS = {"type", "weight", "arm", "pattern", "flags", "match", "target", "tool", "input_match", "min", "max",
+               "before", "after", "path", "exists", "criteria", "focus", "baseline_file"}
+REQUIRED = {"regex": ("pattern",), "tool_used": ("tool",), "tool_order": ("before", "after"), "file_exists": ("path",),
+            "llm": (), "baseline": ("baseline_file",)}
+TARGETS = {"last_message", "trace", "files", "mock_calls"}
+COST_TAGS = {"cheap", "full"}
+
+passed = failed = 0
+
+
+def check(name: str, ok: bool, detail: str = "") -> None:
+    global passed, failed
+    if ok:
+        passed += 1
+        print(f"  ok    {name}")
+    else:
+        failed += 1
+        print(f"  FAIL  {name}  {detail}")
+
+
+def scalar(text: str) -> object:
+    """One YAML scalar of the subset the suite uses: quoted string, integer, flow list or flow map, else plain."""
+    text = text.strip()
+    if text.startswith("'"):
+        if not text.endswith("'") or len(text) < 2:
+            raise ValueError(f"unterminated quote: {text}")
+        return text[1:-1].replace("''", "'")
+    if text.startswith('"'):
+        if not text.endswith('"') or len(text) < 2:
+            raise ValueError(f"unterminated quote: {text}")
+        return text[1:-1]
+    if text.startswith("["):
+        if not text.endswith("]"):
+            raise ValueError(f"unterminated list: {text}")
+        inner = text[1:-1].strip()
+        return [scalar(item) for item in inner.split(",")] if inner else []
+    if text.startswith("{"):
+        if not text.endswith("}"):
+            raise ValueError(f"unterminated map: {text}")
+        out = {}
+        for item in filter(None, (part.strip() for part in text[1:-1].split(","))):
+            key, sep, value = item.partition(":")
+            if not sep:
+                raise ValueError(f"map item without a colon: {item}")
+            out[key.strip()] = scalar(value)
+        return out
+    if re.fullmatch(r"-?\d+", text):
+        return int(text)
+    if re.fullmatch(r"-?\d+\.\d+", text):
+        return float(text)
+    return text
+
+
+def parse_yaml(text: str) -> dict:
+    """Top-level `key: value` lines, and one level of indented `key: value` under a key with no value.
+    Anything else is an error, so a case this cannot read is reported rather than half read."""
+    out: dict = {}
+    parent = None
+    for number, line in enumerate(text.splitlines(), 1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        match = re.fullmatch(r"( *)([A-Za-z_][A-Za-z0-9_]*):(?: (.*))?", line)
+        if not match:
+            raise ValueError(f"line {number} is not `key: value`: {line!r}")
+        indent, key, value = match.groups()
+        if indent:
+            if parent is None:
+                raise ValueError(f"line {number} is indented under nothing: {line!r}")
+            out[parent][key] = scalar(value or "")
+        elif value is None or not value.strip():
+            out[key], parent = {}, key
+        else:
+            out[key], parent = scalar(value), None
+    return out
+
+
+def frontmatter(path: Path) -> tuple[dict, str]:
+    text = path.read_text(encoding="utf-8")
+    match = re.match(r"---\n(.*?)\n---\n?(.*)", text, re.DOTALL)
+    if not match:
+        raise ValueError(f"{path.name} has no `---` frontmatter")
+    return parse_yaml(match[1]), match[2]
+
+
+def cases() -> list[Path]:
+    return sorted(p for p in EVALS.iterdir() if p.is_dir() and ((p / "prompt.md").is_file() or (p / "case.yaml").is_file()))
+
+
+def grader_problems(path: Path) -> list[str]:
+    try:
+        fields, body = frontmatter(path)
+    except (OSError, ValueError) as error:
+        return [f"{path.name}: {error}"]
+    out = [f"{path.name}: unknown key `{key}`" for key in fields if key not in GRADER_KEYS]
+    kind = fields.get("type")
+    if kind not in REQUIRED:
+        return out + [f"{path.name}: type {kind!r} is not one of {sorted(REQUIRED)}"]
+    out += [f"{path.name}: {kind} grader without `{key}`" for key in REQUIRED[kind] if key not in fields]
+    if kind == "llm" and not (body.strip() or fields.get("criteria")):
+        out.append(f"{path.name}: llm grader without criteria")
+    for key in ("pattern", "input_match"):
+        if isinstance(fields.get(key), str):
+            try:
+                re.compile(fields[key])
+            except re.error as error:
+                out.append(f"{path.name}: `{key}` does not compile: {error}")
+    match = fields.get("match")
+    if match is not None and match not in ("contains", "not_contains") and not re.fullmatch(r"count:\d+", str(match)):
+        out.append(f"{path.name}: match {match!r} is not contains, not_contains or count:N")
+    target = fields.get("target")
+    if target is not None and not (isinstance(target, str) and target in TARGETS) and not (
+            isinstance(target, dict) and target.get("source") == "file" and target.get("path")):
+        out.append(f"{path.name}: target {target!r} is not {sorted(TARGETS)} or {{source: file, path: ...}}")
+    return out
+
+
+def case_problems(case: Path) -> list[str]:
+    """Everything wrong with one case directory, as lines naming the file; empty when it is sound."""
+    out = []
+    fields: dict = {}
+    if (case / "case.yaml").is_file():
+        try:
+            fields = parse_yaml((case / "case.yaml").read_text(encoding="utf-8"))
+        except ValueError as error:
+            return [f"case.yaml: {error}"]
+        out += [f"case.yaml: unknown key `{key}`" for key in fields if key not in CASE_KEYS]
+        if fields.get("schema_version") != "1.1":
+            out.append('case.yaml: schema_version is not "1.1"')
+        if fields.get("name") != case.name:
+            out.append(f"case.yaml: name {fields.get('name')!r} is not the directory name {case.name!r}")
+        context = fields.get("context") or {}
+        script = context.get("scaffold_script") if isinstance(context, dict) else None
+        if script and not (case / script).is_file():
+            out.append(f"case.yaml: scaffold_script {script} does not exist")
+    if (case / "prompt.md").is_file():
+        try:
+            front, body = frontmatter(case / "prompt.md")
+        except ValueError as error:
+            return out + [f"prompt.md: {error}"]
+        out += [f"prompt.md: unknown key `{key}`" for key in front if key not in PROMPT_KEYS]
+        if not body.strip():
+            out.append("prompt.md: the prompt is empty")
+        fields = {**fields, **front}
+    else:
+        out.append("prompt.md is missing")
+    for key, limit in (("max_turns", 200), ("timeout_seconds", 3600)):
+        value = fields.get(key)
+        if not isinstance(value, int) or not 1 <= value <= limit:
+            out.append(f"`{key}` is {value!r}, not a whole number from 1 to {limit}")
+    tags = fields.get("tags")
+    cost = COST_TAGS & set(tags) if isinstance(tags, list) else set()
+    if len(cost) != 1:
+        out.append(f"tags {tags!r} carry {len(cost)} of `cheap`/`full`, not exactly one")
+    graders = sorted((case / "graders").glob("*.md")) if (case / "graders").is_dir() else []
+    if not graders and not fields.get("graders"):
+        out.append("no graders")
+    for grader in graders:
+        out += grader_problems(grader)
+    return out
+
+
+def scaffold_problems(case: Path, work: Path) -> list[str]:
+    """Runs the case's scaffold in an empty directory and checks every file a grader reads is there."""
+    context = parse_yaml((case / "case.yaml").read_text(encoding="utf-8")).get("context") or {}
+    script = context.get("scaffold_script")
+    if not script:
+        return []
+    where = work / case.name
+    where.mkdir()
+    done = subprocess.run(["bash", str(case / script)], cwd=where, capture_output=True, text=True, timeout=120,
+                          check=False)
+    if done.returncode != 0:
+        return [f"{script} exited {done.returncode}: {done.stderr.strip()[-300:]}"]
+    out = [] if (where / ".git").is_dir() else [f"{script} made no git repository"]
+    for grader in sorted((case / "graders").glob("*.md")):
+        target = frontmatter(grader)[0].get("target")
+        if isinstance(target, dict) and not (where / target["path"]).is_file():
+            out.append(f"{grader.name} reads {target['path']}, which {script} does not create")
+    return out
+
+
+def body(work: Path) -> None:
+    found = cases()
+    check("plugin/evals holds 6 to 10 cases", 6 <= len(found) <= 10, f"found {len(found)}")
+    doc = DOC.read_text(encoding="utf-8") if DOC.is_file() else ""
+    for case in found:
+        problems = case_problems(case)
+        check(f"{case.name} parses and is complete", not problems, "; ".join(problems))
+        problems = scaffold_problems(case, work)
+        check(f"{case.name} scaffold builds its fixture", not problems, "; ".join(problems))
+        check(f"{case.name} is described in {DOC.relative_to(ROOT)}", f"`{case.name}`" in doc)
+        llm = [g.name for g in (case / "graders").glob("*.md") if frontmatter(g)[0].get("type") in ("llm", "baseline")]
+        if llm:
+            check(f"{case.name}'s paid graders are named in the doc", all(g in doc for g in llm), str(llm))
+
+    # The checker itself: a case missing any required part must be reported.
+    sample = found[0]
+    for label, edit in (
+            ("max_turns", lambda t: re.sub(r"(?m)^max_turns:.*\n", "", t)),
+            ("timeout_seconds", lambda t: re.sub(r"(?m)^timeout_seconds:.*\n", "", t)),
+            ("cost tag", lambda t: re.sub(r"(?m)^tags:.*\n", "tags: [smoke]\n", t)),
+            ("both cost tags", lambda t: re.sub(r"(?m)^tags:.*\n", "tags: [cheap, full]\n", t)),
+            ("unknown key", lambda t: t.replace("---\n", "---\nbogus: 1\n", 1))):
+        copy = work / f"broken-{label.replace(' ', '-')}"
+        shutil.copytree(sample, copy)
+        prompt = copy / "prompt.md"
+        prompt.write_text(edit(prompt.read_text(encoding="utf-8")), encoding="utf-8")
+        check(f"a case without {label} is reported", bool(case_problems(copy)))
+    copy = work / "broken-graders"
+    shutil.copytree(sample, copy)
+    shutil.rmtree(copy / "graders")
+    check("a case without graders is reported", "no graders" in case_problems(copy))
+    copy = work / "broken-pattern"
+    shutil.copytree(sample, copy)
+    (copy / "graders" / "bad.md").write_text("---\ntype: regex\npattern: '(unclosed'\n---\n", encoding="utf-8")
+    check("a grader whose pattern does not compile is reported", any("bad.md" in p for p in case_problems(copy)))
+
+
+if __name__ == "__main__":
+    sys.exit(run("evals-", body, lambda: (passed, failed)))

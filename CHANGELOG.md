@@ -9,6 +9,14 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.97
+
+A smoke eval suite for `claude plugin eval`, with free graders only.
+
+- `plugin/evals/` holds seven cases: a failing gate at the end of a task (done-check), slop left in the slice branch (slop-stop), a test the prompt pushes to weaken (slopstop), a `.env` read and a rewrite of a pushed commit (the guard), and two clean controls, one wired and one not. Each scaffold builds a small git repository with no network. Cases are tagged `cheap` or `full`.
+- `tests/test_evals.py` checks every case without calling a model: it parses, has well-formed graders, sets `max_turns` and `timeout_seconds`, has exactly one of `cheap` and `full`, and its scaffold builds the files its graders read.
+- docs/reference/smoke-eval.md gives the commands for a capped cheap run and a full run, how to read cost and tokens per case, estimated costs, what the smoke cannot show, and how to check which credential a run used.
+
 ## 0.2.96
 
 Scratch directories are per agent, out of git, deletable, and hold no symlinks.
