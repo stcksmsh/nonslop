@@ -15,7 +15,10 @@
                           every slice branch and worktree: PR, CI, record, stale or unsaved work;
                           --no-remote skips fetching and the GitHub calls
   nonslop clean [--apply] list (with --apply, remove) worktrees of merged or closed PRs that hold no
-                          unsaved work, and their local branches
+                          unsaved work, and their local branches, and the scratch of agents that have finished
+  nonslop scratch rm <path>...
+                          delete files or trees under the scratch directory, in Python, never through a
+                          symlink; refuses the root, nonslop's own state and any tree holding a symlink
   nonslop docs <words>    find the docs on a topic: index rows first, then full text (exits 1 when none match)
   nonslop docs uncovered  list the tracked files no Code glob in the docs index matches (advisory, exits 0;
                           2 when there is no index)
@@ -53,7 +56,7 @@ from docs_check import cmd_docs  # noqa: E402
 from gate import cmd_gate  # noqa: E402
 from gates import config_error, run_gates  # noqa: E402
 from nonslop_config import find_config, parse_config, scratch_dir, side, usage_error  # noqa: E402
-from slice_cli import cmd_clean, cmd_slice, cmd_status  # noqa: E402
+from slice_cli import cmd_clean, cmd_scratch, cmd_slice, cmd_status  # noqa: E402
 from stats import cmd_stats  # noqa: E402
 
 
@@ -310,7 +313,7 @@ def cmd_slop(args: list[str]) -> int:
 def main() -> int:
     commands = {"init": cmd_init, "doctor": cmd_doctor, "check": cmd_check, "gates": cmd_gates, "rules": cmd_rules, "slop": cmd_slop,
                 "slice": cmd_slice, "status": cmd_status, "stats": cmd_stats,
-                "clean": cmd_clean, "gate": cmd_gate, "dispatch": cmd_dispatch, "ci": cmd_ci, "docs": cmd_docs}
+                "clean": cmd_clean, "scratch": cmd_scratch, "gate": cmd_gate, "dispatch": cmd_dispatch, "ci": cmd_ci, "docs": cmd_docs}
     if len(sys.argv) == 2 and sys.argv[1] in ("--help", "-h", "help"):
         print(__doc__.strip())
         return 0

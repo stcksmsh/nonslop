@@ -9,7 +9,10 @@ instead of leaving it looking current.
 
 import fnmatch
 import json
+import os
 import re
+import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -359,3 +362,175 @@ def pr_holds(cwd: Path, rev: str, pr: dict | None, timeout: int = 20) -> bool:
     head = git_out(["rev-parse", "--verify", "-q", f"{rev}^{{commit}}"], cwd, timeout)[1]
     return bool(head) and (head == pr["headRefOid"] or
                            git_out(["merge-base", "--is-ancestor", head, pr["headRefOid"]], cwd, timeout)[0] == 0)
+
+
+# ---------------------------------------------------------------- scratch
+
+# Written into an agent's scratch when the agent stops; `nonslop clean --apply` then removes that scratch.
+FINISHED = ".nonslop-finished"
+AGENT_ID = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}")
+RESERVED = ("nonslop", "main")  # the hooks' state dir and the main session's scratch
+
+
+def scratch_relative(config: dict) -> str:
+    return str(config.get("env", {}).get("scratch", ".claude/tmp")).strip("/")
+
+
+def scratch_setting_error(config: dict, top: Path) -> str:
+    """Why `[env] scratch` may not be what `scratch rm` and `clean` delete under, in the checkout `top`:
+    empty, `.`, `..` in it, absolute, or a directory the project tracks files under. "" when it may."""
+    raw = str(config.get("env", {}).get("scratch", ".claude/tmp"))
+    parts = Path(raw).parts
+    if os.path.isabs(raw) or raw.startswith("~"):
+        return f"`[env] scratch = {raw!r}` is absolute; it must be a directory inside the checkout"
+    if not parts or all(part == "." for part in parts) or ".." in parts:
+        return f"`[env] scratch = {raw!r}` is the checkout or above it, not a directory inside it"
+    # git keeps its own data under `.git`, which `ls-files` never lists; it matches the name without
+    # regard to case, trailing dots or spaces, and as the short name `git~1`
+    if any(part.lower().rstrip(". ") in (".git", "git~1") for part in parts):
+        return f"`[env] scratch = {raw!r}` is git's own data, not scratch"
+    code, out = git_out(["ls-files", "-z", "--", raw.strip("/")], top)
+    if code != 0:
+        return f"could not check whether the project tracks files under `[env] scratch = {raw!r}`"
+    if out:
+        return f"the project tracks files under `[env] scratch = {raw!r}`, so it is not scratch"
+    return ""
+
+
+def scratch_root(config: dict, cwd: Path) -> Path:
+    """The main checkout's scratch directory, which holds every agent's scratch and nonslop's own state (`nonslop/`)."""
+    return state_dir(config, cwd).parent
+
+
+def agent_scratch(config: dict, cwd: Path, agent_id: str) -> Path | None:
+    """`<scratch root>/<agent id>/`, or `main/` for the main session (no agent id); None for an id that
+    is not a plain name."""
+    if not agent_id:
+        return scratch_root(config, cwd) / "main"
+    if not AGENT_ID.fullmatch(agent_id) or agent_id in RESERVED:
+        return None
+    return scratch_root(config, cwd) / agent_id
+
+
+def symlink_on_way(start: Path, parts: tuple[str, ...]) -> Path | None:
+    """The first of `parts`, walked from `start` as the kernel walks a path (`..` included), that is a
+    symlink; None when none is. `start` itself is not checked."""
+    current = start
+    for part in parts:
+        if part == "..":
+            current = current.parent
+            continue
+        current = current / part
+        if current.is_symlink():
+            return current
+    return None
+
+
+def linked_root(top: Path, relative: str) -> Path | None:
+    """The symlink, if any, among the components of the scratch root below the checkout `top`."""
+    return symlink_on_way(top, Path(relative).parts)
+
+
+def scratch_target(raw: str, cwd: Path, roots: list[tuple[Path, str]]) -> tuple[Path | None, str]:
+    """What `nonslop scratch rm <raw>` deletes, `raw` read against `cwd`: (path, "") when it may go,
+    (None, "") when nothing is there, (None, why) when it is refused. `roots` are (checkout top, scratch
+    relative to it). Refused: a symlinked scratch root; a path outside every scratch root, a root itself,
+    or nonslop's state in it; a symlink in any component of the path, or anywhere in the tree below it."""
+    for top, relative in roots:
+        if link := linked_root(top, relative):
+            return None, f"the scratch directory goes through the symlink `{link}`, so nothing in it is deleted"
+    absolute = os.path.isabs(raw)
+    path = Path(raw) if absolute else cwd / raw
+    parts = Path(raw).parts[1:] if absolute else Path(raw).parts
+    if link := symlink_on_way(Path(path.anchor) if absolute else cwd, parts):
+        return None, f"`{link}` on the way is a symlink"
+    # no symlink on the way from a real start: the normalized path is the real one
+    resolved = Path(os.path.normpath(path))
+    inside_root = False
+    for top, relative in roots:
+        root = Path(os.path.realpath(top)) / relative
+        if same_file(resolved, root):
+            return None, "is the scratch directory itself"
+        state = root / "nonslop"
+        if same_file(resolved, state) or any(same_file(parent, state) for parent in resolved.parents):
+            return None, "is nonslop's own state, written only by the hooks"
+        inside_root = inside_root or any(same_file(parent, root) for parent in resolved.parents)
+    if not inside_root:
+        return None, f"is outside the scratch directory ({', '.join(f'`{top / relative}`' for top, relative in roots)})"
+    if not os.path.lexists(resolved):
+        return None, ""
+    if why := symlink_below(resolved):
+        return None, why
+    return resolved, ""
+
+
+def same_file(a: Path, b: Path) -> bool:
+    """Whether `a` and `b` are one directory entry: by identity where both exist, so a case-insensitive
+    file system cannot hide the scratch root behind another spelling; else by the path."""
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return a == b
+
+
+def symlink_below(path: Path) -> str:
+    """Why the tree at `path` may not be deleted: a symlink in it, or a folder that cannot be read; "" for none."""
+    stack = [path] if path.is_dir() else []
+    while stack:
+        folder = stack.pop()
+        try:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    if entry.is_symlink():
+                        return f"`{entry.path}` inside it is a symlink"
+                    if entry.is_dir(follow_symlinks=False):
+                        stack.append(Path(entry.path))
+        except OSError as error:
+            return f"could not read `{folder}`: {error.strerror or error}"
+    return ""
+
+
+def remove_scratch(path: Path) -> str:
+    """Delete a file or tree that scratch_target let through: "" on success, else why it failed.
+    The path is opened one directory at a time from `/` without following symlinks, and the last entry is
+    deleted relative to its parent's descriptor, so a symlink swapped in after the check fails the open
+    instead of being followed. rmtree with a dir_fd does not follow symlinks below it either."""
+    if not path.is_absolute() or len(path.parts) < 2:
+        return "not an absolute path below the file system root"
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        parent = os.open(path.anchor, flags)
+    except OSError as error:
+        return str(error.strerror or error)
+    try:
+        for part in path.parts[1:-1]:
+            child = os.open(part, flags, dir_fd=parent)
+            os.close(parent)
+            parent = child
+        if stat.S_ISDIR(os.lstat(path.name, dir_fd=parent).st_mode):
+            shutil.rmtree(path.name, dir_fd=parent)
+        else:
+            os.unlink(path.name, dir_fd=parent)
+    except OSError as error:
+        return str(error.strerror or error)
+    finally:
+        os.close(parent)
+    return ""
+
+
+def finished_scratch(root: Path) -> list[Path]:
+    """The agents' scratch dirs in `root` whose agent has stopped."""
+    return sorted(marker.parent for marker in root.glob(f"*/{FINISHED}"))
+
+
+def scratch_failures(cwd: Path, base: str, head: str, relative: str) -> list[str]:
+    """One failure when base..head adds or changes a file under the scratch directory `relative`.
+    A file deleted from it, or one already tracked and left alone, is not counted."""
+    code, out = git_out(["-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", "--diff-filter=d",
+                         f"{base}..{head}", "--", relative], cwd)
+    if code != 0:
+        return [f"could not list the branch's files under the scratch directory `{relative}/`"]
+    if not (files := out.splitlines()):
+        return []
+    return [(f"adds or changes files under the scratch directory `{relative}/`, which stays out of git: "
+             f"{', '.join(files[:8])}")]

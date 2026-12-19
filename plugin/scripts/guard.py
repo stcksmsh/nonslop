@@ -5,10 +5,16 @@ Denies, in a project wired with .nonslop.toml:
   - a subagent merging a pull request; the coordinator merging a slice that is not proven ready
     at its current head (verified, reviewed, CI green) -- [merge] in .nonslop.toml;
   - git that destroys or rewrites: force push, push to the default branch, amending or rebasing
-    pushed commits, `add -f`; and inside a subagent or a linked worktree also `reset --hard`,
-    `clean`, `stash`, whole-tree `checkout`/`restore`; removing a worktree that holds unsaved work;
+    pushed commits, `add -f`, `git add`/`git commit` of a file in the scratch directory; and inside
+    a subagent or a linked worktree also `reset --hard`, `clean`, `stash`, whole-tree `checkout`/`restore`; removing a worktree that holds unsaved work;
   - an edit that leaves the worktree for the main checkout, or touches nonslop's own state
     (`<scratch>/nonslop/`) or the installed plugin;
+  - a symlink made in the scratch directory (`ln -s`, `cp -s`), and anywhere a deletion that follows
+    a symlink: a removed path with a trailing `/` on a link or a symlinked parent; one the shell
+    expands (an unquoted pattern or brace, any `$`, a substitution, a `~user`), or one run after a `cd`
+    the shell expands, while the project holds any symlink outside `.git`, scratch and
+    `.claude/worktrees/` (or more than 200000 entries to look through); one run after a `cd` through a link;
+    `find -L`/`-H`/`-follow` with a deleting action, `rsync --delete` with `-L` or `-K` or into a link;
   - reading secret files (`.env`, `.secrets`, private keys) into the conversation -- [guard];
   - a subagent running `nonslop slice new|review|close`, or naming nonslop in a command anywhere but
     as a plain top-level call with literal words (or a word to search for).
@@ -183,6 +189,8 @@ REPO_CALLS = {"gh": {"pr", "issue", "api", "run", "workflow", "search", "label"}
 # the programs a subagent may name nonslop to: they only read, and run nothing they are given
 SEARCHERS = {"grep", "egrep", "fgrep", "cat", "head", "tail", "wc"}
 NOT_LITERAL = re.compile(r"[$`*?\[{]")  # a word the shell may expand into other words
+SCAN_CAP = 200000  # entries the guard lists, once per command, to find a symlink in the project (project_link)
+TOO_MANY = "\0too many"  # project_link: the walk passed SCAN_CAP
 FILE_GIT = {"add", "diff", "log", "show", "blame", "status", "restore", "checkout"}
 # words that set what a later call runs: a variable, an alias, a sourced file, git's config or helpers
 SETTERS = {"export", "declare", "typeset", "readonly", "local", "set", "env", "alias", "source", ".", "eval", "exec"}
@@ -655,9 +663,12 @@ def expanded(word: str, values: dict[str, str]) -> str:
 def quoted_globs(texts: list[str]) -> frozenset:
     """Words whose glob characters are all inside quotes, so the shell takes them as written
     (`cat ".e*"`). A word also written unquoted somewhere is not one; text that will not split
-    gives none."""
+    gives none, and so does a heredoc, whose body this split reads as words: a quote there would
+    hide the unquoted pattern after it."""
     quoted, bare = set(), set()
     for text in texts:
+        if "<<" in text:
+            return frozenset()
         lexer = shlex.shlex(text, posix=False, punctuation_chars=True)
         lexer.whitespace_split = True
         try:
@@ -1111,6 +1122,19 @@ FIND_READERS = {"grep", "egrep", "fgrep", "rg", "ls", "cat", "head", "tail", "wc
                 "md5sum", "sha1sum", "sha256sum", "basename", "dirname", "realpath", "readlink", "echo", "printf"}
 
 
+def rsync_deleted(simple) -> list[str] | str:
+    """The destination an `rsync --delete*` deletes in (as a directory), none without one or without
+    `--delete`; or why the call follows symlinks whatever its destination (`-L`, `-K`)."""
+    shorts, longs, positional = SH.options(simple.argv[1:], "efBTM@")
+    if not any(n == "--del" or n.startswith("--delete") for n in longs):
+        return []
+    if "L" in shorts or any(n in ("--copy-links", "--copy-unsafe-links") for n in longs):
+        return "`rsync` with `-L`/`--copy-links` and `--delete` copies through symlinks and deletes"
+    if "K" in shorts or "--keep-dirlinks" in longs:
+        return "`rsync` with `-K`/`--keep-dirlinks` and `--delete` deletes inside symlinked directories"
+    return [positional[-1].rstrip("/") + "/"] if len(positional) > 1 else []
+
+
 def removed_paths(simple) -> list[str]:
     """Paths `rm`, `rmdir`, `unlink`, `mv` (its sources) or `find` with a deleting action (`-delete`, or
     an `-exec`/`-execdir`/`-ok`/`-okdir` of anything but a reader in FIND_READERS) takes away, in whatever
@@ -1136,8 +1160,10 @@ def removed_paths(simple) -> list[str]:
                                         and i + 1 < len(argv) and argv[i + 1].rsplit("/", 1)[-1] not in FIND_READERS)
                   for i, arg in enumerate(argv))
     if simple.prog == "find" and deletes:
-        starts = []
-        for arg in argv[1:]:
+        starts, i = [], 1
+        while i < len(argv) and (argv[i] in ("-H", "-L", "-P", "-D") or re.fullmatch(r"-O\d*", argv[i])):
+            i += 2 if argv[i] == "-D" else 1
+        for arg in argv[i:]:
             if arg.startswith(("-", "(", "!")):
                 break
             starts.append(arg)
@@ -1380,6 +1406,7 @@ class Guard:
         # past this, refuse rather than check on: a long chain of git calls must not reach the hook's
         # 120 s timeout, where Claude Code would let the call through unchecked
         self.deadline = time.monotonic() + CHECK_BUDGET
+        self.project_symlink: str | None = None  # project_link's answer, "" for none, once found
         self.literal: frozenset = frozenset()  # quoted glob words in a Bash command (quoted_globs)
         self.fed: dict = {}                    # commands xargs runs in it (xargs_fed)
         self.texts: list[str] = []             # its text and the scripts it runs
@@ -1434,6 +1461,191 @@ class Guard:
                     "Use paths inside your worktree (relative paths are safest).")
         return None
 
+    # ------------------------------------------------------------ scratch and symlinks
+
+    def in_scratch(self, raw: str, base: Path) -> bool:
+        """Whether `raw`, read from `base`, is in the scratch directory of this worktree or of the main
+        checkout, as written or once its symlinks are resolved."""
+        written = Path(os.path.normpath(base / expand_home(raw)))
+        for path in (written, Path(os.path.realpath(written))):
+            for top in {r for t in (self.top, self.main) if t is not None for r in (t, t.resolve())}:
+                if inside(path, top) and (path.relative_to(top).as_posix() + "/").startswith(f"{self.scratch}/"):
+                    return True
+        return False
+
+    def scratch_git_reason(self, call, shorts: set[str], longs: list[str], positional: list[str]) -> str | None:
+        """Why a `git add` or `git commit` is refused: it takes a file under the scratch directory into git."""
+        where = self.cwd / call.directory if call.directory else self.cwd
+        top = worktree_root(where) or where
+        named = [(p.removeprefix(":/"), top if p.startswith(":/") else where) for p in positional]
+        if call.sub == "commit":  # what is staged goes in too, and with -a every tracked change
+            for args in (["diff", "--cached", "--name-only", "-z"],
+                         *([["diff", "--name-only", "-z"]] if "a" in shorts or SH.has_long(longs, "--all", 4) else [])):
+                code, out = git_out(args, where)
+                named += [(name, top) for name in out.split("\0") if name] if code == 0 else []
+        hit = next((raw for raw, base in named if self.in_scratch(raw, base)), None)
+        if hit is None:
+            return None
+        return (f"`{hit}` is in the scratch directory `{self.scratch}/`, which never goes into git. Scratch holds only "
+                "what can be deleted at any time: keep what must survive in the repo or the state file, unstage "
+                "the file (`git restore --staged <path>`), and delete scratch with `nonslop scratch rm <path>`.")
+
+    def symlink_reason(self, simple) -> str | None:
+        """Why a call is refused that makes a symlink in the scratch directory, or deletes through a symlink."""
+        if simple.prog in ("ln", "cp") and (dest := self.link_into_scratch(simple)):
+            return (f"`{simple.prog}` here makes a symlink in the scratch directory (`{dest}`). Scratch holds no "
+                    "symlinks, so nothing that deletes there can reach a link's target: copy the file instead, or "
+                    "use it where it is.")
+        if not (hit := self.follows_link(simple)):
+            return None
+        what, raw, unsure = hit
+        hint = (" Under scratch, `nonslop scratch rm <path>` deletes without following symlinks."
+                if raw and self.in_scratch(raw, self.cwd) else "")
+        follow = (", so the guard cannot rule out that the deletion follows a symlink and deletes in its target" if unsure
+                  else ": the deletion would follow a symlink and delete in its target")
+        return (f"{what}{follow}. Deleting through a symlink "
+                f"is the owner's call: the owner must run it themselves. Deleting the link itself (`rm <link>`, no "
+                f"trailing slash) is allowed.{hint}")
+
+    def link_into_scratch(self, simple) -> str | None:
+        """The destination under scratch of `ln -s` or `cp -s`, if that is where it makes its links."""
+        long = "--symbolic" if simple.prog == "ln" else "--symbolic-link"
+        shorts, longs, positional = SH.options(simple.argv[1:], "St", ("--suffix", "--target-directory"))
+        if "s" not in shorts and not SH.has_long(longs, long, 4):
+            return None
+        # with one operand, ln makes the link in the directory it runs in
+        dests = target_dirs(simple) or (positional[-1:] if len(positional) > 1 else ["."])
+        return next((d for d in dests if self.in_scratch(d, self.cwd)), None)
+
+    def follows_link(self, simple) -> tuple[str, str, bool] | None:
+        """(what, path, unsure) for a deletion that follows, or may follow, a symlink to its target:
+        rsync --delete with -L or -K or into a symlinked destination, `find -L`/`-H`/`-follow` with a
+        deleting action, a remover given a symlink with a trailing `/` or `/.` or a path through a
+        symlinked directory, or one the shell expands, or run after a cd the shell expands, while the
+        project holds a symlink (`unsure`)."""
+        if simple.prog == "rsync":
+            removed, what = rsync_deleted(simple), "`rsync --delete` into"
+            if isinstance(removed, str):
+                return removed, "", False
+        else:
+            removed, what = removed_paths(simple), "removing"
+            if simple.prog == "find" and removed and any(a in ("-L", "-H", "-follow") for a in simple.argv[1:]):
+                return "`find -L`/`-H`/`-follow` with a deleting action follows symlinks", "", False
+        if not removed:
+            return None
+        expanded = [raw for raw in removed if self.non_literal(raw)]
+        named = [f"after `cd {cd}`"] if (cd := self.unknown_cd(simple)) else []
+        named += [f"`{raw}`" for raw in expanded]
+        if named and (link := self.project_link()):
+            if link == TOO_MANY:
+                return (f"{what} {named[0]}, which the shell expands, in a project with more than {SCAN_CAP} "
+                        "entries, too many to check for a symlink"), "".join(expanded[:1]), True
+            return (f"{what} {named[0]}, which the shell expands, while the project holds a symlink at "
+                    f"`{link}`"), "".join(expanded[:1]), True
+        if link := self.cwd_link():
+            return f"it runs in `{self.cwd}`, which a `cd` reached through the symlink `{link}`", "", False
+        for raw in removed:
+            if link := (self.prefix_link(raw) if self.non_literal(raw) else self.literal_link(raw)):
+                return f"{what} `{raw}` goes through the symlink `{link}`", raw, False
+        return None
+
+    def unknown_cd(self, simple) -> str | None:
+        """The target of a cd/pushd before `simple` in the command that the shell expands: a glob, a
+        variable, a substitution or a `~user`."""
+        before = next((i for i, other in enumerate(self.simples) if other is simple), len(self.simples))
+        for other in self.simples[:before]:
+            if other.prog in ("cd", "pushd"):
+                operands = [a for a in other.argv[1:] if not a.startswith("-")]
+                if any(a == "" or self.non_literal(a) for a in operands):
+                    return " ".join(operands) or '"$(...)"'
+        return "$..." if self.unknown else None
+
+    def non_literal(self, raw: str) -> bool:
+        """Whether the shell may expand `raw` into a path the guard cannot read off it: an unquoted glob
+        or brace, any `$` or backtick, a `~user`, or any word of a command with a substitution, which the
+        parser leaves out of its words (`$(pwd)/x` reads `/x`). A leading `~/` and $HOME are expanded here."""
+        path = expand_home(raw)
+        return bool(re.search(r"[$`]", path) or path.startswith("~")
+                    or (GLOB_CHARS.search(path) and raw not in self.literal)
+                    or any(re.search(r"\$\(|`|[<>]\(", text) for text in self.texts))
+
+    def cwd_link(self) -> str | None:
+        """The symlink a `cd` earlier in the command went through to reach this part's directory: walked
+        from the start when the cd stayed below it, else from `/`."""
+        if self.cwd == self.start:
+            return None
+        cwd = Path(self.cwd)
+        if inside(cwd, Path(self.start)):
+            link = slices.symlink_on_way(self.start, cwd.relative_to(self.start).parts)
+        else:
+            link = slices.symlink_on_way(Path("/"), cwd.parts[1:])
+        return str(link) if link else None
+
+    def project_link(self) -> str | None:
+        """The first symlink in the main checkout or the session's directory, leaving out `.git`, the
+        scratch directory and `.claude/worktrees/` (they have their own checks); TOO_MANY past SCAN_CAP
+        entries or the deadline. Found once per command."""
+        if self.project_symlink is None:
+            self.project_symlink = self.find_project_link()
+        return self.project_symlink or None
+
+    def find_project_link(self) -> str:
+        roots = [r for r in (self.main, self.top, self.start) if r is not None]
+        skipped = {str(r / part) for r in roots for part in (self.scratch, ".claude/worktrees")}
+        todo, seen, count = [str(r) for r in roots], set(), 0
+        while todo:
+            directory = todo.pop()
+            if directory in seen or directory in skipped:
+                continue
+            seen.add(directory)
+            try:
+                with os.scandir(directory) as listing:
+                    entries = list(listing)
+            except OSError:
+                continue
+            for entry in entries:
+                count += 1
+                if count > SCAN_CAP or time.monotonic() > self.deadline:
+                    return TOO_MANY
+                if entry.is_symlink():
+                    return entry.path
+                if entry.name != ".git" and entry.is_dir(follow_symlinks=False):
+                    todo.append(entry.path)
+        return ""
+
+    def literal_link(self, raw: str) -> str | None:
+        """The symlink a removal of the literal path `raw` goes through: a parent directory of it, or
+        `raw` itself when it ends in `/` or `/.`. An absolute path outside this worktree and the main
+        checkout is not walked."""
+        start, parts, follows_last = self.removal_walk(raw)
+        if start is None:
+            return None
+        link = slices.symlink_on_way(start, parts if follows_last else parts[:-1])
+        return str(link) if link else None
+
+    def prefix_link(self, raw: str) -> str | None:
+        """The symlink on the literal directories that lead a path the shell expands (`../out/*`): the
+        project walk does not see a link outside the project."""
+        start, parts, _ = self.removal_walk(raw)
+        literal = list(itertools.takewhile(lambda part: not NOT_LITERAL.search(part), parts))
+        if start is None or not literal or len(literal) == len(parts):
+            return None
+        link = slices.symlink_on_way(start, literal)
+        return str(link) if link else None
+
+    def removal_walk(self, raw: str) -> tuple[Path | None, tuple[str, ...], bool]:
+        """Where a removal of `raw` is walked from and its components from there: this part's directory,
+        or for an absolute path the worktree or main checkout it is in (None outside both, which the
+        caller walks from `/` or not at all); and whether it ends in `/` or `/.`, following its last."""
+        path = expand_home(raw)
+        stripped = path.rstrip("/")
+        follows_last = stripped != path or stripped.endswith("/.")
+        if not os.path.isabs(path):
+            return self.cwd, Path(stripped).parts, follows_last
+        whole = Path(stripped or "/")
+        top = next((t for t in (self.top, self.main) if t is not None and inside(whole, t)), None)
+        return top, whole.relative_to(top or "/").parts, follows_last
+
     # ------------------------------------------------------------ git
 
     def git(self, args: list[str], directory: str | None = None) -> tuple[int, str]:
@@ -1459,6 +1671,8 @@ class Guard:
             return ("the remote's HEAD tells the hooks which branch is the default; it is not yours to move. "
                     "Report BLOCKED if it is wrong.")
         if sub == "push" and (reason := self.push_reason(call, simple, shorts, longs, positional)):
+            return reason
+        if sub in ("add", "commit") and (reason := self.scratch_git_reason(call, shorts, longs, positional)):
             return reason
         if sub == "add" and ("f" in shorts or "--force" in longs):
             return "`git add -f` commits files the project ignores on purpose. Add the files you changed by name."
@@ -2341,6 +2555,8 @@ class Guard:
                 return "destructive-git", reason
         if reason := self.hidden_removal_reason(simple):
             return "destructive-git", reason
+        if reason := self.symlink_reason(simple):
+            return "symlink-guard", reason
         for target in slop.write_targets(simple, SH) + target_dirs(simple):
             if reason := self.path_reason(target):
                 return "path-guard", reason
