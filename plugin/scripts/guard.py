@@ -10,8 +10,9 @@ Denies, in a project wired with .nonslop.toml:
   - an edit that leaves the worktree for the main checkout, or touches nonslop's own state
     (`<scratch>/nonslop/`) or the installed plugin;
   - a symlink made in the scratch directory (`ln -s`, `cp -s`), and anywhere a deletion that follows
-    a symlink: a removed path with a trailing `/` on a link or a symlinked parent (globs and braces
-    expanded from its directory, more than 10000 matches refused), or run in a directory a `cd` reached through a link,
+    a symlink: a removed path with a trailing `/` on a link or a symlinked parent; one with an unquoted
+    pattern or variable when a directory it lists holds any symlink (it is not expanded), or past 20000
+    entries listed; or one run after a `cd` through a link or to a target the guard cannot resolve;
     `find -L`/`-H`/`-follow` with a deleting action, `rsync --delete` with `-L` or `-K` or into a link;
   - reading secret files (`.env`, `.secrets`, private keys) into the conversation -- [guard];
   - a subagent running `nonslop slice new|review|close`, or naming nonslop in a command anywhere but
@@ -187,9 +188,7 @@ REPO_CALLS = {"gh": {"pr", "issue", "api", "run", "workflow", "search", "label"}
 # the programs a subagent may name nonslop to: they only read, and run nothing they are given
 SEARCHERS = {"grep", "egrep", "fgrep", "cat", "head", "tail", "wc"}
 NOT_LITERAL = re.compile(r"[$`*?\[{]")  # a word the shell may expand into other words
-GLOB_MAGIC = re.compile(r"[*?\[]")
-EXPAND_CAP = 10000  # paths a removal's pattern may expand to before the guard stops checking and refuses
-TOO_MANY = "\0too many"  # link_on_way: the expansion passed EXPAND_CAP
+SCAN_CAP = 20000  # directory entries the guard lists, per command, to find a symlink a removal's pattern may pass
 FILE_GIT = {"add", "diff", "log", "show", "blame", "status", "restore", "checkout"}
 # words that set what a later call runs: a variable, an alias, a sourced file, git's config or helpers
 SETTERS = {"export", "declare", "typeset", "readonly", "local", "set", "env", "alias", "source", ".", "eval", "exec"}
@@ -665,16 +664,32 @@ def quoted_globs(texts: list[str]) -> frozenset:
     gives none."""
     quoted, bare = set(), set()
     for text in texts:
-        lexer = shlex.shlex(text, posix=False, punctuation_chars=True)
-        lexer.whitespace_split = True
-        try:
-            tokens = list(lexer)
-        except ValueError:
+        tokens = raw_words(text)
+        if tokens is None:
             return frozenset()
         for token in tokens:
             if GLOB_CHARS.search(token):
                 (bare if unquoted_glob(token) else quoted).add(dequoted(token))
     return frozenset(quoted - bare)
+
+
+def raw_words(text: str) -> list[str] | None:
+    """The shell words of `text` as written, quotes kept, split at unquoted blanks and operators; a
+    word may join quoted and bare parts (`'l*'/keep`). None for an unclosed quote."""
+    words, word, quote, i = [], "", "", 0
+    while i < len(text):
+        char = text[i]
+        if char == "\\" and quote != "'" and i + 1 < len(text):
+            word, i = word + text[i:i + 2], i + 2
+            continue
+        if quote or char in "'\"" or not (char.isspace() or char in ";&|()<>"):
+            quote = ("" if char == quote else quote) if quote else (char if char in "'\"" else "")
+            word += char
+        elif word:
+            words.append(word)
+            word = ""
+        i += 1
+    return None if quote else words + ([word] if word else [])
 
 
 def unquoted_glob(token: str) -> bool:
@@ -1118,6 +1133,19 @@ FIND_READERS = {"grep", "egrep", "fgrep", "rg", "ls", "cat", "head", "tail", "wc
                 "md5sum", "sha1sum", "sha256sum", "basename", "dirname", "realpath", "readlink", "echo", "printf"}
 
 
+def rsync_deleted(simple) -> list[str] | str:
+    """The destination an `rsync --delete*` deletes in (as a directory), none without one or without
+    `--delete`; or why the call follows symlinks whatever its destination (`-L`, `-K`)."""
+    shorts, longs, positional = SH.options(simple.argv[1:], "efBTM@")
+    if not any(n == "--del" or n.startswith("--delete") for n in longs):
+        return []
+    if "L" in shorts or any(n in ("--copy-links", "--copy-unsafe-links") for n in longs):
+        return "`rsync` with `-L`/`--copy-links` and `--delete` copies through symlinks and deletes"
+    if "K" in shorts or "--keep-dirlinks" in longs:
+        return "`rsync` with `-K`/`--keep-dirlinks` and `--delete` deletes inside symlinked directories"
+    return [positional[-1].rstrip("/") + "/"] if len(positional) > 1 else []
+
+
 def removed_paths(simple) -> list[str]:
     """Paths `rm`, `rmdir`, `unlink`, `mv` (its sources) or `find` with a deleting action (`-delete`, or
     an `-exec`/`-execdir`/`-ok`/`-okdir` of anything but a reader in FIND_READERS) takes away, in whatever
@@ -1389,6 +1417,7 @@ class Guard:
         # past this, refuse rather than check on: a long chain of git calls must not reach the hook's
         # 120 s timeout, where Claude Code would let the call through unchecked
         self.deadline = time.monotonic() + CHECK_BUDGET
+        self.scanned = 0                       # directory entries listed for removal patterns (entries)
         self.literal: frozenset = frozenset()  # quoted glob words in a Bash command (quoted_globs)
         self.fed: dict = {}                    # commands xargs runs in it (xargs_fed)
         self.texts: list[str] = []             # its text and the scripts it runs
@@ -1480,10 +1509,13 @@ class Guard:
                     "use it where it is.")
         if not (hit := self.follows_link(simple)):
             return None
-        what, raw = hit
+        what, raw, unsure = hit
         hint = (" Under scratch, `nonslop scratch rm <path>` deletes without following symlinks."
                 if raw and self.in_scratch(raw, self.cwd) else "")
-        return (f"{what}: the deletion would follow a symlink and delete in its target. Deleting through a symlink "
+        follow = ("the guard cannot tell whether the shell's expansion passes a symlink, so the deletion may "
+                  "follow a symlink and delete in its target" if unsure
+                  else "the deletion would follow a symlink and delete in its target")
+        return (f"{what}: {follow}. Deleting through a symlink "
                 f"is the owner's call: the owner must run it themselves. Deleting the link itself (`rm <link>`, no "
                 f"trailing slash) is allowed.{hint}")
 
@@ -1497,87 +1529,150 @@ class Guard:
         dests = target_dirs(simple) or (positional[-1:] if len(positional) > 1 else ["."])
         return next((d for d in dests if self.in_scratch(d, self.cwd)), None)
 
-    def follows_link(self, simple) -> tuple[str, str] | None:
-        """(what, path) for a deletion that follows a symlink to its target: rsync --delete with -L or -K
-        or into a symlinked destination, `find -L`/`-H`/`-follow` with a deleting action, or a remover
-        given a symlink with a trailing `/` or `/.`, or a path through a symlinked directory."""
-        argv = simple.argv
+    def follows_link(self, simple) -> tuple[str, str, bool] | None:
+        """(what, path, unsure) for a deletion that follows, or may follow, a symlink to its target:
+        rsync --delete with -L or -K or into a symlinked destination, `find -L`/`-H`/`-follow` with a
+        deleting action, a remover given a symlink with a trailing `/` or `/.` or a path through a
+        symlinked directory, or one whose expansion or directory the guard cannot tell (`unsure`)."""
         if simple.prog == "rsync":
-            shorts, longs, positional = SH.options(argv[1:], "efBTM@")
-            if not any(n == "--del" or n.startswith("--delete") for n in longs):
-                return None
-            if "L" in shorts or any(n in ("--copy-links", "--copy-unsafe-links") for n in longs):
-                return "`rsync` with `-L`/`--copy-links` and `--delete` copies through symlinks and deletes", ""
-            if "K" in shorts or "--keep-dirlinks" in longs:
-                return "`rsync` with `-K`/`--keep-dirlinks` and `--delete` deletes inside symlinked directories", ""
-            dest = positional[-1] if len(positional) > 1 else None
-            if dest and (link := self.cwd_link() or self.link_on_way(dest.rstrip("/") + "/")):
-                return self.link_what(f"`rsync --delete` into `{dest}`", link), dest
+            removed, what = rsync_deleted(simple), "`rsync --delete` into"
+            if isinstance(removed, str):
+                return removed, "", False
+        else:
+            removed, what = removed_paths(simple), "removing"
+            if simple.prog == "find" and removed and any(a in ("-L", "-H", "-follow") for a in simple.argv[1:]):
+                return "`find -L`/`-H`/`-follow` with a deleting action follows symlinks", "", False
+        if not removed:
             return None
-        removed = removed_paths(simple)
-        if simple.prog == "find" and removed and any(a in ("-L", "-H", "-follow") for a in argv[1:]):
-            return "`find -L`/`-H`/`-follow` with a deleting action follows symlinks", ""
-        if removed and (link := self.cwd_link()):
-            return f"it runs in `{self.cwd}`, which a `cd` reached through the symlink `{link}`", ""
+        if cd := self.unknown_cd(simple):
+            return f"it runs after `cd {cd}`, a directory the guard cannot tell", "", True
+        if link := self.cwd_link():
+            return f"it runs in `{self.cwd}`, which a `cd` reached through the symlink `{link}`", "", False
         for raw in removed:
-            if link := self.link_on_way(raw):
-                return self.link_what(f"`{raw}`", link), raw
+            unsure = self.non_literal(raw)
+            try:
+                link = self.scan_link(raw) if unsure else self.literal_link(raw)
+            except OutOfTime:
+                return ((f"{what} `{raw}` expands over more than {SCAN_CAP} directory entries or past the time "
+                         "budget, too many to check"), raw, True)
+            if link:
+                return (f"{what} `{raw}` may expand through the symlink `{link}`" if unsure
+                        else f"{what} `{raw}` goes through the symlink `{link}`"), raw, unsure
         return None
 
-    @staticmethod
-    def link_what(what: str, link: str) -> str:
-        if link == TOO_MANY:
-            return f"{what} expands to too many paths to check for symlinks (over {EXPAND_CAP} matches or {MAX_BRACES} brace words)"
-        return f"{what} goes through the symlink `{link}`"
+    def unknown_cd(self, simple) -> str | None:
+        """The target of a cd/pushd before `simple` in the command that the guard cannot resolve: a
+        glob, a variable, a substitution or a `~user`."""
+        before = next((i for i, other in enumerate(self.simples) if other is simple), len(self.simples))
+        for other in self.simples[:before]:
+            if other.prog in ("cd", "pushd"):
+                operands = [a for a in other.argv[1:] if not a.startswith("-")]
+                if any(a == "" or self.non_literal(a) for a in operands):
+                    return " ".join(operands) or '"$(...)"'
+        return "$..." if self.unknown else None
+
+    def non_literal(self, raw: str) -> bool:
+        """Whether the shell may expand `raw` into something the guard cannot read off it: an unquoted
+        glob or brace, a variable, a substitution, or a `~user`. A leading `~/` and $HOME are expanded here."""
+        path = expand_home(raw)
+        return bool(re.search(r"[$`]", path) or path.startswith("~")
+                    or (GLOB_CHARS.search(path) and raw not in self.literal))
 
     def cwd_link(self) -> str | None:
-        """The symlink a `cd` earlier in the command went through to reach this part's directory."""
-        if self.cwd == self.start or not inside(Path(self.cwd), Path(self.start)):
+        """The symlink a `cd` earlier in the command went through to reach this part's directory: walked
+        from the start when the cd stayed below it, else from `/`."""
+        if self.cwd == self.start:
             return None
-        link = slices.symlink_on_way(self.start, Path(os.path.relpath(self.cwd, self.start)).parts)
+        cwd = Path(self.cwd)
+        if inside(cwd, Path(self.start)):
+            link = slices.symlink_on_way(self.start, cwd.relative_to(self.start).parts)
+        else:
+            link = slices.symlink_on_way(Path("/"), cwd.parts[1:])
         return str(link) if link else None
 
-    def link_on_way(self, raw: str) -> str | None:
-        """The symlink a removal of `raw` goes through (see literal_link), or TOO_MANY. A pattern is
-        expanded as the shell would, braces then globs from this part's directory, and every match is
-        checked; one with no match deletes nothing. A word with a variable or a substitution cannot be
-        expanded: only its literal components before the first pattern are checked."""
-        unknown = bool(re.search(r"[$`]", raw))
-        if unknown or not NOT_LITERAL.search(raw):
-            return self.literal_link(raw, pattern=unknown)
-        words = braces(expand_home(raw))
-        if len(words) >= MAX_BRACES:  # braces() may have left some unexpanded
-            return TOO_MANY
-        count = 0
-        for word in words:
-            if not GLOB_MAGIC.search(word):
-                if link := self.literal_link(word):
-                    return link
-                continue
-            if link := self.literal_link(word, pattern=True):  # whatever matches goes through it
+    def scan_link(self, raw: str) -> str | None:
+        """A symlink the shell's expansion of `raw` may pass, found without expanding it: the literal
+        directories before its first pattern are checked as literal_link does; below that, every entry
+        of each directory a pattern component lists that is a symlink counts, matching or not, and a
+        `**` or a component with a variable checks the whole tree below. A path that starts with a
+        variable cannot be located and is not walked. OutOfTime past SCAN_CAP entries or the deadline."""
+        path = expand_home(raw)
+        stripped = path.rstrip("/")
+        follows_last = stripped != path or stripped.endswith("/.")
+        parts = Path(stripped or "/").parts
+        if re.match(r"[$`~]", parts[0]):
+            return None
+        start = self.cwd
+        if os.path.isabs(path):
+            tops = [t for t in (self.top, self.main) if t is not None and inside(Path(stripped), t)]
+            start = tops[0] if tops else Path("/")
+            parts = Path(stripped).relative_to(start).parts
+        first = next((i for i, part in enumerate(parts) if re.search(r"[*?\[{$`]", part)), len(parts))
+        if link := slices.symlink_on_way(start, parts[:first]):
+            return str(link)
+        directories = [str(start.joinpath(*parts[:first]))]
+        for index, part in enumerate(parts[first:], first):
+            if part == "**" or re.search(r"[$`]", part):
+                return self.tree_link(directories)
+            link, directories = self.scan_step(directories, part, index < len(parts) - 1 or follows_last,
+                                               index < len(parts) - 1)
+            if link:
                 return link
-            for match in glob.iglob(word, root_dir=self.cwd, recursive=False):
-                count += 1
-                if count > EXPAND_CAP:
-                    return TOO_MANY
-                if link := self.literal_link(match):
-                    return link
         return None
 
-    def literal_link(self, raw: str, pattern: bool = False) -> str | None:
+    def scan_step(self, directories: list[str], part: str, followed: bool, deeper: bool) -> tuple[str | None, list[str]]:
+        """One component of scan_link: a symlink `part` may name in `directories` (any entry when it
+        is a pattern; the named one only when it is `followed`), and the directories it leads into
+        when the path goes `deeper`."""
+        found = []
+        if re.search(r"[*?\[{]", part):
+            for entry in (e for d in directories for e in self.entries(d)):
+                if entry.is_symlink():
+                    return entry.path, []
+                if deeper and entry.is_dir(follow_symlinks=False):
+                    found.append(entry.path)
+            return None, found
+        for directory in directories:
+            child = os.path.join(directory, part)
+            if followed and os.path.islink(child):
+                return child, []
+            if deeper and os.path.isdir(child):
+                found.append(child)
+        return None, found
+
+    def tree_link(self, directories: list[str]) -> str | None:
+        """The first symlink anywhere below `directories`."""
+        while directories:
+            for entry in self.entries(directories.pop()):
+                if entry.is_symlink():
+                    return entry.path
+                if entry.is_dir(follow_symlinks=False):
+                    directories.append(entry.path)
+        return None
+
+    def entries(self, directory: str):
+        """The entries of `directory` (none when it cannot be listed), counted against SCAN_CAP for the
+        whole command; OutOfTime past it or the deadline."""
+        found = []
+        try:
+            with os.scandir(directory) as listing:
+                for entry in listing:
+                    self.scanned += 1
+                    if self.scanned > SCAN_CAP or time.monotonic() > self.deadline:
+                        raise OutOfTime
+                    found.append(entry)
+        except OSError:
+            return found
+        return found
+
+    def literal_link(self, raw: str) -> str | None:
         """The symlink a removal of the literal path `raw` goes through: a parent directory of it, or
-        `raw` itself when it ends in `/` or `/.`. With `pattern`, only the components before the first
-        one the shell may expand. An absolute path outside this worktree and the main checkout is not walked."""
+        `raw` itself when it ends in `/` or `/.`. An absolute path outside this worktree and the main
+        checkout is not walked."""
         path = expand_home(raw)
         stripped = path.rstrip("/")
         follows_last = stripped != path or stripped.endswith("/.")
         parts = Path(stripped).parts
-        if pattern:
-            first = next((i for i, part in enumerate(parts) if NOT_LITERAL.search(part)), 0)
-            if first == 0:
-                return None
-            # every component before the first pattern is a directory the removal goes into
-            stripped, parts, follows_last = str(Path(*parts[:first])), parts[:first], True
         start = self.cwd
         if os.path.isabs(path):
             tops = [t for t in (self.top, self.main) if t is not None and inside(Path(stripped), t)]

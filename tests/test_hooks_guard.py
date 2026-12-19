@@ -219,6 +219,7 @@ def test_scratch_and_symlinks(repo: Path) -> None:
     (repo / ".claude" / "tmp" / "sl").symlink_to(outside, target_is_directory=True)
     (repo / "d").mkdir()
     (repo / "d" / "lnk2").symlink_to(outside, target_is_directory=True)
+    (repo.parent / "plink").symlink_to(outside, target_is_directory=True)
 
     for command in ["git add -f .claude/tmp/x", "git add .claude/tmp/x", "git add -- ./.claude/tmp/x",
                     "git commit -m m .claude/tmp/x", "git commit -m m -- .claude/tmp/x"]:
@@ -248,7 +249,10 @@ def test_scratch_and_symlinks(repo: Path) -> None:
                     "rsync -a --delete a/ lnk", "rsync -aK --delete a/ b/", "rsync -a --keep-dirlinks --delete-after a/ b/",
                     "rm -rf l*/x", "rm -rf ./l*/keep", "rm -rf [l]nk/keep", "rm -rf {lnk,d}/keep", "rm -rf d/*/keep",
                     "rm -rf d/l*/", "rm -rf */", "rsync -a --delete a/ l*/", "cd lnk && rm -rf keep",
-                    "cd d/lnk2; rm -rf keep", "cd lnk && rsync -a --delete a/ b/"]:
+                    "cd d/lnk2; rm -rf keep", "cd lnk && rsync -a --delete a/ b/", "rm -rf [^x]nk/keep",
+                    "rm -rf [[:alpha:]]nk/keep", "rm -rf {k..m}nk/keep", "cd l* && rm -rf keep", "cd l?k && rm -rf keep",
+                    "rm -rf {lnk,$Y}/keep", "rm -rf l*$Y/keep", "cd $PWD/lnk && rm -rf keep", "rm -rf lnk/$x",
+                    "rm -rf d/$x/keep", "rm -rf ./**/keep", "cd ../plink && rm -rf keep"]:
         out = bash(command)
         check(f"guard denies `{command}` (a deletion through a symlink)",
               '"deny"' in out and "follow a symlink" in out and "owner must run it themselves" in out, out)
@@ -256,24 +260,30 @@ def test_scratch_and_symlinks(repo: Path) -> None:
     check("guard's symlink deny under scratch names `scratch rm`",
           '"deny"' in out and "nonslop scratch rm" in out, out)
     for command in ["rm lnk", "unlink lnk", "rm -r src/", "find -L . -name '*.py'", "rsync -a --delete a/ b/",
-                    "rsync -aL a/ b/", "rsync -L --delay-updates a/ b/", "rm -f lnk*", "rm -r src/*",
+                    "rsync -aL a/ b/", "rsync -L --delay-updates a/ b/", "rm -r src/*",
                     "rsync -aK a/ lnk", "find -P src -delete", "rm -rf src/*", "rm -f lnk",
-                    "find . -name '*.pyc' -delete", "find -O3 lnk -delete", "rm -rf .claude/tmp/x", "rm -rf nomatch*/x",
-                    "rm -rf {src,tests}/x", "cd src && rm -rf x", "rm -rf d/*"]:
+                    "find . -name '*.pyc' -delete", "find -O3 lnk -delete", "rm -rf .claude/tmp/x",
+                    "cd src && rm -rf x", "cd src && rm -rf *", "rm -rf 'l*'/keep", "rm -rf \"l*\"/keep",
+                    'rm -rf "$tmp"', "rm -rf $DIR/x"]:
         out = bash(command)
         check(f"guard allows `{command}`", "symlink" not in out, out)
+    out = t.guard(repo / "src", "Bash", {"command": "rm -rf build dist *.egg-info"})
+    check("guard allows `rm -rf build dist *.egg-info` in a directory with no symlink", "symlink" not in out, out)
+    # a pattern is not expanded: every entry of a directory it lists counts, matching or not
+    for command in ["rm -rf d/*.tmp", "rm -f lnk*", "rm -rf nomatch*/x", "rm -rf {src,tests}/x"]:
+        out = bash(command)
+        check(f"guard denies `{command}` beside a symlink (an accepted false deny)",
+              '"deny"' in out and "cannot tell whether the shell's expansion passes a symlink" in out, out)
     big = repo / "big"
     big.mkdir()
-    for i in range(10001):
+    for i in range(20001):
         (big / f"f{i}").touch()
-    out = bash("rm -rf big/*")
-    check("guard denies a removal whose pattern expands past the cap, for the owner to run",
-          '"deny"' in out and "too many paths to check" in out and "owner must run it themselves" in out, out[-600:])
-    out = bash("rm -rf {a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}/x")
-    check("guard denies a removal whose braces expand past what it expands",
-          '"deny"' in out and "too many paths to check" in out, out[-600:])
+    out = bash("rm -rf big/*/x")
+    check("guard denies a removal whose pattern lists more entries than its budget, for the owner to run",
+          '"deny"' in out and "too many to check" in out and "owner must run it themselves" in out, out[-600:])
     shutil.rmtree(big)
     (repo / "d" / "lnk2").unlink()
+    (repo.parent / "plink").unlink()
     (repo / "d").rmdir()
     (repo / "lnk").unlink()
     (repo / ".claude" / "tmp" / "sl").unlink()
