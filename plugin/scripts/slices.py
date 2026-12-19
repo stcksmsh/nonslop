@@ -385,6 +385,10 @@ def scratch_setting_error(config: dict, top: Path) -> str:
         return f"`[env] scratch = {raw!r}` is absolute; it must be a directory inside the checkout"
     if not parts or all(part == "." for part in parts) or ".." in parts:
         return f"`[env] scratch = {raw!r}` is the checkout or above it, not a directory inside it"
+    # git keeps its own data under `.git`, which `ls-files` never lists; it matches the name without
+    # regard to case, trailing dots or spaces, and as the short name `git~1`
+    if any(part.lower().rstrip(". ") in (".git", "git~1") for part in parts):
+        return f"`[env] scratch = {raw!r}` is git's own data, not scratch"
     code, out = git_out(["ls-files", "-z", "--", raw.strip("/")], top)
     if code != 0:
         return f"could not check whether the project tracks files under `[env] scratch = {raw!r}`"

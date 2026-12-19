@@ -3,6 +3,7 @@ ask-or-deny choice for gate edits.
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -211,10 +212,13 @@ def test_scratch_and_symlinks(repo: Path) -> None:
 
     outside = repo.parent / "outside"
     (outside / "keep").mkdir(parents=True)
+    (outside / "x").touch()
     (repo / "lnk").symlink_to(outside, target_is_directory=True)
     (repo / ".claude" / "tmp").mkdir(parents=True, exist_ok=True)
     (repo / ".claude" / "tmp" / "x").write_text("x\n", encoding="utf-8")
     (repo / ".claude" / "tmp" / "sl").symlink_to(outside, target_is_directory=True)
+    (repo / "d").mkdir()
+    (repo / "d" / "lnk2").symlink_to(outside, target_is_directory=True)
 
     for command in ["git add -f .claude/tmp/x", "git add .claude/tmp/x", "git add -- ./.claude/tmp/x",
                     "git commit -m m .claude/tmp/x", "git commit -m m -- .claude/tmp/x"]:
@@ -241,7 +245,10 @@ def test_scratch_and_symlinks(repo: Path) -> None:
                     "find -L . -delete", "find . -follow -exec rm {} +", "rsync -aL --delete a/ b/",
                     "rsync --copy-links --delete-after a/ b/", "rsync -a --copy-unsafe-links --del a/ b/",
                     "rm -rf lnk/*", "rm -r lnk/k*", "rm -r ./lnk/sub/*.py", "find -H lnk -delete", "find -H . -delete",
-                    "rsync -a --delete a/ lnk", "rsync -aK --delete a/ b/", "rsync -a --keep-dirlinks --delete-after a/ b/"]:
+                    "rsync -a --delete a/ lnk", "rsync -aK --delete a/ b/", "rsync -a --keep-dirlinks --delete-after a/ b/",
+                    "rm -rf l*/x", "rm -rf ./l*/keep", "rm -rf [l]nk/keep", "rm -rf {lnk,d}/keep", "rm -rf d/*/keep",
+                    "rm -rf d/l*/", "rm -rf */", "rsync -a --delete a/ l*/", "cd lnk && rm -rf keep",
+                    "cd d/lnk2; rm -rf keep", "cd lnk && rsync -a --delete a/ b/"]:
         out = bash(command)
         check(f"guard denies `{command}` (a deletion through a symlink)",
               '"deny"' in out and "follow a symlink" in out and "owner must run it themselves" in out, out)
@@ -250,9 +257,24 @@ def test_scratch_and_symlinks(repo: Path) -> None:
           '"deny"' in out and "nonslop scratch rm" in out, out)
     for command in ["rm lnk", "unlink lnk", "rm -r src/", "find -L . -name '*.py'", "rsync -a --delete a/ b/",
                     "rsync -aL a/ b/", "rsync -L --delay-updates a/ b/", "rm -f lnk*", "rm -r src/*",
-                    "rsync -aK a/ lnk", "find -P src -delete"]:
+                    "rsync -aK a/ lnk", "find -P src -delete", "rm -rf src/*", "rm -f lnk",
+                    "find . -name '*.pyc' -delete", "find -O3 lnk -delete", "rm -rf .claude/tmp/x", "rm -rf nomatch*/x",
+                    "rm -rf {src,tests}/x", "cd src && rm -rf x", "rm -rf d/*"]:
         out = bash(command)
         check(f"guard allows `{command}`", "symlink" not in out, out)
+    big = repo / "big"
+    big.mkdir()
+    for i in range(10001):
+        (big / f"f{i}").touch()
+    out = bash("rm -rf big/*")
+    check("guard denies a removal whose pattern expands past the cap, for the owner to run",
+          '"deny"' in out and "too many paths to check" in out and "owner must run it themselves" in out, out[-600:])
+    out = bash("rm -rf {a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}/x")
+    check("guard denies a removal whose braces expand past what it expands",
+          '"deny"' in out and "too many paths to check" in out, out[-600:])
+    shutil.rmtree(big)
+    (repo / "d" / "lnk2").unlink()
+    (repo / "d").rmdir()
     (repo / "lnk").unlink()
     (repo / ".claude" / "tmp" / "sl").unlink()
     (repo / ".claude" / "tmp" / "x").unlink()

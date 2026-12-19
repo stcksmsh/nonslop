@@ -10,7 +10,8 @@ Denies, in a project wired with .nonslop.toml:
   - an edit that leaves the worktree for the main checkout, or touches nonslop's own state
     (`<scratch>/nonslop/`) or the installed plugin;
   - a symlink made in the scratch directory (`ln -s`, `cp -s`), and anywhere a deletion that follows
-    a symlink: a removed path with a trailing `/` on a link or a symlinked parent (before any glob),
+    a symlink: a removed path with a trailing `/` on a link or a symlinked parent (globs and braces
+    expanded from its directory, more than 10000 matches refused), or run in a directory a `cd` reached through a link,
     `find -L`/`-H`/`-follow` with a deleting action, `rsync --delete` with `-L` or `-K` or into a link;
   - reading secret files (`.env`, `.secrets`, private keys) into the conversation -- [guard];
   - a subagent running `nonslop slice new|review|close`, or naming nonslop in a command anywhere but
@@ -186,6 +187,9 @@ REPO_CALLS = {"gh": {"pr", "issue", "api", "run", "workflow", "search", "label"}
 # the programs a subagent may name nonslop to: they only read, and run nothing they are given
 SEARCHERS = {"grep", "egrep", "fgrep", "cat", "head", "tail", "wc"}
 NOT_LITERAL = re.compile(r"[$`*?\[{]")  # a word the shell may expand into other words
+GLOB_MAGIC = re.compile(r"[*?\[]")
+EXPAND_CAP = 10000  # paths a removal's pattern may expand to before the guard stops checking and refuses
+TOO_MANY = "\0too many"  # link_on_way: the expansion passed EXPAND_CAP
 FILE_GIT = {"add", "diff", "log", "show", "blame", "status", "restore", "checkout"}
 # words that set what a later call runs: a variable, an alias, a sourced file, git's config or helpers
 SETTERS = {"export", "declare", "typeset", "readonly", "local", "set", "env", "alias", "source", ".", "eval", "exec"}
@@ -1507,30 +1511,73 @@ class Guard:
             if "K" in shorts or "--keep-dirlinks" in longs:
                 return "`rsync` with `-K`/`--keep-dirlinks` and `--delete` deletes inside symlinked directories", ""
             dest = positional[-1] if len(positional) > 1 else None
-            if dest and not NOT_LITERAL.search(dest) and (link := self.link_on_way(dest.rstrip("/") + "/")):
-                return f"`rsync --delete` into `{dest}` goes through the symlink `{link}`", dest
+            if dest and (link := self.cwd_link() or self.link_on_way(dest.rstrip("/") + "/")):
+                return self.link_what(f"`rsync --delete` into `{dest}`", link), dest
             return None
         removed = removed_paths(simple)
         if simple.prog == "find" and removed and any(a in ("-L", "-H", "-follow") for a in argv[1:]):
             return "`find -L`/`-H`/`-follow` with a deleting action follows symlinks", ""
+        if removed and (link := self.cwd_link()):
+            return f"it runs in `{self.cwd}`, which a `cd` reached through the symlink `{link}`", ""
         for raw in removed:
             if link := self.link_on_way(raw):
-                return f"`{raw}` goes through the symlink `{link}`", raw
+                return self.link_what(f"`{raw}`", link), raw
         return None
 
+    @staticmethod
+    def link_what(what: str, link: str) -> str:
+        if link == TOO_MANY:
+            return f"{what} expands to too many paths to check for symlinks (over {EXPAND_CAP} matches or {MAX_BRACES} brace words)"
+        return f"{what} goes through the symlink `{link}`"
+
+    def cwd_link(self) -> str | None:
+        """The symlink a `cd` earlier in the command went through to reach this part's directory."""
+        if self.cwd == self.start or not inside(Path(self.cwd), Path(self.start)):
+            return None
+        link = slices.symlink_on_way(self.start, Path(os.path.relpath(self.cwd, self.start)).parts)
+        return str(link) if link else None
+
     def link_on_way(self, raw: str) -> str | None:
-        """The symlink a removal of `raw` goes through: a parent directory of it, or `raw` itself when it
-        ends in `/` or `/.`. An absolute path outside this worktree and the main checkout is not walked."""
+        """The symlink a removal of `raw` goes through (see literal_link), or TOO_MANY. A pattern is
+        expanded as the shell would, braces then globs from this part's directory, and every match is
+        checked; one with no match deletes nothing. A word with a variable or a substitution cannot be
+        expanded: only its literal components before the first pattern are checked."""
+        unknown = bool(re.search(r"[$`]", raw))
+        if unknown or not NOT_LITERAL.search(raw):
+            return self.literal_link(raw, pattern=unknown)
+        words = braces(expand_home(raw))
+        if len(words) >= MAX_BRACES:  # braces() may have left some unexpanded
+            return TOO_MANY
+        count = 0
+        for word in words:
+            if not GLOB_MAGIC.search(word):
+                if link := self.literal_link(word):
+                    return link
+                continue
+            if link := self.literal_link(word, pattern=True):  # whatever matches goes through it
+                return link
+            for match in glob.iglob(word, root_dir=self.cwd, recursive=False):
+                count += 1
+                if count > EXPAND_CAP:
+                    return TOO_MANY
+                if link := self.literal_link(match):
+                    return link
+        return None
+
+    def literal_link(self, raw: str, pattern: bool = False) -> str | None:
+        """The symlink a removal of the literal path `raw` goes through: a parent directory of it, or
+        `raw` itself when it ends in `/` or `/.`. With `pattern`, only the components before the first
+        one the shell may expand. An absolute path outside this worktree and the main checkout is not walked."""
         path = expand_home(raw)
         stripped = path.rstrip("/")
         follows_last = stripped != path or stripped.endswith("/.")
         parts = Path(stripped).parts
-        if glob := next((i for i, part in enumerate(parts) if NOT_LITERAL.search(part)), None):
-            # what the shell expands is not known, but every component before the first pattern is a
-            # directory the removal goes into
-            stripped, parts, follows_last = str(Path(*parts[:glob])), parts[:glob], True
-        elif glob == 0:
-            return None
+        if pattern:
+            first = next((i for i, part in enumerate(parts) if NOT_LITERAL.search(part)), 0)
+            if first == 0:
+                return None
+            # every component before the first pattern is a directory the removal goes into
+            stripped, parts, follows_last = str(Path(*parts[:first])), parts[:first], True
         start = self.cwd
         if os.path.isabs(path):
             tops = [t for t in (self.top, self.main) if t is not None and inside(Path(stripped), t)]

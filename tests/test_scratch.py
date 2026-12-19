@@ -162,13 +162,17 @@ def settings(work: Path) -> None:
               out.returncode == 1 and "is outside the scratch directory" in out.stderr and (tree / "src" / "app.py").is_file(),
               out.stdout + out.stderr)
     for name, value in {"empty": "", "dot": ".", "up": "..", "upsub": "../x", "abs": str(work / "abs"),
-                        "tracked": "src"}.items():
+                        "tracked": "src", "git": ".git", "gitsub": ".git/x", "gitcase": ".GIT.", "gitshort": "git~1/x",
+                        "nestedgit": "sub/.git/tmp"}.items():
         repo = make_repo(work, f"bad-{name}", CONFIG + f"[env]\nscratch = {value!r}\n")
         (work / "abs").mkdir(exist_ok=True)
         out = scratch_rm(repo, "src/app.py")
         check(f"the default branch's `scratch = {value!r}` refuses every path and deletes nothing",
               out.returncode == 1 and "refused every path" in out.stderr and (repo / "src" / "app.py").is_file(),
               out.stdout + out.stderr)
+        if name.endswith("git") or name.startswith("git"):
+            check(f"`scratch = {value!r}` is refused as git's own data",
+                  "git's own data" in out.stderr and (repo / ".git" / "HEAD").is_file(), out.stderr)
 
 
 def swapped(work: Path) -> None:
