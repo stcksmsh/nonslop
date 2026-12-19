@@ -183,7 +183,28 @@ def check_scope(config: dict, cwd: Path, branch: str) -> str | None:
             "Take those changes out, or end with BLOCKED and say why the slice needs them")
 
 
-GATE_FAILED = re.compile(r"gate '([^']+)' (?:failed \(exit|exited 0 but|timed out|cut off|could not start)")
+GATE_FAILED = re.compile(r"gate '([^']+)' (?:failed \(exit|exited 0 but)")
+GATE_STALLED = re.compile(r"gate '([^']+)' (?:timed out|cut off|could not start)")
+
+
+def named_gates(gates: list[str]) -> str:
+    return ("Gate " if len(gates) == 1 else "Gates ") + ", ".join(f"`{gate}`" for gate in gates)
+
+
+def fix_first(failures: list[str], scope: list[str]) -> str:
+    """Tells a builder that a failing gate's cause in its scope is its own to fix, or "".
+    A gate that timed out, was cut off or could not start is not told so: a missing tool or a slow
+    machine is a fair BLOCKED. Next to a gate that failed, it is named with the old wording."""
+    gates = [m.group(1) for problem in failures if (m := GATE_FAILED.match(problem))]
+    if not gates or not scope:
+        return ""
+    lead = "fails. If its cause" if len(gates) == 1 else "fail. If a cause"
+    advice = (f"{named_gates(gates)} {lead} is in your scope ({', '.join(scope)}), fix it, even if it failed "
+              "before your change. Report BLOCKED only if the cause is outside that scope, and name the file.")
+    if stalled := [m.group(1) for problem in failures if (m := GATE_STALLED.match(problem))]:
+        advice += (f" {named_gates(stalled)} did not run to the end. If you cannot resolve this, end with a "
+                   "report that starts with BLOCKED.")
+    return advice
 
 
 def collect_failures(config: dict, cwd: Path, log_dir: Path, branch: str, mapped: bool = False) -> list[str]:
@@ -620,13 +641,9 @@ def check(hook_input: dict, report: str | None, let_go: list[str] | None = None)
     print("nonslop done-check: slice is not finished:", file=sys.stderr)
     for problem in failures:
         print(f"  - {problem}", file=sys.stderr)
-    gates = [m.group(1) for problem in failures if (m := GATE_FAILED.match(problem))]
     scope = (slices.load(config, cwd, branch) or {}).get("scope_in") or []
-    if gates and scope:
-        for gate in gates:
-            print(f"Gate `{gate}` fails. If its cause is in your scope ({', '.join(scope)}), fix it, even if it "
-                  "failed before your change. Report BLOCKED only if the cause is outside that scope, and name "
-                  "the file.", file=sys.stderr)
+    if advice := fix_first(failures, scope):
+        print(advice, file=sys.stderr)
         if report is not None:
             print("Your report was not delivered. Fix this and call SubagentHandback again; if the cause is "
                   "outside your scope, hand back a report that starts with BLOCKED, naming the file, with a "

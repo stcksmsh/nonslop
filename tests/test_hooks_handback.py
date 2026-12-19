@@ -6,6 +6,7 @@ The test_handback cases live in test_hooks.py; this file gives them their own pr
 import importlib
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -23,13 +24,28 @@ def test_self_fix(work: Path) -> None:
     project.mkdir()
     config = project / ".nonslop.toml"
     config.write_text(CONFIG, encoding="utf-8")
+    # Without a ceiling git finds the checkout the tests run in, and from a builder worktree a BLOCKED
+    # hand-back would mark that real slice blocked in the main checkout's records.
+    env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(work)}
+    common, branch = (subprocess.run(["git", *args], cwd=PLUGIN, capture_output=True, text=True,
+                                     check=False).stdout.strip()
+                      for args in (["rev-parse", "--path-format=absolute", "--git-common-dir"],
+                                   ["rev-parse", "--abbrev-ref", "HEAD"]))
+    # The record of the branch these tests run on, in the main checkout: the one a leak would mark blocked.
+    record = (Path(common).parent / ".claude" / "tmp" / "nonslop" / "slices"
+              / (re.sub(r"[^A-Za-z0-9_.-]", "_", branch) + ".json"))
+
+    def snapshot() -> object:
+        return record.stat().st_mtime_ns if common and record.is_file() else None
+
+    before = snapshot()
 
     def handback(message: str, n: int) -> tuple[int, str]:
         # Each call is its own agent, so earlier denials do not release a later one.
         payload = {"session_id": "sf", "cwd": str(project), "hook_event_name": "PreToolUse",
                    "tool_name": "SubagentHandback", "tool_input": {"message": message},
                    "tool_use_id": f"toolu_sf{n}", "agent_id": f"sf{n}", "agent_type": "nonslop:builder"}
-        result = subprocess.run([sys.executable, str(PLUGIN / "scripts" / "done_check.py")],
+        result = subprocess.run([sys.executable, str(PLUGIN / "scripts" / "done_check.py")], env=env,
                                 input=json.dumps(payload), capture_output=True, text=True, check=False)
         return result.returncode, result.stderr
 
@@ -80,6 +96,8 @@ def test_self_fix(work: Path) -> None:
     config.write_text(CONFIG + "\n[rules]\nself_fix = 'no'\n", encoding="utf-8")
     code, err = handback("BLOCKED\nopen: which format?", n + 3)
     check("R29: a mistyped self_fix keeps the rule on", code == 2 and "`tried:`" in err, (code, err))
+    check("a BLOCKED hand-back in the test's work dir leaves the real checkout's slice record alone",
+          snapshot() == before, (record, before, snapshot()))
 
 
 def test_handback_worktree(work: Path) -> None:
@@ -455,6 +473,25 @@ def test_done_check_fix_first(work: Path) -> None:
           code == 2 and "If you cannot resolve this, end with a report that starts with BLOCKED." in err
           and "Gate `" not in err, err)
 
+    done_check = importlib.import_module("done_check")
+    logs = base / "logs"
+    logs.mkdir()
+    scope = ["src/", "tests/"]
+    failed = [t.gates.run_gate(name, "python3 -c 'raise SystemExit(3)'", repo, logs, 30) for name in ("lint", "test")]
+    advice = done_check.fix_first(failed, scope)
+    check("two failing gates are both named, with the scope instruction once",
+          "`lint`" in advice and "`test`" in advice and advice.count("Report BLOCKED only if") == 1, (failed, advice))
+    stalled = {"could not start": t.gates.run_gate("build", "no-such-tool-nonslop", repo, logs, 30),
+               "timed out": t.gates.run_gate("build", "python3 -c 'import time; time.sleep(5)'", repo, logs, 1)}
+    for kind, failure in stalled.items():
+        check(f"a gate that {kind} alone is not told BLOCKED is only for a cause outside the scope",
+              f"' {kind}" in failure and not done_check.fix_first([failure], scope), failure)
+        mixed = done_check.fix_first(failed[:1] + [failure], scope)
+        check(f"next to a failed gate, a gate that {kind} is named with the old wording and the failed one keeps "
+              "the fix-in-scope sentence",
+              "Gate `lint` fails. If its cause is in your scope" in mixed and mixed.count("Report BLOCKED only if") == 1
+              and "Gate `build` did not run to the end. If you cannot resolve this, end with a report that starts "
+              "with BLOCKED." in mixed and "`build` fail" not in mixed, mixed)
 
 def run_tests(work: Path):
     test_handback(work)
