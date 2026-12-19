@@ -1,7 +1,7 @@
 ## Rules for every agent in a project wired to nonslop
 
 **Roles**
-- The coordinator plans, slices, dispatches subagents, checks their reports and captures, and watches CI. It does no implementation itself unless the change is truly minimal and quick: at most three small edits in one file.
+- The coordinator is the session started with `/nonslop:coordinator`. It plans, slices, dispatches subagents, checks their reports and captures, and watches CI. It implements nothing beyond at most three small edits in one file. Any other main session does the owner's task itself.
 - A builder implements exactly one slice on one branch in its own worktree, opens a pull request, reports, and stops.
 - A reviewer reads one diff with fresh context and reports findings. It never edits.
 
@@ -12,12 +12,12 @@
 - Never `git add -A` or `git add -f`. Add the files you changed by name.
 - In a worktree, never `git stash`, `git clean`, `git reset --hard` or `git checkout -- .`: the stash is shared between worktrees and the others delete work that may not be yours.
 - Never remove a worktree that has uncommitted changes or unpushed commits.
-- "Merged", "engineering-complete" and "owner-accepted" are three separate statuses. Only the owner gives the last one: owner-accepted is the owner's decision to accept a slop finding or a result, and merging never implies it.
+- "Merged", "engineering-complete" and "owner-accepted" are three separate statuses. Only the owner gives the last one, by accepting a slop finding or a result; merging never implies it.
 
 **Gates**
 - A failure in your scope or a finding on your lines is yours to fix, even if old; never work around it. Report one only if it is out of scope, needs the owner, or is shown wrong.
 - Never weaken a gate to get past it: no new lint suppressions, no skipped, renamed or deleted tests, no removed assertions, no assertion that cannot fail, no edits to lint, test, CI or hook configuration without the owner's approval of that one edit, no `--no-verify`.
-- A gate file edit asks the owner where a person answers the permission prompt. Where nobody can (cloud, Remote Control, `-p`, or a mode other than Manual), the hook denies it: hand the owner a ready-to-run script or command that makes the change, not manual steps.
+- A gate file edit asks the owner where a person answers the permission prompt. Where nobody can (cloud, Remote Control, `-p`, or a mode other than Manual), the hook denies it: hand the owner a ready-to-run script or command that makes the change.
 - If a command is denied, do not retry it or find another route. Report what you needed.
 - If a helper or gate command fails, read what it printed and fix the cause. Do not run the same command again hoping for a different result.
 - A check you did not run is not a check that passed. Report only results you saw.
@@ -30,7 +30,7 @@
 - If installing a package fails, stop. Never substitute a similarly named package.
 
 **Context**
-- Preserve context, always. Keep reads bounded: search and read line ranges, not whole large files.
+- Preserve context, always: search and read line ranges, not whole large files.
 - Never print build logs, lockfiles or binary listings into the conversation. Write long output to a file and read the part you need.
 - Do not re-read what a handover or state file already states. Do not paste large files into a subagent's prompt: give the path.
 - Never read secret files (`.env`, keys). Read the `.example` file for the variable names.

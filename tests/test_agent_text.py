@@ -154,6 +154,14 @@ def fix_first_text_problems() -> list[str]:
             if "is yours to fix, even if old; never work around it." not in (ROOT / rel).read_text()]
 
 
+def role_scope_text_problems() -> list[str]:
+    """Only the coordinator is held to its edit limit; a plain main session does the owner's task itself."""
+    roles = (PLUGIN / "rules/core.md").read_text().split("**Git**")[0]
+    lines = {"Any other main session does the owner's task itself.": "does not tell a plain session to do the task itself",
+             "It implements nothing beyond at most three small edits in one file.": "lost the coordinator's three-edit limit"}
+    return [f"rules/core.md: Roles {problem}" for line, problem in lines.items() if line not in roles]
+
+
 def main() -> int:
     files = [p for d in ("agents", "skills", "rules") for p in sorted((PLUGIN / d).rglob("*.md"))] + [ROOT / "docs/reference/workflow.md"]
     hits = [
@@ -161,7 +169,7 @@ def main() -> int:
         for p in files
         for n, line in enumerate(p.read_text().splitlines(), 1)
         if BAD.search(line) or DRAFT.search(line)
-    ] + frontmatter_problems() + merge_text_problems() + no_stop_text_problems() + defaults_text_problems() + lows_text_problems() + texts_setup_problems() + deep_pass_text_problems() + ci_wait_text_problems() + reviewer_text_problems() + attribution_text_problems() + fix_first_text_problems()
+    ] + frontmatter_problems() + merge_text_problems() + no_stop_text_problems() + defaults_text_problems() + lows_text_problems() + texts_setup_problems() + deep_pass_text_problems() + ci_wait_text_problems() + reviewer_text_problems() + attribution_text_problems() + fix_first_text_problems() + role_scope_text_problems()
     print("\n".join(hits) or "test_agent_text: ok")
     return 1 if hits else 0
 

@@ -183,7 +183,21 @@ def check_scope(config: dict, cwd: Path, branch: str) -> str | None:
             "Take those changes out, or end with BLOCKED and say why the slice needs them")
 
 
-GATE_FAILED = re.compile(r"gate '([^']+)' (?:failed \(exit|exited 0 but|timed out|cut off|could not start)")
+GATE_FAILED = re.compile(r"gate '([^']+)' (?:failed \(exit|exited 0 but)")
+GATE_STALLED = re.compile(r"gate '[^']+' (?:timed out|cut off|could not start)")
+
+
+def fix_first(failures: list[str], scope: list[str]) -> str:
+    """The sentence telling a builder that a failing gate's cause in its scope is its own to fix, or "".
+    A gate that timed out, was cut off or could not start gets none: a missing tool or a slow machine is
+    a fair BLOCKED, and this sentence would talk the builder out of it."""
+    gates = [m.group(1) for problem in failures if (m := GATE_FAILED.match(problem))]
+    if not gates or not scope or any(GATE_STALLED.match(problem) for problem in failures):
+        return ""
+    named = ", ".join(f"`{gate}`" for gate in gates)
+    lead = f"Gate {named} fails. If its cause" if len(gates) == 1 else f"Gates {named} fail. If a cause"
+    return (f"{lead} is in your scope ({', '.join(scope)}), fix it, even if it failed before your change. "
+            "Report BLOCKED only if the cause is outside that scope, and name the file.")
 
 
 def collect_failures(config: dict, cwd: Path, log_dir: Path, branch: str, mapped: bool = False) -> list[str]:
@@ -620,13 +634,9 @@ def check(hook_input: dict, report: str | None, let_go: list[str] | None = None)
     print("nonslop done-check: slice is not finished:", file=sys.stderr)
     for problem in failures:
         print(f"  - {problem}", file=sys.stderr)
-    gates = [m.group(1) for problem in failures if (m := GATE_FAILED.match(problem))]
     scope = (slices.load(config, cwd, branch) or {}).get("scope_in") or []
-    if gates and scope:
-        for gate in gates:
-            print(f"Gate `{gate}` fails. If its cause is in your scope ({', '.join(scope)}), fix it, even if it "
-                  "failed before your change. Report BLOCKED only if the cause is outside that scope, and name "
-                  "the file.", file=sys.stderr)
+    if advice := fix_first(failures, scope):
+        print(advice, file=sys.stderr)
         if report is not None:
             print("Your report was not delivered. Fix this and call SubagentHandback again; if the cause is "
                   "outside your scope, hand back a report that starts with BLOCKED, naming the file, with a "

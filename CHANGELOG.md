@@ -9,6 +9,14 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.99
+
+The coordinator's rules bind only the coordinator.
+
+- rules/core.md: the coordinator is the session started with `/nonslop:coordinator`, and its limit stays at most three small edits in one file. Any other main session does the owner's task itself, under every other rule. A plain session had read the coordinator line as its own, tried to dispatch a builder where worktrees were unavailable, and asked the user instead of making the edit. Three other rules are reworded shorter, with the same meaning, so core.md stays within the session-start byte budget.
+- done-check: a gate that timed out, was cut off or could not start no longer gets "Report BLOCKED only if the cause is outside that scope": a missing tool or a slow machine is a fair `BLOCKED`, and it gets the old message. With several failing gates the scope instruction is printed once, naming each gate.
+- tests/test_hooks_handback.py: the R29 hand-back cases run with git confined to their temp work dir, so run from a builder worktree they no longer mark that real slice blocked in the main checkout's records.
+
 ## 0.2.98
 
 The Stop hooks tell an agent to fix what is its own instead of reporting it.
