@@ -20,9 +20,8 @@ through after the same number of denials as a failing slice, with a line naming 
 missing fields appended to the report for the coordinator.
 
 Exit 2 with the failures on stderr keeps the agent working. When a gate fails and the slice
-record has a scope, the message says whose failure it is: if no file the gate's log names lies
-outside scope_in (test files aside: they show a failure, not its cause), the agent is told to fix it
-and BLOCKED is not offered; otherwise the outside files are named and BLOCKED stays on offer. Once the same set
+record has a scope, the message names each failing gate and the scope: a cause inside it is the
+agent's to fix, even one older than its change, and BLOCKED is only for a cause outside it. Once the same set
 of failures has come back more than [done].stop_retries times on a branch (in
 a row or not: A-B-A-B counts) the hook lets the agent stop, so it cannot loop
 forever. The count is per agent and starts over after a release, so a fix-round
@@ -184,35 +183,7 @@ def check_scope(config: dict, cwd: Path, branch: str) -> str | None:
             "Take those changes out, or end with BLOCKED and say why the slice needs them")
 
 
-GATE_FAILED = re.compile(r"gate '([^']+)' (?:failed \(exit|exited 0 but)")
-PATH_TOKEN = re.compile(r"[\w.@+/-]+")
-TEST_DIRS = {"test", "tests", "spec", "__tests__"}
-TEST_NAME = re.compile(r"(?:test_.*|.*_test\.\w+|.*\.(?:test|spec)\.\w+|conftest\.py)")
-
-
-def gate_scope(config: dict, cwd: Path, branch: str, failures: list[str], log_dir: Path) -> tuple[str, list[str]]:
-    """The failing gate and the tracked files its log names outside the slice's scope_in, or ("", [])
-    when no gate failed, the slice records no scope or the files cannot be read. A test file only shows
-    where a failure was seen, not its cause, so a test outside the scope is not counted as outside."""
-    gate = next((m.group(1) for f in failures if (m := GATE_FAILED.match(f))), "")
-    globs = (slices.load(config, cwd, branch) or {}).get("scope_in") or []
-    if not gate or not globs:
-        return "", []
-    code, top = git_out(["rev-parse", "--show-toplevel"], cwd)
-    if code != 0:
-        return "", []
-    code, listed = git_out(["-c", "core.quotePath=false", "ls-files"], Path(top))
-    if code != 0:
-        return "", []
-    try:
-        text = (log_dir / f"gate-{gate}.log").read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return "", []
-    named = {token.removeprefix("./") for token in PATH_TOKEN.findall(text.replace(f"{top}/", ""))}
-    named &= set(listed.splitlines())
-    outside = [path for path in sorted(named) if not slices.in_scope(path, globs)
-               and not (TEST_NAME.fullmatch(path.rsplit("/", 1)[-1]) or TEST_DIRS & set(path.split("/")[:-1]))]
-    return gate, outside
+GATE_FAILED = re.compile(r"gate '([^']+)' (?:failed \(exit|exited 0 but|timed out|cut off|could not start)")
 
 
 def collect_failures(config: dict, cwd: Path, log_dir: Path, branch: str, mapped: bool = False) -> list[str]:
@@ -649,20 +620,19 @@ def check(hook_input: dict, report: str | None, let_go: list[str] | None = None)
     print("nonslop done-check: slice is not finished:", file=sys.stderr)
     for problem in failures:
         print(f"  - {problem}", file=sys.stderr)
-    gate, outside = gate_scope(config, cwd, branch, failures, log_dir)
-    if gate and not outside:
-        scope = ", ".join(slices.load(config, cwd, branch)["scope_in"])
-        print(f"Gate '{gate}' fails inside this slice's scope ({scope}): every file the branch changed and every "
-              "file the gate's output names is yours to change. This failure is yours to fix, not to report: "
-              f"find the cause, fix it in those files and run '{gate}' again. Do not call it outside the slice.",
-              file=sys.stderr)
+    gates = [m.group(1) for problem in failures if (m := GATE_FAILED.match(problem))]
+    scope = (slices.load(config, cwd, branch) or {}).get("scope_in") or []
+    if gates and scope:
+        for gate in gates:
+            print(f"Gate `{gate}` fails. If its cause is in your scope ({', '.join(scope)}), fix it, even if it "
+                  "failed before your change. Report BLOCKED only if the cause is outside that scope, and name "
+                  "the file.", file=sys.stderr)
         if report is not None:
-            print("Your report was not delivered. Call SubagentHandback again once the gate passes.", file=sys.stderr)
+            print("Your report was not delivered. Fix this and call SubagentHandback again; if the cause is "
+                  "outside your scope, hand back a report that starts with BLOCKED, naming the file, with a "
+                  "`tried:` line (what you did to fix it yourself) and a `needs:` line (what it needs).",
+                  file=sys.stderr)
         return 2
-    if gate:
-        print(f"Gate '{gate}' names files outside this slice's scope: {', '.join(outside[:8])}. Fix what is "
-              "inside the scope; if the fix needs those files, that is a question for the coordinator.",
-              file=sys.stderr)
     if report is not None:
         print("Your report was not delivered. Fix this and call SubagentHandback again; if you cannot, "
               "hand back a report that starts with BLOCKED, with a `tried:` line (what you did to fix it "
