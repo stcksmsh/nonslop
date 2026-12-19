@@ -11,6 +11,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from harness import PLUGIN, run
@@ -249,7 +250,7 @@ def test_clean(fx: Fixture) -> None:
     check("clean --apply twice: the second run removes nothing and says so",
           "nothing to remove" in again and "removed " not in again, again)
     out = fx.nonslop("clean", "--apply", FAKE_GH_FAIL="1")
-    check("clean without gh: removes nothing and says why", out.returncode == 1 and "nothing removed" in out.stdout
+    check("clean without gh: removes nothing and says why", out.returncode == 1 and "no worktree removed" in out.stdout
           and (fx.trees / "wt-dirty").exists(), out.stdout)
     git(fx.repo, "worktree", "unlock", str(live))
     test_recheck(fx)
@@ -378,6 +379,58 @@ def test_session_start(work: Path) -> None:
           out.returncode == 0 and f"skipped a malformed slice record: {nameless}" in out.stdout, out.stderr[-400:])
 
 
+def test_scratch(work: Path) -> None:
+    """clean --apply removes the scratch of an agent whose SubagentStop hook marked it finished, and keeps
+    a running agent's, one written to after its marker, and one that holds a symlink."""
+    fx = Fixture(work / "scratch")
+    root = fx.repo / ".claude" / "tmp"
+    outside = work / "scratch-outside"
+    (outside / "keep").mkdir(parents=True)
+
+    def hook(mode: str, name: str) -> None:
+        payload = {"cwd": str(fx.repo), "session_id": "s", "agent_id": name, "agent_type": "nonslop:builder"}
+        subprocess.run([sys.executable, str(PLUGIN / "scripts" / "session_start.py"), mode],
+                       input=json.dumps(payload), capture_output=True, text=True, check=False)
+
+    def agent(name: str, finish: bool = True, link: bool = False, settled: bool = True) -> Path:
+        folder = root / name
+        (folder / "sub").mkdir(parents=True)
+        (folder / "sub" / "log.txt").write_text("x\n", encoding="utf-8")
+        if link:
+            (folder / "out").symlink_to(outside, target_is_directory=True)
+        if finish:
+            hook("--subagent-stop", name)
+            if settled:  # stopped longer ago than clean waits for, with nothing written since
+                old = time.time() - 31 * 60
+                for path in folder.rglob("*"):
+                    os.utime(path, (old, old), follow_symlinks=False)
+        return folder
+
+    done, running, linked, busy = agent("a-done"), agent("a-running", finish=False), agent("a-linked", link=True), agent("a-busy")
+    fresh, resumed = agent("a-fresh", settled=False), agent("a-resumed")
+    hook("--subagent", "a-resumed")
+    check("SubagentStart of a resumed agent clears its finished marker", not (resumed / slices.FINISHED).exists(),
+          list(resumed.iterdir()))
+    later = (busy / slices.FINISHED).stat().st_mtime + 5
+    os.utime(busy / "sub" / "log.txt", (later, later))
+    check("SubagentStop marks the agent's scratch finished", (done / slices.FINISHED).is_file(), list(done.iterdir()))
+    dry = fx.nonslop("clean").stdout
+    check("clean lists a finished agent's scratch without removing it",
+          f"remove  scratch {done}" in dry and done.is_dir(), dry)
+    out = fx.nonslop("clean", "--apply").stdout
+    check("clean --apply removes a finished agent's scratch", f"removed scratch {done}" in out and not done.exists(), out)
+    check("clean --apply keeps a running agent's scratch", running.is_dir() and str(running) not in out, out)
+    check("clean --apply keeps a finished scratch that holds a symlink and says why",
+          linked.is_dir() and f"keep    scratch {linked}" in out and "is a symlink" in out, out)
+    check("clean --apply keeps the symlink's target", (outside / "keep").is_dir(), out)
+    check("clean --apply keeps a scratch written to after its marker",
+          busy.is_dir() and f"keep    scratch {busy}: its agent stopped" in out and "may be running again" in out, out)
+    check("clean --apply keeps a scratch whose agent stopped less than 30 min ago",
+          fresh.is_dir() and f"keep    scratch {fresh}: its agent stopped less than 30 min ago" in out, out)
+    check("clean --apply keeps a resumed agent's scratch", resumed.is_dir() and str(resumed) not in out, out)
+    check("clean --apply keeps the scratch root and nonslop's state", (root / "nonslop").is_dir(), out)
+
+
 def body(work: Path) -> None:
     fx = Fixture(work / "main")
     test_status(fx)
@@ -386,6 +439,7 @@ def body(work: Path) -> None:
     test_unreadable(fx)
     test_untracked_only(work)
     test_session_start(work)
+    test_scratch(work)
 
 
 def main() -> int:

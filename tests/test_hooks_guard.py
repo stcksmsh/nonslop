@@ -3,6 +3,7 @@ ask-or-deny choice for gate edits.
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -204,6 +205,140 @@ def test_piped_brace_group(repo: Path) -> None:
     check("guard denies a brace group that names the secret", '"deny"' in out and "secret" in out, out)
 
 
+def test_scratch_and_symlinks(repo: Path) -> None:
+    """Scratch stays out of git and holds no symlinks; no deletion anywhere follows a symlink."""
+    def bash(command: str) -> str:
+        return t.guard(repo, "Bash", {"command": command})
+
+    outside = repo.parent / "outside"
+    (outside / "keep").mkdir(parents=True)
+    (outside / "x").touch()
+    (repo / "lnk").symlink_to(outside, target_is_directory=True)
+    (repo / ".claude" / "tmp").mkdir(parents=True, exist_ok=True)
+    (repo / ".claude" / "tmp" / "x").write_text("x\n", encoding="utf-8")
+    (repo / ".claude" / "tmp" / "sl").symlink_to(outside, target_is_directory=True)
+    (repo / "d").mkdir()
+    (repo / "d" / "lnk2").symlink_to(outside, target_is_directory=True)
+    (repo.parent / "plink").symlink_to(outside, target_is_directory=True)
+
+    for command in ["git add -f .claude/tmp/x", "git add .claude/tmp/x", "git add -- ./.claude/tmp/x",
+                    "git commit -m m .claude/tmp/x", "git commit -m m -- .claude/tmp/x"]:
+        out = bash(command)
+        check(f"guard denies `{command}` (scratch stays out of git)",
+              '"deny"' in out and "scratch directory" in out and "never goes into git" in out, out)
+    t.git(repo, "add", "-f", ".claude/tmp/x")
+    out = bash("git commit -m m")
+    check("guard denies a commit with a scratch file staged", '"deny"' in out and ".claude/tmp/x" in out, out)
+    t.git(repo, "rm", "-q", "--cached", ".claude/tmp/x")
+    out = bash("git commit -m m")
+    check("guard allows a commit with nothing from scratch staged", "scratch" not in out, out)
+
+    for command in ["ln -s /etc .claude/tmp/etc", "ln -s ../outside .claude/tmp/", "ln --symbolic /etc -t .claude/tmp",
+                    "cp -s src/a.py .claude/tmp/", "cp --symbolic-link src/a.py .claude/tmp/a.py"]:
+        out = bash(command)
+        check(f"guard denies `{command}` (a symlink in scratch)",
+              '"deny"' in out and "symlink in the scratch directory" in out, out)
+    for command in ["ln -s ../outside olink", "ln .claude/tmp/x .claude/tmp/y", "cp src/a.py .claude/tmp/"]:
+        out = bash(command)
+        check(f"guard allows `{command}`", "symlink" not in out, out)
+
+    expanded = ["rm -rf l*/x", "rm -rf ./l*/keep", "rm -rf [l]nk/keep", "rm -rf {lnk,d}/keep", "rm -rf d/*/keep",
+                "rm -rf d/l*/", "rm -rf */", "rsync -a --delete a/ l*/", "rm -rf [^x]nk/keep",
+                "rm -rf [[:alpha:]]nk/keep", "rm -rf {k..m}nk/keep", "cd l* && rm -rf keep", "cd l?k && rm -rf keep",
+                "rm -rf {lnk,$Y}/keep", "rm -rf l*$Y/keep", "cd $PWD/lnk && rm -rf keep", "rm -rf lnk/$x",
+                "rm -rf d/$x/keep", "rm -rf ./**/keep",
+                # quotes hidden in a comment or a heredoc body do not make a later pattern literal
+                "true #'\nrm -rf l*/keep\ntrue #'\necho 'l*/keep'",
+                "cat <<X\n'\nX\nrm -rf l*/keep\ncat <<X\n'\nX\necho 'l*/keep'",
+                # a brace holding a `/`, and a `$` or substitution below the first component
+                "rm -rf {d/lnk2,x}/keep", "rm -rf {x,d/lnk2}/keep", "rm -rf {e/../../lnk,zz}/keep",
+                "x=../d/lnk2; rm -rf e/$x/keep", "rm -rf e/$(echo ../d/lnk2)/keep", "rm -rf e/`echo ..`/d/lnk2/keep",
+                # a leading variable or substitution
+                "rm -rf $'lnk'/keep", "rm -rf $(pwd)/lnk/keep", 'rm -rf "$PWD"/l*/keep', "cd $X && rm -rf keep",
+                "rm -rf d/*.tmp", "rm -f lnk*", "rm -rf nomatch*/x", "rm -rf {src,tests}/x", "rm -rf src/*",
+                'rm -rf "$tmp"', "rm -rf $DIR/x",
+                # a quote hidden where the guard's split misreads it (a backslash inside double quotes)
+                'echo "\\""; rm -rf l*/keep; echo "\\"" "l*/keep"', 'echo "\\""; mv l*/keep x; echo "\\"" "l*/keep"',
+                'echo "\\""; find l* -delete; echo "\\"" "l*"', 'echo "\\""; cd l* && rm -rf keep; echo "\\"" "l*"',
+                # quoting is never trusted here, so a quoted pattern is an accepted false deny
+                "rm 'l*'/keep", "rm -rf 'l*/keep'", "rm -rf \"l*/keep\""]
+    for command in ["rm -r lnk/", "rm -rf lnk/.", "rm lnk/keep", "rmdir lnk/keep", "find lnk/ -delete",
+                    "find -L . -delete", "find . -follow -exec rm {} +", "rsync -aL --delete a/ b/",
+                    "rsync --copy-links --delete-after a/ b/", "rsync -a --copy-unsafe-links --del a/ b/",
+                    "rm -rf lnk/*", "rm -r lnk/k*", "rm -r ./lnk/sub/*.py", "find -H lnk -delete", "find -H . -delete",
+                    "rsync -a --delete a/ lnk", "rsync -aK --delete a/ b/", "rsync -a --keep-dirlinks --delete-after a/ b/",
+                    "cd lnk && rm -rf keep", "cd d/lnk2; rm -rf keep", "cd lnk && rsync -a --delete a/ b/",
+                    "cd ../plink && rm -rf keep", *expanded]:
+        out = bash(command)
+        check(f"guard denies `{command}` (a deletion through a symlink)",
+              '"deny"' in out and "follow" in out and "owner must run it themselves" in out, out)
+    out = bash("rm -rf src/*")
+    check("guard's deny of an expanded path names the symlink the project holds",
+          "the shell expands" in out and "holds a symlink at" in out and "cannot rule out" in out, out)
+    for command in ["rm -r .claude/tmp/sl/", "rm -rf .claude/tmp/*"]:
+        out = bash(command)
+        check(f"guard's symlink deny of `{command}` under scratch names `scratch rm`",
+              '"deny"' in out and "nonslop scratch rm" in out, out)
+    for command in ["true #'\ncat .e*\ntrue #'\necho '.e*'", "cat <<X\nhi\nX\ncat '*/.aws/credentials'",
+                    "cat '*/.aws/credentials' <<< hi"]:
+        out = bash(command)
+        check(f"guard denies secret read `{command}`, as before", '"deny"' in out and "secret" in out, out)
+    for command in ["rm lnk", "unlink lnk", "rm -r src/", "find -L . -name '*.py'", "rsync -a --delete a/ b/",
+                    "rsync -aL a/ b/", "rsync -L --delay-updates a/ b/", "rsync -aK a/ lnk", "find -P src -delete",
+                    "rm -f lnk", "find . -name '*.pyc' -delete", "find -O3 lnk -delete", "rm -rf .claude/tmp/x",
+                    "cd src && rm -rf x"]:
+        out = bash(command)
+        check(f"guard allows `{command}`", "symlink" not in out, out)
+    (repo / "d" / "lnk2").unlink()
+    (repo / "d").rmdir()
+    (repo / "lnk").unlink()
+    (repo / ".claude" / "tmp" / "sl").unlink()
+    expanded_without_project_links(repo, outside)
+    (repo.parent / "plink").unlink()
+    (repo / ".claude" / "tmp" / "x").unlink()
+
+
+def expanded_without_project_links(repo: Path, outside: Path) -> None:
+    """With no symlink in the project a path the shell expands is allowed, up to the cap; with links only
+    in scratch and worktrees, one that cannot reach `.claude` is."""
+    def bash(command: str) -> str:
+        return t.guard(repo, "Bash", {"command": command})
+
+    for command in ["rm -rf src/*", 'rm -rf "$tmp"', "rm -rf $DIR/x", "rm -rf build dist *.egg-info",
+                    "rm -rf **/__pycache__", "cd $X && rm -rf y", "find . -name '*.pyc' -delete", "cd src && rm -rf *",
+                    "rm -rf {src,tests}/x", "rm -rf $(pwd)/x"]:
+        out = bash(command)
+        check(f"guard allows `{command}` with no symlink in the project", "symlink" not in out, out)
+    out = bash("rm -rf ../plink/*")
+    check("guard denies a pattern below a literal symlink outside the project",
+          '"deny"' in out and "goes through the symlink" in out, out)
+    big = repo / "big"
+    big.mkdir()
+    for i in range(t.guard_module.SCAN_CAP + 1):
+        (big / f"f{i}").touch()
+    out = bash("rm -rf src/*")
+    check("guard denies an expanded path in a project with more entries than it looks through, for the owner",
+          '"deny"' in out and "too many to check" in out and "owner must run it themselves" in out, out[-600:])
+    out = bash("rm -rf src/x")
+    check("guard allows a literal path in a project with more entries than it looks through", "symlink" not in out, out)
+    shutil.rmtree(big)
+    (repo / ".claude" / "tmp" / "sl").symlink_to(outside, target_is_directory=True)
+    (repo / ".claude" / "worktrees" / "w").mkdir(parents=True)
+    (repo / ".claude" / "worktrees" / "w" / "wl").symlink_to(outside, target_is_directory=True)
+    for command in ["rm -rf src/*", "rm -rf src/*/x", "rm -rf src/{a,b}/x", "cd src && rm -rf *"]:
+        out = bash(command)
+        check(f"guard allows `{command}` with symlinks only in scratch and worktrees", "symlink" not in out, out)
+    for command in ["rm -rf */keep", "rm -rf .claude/tmp/*/keep", "rm -rf .claude/tmp/s?/keep",
+                    "cd .claude/tmp && rm -rf */keep", "rm -rf .claude/*/sl/keep", "rm -rf .*/tmp/sl/keep",
+                    "rm -rf .claude/worktrees/*/wl/keep", "rm -rf src/../*/tmp/sl/keep", "rm -rf src/{x,../.claude}/tmp/sl/keep",
+                    'rm -rf "$tmp"']:
+        out = bash(command)
+        check(f"guard denies `{command}`, which may reach a link in scratch or worktrees",
+              '"deny"' in out and "holds a symlink at" in out, out)
+    (repo / ".claude" / "tmp" / "sl").unlink()
+    shutil.rmtree(repo / ".claude" / "worktrees")
+
+
 def run_tests(work: Path):
     repo = make_repo(work)
     test_guard(repo)
@@ -211,6 +346,7 @@ def run_tests(work: Path):
     test_secret_gaps(repo)
     test_nonslop_words(repo)
     test_piped_brace_group(repo)
+    test_scratch_and_symlinks(repo)
 
 
 def main():

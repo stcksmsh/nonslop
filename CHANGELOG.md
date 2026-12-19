@@ -9,6 +9,16 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.96
+
+Scratch directories are per agent, out of git, deletable, and hold no symlinks.
+
+- Each builder and reviewer gets `<scratch>/<agent id>/` in the main checkout, made by `SubagentStart` and named in its context; the main session uses `<scratch>/main/`. The rules now say scratch holds only what can be deleted at any time without loss.
+- Session start and `SubagentStart` write the scratch root to `.git/info/exclude` of the main checkout, once. The guard refuses `git add` (with or without `-f`) and `git commit` of scratch files, and `slice verify` fails a branch that adds or changes one.
+- New `nonslop scratch rm <path>...` deletes in Python with no shell. It refuses, naming the path and the reason, anything outside the scratch root, the root itself, `<scratch>/nonslop`, a path through a symlink and a tree holding one, and checks every path before deleting any. It and `clean` take the scratch root from the default branch's config and refuse every path when it is empty, `.`, has `..`, is absolute, names `.git` (any case, or `git~1`), or holds tracked files; deletion opens each directory with `O_NOFOLLOW` so a symlink swapped in after the checks is not followed.
+- A new `SubagentStop` hook (`session_start.py --subagent-stop`) marks an agent's scratch finished; `nonslop clean --apply` removes it with the same checks, and keeps one holding a symlink, marked less than 30 minutes ago, or written to after the marker, saying why. `SubagentStart` clears the marker of a resumed agent. The "GitHub unreadable" line of `clean` now ends "no worktree removed".
+- The guard refuses `ln -s` and `cp -s` into scratch, and anywhere a deletion that follows a symlink: a removed symlink with a trailing `/` or `/.`, a path through a symlinked directory, a path the shell may expand (a glob or brace character or any `$`, quoted or not, a backtick or substitution, a `~user`) or a remover run after a `cd` the shell expands while the project holds any symlink (the main checkout and the session's directory, leaving out `.git`, and scratch and `.claude/worktrees/` too unless the path may reach `.claude`; looked through once per command; past 200000 entries it refuses), a pattern below a literal symlink, a remover or `rsync --delete` run after a `cd` through a symlink, `find -L`/`-H`/`-follow` with a deleting action, and `rsync --delete*` with `-L`/`--copy-links`/`--copy-unsafe-links`, with `-K`/`--keep-dirlinks`, or into a symlinked destination. The owner runs those. `rm <link>` stays allowed. Paths reached through `xargs` or similar indirection are a known gap.
+
 ## 0.2.95
 
 A cloud builder's hand-back is judged in a worktree only when that builder made it.

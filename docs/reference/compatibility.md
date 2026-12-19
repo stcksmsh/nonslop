@@ -40,7 +40,8 @@ A usage error, which includes an argument the table does not list, prints the co
 | `nonslop slice show <branch>` | 0 record printed; 1 no record; 2 usage error | `slice_cli.py` `cmd_show` | stable |
 | `nonslop slice` (no or unknown subcommand) | 2, with the subcommand usage | `slice_cli.py` `cmd_slice` | stable |
 | `nonslop status [--no-remote]` | 0; 2 any other argument. `--no-remote` skips fetching and GitHub | `slice_cli.py` `cmd_status` | stable |
-| `nonslop clean [--apply]` | 0; 1 GitHub unreadable: the REST pulls list (`gh api repos/{owner}/{repo}/pulls`) failed or gh is missing (nothing removed); 2 usage error | `slice_cli.py` `cmd_clean` | stable |
+| `nonslop clean [--apply]` | 0; 1 GitHub unreadable: the REST pulls list (`gh api repos/{owner}/{repo}/pulls`) failed or gh is missing (no worktree removed); 2 usage error. Also lists (removes, with `--apply`) the scratch of finished agents | `slice_cli.py` `cmd_clean` | stable |
+| `nonslop scratch rm <path>...` | 0 every path removed, or nothing to remove at a missing one; 1 a path refused (outside the scratch directory, the root, `<scratch>/nonslop`, a symlink on the way or in the tree: nothing deleted) or a delete failed; 2 usage error | `slice_cli.py` `cmd_scratch` | stable |
 | `nonslop docs <word> [<word>...]` | 0 something matched: first one line `<path>  <Covers sentence>` per indexed doc whose index row holds every word, then each other indexed doc whose text holds every word as `<path>` followed by up to 3 lines `  <line>: <text, cut at 160 characters>`; ranked by match count, then path; at most 10 docs; words are literal substrings, any case; reads the working tree; 1 `no doc matches: <words>`; 2 no index in the working tree or no word | [scripts/docs_check.py](../../plugin/scripts/docs_check.py) `cmd_docs` | **experimental**: new; its output is meant for people and agents, and its layout may still change |
 | `nonslop docs uncovered` | 0, also when files are uncovered: advisory, never a gate. Prints `<n> files no Code glob in <index> matches:`, then per top-level folder `<folder>/ (<n>)` (`./` for the repository root) and its files indented by two spaces, or `all code is covered`. Leaves out `*.md`, `eval/` and `[docs] uncovered_ignore`; 1 not in a git repository or invalid `.nonslop.toml`; 2 no index at `HEAD` or usage error | [scripts/docs_check.py](../../plugin/scripts/docs_check.py) `cmd_docs` | **experimental**: new; its output is advisory and meant for people, and its layout may still change |
 | `nonslop stats [--json] [--since <days>]` | 0; 2 usage error, also `--since` without a number after it | `stats.py` `cmd_stats` | **experimental**: built on the hook logs, whose formats are not covered; what it counts is still being worked out |
@@ -179,6 +180,7 @@ The hooks come from the plugin itself, [hooks/hooks.json](../../plugin/hooks/hoo
 | `Stop` | (any) | `scripts/done_check.py` | stable |
 | `SubagentStop` | `^nonslop:builder$` | `scripts/slop_stop.py` | stable |
 | `SubagentStop` | `^nonslop:builder$` | `scripts/done_check.py` | stable |
+| `SubagentStop` | `^nonslop:(builder\|reviewer)$` | `scripts/session_start.py --subagent-stop` | stable |
 | `UserPromptSubmit` | (any) | `scripts/session_start.py --late` | **experimental**: as the `PostToolUse` `--late` hook |
 | `UserPromptSubmit` | (any) | `scripts/context_budget.py` | stable |
 
