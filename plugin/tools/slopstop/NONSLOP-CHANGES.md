@@ -373,3 +373,16 @@ Ruby and Swift; each case fails on the old code.
 
 `selftest.py`: a gate edit in an attended Manual-mode session prints `ask` and logs `ask`; both checks
 fail on the old code.
+
+## 2026-12-19: the Stop message says the findings are the branch's own
+
+`slop.py` only:
+
+- `stop_verdict`'s block message says every finding is on a line the branch added or changed, so it is
+  the agent's to fix. It allows "say so to the user" only when the agent can show a finding is wrong,
+  quoting the line and saying why the rule does not apply. Before, it offered "if a finding is wrong,
+  say so to the user" with no condition, and agents used it to leave their own slop in place.
+- The rules block written into CLAUDE.md says the same in one line.
+
+No rule changed, so there is no new selftest case. nonslop's `tests/test_hooks_handback.py` checks the
+new wording.
