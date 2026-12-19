@@ -1596,17 +1596,10 @@ class Guard:
         of each directory a pattern component lists that is a symlink counts, matching or not, and a
         `**` or a component with a variable checks the whole tree below. A path that starts with a
         variable cannot be located and is not walked. OutOfTime past SCAN_CAP entries or the deadline."""
-        path = expand_home(raw)
-        stripped = path.rstrip("/")
-        follows_last = stripped != path or stripped.endswith("/.")
-        parts = Path(stripped or "/").parts
-        if re.match(r"[$`~]", parts[0]):
+        if re.match(r"[$`~]", expand_home(raw)):
             return None
-        start = self.cwd
-        if os.path.isabs(path):
-            tops = [t for t in (self.top, self.main) if t is not None and inside(Path(stripped), t)]
-            start = tops[0] if tops else Path("/")
-            parts = Path(stripped).relative_to(start).parts
+        start, parts, follows_last = self.removal_walk(raw)
+        start = start or Path("/")
         first = next((i for i, part in enumerate(parts) if re.search(r"[*?\[{$`]", part)), len(parts))
         if link := slices.symlink_on_way(start, parts[:first]):
             return str(link)
@@ -1669,18 +1662,24 @@ class Guard:
         """The symlink a removal of the literal path `raw` goes through: a parent directory of it, or
         `raw` itself when it ends in `/` or `/.`. An absolute path outside this worktree and the main
         checkout is not walked."""
+        start, parts, follows_last = self.removal_walk(raw)
+        if start is None:
+            return None
+        link = slices.symlink_on_way(start, parts if follows_last else parts[:-1])
+        return str(link) if link else None
+
+    def removal_walk(self, raw: str) -> tuple[Path | None, tuple[str, ...], bool]:
+        """Where a removal of `raw` is walked from and its components from there: this part's directory,
+        or for an absolute path the worktree or main checkout it is in (None outside both, which the
+        caller walks from `/` or not at all); and whether it ends in `/` or `/.`, following its last."""
         path = expand_home(raw)
         stripped = path.rstrip("/")
         follows_last = stripped != path or stripped.endswith("/.")
-        parts = Path(stripped).parts
-        start = self.cwd
-        if os.path.isabs(path):
-            tops = [t for t in (self.top, self.main) if t is not None and inside(Path(stripped), t)]
-            if not tops:
-                return None
-            start, parts = tops[0], Path(stripped).relative_to(tops[0]).parts
-        link = slices.symlink_on_way(start, parts if follows_last else parts[:-1])
-        return str(link) if link else None
+        if not os.path.isabs(path):
+            return self.cwd, Path(stripped).parts, follows_last
+        whole = Path(stripped or "/")
+        top = next((t for t in (self.top, self.main) if t is not None and inside(whole, t)), None)
+        return top, whole.relative_to(top or "/").parts, follows_last
 
     # ------------------------------------------------------------ git
 
