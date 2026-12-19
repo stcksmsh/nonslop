@@ -10,10 +10,11 @@ Denies, in a project wired with .nonslop.toml:
   - an edit that leaves the worktree for the main checkout, or touches nonslop's own state
     (`<scratch>/nonslop/`) or the installed plugin;
   - a symlink made in the scratch directory (`ln -s`, `cp -s`), and anywhere a deletion that follows
-    a symlink: a removed path with a trailing `/` on a link or a symlinked parent; one the shell
-    expands (an unquoted pattern or brace, any `$`, a substitution, a `~user`), or one run after a `cd`
-    the shell expands, while the project holds any symlink outside `.git`, scratch and
-    `.claude/worktrees/` (or more than 200000 entries to look through); one run after a `cd` through a link;
+    a symlink: a removed path with a trailing `/` on a link or a symlinked parent; one the shell may
+    expand (a pattern or brace, any `$`, quoted or not, a substitution, a `~user`), or one run after a
+    `cd` the shell expands, while the project holds any symlink outside `.git` (and outside scratch and
+    `.claude/worktrees/` when it cannot reach `.claude`), or more than 200000 entries to look through;
+    one run after a `cd` through a link;
     `find -L`/`-H`/`-follow` with a deleting action, `rsync --delete` with `-L` or `-K` or into a link;
   - reading secret files (`.env`, `.secrets`, private keys) into the conversation -- [guard];
   - a subagent running `nonslop slice new|review|close`, or naming nonslop in a command anywhere but
@@ -663,12 +664,9 @@ def expanded(word: str, values: dict[str, str]) -> str:
 def quoted_globs(texts: list[str]) -> frozenset:
     """Words whose glob characters are all inside quotes, so the shell takes them as written
     (`cat ".e*"`). A word also written unquoted somewhere is not one; text that will not split
-    gives none, and so does a heredoc, whose body this split reads as words: a quote there would
-    hide the unquoted pattern after it."""
+    gives none."""
     quoted, bare = set(), set()
     for text in texts:
-        if "<<" in text:
-            return frozenset()
         lexer = shlex.shlex(text, posix=False, punctuation_chars=True)
         lexer.whitespace_split = True
         try:
@@ -1406,7 +1404,7 @@ class Guard:
         # past this, refuse rather than check on: a long chain of git calls must not reach the hook's
         # 120 s timeout, where Claude Code would let the call through unchecked
         self.deadline = time.monotonic() + CHECK_BUDGET
-        self.project_symlink: str | None = None  # project_link's answer, "" for none, once found
+        self.project_symlinks: dict[bool, str] = {}  # project_link's answers, with and without .claude's dirs
         self.literal: frozenset = frozenset()  # quoted glob words in a Bash command (quoted_globs)
         self.fed: dict = {}                    # commands xargs runs in it (xargs_fed)
         self.texts: list[str] = []             # its text and the scripts it runs
@@ -1534,9 +1532,10 @@ class Guard:
         if not removed:
             return None
         expanded = [raw for raw in removed if self.non_literal(raw)]
-        named = [f"after `cd {cd}`"] if (cd := self.unknown_cd(simple)) else []
-        named += [f"`{raw}`" for raw in expanded]
-        if named and (link := self.project_link()):
+        cd = self.unknown_cd(simple)
+        named = [f"after `cd {cd}`"] * bool(cd) + [f"`{raw}`" for raw in expanded]
+        hidden = bool(cd) or any(self.reaches_claude(raw) for raw in expanded)
+        if named and (link := self.project_link(hidden)):
             if link == TOO_MANY:
                 return (f"{what} {named[0]}, which the shell expands, in a project with more than {SCAN_CAP} "
                         "entries, too many to check for a symlink"), "".join(expanded[:1]), True
@@ -1561,13 +1560,33 @@ class Guard:
         return "$..." if self.unknown else None
 
     def non_literal(self, raw: str) -> bool:
-        """Whether the shell may expand `raw` into a path the guard cannot read off it: an unquoted glob
-        or brace, any `$` or backtick, a `~user`, or any word of a command with a substitution, which the
-        parser leaves out of its words (`$(pwd)/x` reads `/x`). A leading `~/` and $HOME are expanded here."""
+        """Whether the shell may expand `raw` into a path the guard cannot read off it: a glob or brace
+        character or any `$` or backtick, quoted or not (quoting is not trusted here: a quote hidden
+        where the guard's split misreads it would make a pattern look literal), a `~user`, or any word of
+        a command with a substitution, which the parser leaves out of its words (`$(pwd)/x` reads `/x`).
+        A leading `~/` and $HOME are expanded here."""
         path = expand_home(raw)
-        return bool(re.search(r"[$`]", path) or path.startswith("~")
-                    or (GLOB_CHARS.search(path) and raw not in self.literal)
-                    or any(re.search(r"\$\(|`|[<>]\(", text) for text in self.texts))
+        return bool(NOT_LITERAL.search(path) or path.startswith("~") or self.substituted())
+
+    def substituted(self) -> bool:
+        return any(re.search(r"\$\(|`|[<>]\(", text) for text in self.texts)
+
+    def reaches_claude(self, raw: str) -> bool:
+        """Whether the shell's expansion of `raw` may reach `.claude/`, whose scratch and worktrees the
+        project walk otherwise leaves out: its literal leading directories are an ancestor of `.claude`
+        or inside it, or what follows them may climb (a variable, a leading `.`, a `..`, a brace or bracket
+        holding a `.`)."""
+        path = expand_home(raw)
+        parts = Path(path).parts
+        literal = list(itertools.takewhile(lambda part: not NOT_LITERAL.search(part), parts))
+        rest = parts[len(literal):]
+        if (not rest or self.substituted() or path.startswith("~") or ".." in rest
+                or re.search(r"[$`]", rest[0]) or rest[0].startswith(".")
+                or ("." in rest[0] and re.search(r"[{\[]", rest[0]))):
+            return True
+        prefix = Path(os.path.normpath(Path(self.cwd).joinpath(*literal)))
+        claudes = [r / ".claude" for r in (self.main, self.top, Path(self.start)) if r is not None]
+        return any(inside(prefix, claude) or inside(claude, prefix) for claude in claudes)
 
     def cwd_link(self) -> str | None:
         """The symlink a `cd` earlier in the command went through to reach this part's directory: walked
@@ -1581,17 +1600,18 @@ class Guard:
             link = slices.symlink_on_way(Path("/"), cwd.parts[1:])
         return str(link) if link else None
 
-    def project_link(self) -> str | None:
-        """The first symlink in the main checkout or the session's directory, leaving out `.git`, the
-        scratch directory and `.claude/worktrees/` (they have their own checks); TOO_MANY past SCAN_CAP
-        entries or the deadline. Found once per command."""
-        if self.project_symlink is None:
-            self.project_symlink = self.find_project_link()
-        return self.project_symlink or None
+    def project_link(self, hidden: bool) -> str | None:
+        """The first symlink in the main checkout or the session's directory, leaving out `.git` and,
+        unless `hidden`, the scratch directory and `.claude/worktrees/` (a path that cannot reach them
+        has nothing there to follow); TOO_MANY past SCAN_CAP entries or the deadline. Found once per
+        command for each."""
+        if hidden not in self.project_symlinks:
+            self.project_symlinks[hidden] = self.find_project_link(hidden)
+        return self.project_symlinks[hidden] or None
 
-    def find_project_link(self) -> str:
+    def find_project_link(self, hidden: bool) -> str:
         roots = [r for r in (self.main, self.top, self.start) if r is not None]
-        skipped = {str(r / part) for r in roots for part in (self.scratch, ".claude/worktrees")}
+        skipped = set() if hidden else {str(r / part) for r in roots for part in (self.scratch, ".claude/worktrees")}
         todo, seen, count = [str(r) for r in roots], set(), 0
         while todo:
             directory = todo.pop()
