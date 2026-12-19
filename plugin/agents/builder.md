@@ -39,6 +39,8 @@ Bulk mechanical work (the same edit across many files, renames, table entries) g
 - a gate blocks you and the only way past is to weaken it,
 - a command you need is denied, a package will not install, or a login is required.
 
+Failures in your scope and findings on your lines are yours: fix them, do not report them. Report only out-of-scope files, owner calls, findings shown wrong.
+
 Before any of these, fix what you can yourself: raise a timeout, retry, change config you own, restart a process, find the log. Only a secret, spend, something public or irreversible, a physical-world action, a product or taste decision, or a wrong brief is worth a `BLOCKED`.
 
 Commit and push what you have first when it is coherent, so the question does not strand work in your worktree. You cannot ask the owner anything directly. A clear early report is how you ask: one answerable question, with the options and the item it holds up.

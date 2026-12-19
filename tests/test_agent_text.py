@@ -148,6 +148,13 @@ def attribution_text_problems() -> list[str]:
     return problems
 
 
+
+def fix_first_text_problems() -> list[str]:
+    """A failure in the slice's scope or a finding on the branch's own lines is fixed, not reported as BLOCKED."""
+    return [f"{rel}: does not say in-scope failures are fixed, not reported" for rel in ("plugin/rules/core.md", "plugin/agents/builder.md")
+            if "are yours: fix them, do not report them." not in (ROOT / rel).read_text()]
+
+
 def main() -> int:
     files = [p for d in ("agents", "skills", "rules") for p in sorted((PLUGIN / d).rglob("*.md"))] + [ROOT / "docs/reference/workflow.md"]
     hits = [
@@ -155,7 +162,7 @@ def main() -> int:
         for p in files
         for n, line in enumerate(p.read_text().splitlines(), 1)
         if BAD.search(line) or DRAFT.search(line)
-    ] + frontmatter_problems() + merge_text_problems() + no_stop_text_problems() + defaults_text_problems() + lows_text_problems() + texts_setup_problems() + deep_pass_text_problems() + ci_wait_text_problems() + reviewer_text_problems() + attribution_text_problems()
+    ] + frontmatter_problems() + merge_text_problems() + no_stop_text_problems() + defaults_text_problems() + lows_text_problems() + texts_setup_problems() + deep_pass_text_problems() + ci_wait_text_problems() + reviewer_text_problems() + attribution_text_problems() + fix_first_text_problems()
     print("\n".join(hits) or "test_agent_text: ok")
     return 1 if hits else 0
 

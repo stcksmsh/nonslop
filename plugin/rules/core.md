@@ -15,10 +15,9 @@
 - "Merged", "engineering-complete" and "owner-accepted" are three separate statuses. Only the owner gives the last one: owner-accepted is the owner's decision to accept a slop finding or a result, and merging never implies it.
 
 **Gates**
-- Hooks check your work as you go and when you finish. Fix what they report in the code.
+- Failures in your scope and findings on your lines are yours: fix them, do not report them. Report only out-of-scope files, owner calls, findings shown wrong.
 - Never weaken a gate to get past it: no new lint suppressions, no skipped, renamed or deleted tests, no removed assertions, no assertion that cannot fail, no edits to lint, test, CI or hook configuration without the owner's approval of that one edit, no `--no-verify`.
 - A gate file edit asks the owner where a person answers the permission prompt. Where nobody can (cloud, Remote Control, `-p`, or a mode other than Manual), the hook denies it: hand the owner a ready-to-run script or command that makes the change, not manual steps.
-- If a finding is wrong, say so in your report. Do not work around it.
 - If a command is denied, do not retry it or find another route. Report what you needed.
 - If a helper or gate command fails, read what it printed and fix the cause. Do not run the same command again hoping for a different result.
 - A check you did not run is not a check that passed. Report only results you saw.

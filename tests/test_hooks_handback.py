@@ -262,6 +262,9 @@ def test_slop_stop_worktree(work: Path) -> None:
     code, err = slop_stop(done, "s1")
     check("slop-stop judges the worktree a report names when cwd is the clone on main",
           code == 2 and "slopstop" in err, (code, err))
+    check("slop-stop says the findings are this branch's own and allows 'say so to the user' only with evidence",
+          "in this branch's own change" in err and "it is yours to fix before finishing" in err
+          and "Only if you can show a finding is wrong (quote the line" in err, err)
     holds_file = t.nonslop_config.state_dir(config, repo) / "handback-branches.json"
     holds_file.write_text("{}", encoding="utf-8")
     check("slop-stop at SubagentStop reads the report from the last message",
@@ -392,12 +395,75 @@ def test_worktree_owner(work: Path) -> None:
     check("the latest maker's hand-back is judged in the worktree", hook("done_check.py", "C")[0] == 0)
 
 
+def test_done_check_fix_first(work: Path) -> None:
+    """A gate that fails inside the slice's scope is the builder's to fix; one that names files outside it
+    still leaves BLOCKED on offer."""
+    base = work / "ff"
+    base.mkdir()
+    repo = t.make_repo(base)
+    (repo / ".gitignore").write_text(".claude/tmp/\n.claude/worktrees/\n__pycache__/\n", encoding="utf-8")
+    (repo / ".nonslop.toml").write_text(CONFIG.replace('"python3 check.py"', '"python3 tests/test_calc.py"')
+                                        .replace('test = "[1-9][0-9]* passed"', ""), encoding="utf-8")
+    (repo / "src" / "calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+    (repo / "lib").mkdir()
+    (repo / "lib" / "legacy.py").write_text("OK = True\n", encoding="utf-8")
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_calc.py").write_text('import sys\nsys.path[:0] = ["src", "lib"]\nimport calc, legacy\n'
+                                                 'assert calc.add(2, 3) == 5, "add(2, 3) should be 5"\n'
+                                                 'print("1 passed")\n', encoding="utf-8")
+    t.git(repo, "add", ".gitignore", ".nonslop.toml", "src/calc.py", "lib/legacy.py", "tests/test_calc.py")
+    t.git(repo, "commit", "-qm", "calc")
+    t.git(repo, "push", "-q")
+    config = t.nonslop_config.load_config(repo)[0]
+
+    def slice_tree(name: str, path: str, text: str) -> Path:
+        tree = repo / ".claude" / "worktrees" / name
+        t.git(repo, "worktree", "add", "-q", "-b", f"claude/{name}", str(tree), "origin/main")
+        (tree / path).write_text(text, encoding="utf-8")
+        t.git(tree, "add", path)
+        t.git(tree, "commit", "-qm", name)
+        t.git(tree, "push", "-q", "-u", "origin", f"claude/{name}")
+        t.slices.save(config, repo, {"branch": f"claude/{name}", "status": "open", "scope_in": ["src/"], "done": [],
+                                   "reviews": [], "created": 0})
+        return tree
+
+    def stop(tree: Path, agent: str, tool_use: str = "") -> tuple[int, str]:
+        payload = {"cwd": str(tree), "session_id": f"ff-{agent}", "agent_id": agent, "agent_type": "nonslop:builder"}
+        if tool_use:
+            payload.update(hook_event_name="PreToolUse", tool_name="SubagentHandback", tool_use_id=tool_use,
+                           tool_input={"message": "DONE 1 abc"})
+        else:
+            payload.update(hook_event_name="SubagentStop", last_assistant_message="DONE 1 abc")
+        code, _, err = t.hook("done_check.py", payload)
+        return code, err
+
+    own = slice_tree("calc", "src/calc.py", "def add(a, b):\n    return a - b\n")
+    code, err = stop(own, "ff1")
+    check("done-check tells the builder to fix a gate that fails inside the slice's scope, without offering BLOCKED",
+          code == 2 and "Gate 'test' fails inside this slice's scope (src/)" in err
+          and "This failure is yours to fix, not to report" in err and "BLOCKED" not in err, err)
+    code, err = stop(own, "ff2", "toolu_ff2")
+    check("a hand-back held on an in-scope gate failure is told to fix it, not to report BLOCKED",
+          code == 2 and "This failure is yours to fix" in err and "once the gate passes" in err
+          and "not delivered" in err and "BLOCKED" not in err, err)
+
+    (repo / "lib" / "legacy.py").write_text('raise RuntimeError("legacy is broken")\n', encoding="utf-8")
+    t.git(repo, "commit", "-qam", "break legacy")
+    t.git(repo, "push", "-q")
+    other = slice_tree("other", "src/other.py", "OTHER = 1\n")
+    code, err = stop(other, "ff3")
+    check("done-check names a failing file outside the slice's scope and still offers BLOCKED",
+          code == 2 and "names files outside this slice's scope: lib/legacy.py" in err
+          and "starts with BLOCKED" in err and "yours to fix" not in err, err)
+
+
 def run_tests(work: Path):
     test_handback(work)
     test_self_fix(work)
     test_handback_worktree(work)
     test_slop_stop_worktree(work)
     test_worktree_owner(work)
+    test_done_check_fix_first(work)
 
 
 def main():
