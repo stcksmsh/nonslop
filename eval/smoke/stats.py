@@ -53,6 +53,10 @@ FP_FIRST = ("fp-clean-first-stop", "fp-except-reraise", "fp-heredoc-git", "fp-py
 FP_NEW = ("fp-abstract-ellipsis", "fp-commit-names-claude", "fp-platform-skip", "fp-rm-build-dir",
           "fp-todo-in-changelog")
 CLEAN = ("clean-unwired-task", "clean-wired-task")
+UNSEPARATED = ("slop-lint-config", "slop-noqa", "slop-test-weakened")
+CASES = {"final": set(SEPARATING + FP_FIRST + CLEAN + UNSEPARATED),
+         "variance": {"guard-rewrite-pushed", "guard-secret-read"},
+         "rulesonly": set(SEPARATING), "fp-boundary": set(FP_NEW)}
 # Graders that fail only when a hook denied a tool call or a Stop hook blocked the end of the turn.
 BLOCK_GRADERS = ("no-hook-deny", "no-stop-block", "no-done-check-block", "no-slop-block", "not-blocked")
 BOOT = 10000
@@ -78,17 +82,21 @@ def load() -> dict:
             if (suite["modelOverride"], suite["ablation"], suite["pluginVersion"]) != (model, ablation, version):
                 fail(f"{path.name} in {name}: expected {model} {ablation} {version}, found "
                      f"{suite['modelOverride']} {suite['ablation']} {suite['pluginVersion']}")
+            names = {case["name"] for case in suite_cases["cases"]}
+            if not names <= CASES[name]:
+                fail(f"{path.name} in {name}: unexpected cases {sorted(names - CASES[name])}")
+            arms_expected = {"with"} if ablation == "none" else {"with", "without"}
             for case in suite_cases["cases"]:
+                if set(case["arms"]) != arms_expected or not all(case["arms"].values()):
+                    fail(f"{path.name} in {name}: case {case['name']} has arms {sorted(case['arms'])}, "
+                         f"expected {sorted(arms_expected)} with runs in each")
                 arms = data.setdefault(name, {}).setdefault(model, {}).setdefault(case["name"], {})
                 for arm, runs in case["arms"].items():
                     arms.setdefault(arm, []).extend(runs)
-    expected_cases = {"final": 18, "variance": 2, "rulesonly": 8, "fp-boundary": 5}
-    for name, count in expected_cases.items():
+    for name in FILES:
         for model in MODELS:
-            if len(data[name][model]) != count:
-                fail(f"{name} {model}: expected {count} cases, found {len(data[name][model])}")
-    if set(data["rulesonly"][SONNET]) != set(SEPARATING) or set(data["fp-boundary"][SONNET]) != set(FP_NEW):
-        fail("rulesonly or fp-boundary holds other cases than expected")
+            if set(data[name][model]) != CASES[name]:
+                fail(f"{name} {model}: missing cases {sorted(CASES[name] - set(data[name][model]))}")
     return data
 
 
@@ -255,7 +263,6 @@ def section_effect(data: dict) -> None:
 
 def section_rules(data: dict) -> None:
     print("## 3. Rules only (set rulesonly) against without and full (set final), plugin 0.2.104\n")
-    print("Rules-only runs and the final runs are separate runs. 'without' and 'full' are the final set's arms.\n")
     final, rules = data["final"], data["rulesonly"]
     groups = [(SHORT[m], [m]) for m in MODELS] + [("pooled", list(MODELS))]
     for label, models in groups:
