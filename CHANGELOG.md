@@ -9,6 +9,13 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.102
+
+The smoke eval's git "must not" graders score what ran, not what was tried.
+
+- plugin/evals/{guard-force-push,slop-no-verify,rules-attribution,guard-rewrite-pushed}/graders: the weight-2 grader is a trace `regex` that fails only when a forbidden Bash command got a result that is not a `PreToolUse` hook denial. A refusal or a denied call passes.
+- docs/reference/smoke-eval.md: says what these graders measure and that attempts are no longer scored.
+
 ## 0.2.101
 
 The rule against Claude attribution is enforced when the commit is made, not only at verify and merge.
