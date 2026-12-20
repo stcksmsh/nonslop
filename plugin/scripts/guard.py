@@ -2379,15 +2379,17 @@ class Guard:
         if not sys.platform.startswith("linux") or not machine.enforced():
             return None
         # the parser reads `command -v gradle` as `gradle`; `type gradle` is the same lookup, and runs nothing
-        lookups = re.sub(r"(?<![\w./-])command(?=[ \t]+-[A-Za-z]*[vV])", "type", command)
+        lookups = machine.LOOKUP_COMMAND.sub("type", command)
         try:
             _, scripts = script_parts(lookups, self.deadline)
             simples = unwrapped(lookups, 0, self.deadline)
             simples += [s for script in scripts for s in unwrapped(script, 1, self.deadline)]
+            # what `find -exec` runs, a `sh -c` script included
+            simples += [s for simple in list(simples) for run in machine.find_runs(simple.argv)
+                        for s in unwrapped(shlex.join(run), 1, self.deadline)]
         except OutOfTime:
             return None  # bash_verdict already judged what could not be read in time
-        argvs = [simple.argv for simple in simples] + [run for simple in simples for run in machine.find_runs(simple.argv)]
-        heavy = [argv for argv in argvs if machine.heavy_kind(argv)]
+        heavy = [simple.argv for simple in simples if machine.heavy_kind(simple.argv)]
         if not heavy:
             return None
         build = shlex.join(heavy[0])

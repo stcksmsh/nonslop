@@ -164,7 +164,12 @@ def test_heavy_kind() -> None:
                            "exec ./gradlew test": "nonslop heavy -- ./gradlew test",
                            "FOO=1 exec -a x ./gradlew test": "nonslop heavy -- env FOO=1 ./gradlew test",
                            "x=$(./gradlew test)": "x=$(nonslop heavy -- ./gradlew test)",
-                           "echo './gradlew test'": None}.items():
+                           "echo './gradlew test'": None,
+                           "time ./gradlew test": "time nonslop heavy -- ./gradlew test",
+                           "! time -p ./gradlew test": "! time -p nonslop heavy -- ./gradlew test",
+                           "command -v ./gradlew; ./gradlew test": "command -v ./gradlew; nonslop heavy -- ./gradlew test",
+                           "nice -n 5 command ./gradlew test": "nonslop heavy -- nice -n 5 ./gradlew test",
+                           "nohup exec ./gradlew test": "nonslop heavy -- nohup ./gradlew test"}.items():
         got = machine.wrapped_command(command, build)
         check(f"wrapped_command({command!r}) wraps only where a command starts", got == fixed, got)
 

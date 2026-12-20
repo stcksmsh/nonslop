@@ -78,10 +78,14 @@ CARGO_HEAVY = {"build", "test", "check", "clippy", "run", "bench", "doc", "nexte
 CARGO_VALUE = {"--manifest-path", "--color", "--config", "-Z", "-C", "--target-dir", "--lockfile-path", "--explain"}
 LOOKUP = re.compile(r"-[A-Za-z]*[vV][A-Za-z]*")  # `command -v` / `-V` prints where a program is, runs nothing
 # shell builtins `nonslop heavy` cannot exec, dropped from a suggestion: `exec -a name ./gradlew` -> `./gradlew`
-BUILTIN_PREFIX = re.compile(r"(?:(?:exec(?:[ \t]+-a[ \t]+\S+|[ \t]+-[cl]+)*|command(?:[ \t]+-p)?)[ \t]+)+")
+BUILTIN = re.compile(r"(?<![^ \t])(?:exec(?:[ \t]+-a[ \t]+\S+|[ \t]+-[cl]+)*|command(?:[ \t]+-p)?)[ \t]+")
+# `command -v gradle` only prints where gradle is; the parser reads it as `gradle`
+LOOKUP_COMMAND = re.compile(r"(?<![\w./-])command(?=[ \t]+-[A-Za-z]*[vV])")
 # what may stand before a command word: the start, a separator or an opening substitution or group
 COMMAND_START = re.compile(r"(?:^|[;&|(`\n{]|(?:^|\s)(?:-[A-Za-z]*c|eval)[ \t]+['\"])\s*$")
-KEYWORD_BEFORE = re.compile(r"(?:^|\s)(if|then|elif|else|do|while|until|!|time)\s*$")
+KEYWORD_BEFORE = re.compile(r"(?:^|\s)(if|then|elif|else|do|while|until|!|time(?:[ \t]+-p)?)\s*$")
+SCRIPT_QUOTE = re.compile(r"(?:^|\s)(?:-[A-Za-z]*c|eval)[ \t]+(['\"])\s*$")
+TIMED = re.compile(r"time(?:[ \t]+-p)?[ \t]+")
 HEAVY_USAGE = "usage: nonslop heavy [--size <S> | --kind <kind>] [--no-wait] -- <cmd...>"
 MACHINE_USAGE = "usage: nonslop machine [use <profile> | profiles | init]"
 
@@ -350,15 +354,22 @@ def wrapped_command(command: str, builds: list[list[str]]) -> str | None:
     starts = []
     for match in re.finditer(r"(?:^|(?<=[\s;&|()`'\"{]))(?=[^\s;&|()`'\"])", command):
         at = match.start()
-        if command_start(command[:at]) and (parsed := shellcmd.parse(command[at:])) and parsed[0].argv in builds:
-            starts.append(at)
+        script = SCRIPT_QUOTE.search(command[:at])  # a `-c '...'` script ends at its closing quote
+        end = command.find(script.group(1), at) if script else -1
+        if (command_start(command[:at]) and not LOOKUP_COMMAND.match(command, at)
+                and (parsed := shellcmd.parse(command[at:end] if end >= 0 else command[at:]))
+                and parsed[0].argv in builds):
+            starts.append((at, parsed[0].argv[0]))
+    # `time ./gradlew` starts a command at both words: wrap once, after the keyword
+    starts = [(at, program) for at, program in starts if not any(TIMED.fullmatch(command[at:b]) for b, _ in starts)]
     if not starts:
         return None
-    for at in reversed(starts):
+    for at, program in reversed(starts):
         assigns = at + re.match(r"(?:[A-Za-z_]\w*=\S*[ \t]+)*", command[at:]).end()
         rest = command[assigns:]
-        if builtin := BUILTIN_PREFIX.match(rest):
-            rest = rest[builtin.end():]
+        word = re.search(rf"(?<![^ \t]){re.escape(program)}(?![^ \t;&|)`'\"])", rest)
+        if word:  # builtins among the wrappers before the program: `nice command ./gradlew` -> `nice ./gradlew`
+            rest = BUILTIN.sub("", rest[:word.start()]) + rest[word.start():]
         env = "env " if assigns > at else ""
         command = f"{command[:at]}nonslop heavy -- {env}{command[at:assigns]}{rest}"
     return command

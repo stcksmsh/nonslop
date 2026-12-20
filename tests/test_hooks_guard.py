@@ -419,14 +419,24 @@ def test_heavy_builds(repo: Path, work: Path) -> None:
                            ("echo ./gradlew test; ./gradlew test", "echo ./gradlew test; nonslop heavy -- ./gradlew test"),
                            ("if cargo test; then echo ok; fi", "if nonslop heavy -- cargo test; then echo ok; fi"),
                            ("cargo --manifest-path a/Cargo.toml test", "nonslop heavy -- cargo --manifest-path a/Cargo.toml test"),
-                           ("cargo --color always build", "nonslop heavy -- cargo --color always build")]:
+                           ("cargo --color always build", "nonslop heavy -- cargo --color always build"),
+                           ("time ./gradlew build", "time nonslop heavy -- ./gradlew build"),
+                           ("time -p ./gradlew build", "time -p nonslop heavy -- ./gradlew build"),
+                           ("if time cargo test; then :; fi", "if time nonslop heavy -- cargo test; then :; fi"),
+                           ("cd a; time ./gradlew build", "cd a; time nonslop heavy -- ./gradlew build"),
+                           ("command -v gradle; gradle", "command -v gradle; nonslop heavy -- gradle"),
+                           ("nice -n 5 command ./gradlew build", "nonslop heavy -- nice -n 5 ./gradlew build"),
+                           ("timeout 9 exec -a x ./gradlew build", "nonslop heavy -- timeout 9 ./gradlew build"),
+                           ("find . -exec sh -c 'cargo test' \\;", "find . -exec sh -c 'nonslop heavy -- cargo test' \\;")]:
         out = bash(command)
         reason = json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"] if out.strip() else ""
         check(f"guard denies the unwrapped build `{command}` and suggests `{fixed}`, not how to turn it off",
               '"deny"' in out and reason.endswith(f"Run it as:\n  {fixed}") and "enforce" not in reason, out)
+        check(f"the suggestion for `{command}` wraps its one build once", reason.count("nonslop heavy") == 1, reason)
         out = bash(fixed)
         check(f"guard allows the suggested `{fixed}`", out.strip() == "", out)
-        if " -c " not in fixed and not fixed.startswith("if "):  # a subagent runs nonslop only as a plain call
+        # a subagent runs nonslop only as a plain call, not after a shell keyword or inside a script
+        if " -c " not in fixed and not fixed.startswith("if ") and "time " not in fixed:
             out = bash(fixed, "a1")
             check(f"guard allows a subagent the suggested `{fixed}`", out.strip() == "", out)
     for command in ["nonslop heavy -- ./gradlew test", "nonslop heavy --kind gradle -- ./gradlew test",
