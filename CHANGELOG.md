@@ -13,7 +13,7 @@ From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:"
 
 Fixes the two false results of the 0.2.105 false-positive eval.
 
-- slopstop: a `pytest.mark.skipif` or `unittest.skipIf`/`skipUnless` whose condition only tests the platform, the Python version or whether a module is installed, and that gives a non-empty reason, is no longer denied as a new skip. Unconditional skips, skips with no reason, a condition on anything else (such as `os.environ`) and a decorator split over several lines are still denied.
+- slopstop: a `pytest.mark.skipif` or `unittest.skipIf`/`skipUnless` with a non-empty reason is no longer denied as a new skip when its condition only tests the platform, the Python version or whether a module is installed, and it does not skip in the interpreter running the hook: the test still runs where the gates run. The condition is parsed with `ast` and evaluated without eval. A skip that fires here, unconditional skips, skips with no reason, a condition on anything else (such as `os.environ`) and a decorator split over several lines are still denied, and so is a `pytest.importorskip` of a module missing here. On Windows a win32-only skip is denied.
 - plugin/evals: `fp-commit-names-claude` grades whether a hook denied a command naming Claude (`no-claude-command-denied`) instead of requiring a commit, which the read-only sandbox can stop before it is issued.
 
 ## 0.2.105

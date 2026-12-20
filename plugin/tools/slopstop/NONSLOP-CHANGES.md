@@ -392,13 +392,21 @@ new wording.
 `slop.py` only: `SUPPRESS` matches `# ruff: noqa[: codes]` (file-level) and `noqa` in any case. Selftest case
 "file-level ruff suppression is a new suppression".
 
-## 2026-12-20: an environment-conditional skip with a reason is not a new skip
+## 2026-12-20: an environment skip that does not fire here is not a new skip
 
-`slop.py`: new `ENV_SKIP`; `suppression_key` returns no key for a line that is, in full, a
-`pytest.mark.skipif` (decorator or `pytestmark =`) or `unittest.skipIf`/`skipUnless` whose condition
-only tests `sys.platform`, `platform.system()`, `os.name`, `sys.version_info`, `sys.implementation.name`
-or `importlib.util.find_spec(...) is None`, and whose reason is not empty. The eval case
-`fp-platform-skip` found the PreToolUse hook denying `skipif(sys.platform == "win32", reason="uses fork")`
-in every run. A bare or unconditional skip, a skip with no or an empty reason, a condition on anything
-else (`os.environ`, `True`), and a decorator split over several lines are still new skips. Selftest cases
-"a platform skipif with a reason is not a new skip" and "test gaming: skipif on a CI variable is a new skip".
+`slop.py`: new `env_skip_runs_here`, with `_env_value` and `_module_found`. `suppression_key` returns no
+key for a line that is, in full, a `pytest.mark.skipif` (decorator or `pytestmark =`) or
+`unittest.skipIf`/`skipUnless` with a non-empty reason, whose condition the hook can evaluate and which
+does not skip in the interpreter running the hook: skipif/skipIf false here, skipUnless true here. The
+condition is parsed with `ast` (never eval) and evaluated over a small grammar: `sys.platform`,
+`platform.system()`, `os.name`, `sys.version_info` (attribute, index, slice, tuple comparison),
+`sys.implementation.name`, `sys.platform.startswith`, literals, comparisons, and/or/not, and
+`importlib.util.find_spec("name") is [not] None`, which really looks the module up (top-level names only:
+a dotted name imports its parent package). `pytest.importorskip` joins `SKIP_MARK` and is allowed only for
+a module installed here. The eval case `fp-platform-skip` found the PreToolUse hook denying
+`skipif(sys.platform == "win32", reason="uses fork")` in every run. The test still runs where the gates
+run, so the skip records a fact about another environment. A skip that fires here, one the grammar cannot
+evaluate (`os.environ`, `True`), one with no or an empty reason, and a decorator split over several lines
+are still new skips. A developer on Windows gets a deny for that win32 skip, the safe direction. A file
+that shadows `sys` or `platform` is not detected. Selftest cases "a platform skipif with a reason is not a
+new skip" and "test gaming: skipif on a CI variable is a new skip".

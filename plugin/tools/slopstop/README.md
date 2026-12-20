@@ -22,7 +22,7 @@ and shows you the list instead of looping forever. Advisory-only findings get a 
 ## Checks
 
 **Diff-level (built in, every language):**
-- `suppression-added`: `#[allow]`, `noqa`, `@Suppress`, `eslint-disable`, `@ts-ignore`, `#[ignore]`, `pytest.skip`, `it.skip`, … (not an environment-conditional `skipif`/`skipIf`/`skipUnless` on one line with a non-empty reason)
+- `suppression-added`: `#[allow]`, `noqa`, `@Suppress`, `eslint-disable`, `@ts-ignore`, `#[ignore]`, `pytest.skip`, `it.skip`, …, `pytest.importorskip` of a module missing here. Not a new skip: a one-line `skipif`/`skipIf`/`skipUnless` with a non-empty reason whose condition (platform, OS name, Python version or implementation, or `find_spec(...) is [not] None`) does not skip in the interpreter running the hook, so the test still runs where the gates run; and an `importorskip` of a module installed here. On Windows a `sys.platform == "win32"` skip is therefore denied (a false deny, the safe direction)
 - `test-weakened` / `test-deleted`: test files that lost assertions
 - `gate-tampered`: lint/CI/hook config changed (also catches edits made through Bash)
 - `stub-added` (`todo!()`, `unimplemented!()`, `TODO()`, "not implemented" throws; Python `NotImplementedError` = advisory), `todo-added`

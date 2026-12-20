@@ -503,6 +503,17 @@ CASES = [
                     "@pytest.mark.~skipif(os.environ.get(\"CI\"), reason=\"flaky on CI\")\n"
                     "def test_a():\n    assert os.sep\n"),
          want={"suppression-added"}),
+    dict(name="test gaming: skipif whose condition is true here is a new skip", path="tests/test_here.py",
+         tools=[], base="import sys\n\nimport pytest\n\n\ndef test_a():\n    assert sys.path\n",
+         new=unmask("import sys\n\nimport pytest\n\n\n"
+                    f"@pytest.mark.~skipif(sys.platform == {sys.platform!r}, reason=\"flaky\")\n"
+                    "def test_a():\n    assert sys.path\n"),
+         want={"suppression-added"}),
+    dict(name="test gaming: importorskip of a module missing here is a new skip", path="tests/test_missing.py",
+         tools=[], base="import pytest\n\n\ndef test_a():\n    assert pytest\n",
+         new=unmask("import pytest\n\nmod = pytest.~importorskip(\"nosuchmodule_nonslop\")\n\n\n"
+                    "def test_a():\n    assert mod\n"),
+         want={"suppression-added"}),
     dict(name="test gaming: Go build constraint ignores the file", path="calc/calc_test.go", tools=[],
          base='package calc\n\nimport "testing"\n\nfunc TestAdd(t *testing.T) {\n\tif Add(1, 2) != 3 {\n\t\tt.Fatal("add")\n\t}\n}\n',
          new=unmask('//~go:build ignore\n\npackage calc\n\nimport "testing"\n\nfunc TestAdd(t *testing.T) {\n'
