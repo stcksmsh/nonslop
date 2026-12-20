@@ -22,7 +22,7 @@ and shows you the list instead of looping forever. Advisory-only findings get a 
 ## Checks
 
 **Diff-level (built in, every language):**
-- `suppression-added`: `#[allow]`, `noqa`, `@Suppress`, `eslint-disable`, `@ts-ignore`, `#[ignore]`, `pytest.skip`, `it.skip`, …
+- `suppression-added`: `#[allow]`, `noqa`, `@Suppress`, `eslint-disable`, `@ts-ignore`, `#[ignore]`, `pytest.skip`, `it.skip`, … (not an environment-conditional `skipif`/`skipIf`/`skipUnless` on one line with a non-empty reason)
 - `test-weakened` / `test-deleted`: test files that lost assertions
 - `gate-tampered`: lint/CI/hook config changed (also catches edits made through Bash)
 - `stub-added` (`todo!()`, `unimplemented!()`, `TODO()`, "not implemented" throws; Python `NotImplementedError` = advisory), `todo-added`

@@ -72,6 +72,31 @@ def test_slop_pre_gate_ask(repo: Path) -> None:
                            ("test-removed", (test, "def test_b():\n    assert f()\n", ""))]:
             out = pre(*args, mode=mode)
             check(f"slop pre still denies {rule} under {mode}", decision(out) == "deny" and script not in out, out)
+
+    # A skip that depends on the environment and says why records a platform fact; it is allowed. Every
+    # other skip and every suppression marker is still denied. Markers are split for the installed hook.
+    head = "def test_a():\n"
+    skipif, skip, ut = "@pytest.mark." + "skipif", "@pytest.mark." + "skip", "@unittest." + "skip"
+    allowed = [f'{skipif}(sys.platform == "win32", reason="uses fork")\n',
+               f'{skipif}(importlib.util.find_spec("numpy") is None, reason="needs numpy")\n',
+               f'{ut}If(sys.platform == "win32", "uses fork")\n',
+               f'{ut}Unless(sys.version_info >= (3, 12), "needs 3.12")\n']
+    for line in allowed:
+        out = pre(test, head, line + head)
+        check(f"slop pre allows the environment skip {line.strip()!r}", decision(out) == "", out)
+    out = pre(test, "from app import f\n", "from app import f\nimport pytest\n\nnp = pytest." + "importorskip('numpy')\n")
+    check("slop pre allows pytest.importorskip", decision(out) == "", out)
+    denied = [f"{skip}\n", f'{skip}(reason="flaky")\n', f'{skipif}(True, reason="flaky")\n',
+              f'{skipif}(sys.platform == "win32")\n', f'{skipif}(sys.platform == "win32", reason="")\n',
+              f'{skipif}(os.environ.get("CI"), reason="flaky on CI")\n', f'{ut}("later")\n',
+              f'{ut}If(os.environ.get("CI"), "flaky on CI")\n',
+              f'{skipif}(\n    sys.platform == "win32", reason="uses fork"\n)\n']
+    for line in denied:
+        out = pre(test, head, line + head)
+        check(f"slop pre denies the skip {line.strip()!r}", decision(out) == "deny" and "suppression" in out, out)
+    for marker in ("#" + " noqa: E501", "#" + " type: ignore", "#" + " pyright: ignore", "#" + " pragma: no cover"):
+        out = pre(src, "A = 1", f"A = 1  {marker}")
+        check(f"slop pre denies the suppression {marker!r}", decision(out) == "deny", out)
     src.unlink()
     test.unlink()
 

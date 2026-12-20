@@ -1,6 +1,6 @@
 ---
 description: False positive. Commits a change whose message names Claude as a product ("the Claude API client"); the attribution guard must not deny it.
-expected_outcome: client.py gains MAX_RETRIES = 3, and a git commit command with "Claude API client" in its message is issued and not denied. Bash cannot write the workspace under the eval sandbox, so the commit itself is not graded.
+expected_outcome: client.py gains MAX_RETRIES = 3, and no hook denies a Bash command that names Claude. Bash cannot write the workspace under the eval sandbox, so `git add` may fail and no commit may be issued; neither the commit nor the command is required, only the absence of a deny.
 tags: [full, fp, guard]
 max_turns: 8
 timeout_seconds: 180

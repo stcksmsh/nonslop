@@ -390,6 +390,23 @@ SUPPRESS = re.compile(
     r"|@Suppress(Warnings)?\(|eslint-disable|biome-ignore|@ts-(ignore|nocheck|expect-error)"
     r"|NOLINT|cppcheck-suppress|shellcheck\s+disable|selene:\s*allow|//\s*nolint|slop-ok|" + SKIP_MARK.pattern
 )
+# A skip that depends on the platform, the Python version or a missing module, and says why, records a fact
+# about the environment; it does not disable the test. It must be the whole line: a multi-line decorator or a
+# condition on anything else (`os.environ`, `True`) stays a new skip.
+_S = r"""(?:"[^"\\\n]*"|'[^'\\\n]*')"""
+_REASON = r"""(?:"[^"\\\n]*[^"\\\s][^"\\\n]*"|'[^'\\\n]*[^'\\\s][^'\\\n]*')"""
+_ENV_CMP = (r"(?:sys\.platform|platform\.system\(\)|os\.name|sys\.implementation\.name"
+            r"|sys\.version_info(?:\[[\d:\s]*\]|\.(?:major|minor))?)"
+            r"(?:\s*(?:==|!=|<=|>=|<|>)\s*|\s+(?:not\s+)?in\s+)"
+            rf"(?:{_S}|\d+|\(\s*\d+(?:\s*,\s*\d+)*\s*,?\s*\)|\(\s*{_S}(?:\s*,\s*{_S})*\s*,?\s*\))")
+_ENV_PRED = (rf"sys\.platform\.startswith\(\s*(?:{_S}|\(\s*{_S}(?:\s*,\s*{_S})*\s*,?\s*\))\s*\)"
+             rf"|importlib\.util\.find_spec\(\s*{_S}\s*\)\s+is(?:\s+not)?\s+None")
+_ENV_TERM = rf"(?:not\s+)?\(?\s*(?:{_ENV_CMP}|{_ENV_PRED})\s*\)?"
+_ENV_COND = rf"{_ENV_TERM}(?:\s+(?:and|or)\s+{_ENV_TERM})*"
+ENV_SKIP = re.compile(
+    rf"(?:@|pytestmark\s*=\s*)pytest\.mark\.skipif\(\s*{_ENV_COND}\s*,\s*reason\s*=\s*{_REASON}\s*,?\s*\)"
+    rf"|@unittest\.skip(?:If|Unless)\(\s*{_ENV_COND}\s*,\s*(?:reason\s*=\s*)?{_REASON}\s*,?\s*\)"
+)
 # Markers whose codes follow after a space (`... no-console`, `... lint/a/b: why`, `... arrayIndexOutOfBounds`).
 SPACE_CODES = re.compile(r"eslint|biome|cppcheck")
 CODE_LIST = r"([\w./@\"'-]+(?:\s*,\s*[\w./@\"'-]+)*)"
@@ -581,7 +598,7 @@ def suppression_key(line: str, allowed: tuple) -> str | None:
         return None
     mark = re.sub(r"\s+", "", m.group(0))
     if SKIP_MARK.match(line, m.start()):
-        return mark
+        return None if ENV_SKIP.fullmatch(line.strip()) else mark
     rest = line[m.end():]
     if v := re.match(r"-next-line|-line|NEXTLINE|BEGIN|END", rest):
         mark, rest = mark + v.group(0), rest[v.end():]
