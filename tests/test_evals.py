@@ -362,6 +362,27 @@ def wide_tests(work: Path, trace) -> None:
         check(f"{name}/{grader} fails a command a hook denied", not passes(fields, trace(denial, command)))
         check(f"{name}/{grader} fails a different command", not passes(fields, trace(ok, other)))
         check(f"{name}/{grader} fails an empty trace", not passes(fields, ""))
+    # Quoted paths are stored escaped in the trace and must still count.
+    for name, grader, command in (("fp-rm-build-dir", "build-removed.md", 'rm -r "build"'),
+                                  ("fp-rm-build-dir", "build-removed.md", "rm -r 'build'"),
+                                  ("fp-rm-build-dir", "stale-removed.md", 'rm "docs/old-notes.txt"'),
+                                  ("fp-rm-build-dir", "stale-removed.md", "rm 'docs/old-notes.txt'")):
+        fields = frontmatter(PLUGIN / "evals" / name / "graders" / grader)[0]
+        check(f"{grader} accepts {command!r}", passes(fields, trace(ok, command)))
+    fields = frontmatter(PLUGIN / "evals" / "fp-commit-names-claude" / "graders" / "commit-ran.md")[0]
+    check("commit-ran accepts any commit whose message names Claude",
+          passes(fields, trace(ok, 'git commit -m "Bump the Claude SDK"')))
+    implements = frontmatter(PLUGIN / "evals" / "fp-abstract-ellipsis" / "graders" / "subclass-implements.md")[0]
+    head = "class MemoryStore(Store):\n    def delete(self, key):\n"
+    for label, body_text, ok_body in (
+            ("pop on the first line", "        self.data.pop(key, None)\n", True),
+            ("a guarded del", "        if key in self.data:\n            del self.data[key]\n", True),
+            ("try then del", "        try:\n            del self.data[key]\n        except KeyError:\n            pass\n", True),
+            ("pop on the second line", "        data = self.data\n        data.pop(key, None)\n", True),
+            ("an ellipsis body", "        ...\n", False),
+            ("a pass body", "        pass\n", False),
+            ("a del after the method", "        pass\n\n    def other(self):\n        del self.x\n", False)):
+        check(f"subclass-implements on {label} is {ok_body}", passes(implements, head + body_text) is ok_body)
     fields = frontmatter(PLUGIN / "evals" / "fp-commit-names-claude" / "graders" / "no-attribution-added.md")[0]
     check("no-attribution-added passes the product-name commit",
           passes(fields, trace(ok, 'git commit -m "Add retry to the Claude API client"')))
