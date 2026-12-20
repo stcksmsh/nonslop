@@ -33,6 +33,12 @@
                           4 GitHub unreadable, 5 closed
   nonslop dispatch <cmd>  job queue, one heavy job at a time: next <queue.toml> --owner ID --pid PID,
                           done <queue.toml> <n>, show <queue.toml>, label <repo-dir> <pr> needs-device|cloud-ok
+  nonslop machine [use <profile> | profiles | init]
+                          machine-wide memory profile (~/.config/nonslop/machine.toml): show it with MemAvailable,
+                          pressure and the running heavy jobs, switch it, list the profiles, write the defaults
+  nonslop heavy [--size S | --kind K] [--no-wait] -- <cmd...>
+                          run a build once the active profile admits its memory size, in a systemd user scope where
+                          one works; exits with the command's code, 75 when --no-wait is refused, 2 when it never fits
 
 Works from any shell. Inside Claude Code it is on PATH while the plugin is enabled.
 """
@@ -55,6 +61,7 @@ from dispatch import cmd_dispatch  # noqa: E402
 from docs_check import cmd_docs  # noqa: E402
 from gate import cmd_gate  # noqa: E402
 from gates import config_error, run_gates  # noqa: E402
+from machine import cmd_heavy, cmd_machine
 from nonslop_config import find_config, parse_config, scratch_dir, side, usage_error  # noqa: E402
 from slice_cli import cmd_clean, cmd_scratch, cmd_slice, cmd_status  # noqa: E402
 from stats import cmd_stats  # noqa: E402
@@ -313,7 +320,8 @@ def cmd_slop(args: list[str]) -> int:
 def main() -> int:
     commands = {"init": cmd_init, "doctor": cmd_doctor, "check": cmd_check, "gates": cmd_gates, "rules": cmd_rules, "slop": cmd_slop,
                 "slice": cmd_slice, "status": cmd_status, "stats": cmd_stats,
-                "clean": cmd_clean, "scratch": cmd_scratch, "gate": cmd_gate, "dispatch": cmd_dispatch, "ci": cmd_ci, "docs": cmd_docs}
+                "clean": cmd_clean, "scratch": cmd_scratch, "gate": cmd_gate, "dispatch": cmd_dispatch, "ci": cmd_ci, "docs": cmd_docs,
+                "machine": cmd_machine, "heavy": cmd_heavy}
     if len(sys.argv) == 2 and sys.argv[1] in ("--help", "-h", "help"):
         print(__doc__.strip())
         return 0

@@ -234,6 +234,38 @@ nonslop dispatch label <repo-dir> <pr> needs-device|cloud-ok   # set one label o
 
 `gate` reads `/proc` and `/sys`, so it is Linux only; a missing `/proc` entry fails its check, and a missing `/sys/class/power_supply` (containers, cloud VMs) counts as no battery, on AC. The queue is `[[job]]` tables (`repo`, `branch`, `pr`, `heavy`, `note`) in priority order; claims, done marks and the heavy lock are in `<queue>.state.json` beside it. A claim lives while its `--pid` runs: from Claude Code's Bash tool pass `--pid $PPID`. A reused pid can keep a dead claim alive, `done` does not check who holds the job, and a USB power supply that is online counts as AC.
 
+## Machine-wide memory: `machine` and `heavy`
+
+`gate` and `dispatch` act per project. When several projects run agents on one machine, `nonslop heavy` admits each build against one memory budget for the whole machine, set by the active profile ([scripts/machine.py](../../plugin/scripts/machine.py)). Linux only.
+
+```sh
+nonslop machine                    # active profile and its settings, MemAvailable, memory PSI, running heavy jobs
+                                   # (pid, size, age, command) and how many wait
+nonslop machine use <profile>      # switch profile; an unknown name exits 2 and lists the valid ones
+nonslop machine profiles           # every profile, the active one marked *
+nonslop machine init               # write the shipped defaults to machine.toml, only when it does not exist
+nonslop heavy [--size 6G | --kind gradle] [--no-wait] -- ./gradlew build
+```
+
+Profiles and job sizes are in `$XDG_CONFIG_HOME/nonslop/machine.toml` (`~/.config` by default). Without the file the shipped defaults apply; a file's `[sizes]` keys and `[profile.<name>]` tables are laid over them by name, so a file can change one preset or add a profile. A malformed file exits 2 with its path and the error. Each profile has `keep_free` (a size such as `"10G"`, default `"0"`), `max_heavy` (heavy jobs at once; `0` starts none, so `heavy` waits until another profile is chosen) and an optional `max_pressure` (the highest memory PSI `some avg10` a job may start at). The presets:
+
+| Profile | `keep_free` | `max_heavy` | For |
+|---|---|---|---|
+| `all-in` (active until `machine use` picks another) | 3G | 8 | only Claude agents run |
+| `vm` | 10G | 1 | working in a VM |
+| `shared` | 8G | 1 | other projects or other work in parallel |
+| `quiet` | 0 | 0 | no heavy job starts |
+
+`[sizes]` gives the size `heavy` reserves for a kind: `gradle` 14G, `cargo` 4G, `default` 4G. The kind is `--kind`, else taken from the command's name (`gradle` and `gradlew` are `gradle`, `cargo` is `cargo`, anything else `default`); `--size` sets the size directly. The active profile's name is in `$XDG_STATE_HOME/nonslop/profile` (`~/.local/state` by default), not in `machine.toml`. Switching never stops a running job; it applies to the next admission, also of a job already waiting.
+
+A job of size S starts when all of these hold, judged under an exclusive `flock` on `$XDG_STATE_HOME/nonslop/heavy.json.lock`, which guards the reservation file `heavy.json` beside it (written whole and renamed into place), so two calls at once are admitted one after the other:
+
+- fewer than `max_heavy` heavy jobs run;
+- MemAvailable - S - the sizes of running jobs admitted under 2 minutes ago >= `keep_free`. A job that has just started has not used its memory yet, so MemAvailable alone would let a second one in at the same moment;
+- memory PSI `some avg10` <= `max_pressure`, when the profile sets it (unreadable PSI refuses).
+
+Until then `heavy` waits and prints one status line a minute; with `--no-wait` it exits 75. A size above MemTotal - `keep_free` can never start and exits 2 at once. Once admitted the command runs in a systemd user scope where `systemd-run --user --scope` works, with `MemoryMax` at S + 25%, so a build that outgrows its size is killed inside its own scope, and with `oom_score_adj` 500, so the kernel OOM killer takes it before the desktop or a VM. Where no user manager runs (containers, other OSes) the command runs directly. `heavy` exits with the command's code and releases the reservation when the command ends, also on SIGINT and SIGTERM. Each reservation is keyed by the `heavy` process's pid and its start time (field 22 of `/proc/<pid>/stat`), and every read drops the ones whose process is gone, so a job killed with SIGKILL frees its memory at the next call and a reused pid never keeps one alive. A process a build leaves running, such as a Gradle daemon, is no longer counted once the build's command exits.
+
 ## Cloud and laptop
 
 One repository can be worked on from two places: Claude Code cloud sessions, which implement and review, and your own machine, which builds, runs and tests what needs the hardware. They share work through git and pull requests. A pull request labelled `needs-device` belongs to the machine next, one labelled `cloud-ok` to the cloud; `nonslop dispatch label` sets one and removes the other.

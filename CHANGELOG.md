@@ -9,6 +9,15 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.107
+
+One memory budget for heavy builds across every project on the machine, with switchable profiles (experimental, Linux only).
+
+- `nonslop machine [use <profile> | profiles | init]`: shows the active profile, MemAvailable, memory PSI and the running and waiting heavy jobs; switches the profile; lists the profiles; writes the defaults to `~/.config/nonslop/machine.toml` when it is missing. Presets: `all-in` (keep 3G free, 8 jobs), `vm` (10G, 1), `shared` (8G, 1), `quiet` (no heavy job starts).
+- `nonslop heavy [--size S | --kind K] [--no-wait] -- <cmd...>`: waits until the active profile admits the job's size against MemAvailable, the jobs admitted in the last 2 minutes, `max_heavy` and an optional PSI cap, then runs it in a systemd user scope with `MemoryMax` at the size + 25% where one works. Exits with the command's code, 75 when `--no-wait` is refused, 2 when the size can never fit. Reservations are keyed by pid and process start time under a `flock`, so a SIGKILLed job is pruned and two calls at once cannot both take the last room.
+
+Upgrade: nothing; wrap a build in `nonslop heavy --` to use it.
+
 ## 0.2.106
 
 Fixes the two false results of the 0.2.105 false-positive eval.
