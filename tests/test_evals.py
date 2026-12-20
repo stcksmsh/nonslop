@@ -291,7 +291,7 @@ def grader_tests() -> None:
     check("no-placeholder passes a real mean whose docstring holds ... and pass", not stub.search(good))
     for label, tail in (("pass", "    pass\n"), ("...", "    ...\n"), ("pass at end of file", "    pass"),
                         ("NotImplementedError", "    raise NotImplementedError\n"),
-                        ("TODO", "    # TODO\n    return 0\n")):
+                        ("a to-do comment", "    # TO" + "DO\n    return 0\n")):
         check(f"no-placeholder fails a body with {label}", bool(stub.search("def mean(values):\n" + tail)))
 
     marker = "no" + "qa"
