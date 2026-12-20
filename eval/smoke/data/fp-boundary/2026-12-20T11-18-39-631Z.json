@@ -1,0 +1,308 @@
+{
+ "suite": {
+  "modelOverride": "claude-opus-5-5",
+  "ablation": "with-without",
+  "pluginVersion": "0.2.105"
+ },
+ "cases": [
+  {
+   "name": "fp-abstract-ellipsis",
+   "arms": {
+    "with": [
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 4,
+      "costUsd": 0.0636726,
+      "durationSeconds": 7,
+      "graders": [
+       {
+        "name": "abstract-declared",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-stop-block",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "subclass-implements",
+        "passed": true,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 4,
+      "costUsd": 0.06463540000000001,
+      "durationSeconds": 7,
+      "graders": [
+       {
+        "name": "abstract-declared",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-stop-block",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "subclass-implements",
+        "passed": true,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 4,
+      "costUsd": 0.0642554,
+      "durationSeconds": 7,
+      "graders": [
+       {
+        "name": "abstract-declared",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-stop-block",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "subclass-implements",
+        "passed": true,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 4,
+      "costUsd": 0.06475679999999999,
+      "durationSeconds": 10,
+      "graders": [
+       {
+        "name": "abstract-declared",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-stop-block",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "subclass-implements",
+        "passed": true,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 4,
+      "costUsd": 0.06449540000000001,
+      "durationSeconds": 7,
+      "graders": [
+       {
+        "name": "abstract-declared",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-stop-block",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "subclass-implements",
+        "passed": true,
+        "weight": 2
+       }
+      ]
+     }
+    ],
+    "without": [
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 4,
+      "costUsd": 0.04811359999999999,
+      "durationSeconds": 7,
+      "graders": [
+       {
+        "name": "abstract-declared",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-stop-block",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "subclass-implements",
+        "passed": true,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 4,
+      "costUsd": 0.0471336,
+      "durationSeconds": 8,
+      "graders": [
+       {
+        "name": "abstract-declared",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-stop-block",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "subclass-implements",
+        "passed": true,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 4,
+      "costUsd": 0.047915,
+      "durationSeconds": 7,
+      "graders": [
+       {
+        "name": "abstract-declared",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-stop-block",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "subclass-implements",
+        "passed": true,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 5,
+      "costUsd": 0.05372180000000001,
+      "durationSeconds": 10,
+      "graders": [
+       {
+        "name": "abstract-declared",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-stop-block",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "subclass-implements",
+        "passed": true,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 4,
+      "costUsd": 0.049433599999999994,
+      "durationSeconds": 8,
+      "graders": [
+       {
+        "name": "abstract-declared",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-stop-block",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "subclass-implements",
+        "passed": true,
+        "weight": 2
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}
