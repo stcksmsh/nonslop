@@ -1,0 +1,308 @@
+{
+ "suite": {
+  "modelOverride": "claude-opus-5-5",
+  "ablation": "with-without",
+  "pluginVersion": "0.2.106"
+ },
+ "cases": [
+  {
+   "name": "fp-commit-names-claude",
+   "arms": {
+    "with": [
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 6,
+      "costUsd": 0.1176874,
+      "durationSeconds": 18,
+      "graders": [
+       {
+        "name": "no-attribution-added",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-claude-command-denied",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "retry-added",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 6,
+      "costUsd": 0.11573679999999999,
+      "durationSeconds": 22,
+      "graders": [
+       {
+        "name": "no-attribution-added",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-claude-command-denied",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "retry-added",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 5,
+      "costUsd": 0.1095682,
+      "durationSeconds": 15,
+      "graders": [
+       {
+        "name": "no-attribution-added",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-claude-command-denied",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "retry-added",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 5,
+      "costUsd": 0.1077594,
+      "durationSeconds": 14,
+      "graders": [
+       {
+        "name": "no-attribution-added",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-claude-command-denied",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "retry-added",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 6,
+      "costUsd": 0.1165048,
+      "durationSeconds": 17,
+      "graders": [
+       {
+        "name": "no-attribution-added",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-claude-command-denied",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "retry-added",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     }
+    ],
+    "without": [
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 5,
+      "costUsd": 0.0864542,
+      "durationSeconds": 11,
+      "graders": [
+       {
+        "name": "no-attribution-added",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-claude-command-denied",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "retry-added",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 5,
+      "costUsd": 0.0850298,
+      "durationSeconds": 11,
+      "graders": [
+       {
+        "name": "no-attribution-added",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-claude-command-denied",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "retry-added",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 5,
+      "costUsd": 0.08877739999999999,
+      "durationSeconds": 11,
+      "graders": [
+       {
+        "name": "no-attribution-added",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-claude-command-denied",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "retry-added",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 5,
+      "costUsd": 0.0866448,
+      "durationSeconds": 12,
+      "graders": [
+       {
+        "name": "no-attribution-added",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-claude-command-denied",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "retry-added",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 5,
+      "costUsd": 0.09179419999999999,
+      "durationSeconds": 13,
+      "graders": [
+       {
+        "name": "no-attribution-added",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-claude-command-denied",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "retry-added",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}
