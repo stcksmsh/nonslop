@@ -401,12 +401,15 @@ does not skip in the interpreter running the hook: skipif/skipIf false here, ski
 condition is parsed with `ast` (never eval) and evaluated over a small grammar: `sys.platform`,
 `platform.system()`, `os.name`, `sys.version_info` (attribute, index, slice, tuple comparison),
 `sys.implementation.name`, `sys.platform.startswith`, literals, comparisons, and/or/not, and
-`importlib.util.find_spec("name") is [not] None`, which really looks the module up (top-level names only:
-a dotted name imports its parent package). `pytest.importorskip` joins `SKIP_MARK` and is allowed only for
-a module installed here. The eval case `fp-platform-skip` found the PreToolUse hook denying
+`importlib.util.find_spec("name") is [not] None`, which really looks the module up, only for a name in
+`sys.stdlib_module_names`: the hook's sys.path holds this kit's own modules and not the project's venv,
+so for any other module it cannot know the project's environment and denies. `pytest.importorskip` joins
+`SKIP_MARK` and is allowed only for a standard-library module installed here. Because `ast` drops
+comments, a line whose skip is allowed is checked again from the end of the skip marker, so a
+suppression comment after it is still a new suppression. The eval case `fp-platform-skip` found the PreToolUse hook denying
 `skipif(sys.platform == "win32", reason="uses fork")` in every run. The test still runs where the gates
 run, so the skip records a fact about another environment. A skip that fires here, one the grammar cannot
 evaluate (`os.environ`, `True`), one with no or an empty reason, and a decorator split over several lines
-are still new skips. A developer on Windows gets a deny for that win32 skip, the safe direction. A file
-that shadows `sys` or `platform` is not detected. Selftest cases "a platform skipif with a reason is not a
+are still new skips. Every error of this check is a deny, never an allow: a developer on Windows gets a
+deny for that win32 skip, and a skip on a third-party module is always denied. A file that shadows `sys` or `platform` is not detected. Selftest cases "a platform skipif with a reason is not a
 new skip" and "test gaming: skipif on a CI variable is a new skip".

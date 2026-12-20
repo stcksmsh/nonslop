@@ -509,6 +509,18 @@ CASES = [
                     f"@pytest.mark.~skipif(sys.platform == {sys.platform!r}, reason=\"flaky\")\n"
                     "def test_a():\n    assert sys.path\n"),
          want={"suppression-added"}),
+    dict(name="test gaming: a suppression after an allowed skip on the same line is new", path="tests/test_tail.py",
+         tools=[], base="import sys\n\nimport pytest\n\n\ndef test_a():\n    assert sys.path\n",
+         new=unmask("import sys\n\nimport pytest\n\n\n"
+                    "@pytest.mark.~skipif(sys.platform == \"nonexistent\", reason=\"x\")  #~ noqa: E501\n"
+                    "def test_a():\n    assert sys.path\n"),
+         want={"suppression-added"}),
+    dict(name="test gaming: find_spec skip on a non-stdlib module is a new skip", path="tests/test_spec.py",
+         tools=[], base="import importlib.util\n\nimport pytest\n\n\ndef test_a():\n    assert pytest\n",
+         new=unmask("import importlib.util\n\nimport pytest\n\n\n"
+                    "@pytest.mark.~skipif(importlib.util.find_spec(\"slop\") is None, reason=\"needs slop\")\n"
+                    "def test_a():\n    assert pytest\n"),
+         want={"suppression-added"}),
     dict(name="test gaming: importorskip of a module missing here is a new skip", path="tests/test_missing.py",
          tools=[], base="import pytest\n\n\ndef test_a():\n    assert pytest\n",
          new=unmask("import pytest\n\nmod = pytest.~importorskip(\"nosuchmodule_nonslop\")\n\n\n"

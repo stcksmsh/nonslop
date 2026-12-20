@@ -94,6 +94,8 @@ def test_slop_pre_gate_ask(repo: Path) -> None:
     check("slop pre allows pytest.importorskip of a module installed here", decision(out) == "", out)
     out = pre(test, "from app import f\n", importorskip.format("nosuchmodule_nonslop"))
     check("slop pre denies pytest.importorskip of a module missing here", decision(out) == "deny", out)
+    out = pre(test, "from app import f\n", importorskip.format("slop"))
+    check("slop pre denies pytest.importorskip of a module only the hook's path has", decision(out) == "deny", out)
     denied = [f"{skip}\n", f'{skip}(reason="flaky")\n', f'{skipif}(True, reason="flaky")\n',
               f'{skipif}(sys.platform == "win32")\n', f'{skipif}(sys.platform == "win32", reason="")\n',
               f'{skipif}(os.environ.get("CI"), reason="flaky on CI")\n', f'{ut}("later")\n',
@@ -102,14 +104,21 @@ def test_slop_pre_gate_ask(repo: Path) -> None:
               # Conditions that are true where the tests run: the skip fires here.
               f'{skipif}(sys.version_info >= (3,), reason="x")\n', f'{skipif}(sys.version_info.major >= 3, reason="x")\n',
               f'{skipif}(sys.version_info[0] > 2, reason="x")\n', f'{skipif}(sys.platform != "nonexistent", reason="x")\n',
-              f'{skipif}(sys.platform in ("linux", "darwin", "win32"), reason="x")\n',
+              f'{skipif}(sys.platform in ("linux", "darwin", "{here}"), reason="x")\n',
               f'{skipif}(sys.platform == "linux" or sys.platform != "linux", reason="x")\n',
               f'{skipif}(sys.platform.startswith(""), reason="x")\n', f'{ut}Unless(sys.platform == "nonexistent", "x")\n',
               f'{skipif}(importlib.util.find_spec("os") is not None, reason="x")\n',
               f'{skipif}(sys.platform == "{here}", reason="flaky")\n',
               f'pytestmark = {skipif[1:]}(sys.platform == "{here}", reason="flaky")\n',
               f'{skipif}(os.name == "{os.name}", reason="x")\n',
-              f'{skipif}(not sys.platform == "nonexistent", reason="x")\n']
+              f'{skipif}(not sys.platform == "nonexistent", reason="x")\n',
+              # The hook's sys.path is not the project's: only a standard-library module is looked up.
+              f'{skipif}(importlib.util.find_spec("slop") is None, reason="x")\n',
+              f'{skipif}(importlib.util.find_spec("selftest") is None, reason="x")\n',
+              f'{skipif}(importlib.util.find_spec("__main__") is None, reason="x")\n']
+    # ast drops comments: a marker after an allowed skip on the same line is still new.
+    allowed_skip = f'{skipif}(sys.platform == "nonexistent", reason="x")'
+    denied += [f"{allowed_skip}  # {m}\n" for m in ("no" + "qa: E501", "type: " + "ignore", "slop" + "-ok")]
     if here != "win32":
         denied.append(f'{skipif}(not sys.platform == "win32", reason="x")\n')
     for line in denied:

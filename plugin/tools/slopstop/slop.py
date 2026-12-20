@@ -593,13 +593,17 @@ _IMPORTORSKIP = "pytest.importorskip"
 
 
 def _module_found(node) -> bool:
-    """`importlib.util.find_spec("name")` on a literal top-level name, really looked up here. A dotted name
-    would import its parent package, which runs code, so it is not evaluated."""
+    """`importlib.util.find_spec("name")` on a literal standard-library module name, really looked up here.
+    The hook's sys.path is not the project's (it holds this kit's own modules, and not the project's venv), so
+    any other module is not evaluated; nor is a dotted name, which would import its parent package."""
     if not (isinstance(node, ast.Call) and _dotted(node.func) in ("importlib.util.find_spec", _IMPORTORSKIP)
             and len(node.args) == 1 and not node.keywords and isinstance(node.args[0], ast.Constant)
-            and isinstance(node.args[0].value, str) and node.args[0].value.isidentifier()):
+            and isinstance(node.args[0].value, str) and node.args[0].value in sys.stdlib_module_names):
         raise _NotEnv
-    return importlib.util.find_spec(node.args[0].value) is not None
+    try:
+        return importlib.util.find_spec(node.args[0].value) is not None
+    except (ImportError, ValueError):
+        raise _NotEnv from None
 
 
 _ENV_ATTRS = {"sys.platform": lambda: sys.platform, "os.name": lambda: os.name,
@@ -712,7 +716,8 @@ def suppression_key(line: str, allowed: tuple) -> str | None:
         return None
     mark = re.sub(r"\s+", "", m.group(0))
     if SKIP_MARK.match(line, m.start()):
-        return None if env_skip_runs_here(line) else mark
+        # ast drops comments, so another marker after an allowed skip is looked for in the rest of the line.
+        return suppression_key(line[m.end():], allowed) if env_skip_runs_here(line) else mark
     rest = line[m.end():]
     if v := re.match(r"-next-line|-line|NEXTLINE|BEGIN|END", rest):
         mark, rest = mark + v.group(0), rest[v.end():]
