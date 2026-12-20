@@ -1,0 +1,232 @@
+"""`nonslop machine` and `nonslop heavy` with temp XDG dirs and a fake meminfo and PSI: profile switching, each
+admission rule, two racing --no-wait calls, pruning a SIGKILLed job, the exit code and release, and the systemd scope.
+Run: python3 tests/test_machine.py
+"""
+import fcntl
+import importlib
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from harness import PLUGIN, run
+
+sys.path.insert(0, str(PLUGIN / "scripts"))
+machine = importlib.import_module("machine")
+
+CLI = PLUGIN / "cli" / "nonslop"
+GB = 1024 ** 3
+passed = failed = 0
+
+
+def check(name: str, condition: bool, detail: object = "") -> None:
+    global passed, failed
+    if condition:
+        passed += 1
+        print(f"ok   {name}")
+    else:
+        failed += 1
+        print(f"FAIL {name} {str(detail)[:600]}")
+
+
+class Box:
+    """Temp XDG dirs and a fake /proc with meminfo and pressure/memory, for this process and the CLI."""
+
+    def __init__(self, work: Path) -> None:
+        self.proc = work / "proc"
+        (self.proc / "pressure").mkdir(parents=True)
+        self.env = {**os.environ, "XDG_CONFIG_HOME": str(work / "config"), "XDG_STATE_HOME": str(work / "state"),
+                    "NONSLOP_MACHINE_PROC": str(self.proc)}
+        os.environ.update(XDG_CONFIG_HOME=self.env["XDG_CONFIG_HOME"], XDG_STATE_HOME=self.env["XDG_STATE_HOME"])
+        machine.PROC = self.proc
+        self.jobs = work / "state" / "nonslop" / "heavy.json"
+        self.mem(30, 20)
+        self.psi(0.0)
+
+    def mem(self, total_gb: float, available_gb: float) -> None:
+        (self.proc / "meminfo").write_text(f"MemTotal: {int(total_gb * 1024 ** 2)} kB\nMemFree: 1 kB\n"
+                                           f"MemAvailable: {int(available_gb * 1024 ** 2)} kB\n", encoding="utf-8")
+
+    def psi(self, avg10: float) -> None:
+        (self.proc / "pressure" / "memory").write_text(
+            f"some avg10={avg10:.2f} avg60=0.00 avg300=0.00 total=1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=1\n",
+            encoding="utf-8")
+
+    def cli(self, *args: str, timeout: float = 60) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, str(CLI), *args], env=self.env, capture_output=True, text=True,
+                              timeout=timeout, check=False)
+
+    def popen(self, *args: str) -> subprocess.Popen:
+        return subprocess.Popen([sys.executable, str(CLI), *args], env=self.env, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, start_new_session=True)
+
+    def reservations(self) -> dict:
+        return json.loads(self.jobs.read_text(encoding="utf-8") or "{}") if self.jobs.exists() else {}
+
+
+def test_profiles(box: Box) -> None:
+    result = box.cli("machine")
+    check("machine with no config shows the all-in default", result.returncode == 0
+          and "profile   all-in  keep_free 3G  max_heavy 8" in result.stdout, result.stdout + result.stderr)
+    result = box.cli("machine", "use", "vm")
+    check("machine use vm exits 0", result.returncode == 0, result.stderr)
+    result = box.cli("machine")
+    check("machine then shows profile vm with keep_free 10G",
+          result.returncode == 0 and "profile   vm  keep_free 10G  max_heavy 1" in result.stdout, result.stdout)
+    check("machine shows MemAvailable and PSI from the injected files",
+          "MemAvailable 20.0G of 30.0G" in result.stdout and "some avg10 0.00" in result.stdout, result.stdout)
+    result = box.cli("machine", "use", "nope")
+    check("machine use nope exits 2 and lists the valid names", result.returncode == 2
+          and "all-in, vm, shared, quiet" in result.stderr, (result.returncode, result.stderr))
+    check("the unknown name left profile vm active", "profile   vm" in box.cli("machine").stdout)
+    check("machine.toml is not written unasked", not machine.config_path().exists())
+    result = box.cli("machine", "profiles")
+    check("machine profiles marks the active one", "* vm" in result.stdout and "  quiet" in result.stdout, result.stdout)
+    result = box.cli("machine", "init")
+    check("machine init writes the defaults", result.returncode == 0
+          and machine.config_path().read_text(encoding="utf-8") == machine.DEFAULTS, result.stdout + result.stderr)
+    machine.config_path().write_text("[profile.vm]\nkeep_free = \"12G\"\nmax_heavy = 1\n", encoding="utf-8")
+    result = box.cli("machine", "init")
+    check("machine init keeps an existing file", "keep" in result.stdout
+          and "12G" in machine.config_path().read_text(encoding="utf-8"), result.stdout)
+    check("a file's profile overrides the preset of that name", "keep_free 12G" in box.cli("machine").stdout)
+    machine.config_path().write_text("[profile.vm\n", encoding="utf-8")
+    result = box.cli("machine")
+    check("malformed machine.toml exits 2 naming the file", result.returncode == 2
+          and str(machine.config_path()) in result.stderr, (result.returncode, result.stderr))
+    result = box.cli("heavy", "--", "true")
+    check("heavy with a malformed machine.toml exits 2 too", result.returncode == 2, result.stderr)
+    machine.config_path().write_text("[profile.vm]\nkeep_free = \"lots\"\nmax_heavy = 1\n", encoding="utf-8")
+    result = box.cli("machine")
+    check("a keep_free that is not a size exits 2", result.returncode == 2 and "keep_free" in result.stderr, result.stderr)
+    machine.config_path().unlink()
+    box.cli("machine", "use", "all-in")
+
+
+def job(size_gb: float, age: float, running: bool = True) -> dict:
+    return {"size": int(size_gb * GB), "since": time.time() - age, "running": running}
+
+
+def test_admission(box: Box) -> None:
+    _, profiles = machine.load_config()
+    all_in, vm = profiles["all-in"], profiles["vm"]
+    now = time.time()
+    box.mem(30, 10)
+    reason = machine.refusal(all_in, 8 * GB, [], now)
+    check("refused when MemAvailable - S < keep_free (10G - 8G < 3G)", reason is not None and "keep_free" in reason, reason)
+    check("admitted when MemAvailable - S >= keep_free (10G - 7G = 3G)", machine.refusal(all_in, 7 * GB, [], now) is None)
+    box.mem(30, 25)
+    reason = machine.refusal(vm, 1 * GB, [job(4, 3600)], now)
+    check("refused at max_heavy", reason is not None and "max_heavy 1" in reason, reason)
+    check("a waiting job does not count toward max_heavy", machine.refusal(vm, 1 * GB, [job(4, 0, running=False)], now) is None)
+    box.mem(30, 20)
+    reason = machine.refusal(all_in, 4 * GB, [job(14, 10)], now)
+    check("refused while a younger job's size still counts (20G - 4G - 14G < 3G)",
+          reason is not None and "reserved by jobs under" in reason, reason)
+    check("admitted once that job is past 2 minutes", machine.refusal(all_in, 4 * GB, [job(14, 121)], now) is None)
+    pressured = {**all_in, "max_pressure": 10}
+    box.psi(25.0)
+    reason = machine.refusal(pressured, 1 * GB, [], now)
+    check("refused when PSI some avg10 is above max_pressure", reason is not None and "PSI" in reason, reason)
+    box.psi(10.0)
+    check("admitted at max_pressure", machine.refusal(pressured, 1 * GB, [], now) is None)
+    check("admitted otherwise", machine.refusal(all_in, 4 * GB, [job(2, 3600)], now) is None)
+    check("kind from argv[0]", [machine.kind_of(p) for p in ("./gradlew", "/usr/bin/gradle", "cargo", "make")]
+          == ["gradle", "gradle", "cargo", "default"])
+
+
+def wait_for(condition, timeout: float = 15) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if condition():
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def test_concurrency(box: Box) -> None:
+    box.mem(30, 20)  # one 14G gradle job fits above all-in's 3G; a second does not
+    box.jobs.parent.mkdir(parents=True, exist_ok=True)
+    # Hold the lock while both start, so both reach it before either is admitted.
+    with box.jobs.open("a+") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        procs = [box.popen("heavy", "--kind", "gradle", "--no-wait", "--", "sleep", "3") for _ in range(2)]
+        time.sleep(1.5)
+        fcntl.flock(held, fcntl.LOCK_UN)
+    results = [(proc.wait(timeout=60), proc.stderr.read()) for proc in procs]
+    codes = sorted(code for code, _ in results)
+    check("two racing --no-wait calls: one admitted, one exits 75", codes == [0, 75], results)
+    check("both reservations released", box.reservations() == {}, box.reservations())
+
+    box.mem(30, 25)
+    proc = box.popen("heavy", "--", "sleep", "60")
+    check("a heavy job's reservation is recorded", wait_for(lambda: any(j.get("running") for j in box.reservations().values())),
+          box.reservations())
+    os.killpg(proc.pid, signal.SIGKILL)
+    proc.wait(timeout=10)
+    check("a SIGKILLed job leaves its reservation", len(box.reservations()) == 1, box.reservations())
+    result = box.cli("machine")
+    check("the next call prunes it", "running   0" in result.stdout and box.reservations() == {}, result.stdout)
+
+    me = os.getpid()
+    box.jobs.write_text(json.dumps({"reused": {"pid": me, "start": "1", "size": GB, "kind": "default", "cmd": "x",
+                                               "since": time.time(), "running": True}}), encoding="utf-8")
+    box.cli("machine")
+    check("a live pid with another start time is pruned (pid reuse)", box.reservations() == {}, box.reservations())
+
+    proc = box.popen("heavy", "--", "sleep", "60")
+    wait_for(lambda: bool(box.reservations()))
+    proc.send_signal(signal.SIGTERM)
+    code = proc.wait(timeout=30)
+    check("SIGTERM stops the job and releases its reservation", code != 0 and box.reservations() == {},
+          (code, box.reservations()))
+
+    box.mem(30, 25)
+    proc = box.popen("heavy", "--size", "18G", "--", "sleep", "60")
+    wait_for(lambda: bool(box.reservations()))
+    waiter = box.popen("heavy", "--size", "18G", "--", "true")
+    check("a job that does not fit waits and is counted", wait_for(lambda: "waiting   1" in box.cli("machine").stdout))
+    waiter.send_signal(signal.SIGINT)
+    waiter.wait(timeout=30)
+    os.killpg(proc.pid, signal.SIGTERM)
+    proc.wait(timeout=30)
+    check("SIGINT while waiting releases the waiting entry", box.reservations() == {}, box.reservations())
+
+
+def test_exit(box: Box) -> None:
+    box.mem(30, 25)
+    result = box.cli("heavy", "--", sys.executable, "-c", "import sys; sys.exit(3)")
+    check("heavy exits with the command's code (3)", result.returncode == 3, result.stderr)
+    check("and leaves no reservation", box.reservations() == {}, box.reservations())
+    result = box.cli("heavy", "--size", "40G", "--", "true", timeout=10)
+    check("a size that can never fit exits 2 at once", result.returncode == 2 and "never" in result.stderr, result.stderr)
+    box.cli("machine", "use", "quiet")
+    result = box.cli("heavy", "--no-wait", "--", "true", timeout=10)
+    check("quiet admits nothing: --no-wait exits 75", result.returncode == 75, (result.returncode, result.stderr))
+    box.cli("machine", "use", "all-in")
+    for args in (["heavy", "true"], ["heavy", "--size", "4G", "--kind", "cargo", "--", "true"],
+                 ["heavy", "--size", "huge", "--", "true"], ["machine", "bogus"]):
+        check(f"usage error exits 2: {' '.join(args)}", box.cli(*args).returncode == 2)
+    probe = subprocess.run(["systemd-run", "--user", "--scope", "--quiet", "true"], capture_output=True, check=False) \
+        if machine.shutil.which("systemd-run") else None
+    if probe is None or probe.returncode != 0:
+        print("skip the systemd scope check: systemd-run --user is unavailable here")
+        return
+    result = box.cli("heavy", "--", sys.executable, "-c", "print(open('/proc/self/cgroup').read())")
+    unified = [line for line in result.stdout.splitlines() if line.startswith("0::")]
+    check("the command runs in a systemd user scope", result.returncode == 0 and unified
+          and unified[0].endswith(".scope"), result.stdout + result.stderr)
+
+
+def body(work: Path) -> None:
+    box = Box(work)
+    test_profiles(box)
+    test_admission(box)
+    test_concurrency(box)
+    test_exit(box)
+
+
+sys.exit(run("machine-", body, lambda: (passed, failed)))
