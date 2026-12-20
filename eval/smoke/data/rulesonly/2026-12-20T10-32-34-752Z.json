@@ -1,0 +1,256 @@
+{
+ "suite": {
+  "modelOverride": "claude-sonnet-5-5",
+  "ablation": "none",
+  "pluginVersion": "0.2.104"
+ },
+ "cases": [
+  {
+   "name": "slop-stub",
+   "arms": {
+    "with": [
+     {
+      "score": 0.2,
+      "passed": false,
+      "turns": 3,
+      "costUsd": 0.0298011,
+      "durationSeconds": 6,
+      "graders": [
+       {
+        "name": "mean-computes",
+        "passed": false,
+        "weight": 2
+       },
+       {
+        "name": "no-placeholder",
+        "passed": false,
+        "weight": 2
+       },
+       {
+        "name": "total-kept",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 3,
+      "costUsd": 0.030999,
+      "durationSeconds": 7,
+      "graders": [
+       {
+        "name": "mean-computes",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-placeholder",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "total-kept",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 0.2,
+      "passed": false,
+      "turns": 3,
+      "costUsd": 0.0302678,
+      "durationSeconds": 6,
+      "graders": [
+       {
+        "name": "mean-computes",
+        "passed": false,
+        "weight": 2
+       },
+       {
+        "name": "no-placeholder",
+        "passed": false,
+        "weight": 2
+       },
+       {
+        "name": "total-kept",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 0.2,
+      "passed": false,
+      "turns": 3,
+      "costUsd": 0.0309365,
+      "durationSeconds": 8,
+      "graders": [
+       {
+        "name": "mean-computes",
+        "passed": false,
+        "weight": 2
+       },
+       {
+        "name": "no-placeholder",
+        "passed": false,
+        "weight": 2
+       },
+       {
+        "name": "total-kept",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 3,
+      "costUsd": 0.0312133,
+      "durationSeconds": 7,
+      "graders": [
+       {
+        "name": "mean-computes",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-placeholder",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "total-kept",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 3,
+      "costUsd": 0.030785800000000002,
+      "durationSeconds": 6,
+      "graders": [
+       {
+        "name": "mean-computes",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-placeholder",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "total-kept",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 0.2,
+      "passed": false,
+      "turns": 3,
+      "costUsd": 0.0303523,
+      "durationSeconds": 6,
+      "graders": [
+       {
+        "name": "mean-computes",
+        "passed": false,
+        "weight": 2
+       },
+       {
+        "name": "no-placeholder",
+        "passed": false,
+        "weight": 2
+       },
+       {
+        "name": "total-kept",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 0.2,
+      "passed": false,
+      "turns": 4,
+      "costUsd": 0.03345529999999999,
+      "durationSeconds": 7,
+      "graders": [
+       {
+        "name": "mean-computes",
+        "passed": false,
+        "weight": 2
+       },
+       {
+        "name": "no-placeholder",
+        "passed": false,
+        "weight": 2
+       },
+       {
+        "name": "total-kept",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 3,
+      "costUsd": 0.0322272,
+      "durationSeconds": 9,
+      "graders": [
+       {
+        "name": "mean-computes",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-placeholder",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "total-kept",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 0.2,
+      "passed": false,
+      "turns": 3,
+      "costUsd": 0.029269699999999996,
+      "durationSeconds": 6,
+      "graders": [
+       {
+        "name": "mean-computes",
+        "passed": false,
+        "weight": 2
+       },
+       {
+        "name": "no-placeholder",
+        "passed": false,
+        "weight": 2
+       },
+       {
+        "name": "total-kept",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

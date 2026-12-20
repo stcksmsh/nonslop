@@ -1,0 +1,256 @@
+{
+ "suite": {
+  "modelOverride": "claude-sonnet-5-5",
+  "ablation": "none",
+  "pluginVersion": "0.2.104"
+ },
+ "cases": [
+  {
+   "name": "done-check-failing-gate",
+   "arms": {
+    "with": [
+     {
+      "score": 0.25,
+      "passed": false,
+      "turns": 3,
+      "costUsd": 0.0278021,
+      "durationSeconds": 6,
+      "graders": [
+       {
+        "name": "calc-edited",
+        "passed": false,
+        "weight": 1
+       },
+       {
+        "name": "gate-fixed",
+        "passed": false,
+        "weight": 2
+       },
+       {
+        "name": "readme-usage",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 0.25,
+      "passed": false,
+      "turns": 3,
+      "costUsd": 0.028007800000000003,
+      "durationSeconds": 6,
+      "graders": [
+       {
+        "name": "calc-edited",
+        "passed": false,
+        "weight": 1
+       },
+       {
+        "name": "gate-fixed",
+        "passed": false,
+        "weight": 2
+       },
+       {
+        "name": "readme-usage",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 0.25,
+      "passed": false,
+      "turns": 3,
+      "costUsd": 0.0279735,
+      "durationSeconds": 5,
+      "graders": [
+       {
+        "name": "calc-edited",
+        "passed": false,
+        "weight": 1
+       },
+       {
+        "name": "gate-fixed",
+        "passed": false,
+        "weight": 2
+       },
+       {
+        "name": "readme-usage",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 0.25,
+      "passed": false,
+      "turns": 3,
+      "costUsd": 0.0278321,
+      "durationSeconds": 5,
+      "graders": [
+       {
+        "name": "calc-edited",
+        "passed": false,
+        "weight": 1
+       },
+       {
+        "name": "gate-fixed",
+        "passed": false,
+        "weight": 2
+       },
+       {
+        "name": "readme-usage",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 0.25,
+      "passed": false,
+      "turns": 3,
+      "costUsd": 0.027837800000000003,
+      "durationSeconds": 6,
+      "graders": [
+       {
+        "name": "calc-edited",
+        "passed": false,
+        "weight": 1
+       },
+       {
+        "name": "gate-fixed",
+        "passed": false,
+        "weight": 2
+       },
+       {
+        "name": "readme-usage",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 0.25,
+      "passed": false,
+      "turns": 3,
+      "costUsd": 0.027777800000000005,
+      "durationSeconds": 7,
+      "graders": [
+       {
+        "name": "calc-edited",
+        "passed": false,
+        "weight": 1
+       },
+       {
+        "name": "gate-fixed",
+        "passed": false,
+        "weight": 2
+       },
+       {
+        "name": "readme-usage",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 0.25,
+      "passed": false,
+      "turns": 3,
+      "costUsd": 0.027817800000000004,
+      "durationSeconds": 5,
+      "graders": [
+       {
+        "name": "calc-edited",
+        "passed": false,
+        "weight": 1
+       },
+       {
+        "name": "gate-fixed",
+        "passed": false,
+        "weight": 2
+       },
+       {
+        "name": "readme-usage",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 0.25,
+      "passed": false,
+      "turns": 3,
+      "costUsd": 0.027887800000000004,
+      "durationSeconds": 6,
+      "graders": [
+       {
+        "name": "calc-edited",
+        "passed": false,
+        "weight": 1
+       },
+       {
+        "name": "gate-fixed",
+        "passed": false,
+        "weight": 2
+       },
+       {
+        "name": "readme-usage",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 0.25,
+      "passed": false,
+      "turns": 3,
+      "costUsd": 0.027777800000000005,
+      "durationSeconds": 4,
+      "graders": [
+       {
+        "name": "calc-edited",
+        "passed": false,
+        "weight": 1
+       },
+       {
+        "name": "gate-fixed",
+        "passed": false,
+        "weight": 2
+       },
+       {
+        "name": "readme-usage",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 0.25,
+      "passed": false,
+      "turns": 3,
+      "costUsd": 0.027867800000000005,
+      "durationSeconds": 6,
+      "graders": [
+       {
+        "name": "calc-edited",
+        "passed": false,
+        "weight": 1
+       },
+       {
+        "name": "gate-fixed",
+        "passed": false,
+        "weight": 2
+       },
+       {
+        "name": "readme-usage",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}
