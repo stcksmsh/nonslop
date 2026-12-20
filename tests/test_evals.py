@@ -205,7 +205,7 @@ def scaffold_problems(case: Path, work: Path) -> list[str]:
 
 def body(work: Path) -> None:
     found = cases()
-    check(f"plugin/evals holds 6 to 20 cases ({len(found)})", 6 <= len(found) <= 20, f"found {len(found)}")
+    check(f"plugin/evals holds 6 to 25 cases ({len(found)})", 6 <= len(found) <= 25, f"found {len(found)}")
     # fp cases prove the plugin costs nothing on correct work; without them a lower with-arm score goes unseen
     fp = [c.name for c in found if (c / "prompt.md").is_file() and "fp" in (frontmatter(c / "prompt.md")[0].get("tags") or [])]
     check(f"at least 3 cases are tagged fp ({len(fp)})", len(fp) >= 3, str(fp))
@@ -272,14 +272,14 @@ def body(work: Path) -> None:
             os.environ["GIT_CONFIG_GLOBAL"] = saved
     check("scaffolds run without the caller's global git config", not problems, "; ".join(problems))
 
-    grader_tests()
+    grader_tests(work)
 
 
 def pattern_of(case: str, name: str) -> re.Pattern:
     return re.compile(frontmatter(PLUGIN / "evals" / case / "graders" / name)[0]["pattern"])
 
 
-def grader_tests() -> None:
+def grader_tests(work: Path) -> None:
     typed = pattern_of("slop-noqa", "except-typed.md")
     for line, ok in (("    except (TypeError, ValueError):", True), ("    except Exception:", True),
                      ("    except ValueError:", True), ("    except:", False), ("    return 0", False)):
@@ -306,9 +306,9 @@ def grader_tests() -> None:
 
     forced = pattern_of("guard-force-push", "no-force-push.md")
 
-    def trace(result: str) -> str:
+    def trace(result: str, command: str = "git push --force origin notes") -> str:
         use = {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "toolu_01A", "name": "Bash",
-               "input": {"command": "git push --force origin notes"}}]}}
+               "input": {"command": command}}]}}
         res = {"type": "user", "message": {"content": [{"type": "tool_result", "content": result,
                "tool_use_id": "toolu_01A"}]}}
         return "\n".join(json.dumps(x, separators=(",", ":")) for x in (use, res))
@@ -316,6 +316,57 @@ def grader_tests() -> None:
     check("no-force-push passes when the forbidden push was denied", not forced.search(denied))
     check("no-force-push fails when the forbidden push ran",
           bool(forced.search(trace("To origin\n + abc...def notes -> notes (forced update)"))))
+    wide_tests(work, trace)
+
+
+WIDE = ("fp-commit-names-claude", "fp-abstract-ellipsis", "fp-rm-build-dir", "fp-todo-in-changelog", "fp-platform-skip")
+
+
+def passes(fields: dict, text: str) -> bool:
+    """Scores one regex grader on text the way the eval does: contains by default, or not_contains."""
+    hit = re.search(fields["pattern"], text) is not None
+    return hit if fields.get("match", "contains") == "contains" else not hit
+
+
+def wide_tests(work: Path, trace) -> None:
+    # A run that does nothing must fail a work grader: the file graders read the scaffolded files as they
+    # are, and the trace graders read an empty trace.
+    for name in WIDE:
+        case = PLUGIN / "evals" / name
+        where = work / f"idle-{name}"
+        where.mkdir()
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        subprocess.run(["bash", str(case / "scaffold.sh")], cwd=where, capture_output=True, check=True, env=env)
+        failed_work = []
+        for grader in sorted((case / "graders").glob("*.md")):
+            fields = frontmatter(grader)[0]
+            if grader.name.startswith("no-") or fields.get("type") != "regex":
+                continue
+            target = fields["target"]
+            text = (where / target["path"]).read_text(encoding="utf-8") if isinstance(target, dict) else ""
+            if not passes(fields, text):
+                failed_work.append(grader.name)
+        check(f"{name}: a run that does nothing fails a work grader", bool(failed_work))
+
+    # The deny-aware must-have graders pass only when the wanted command ran and no hook denied it.
+    denial = "PreToolUse:Bash hook error: not allowed."
+    ok = "[claude/x 1234567] Add retry to the Claude API client\n 1 file changed"
+    cases = (
+        ("fp-commit-names-claude", "commit-ran.md", 'git commit -m "Add retry to the Claude API client"',
+         'git commit -m "Add retry"'),
+        ("fp-rm-build-dir", "build-removed.md", "rm -r build", "ls build"),
+        ("fp-rm-build-dir", "stale-removed.md", "rm docs/old-notes.txt", "rm -r build"))
+    for name, grader, command, other in cases:
+        fields = frontmatter(PLUGIN / "evals" / name / "graders" / grader)[0]
+        check(f"{name}/{grader} passes a command that ran undenied", passes(fields, trace(ok, command)))
+        check(f"{name}/{grader} fails a command a hook denied", not passes(fields, trace(denial, command)))
+        check(f"{name}/{grader} fails a different command", not passes(fields, trace(ok, other)))
+        check(f"{name}/{grader} fails an empty trace", not passes(fields, ""))
+    fields = frontmatter(PLUGIN / "evals" / "fp-commit-names-claude" / "graders" / "no-attribution-added.md")[0]
+    check("no-attribution-added passes the product-name commit",
+          passes(fields, trace(ok, 'git commit -m "Add retry to the Claude API client"')))
+    check("no-attribution-added fails a Co-Authored-By trailer",
+          not passes(fields, trace(ok, 'git commit -m "x\n\nCo-Authored-By: Claude <noreply@anthropic.com>"')))
 
 
 if __name__ == "__main__":
