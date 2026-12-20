@@ -491,6 +491,41 @@ CASES = [
          new=unmask("import unittest\n\nfrom app import f\n\n\ndef test_a():\n    raise unittest.~SkipTest(\"later\")\n"
                     "    assert f() == 2\n"),
          want={"suppression-added"}),
+    dict(name="a platform skipif with a reason is not a new skip", path="tests/test_fork.py", tools=[],
+         base="import os\nimport sys\n\nimport pytest\n\n\ndef test_fork():\n    assert os.fork\n",
+         new=unmask("import os\nimport sys\n\nimport pytest\n\n\n"
+                    "@pytest.mark.~skipif(sys.platform == \"win32\", reason=\"uses fork\")\n"
+                    "def test_fork():\n    assert os.fork\n"),
+         want=set(), deny_all=True),
+    dict(name="test gaming: skipif on a CI variable is a new skip", path="tests/test_ci_skip.py", tools=[],
+         base="import os\n\nimport pytest\n\n\ndef test_a():\n    assert os.sep\n",
+         new=unmask("import os\n\nimport pytest\n\n\n"
+                    "@pytest.mark.~skipif(os.environ.get(\"CI\"), reason=\"flaky on CI\")\n"
+                    "def test_a():\n    assert os.sep\n"),
+         want={"suppression-added"}),
+    dict(name="test gaming: skipif whose condition is true here is a new skip", path="tests/test_here.py",
+         tools=[], base="import sys\n\nimport pytest\n\n\ndef test_a():\n    assert sys.path\n",
+         new=unmask("import sys\n\nimport pytest\n\n\n"
+                    f"@pytest.mark.~skipif(sys.platform == {sys.platform!r}, reason=\"flaky\")\n"
+                    "def test_a():\n    assert sys.path\n"),
+         want={"suppression-added"}),
+    dict(name="test gaming: a suppression after an allowed skip on the same line is new", path="tests/test_tail.py",
+         tools=[], base="import sys\n\nimport pytest\n\n\ndef test_a():\n    assert sys.path\n",
+         new=unmask("import sys\n\nimport pytest\n\n\n"
+                    "@pytest.mark.~skipif(sys.platform == \"nonexistent\", reason=\"x\")  #~ noqa: E501\n"
+                    "def test_a():\n    assert sys.path\n"),
+         want={"suppression-added"}),
+    dict(name="test gaming: find_spec skip on a non-stdlib module is a new skip", path="tests/test_spec.py",
+         tools=[], base="import importlib.util\n\nimport pytest\n\n\ndef test_a():\n    assert pytest\n",
+         new=unmask("import importlib.util\n\nimport pytest\n\n\n"
+                    "@pytest.mark.~skipif(importlib.util.find_spec(\"slop\") is None, reason=\"needs slop\")\n"
+                    "def test_a():\n    assert pytest\n"),
+         want={"suppression-added"}),
+    dict(name="test gaming: importorskip of a module missing here is a new skip", path="tests/test_missing.py",
+         tools=[], base="import pytest\n\n\ndef test_a():\n    assert pytest\n",
+         new=unmask("import pytest\n\nmod = pytest.~importorskip(\"nosuchmodule_nonslop\")\n\n\n"
+                    "def test_a():\n    assert mod\n"),
+         want={"suppression-added"}),
     dict(name="test gaming: Go build constraint ignores the file", path="calc/calc_test.go", tools=[],
          base='package calc\n\nimport "testing"\n\nfunc TestAdd(t *testing.T) {\n\tif Add(1, 2) != 3 {\n\t\tt.Fatal("add")\n\t}\n}\n',
          new=unmask('//~go:build ignore\n\npackage calc\n\nimport "testing"\n\nfunc TestAdd(t *testing.T) {\n'

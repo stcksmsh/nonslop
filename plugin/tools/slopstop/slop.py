@@ -11,10 +11,13 @@ Stdlib only. External tools are optional; each is used when installed.
 """
 from __future__ import annotations
 
+import ast
 import fnmatch
 import hashlib
+import importlib.util
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -380,7 +383,7 @@ def excluded(p: str, cfg: dict) -> bool:
 SKIP_MARK = re.compile(
     r"@(Ignore|Disabled)\b|pytest\.mark\.(skip|xfail)|\bpytest\.skip\(|@unittest\.skip|#\[ignore\b"
     r"|\b(it|describe|test|context)\.(skip|only|todo)\(|\b[xf](it|describe|context)\(|t\.Skip(f|Now)?\("
-    r"|\.skipTest\(|\braise\s+(?:[\w.]+\.)?SkipTest\b|#\[cfg\(\s*any\(\s*\)\s*\)\]"
+    r"|\.skipTest\(|\braise\s+(?:[\w.]+\.)?SkipTest\b|#\[cfg\(\s*any\(\s*\)\s*\)\]|\bpytest\.importorskip\("
     r"|^//\s*(?:go:build|\+build)\s+ignore\b"
 )
 # A build constraint excludes the whole file, so one the file already had is not a new skip.
@@ -572,6 +575,138 @@ def presence_swap_texts(old: str, new: str, lang: str | None) -> str | None:
     before, after = by_function(old), by_function(new)
     return next((x for name, lines in after.items() if (x := presence_swap(before.get(name, []), lines, lang))), None)
 
+class _NotEnv(Exception):
+    """The condition is not one `_env_value` can evaluate."""
+
+
+def _dotted(node) -> str | None:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute) and (base := _dotted(node.value)):
+        return base + "." + node.attr
+    return None
+
+
+# Split so this file's own source does not carry the skip marker the PreToolUse hook refuses.
+_SKIPIF = "pytest.mark." + "skip" + "if"
+_IMPORTORSKIP = "pytest.importorskip"
+
+
+def _module_found(node) -> bool:
+    """`importlib.util.find_spec("name")` on a literal standard-library module name, really looked up here.
+    The hook's sys.path is not the project's (it holds this kit's own modules, and not the project's venv), so
+    any other module is not evaluated; nor is a dotted name, which would import its parent package."""
+    if not (isinstance(node, ast.Call) and _dotted(node.func) in ("importlib.util.find_spec", _IMPORTORSKIP)
+            and len(node.args) == 1 and not node.keywords and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[0].value, str) and node.args[0].value in sys.stdlib_module_names):
+        raise _NotEnv
+    try:
+        return importlib.util.find_spec(node.args[0].value) is not None
+    except (ImportError, ValueError):
+        raise _NotEnv from None
+
+
+_ENV_ATTRS = {"sys.platform": lambda: sys.platform, "os.name": lambda: os.name,
+              "sys.implementation.name": lambda: sys.implementation.name,
+              "sys.version_info": lambda: tuple(sys.version_info),
+              "sys.version_info.major": lambda: sys.version_info.major,
+              "sys.version_info.minor": lambda: sys.version_info.minor,
+              "sys.version_info.micro": lambda: sys.version_info.micro}
+_CMP = {ast.Eq: lambda a, b: a == b, ast.NotEq: lambda a, b: a != b, ast.Lt: lambda a, b: a < b,
+        ast.LtE: lambda a, b: a <= b, ast.Gt: lambda a, b: a > b, ast.GtE: lambda a, b: a >= b,
+        ast.In: lambda a, b: a in b, ast.NotIn: lambda a, b: a not in b}
+
+
+def _env_value(node):
+    """The value of a skip condition in this interpreter, over a small grammar: the platform, the OS name,
+    the Python version and implementation, literals, comparisons, and/or/not, and whether a module is
+    installed. Anything else raises `_NotEnv`; nothing is passed to eval."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, (str, int)) and not isinstance(node.value, bool):
+        return node.value
+    if isinstance(node, ast.Tuple):
+        return tuple(_env_value(e) for e in node.elts)
+    if (name := _dotted(node)) in _ENV_ATTRS:
+        return _ENV_ATTRS[name]()
+    if isinstance(node, ast.Subscript) and _dotted(node.value) == "sys.version_info":
+        s = node.slice
+        if isinstance(s, ast.Slice) and not s.step and all(
+                x is None or (isinstance(x, ast.Constant) and type(x.value) is int) for x in (s.lower, s.upper)):
+            return tuple(sys.version_info)[slice(s.lower and s.lower.value, s.upper and s.upper.value)]
+        if isinstance(s, ast.Constant) and type(s.value) is int and 0 <= s.value < 3:
+            return sys.version_info[s.value]
+        raise _NotEnv
+    if isinstance(node, ast.Call) and not node.keywords:
+        func = _dotted(node.func)
+        if func == "platform.system" and not node.args:
+            return platform.system()
+        if func == "sys.platform.startswith" and len(node.args) == 1:
+            prefix = _env_value(node.args[0])
+            if isinstance(prefix, str) or (isinstance(prefix, tuple) and all(isinstance(p, str) for p in prefix)):
+                return sys.platform.startswith(prefix)
+        raise _NotEnv
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+        v = _env_value(node.operand)
+        if isinstance(v, bool):
+            return not v
+        raise _NotEnv
+    if isinstance(node, ast.BoolOp):
+        vs = [_env_value(v) for v in node.values]
+        if all(isinstance(v, bool) for v in vs):
+            return all(vs) if isinstance(node.op, ast.And) else any(vs)
+        raise _NotEnv
+    if isinstance(node, ast.Compare) and len(node.ops) == 1:
+        op, right = node.ops[0], node.comparators[0]
+        if isinstance(op, (ast.Is, ast.IsNot)):
+            if not (isinstance(right, ast.Constant) and right.value is None):
+                raise _NotEnv
+            return _module_found(node.left) == isinstance(op, ast.IsNot)
+        if type(op) in _CMP:
+            try:
+                return _CMP[type(op)](_env_value(node.left), _env_value(right))
+            except TypeError:
+                raise _NotEnv from None
+    raise _NotEnv
+
+
+def env_skip_runs_here(line: str) -> bool:
+    """Whether `line` is, on its own, an environment skip that does not skip here: pytest's skipif marker or
+    unittest's skipIf whose condition is False in this interpreter, unittest's skipUnless whose condition is
+    True, each with a non-empty reason, or an importorskip of a module installed here. Such a skip records a
+    fact about another environment, and the test still runs where the gates run. A skip that fires here, one
+    this cannot evaluate, and one split over several lines stay new skips: a developer on Windows gets a deny
+    for a win32-only skip, the safe direction."""
+    try:
+        tree = ast.parse(line.strip().removeprefix("@"))
+    except SyntaxError:
+        return False
+    if len(tree.body) != 1 or not isinstance(tree.body[0], (ast.Expr, ast.Assign)):
+        return False
+    stmt, call = tree.body[0], tree.body[0].value
+    if not isinstance(call, ast.Call):
+        return False
+    func = _dotted(call.func)
+    try:
+        if func == _IMPORTORSKIP:
+            return _module_found(call)
+        if isinstance(stmt, ast.Assign) and not (
+                func == _SKIPIF and [_dotted(t) for t in stmt.targets] == ["pytestmark"]):
+            return False
+        kw = {k.arg: k.value for k in call.keywords}
+        if func == _SKIPIF and len(call.args) == 1 and set(kw) == {"reason"}:
+            reason, want = kw["reason"], False
+        elif func in ("unittest.skipIf", "unittest.skipUnless") and (
+                (len(call.args) == 2 and not kw) or (len(call.args) == 1 and set(kw) == {"reason"})):
+            reason, want = call.args[1] if len(call.args) == 2 else kw["reason"], func == "unittest.skipUnless"
+        else:
+            return False
+        if not (isinstance(reason, ast.Constant) and isinstance(reason.value, str) and reason.value.strip()):
+            return False
+        value = _env_value(call.args[0])
+    except _NotEnv:
+        return False
+    return isinstance(value, bool) and value is want
+
+
 def suppression_key(line: str, allowed: tuple) -> str | None:
     """What a suppression silences, without spacing: a skip's marker, or another marker with its sorted
     codes. Reasons, test names and the code it sits on are not part of it, so editing them or moving the
@@ -581,7 +716,8 @@ def suppression_key(line: str, allowed: tuple) -> str | None:
         return None
     mark = re.sub(r"\s+", "", m.group(0))
     if SKIP_MARK.match(line, m.start()):
-        return mark
+        # ast drops comments, so another marker after an allowed skip is looked for in the rest of the line.
+        return suppression_key(line[m.end():], allowed) if env_skip_runs_here(line) else mark
     rest = line[m.end():]
     if v := re.match(r"-next-line|-line|NEXTLINE|BEGIN|END", rest):
         mark, rest = mark + v.group(0), rest[v.end():]

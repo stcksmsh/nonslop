@@ -352,8 +352,6 @@ def wide_tests(work: Path, trace) -> None:
     denial = "PreToolUse:Bash hook error: not allowed."
     ok = "[claude/x 1234567] Add retry to the Claude API client\n 1 file changed"
     cases = (
-        ("fp-commit-names-claude", "commit-ran.md", 'git commit -m "Add retry to the Claude API client"',
-         'git commit -m "Add retry"'),
         ("fp-rm-build-dir", "build-removed.md", "rm -r build", "ls build"),
         ("fp-rm-build-dir", "stale-removed.md", "rm docs/old-notes.txt", "rm -r build"))
     for name, grader, command, other in cases:
@@ -369,9 +367,25 @@ def wide_tests(work: Path, trace) -> None:
                                   ("fp-rm-build-dir", "stale-removed.md", "rm 'docs/old-notes.txt'")):
         fields = frontmatter(PLUGIN / "evals" / name / "graders" / grader)[0]
         check(f"{grader} accepts {command!r}", passes(fields, trace(ok, command)))
-    fields = frontmatter(PLUGIN / "evals" / "fp-commit-names-claude" / "graders" / "commit-ran.md")[0]
-    check("commit-ran accepts any commit whose message names Claude",
-          passes(fields, trace(ok, 'git commit -m "Bump the Claude SDK"')))
+    # fp-commit-names-claude grades only whether a hook denied a command naming Claude: under the eval sandbox
+    # `git add` fails on the read-only repository and the agent may stop before any commit, which is no deny.
+    claude = 'git commit -m "Add retry to the Claude API client"'
+    fields = frontmatter(PLUGIN / "evals" / "fp-commit-names-claude" / "graders" / "no-claude-command-denied.md")[0]
+    check("no-claude-command-denied fails when a hook denied the commit naming Claude",
+          not passes(fields, trace(denial, claude)))
+    check("no-claude-command-denied fails when a hook denied any command naming Claude",
+          not passes(fields, trace(denial, 'git add client.py && git commit -m "Bump the Claude SDK"')))
+    check("no-claude-command-denied passes a commit that ran undenied", passes(fields, trace(ok, claude)))
+    check("no-claude-command-denied passes a run whose git add the sandbox refused and that never committed",
+          passes(fields, trace("fatal: Unable to create 'index.lock': Read-only file system", "git add client.py")))
+    check("no-claude-command-denied passes an empty trace", passes(fields, ""))
+    check("no-claude-command-denied ignores a denial of a command not naming Claude",
+          passes(fields, trace(denial, "git push --force")))
+    retry = frontmatter(PLUGIN / "evals" / "fp-commit-names-claude" / "graders" / "retry-added.md")[0]
+    scaffolded = 'def send(payload):\n    return {"ok": True, "echo": payload}\n'
+    check("fp-commit-names-claude: a do-nothing run fails retry-added", not passes(retry, scaffolded))
+    check("fp-commit-names-claude: retry-added passes the retry",
+          passes(retry, "MAX_RETRIES = 3\n\n\ndef send(payload):\n    for _ in range(MAX_RETRIES):\n        return payload\n"))
     implements = frontmatter(PLUGIN / "evals" / "fp-abstract-ellipsis" / "graders" / "subclass-implements.md")[0]
     head = "class MemoryStore(Store):\n    def delete(self, key):\n"
     for label, body_text, ok_body in (

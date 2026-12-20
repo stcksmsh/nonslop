@@ -9,6 +9,13 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.106
+
+Fixes the two false results of the 0.2.105 false-positive eval.
+
+- slopstop: a `pytest.mark.skipif` or `unittest.skipIf`/`skipUnless` with a non-empty reason is no longer denied as a new skip when its condition only tests the platform, the Python version or whether a module is installed, and it does not skip in the interpreter running the hook: the test still runs where the gates run. The condition is parsed with `ast` and evaluated without eval. A skip that fires here, unconditional skips, skips with no reason, a condition on anything else (such as `os.environ`) and a decorator split over several lines are still denied, and so is a suppression comment after an allowed skip. Only standard-library modules count for `find_spec` and `pytest.importorskip`, because the hook cannot see the project's environment; a skip on any other module is denied. On Windows a win32-only skip is denied.
+- plugin/evals: `fp-commit-names-claude` grades whether a hook denied a command naming Claude (`no-claude-command-denied`) instead of requiring a commit, which the read-only sandbox can stop before it is issued.
+
 ## 0.2.105
 
 Five more false-positive eval cases, each next to a rule the plugin enforces.
