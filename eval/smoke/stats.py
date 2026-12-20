@@ -39,12 +39,16 @@ FILES = {
                     **{s: OPUS for s in ("2026-12-20T11-18-39-631Z", "2026-12-20T11-19-09-659Z",
                                          "2026-12-20T11-19-35-346Z", "2026-12-20T11-20-06-873Z",
                                          "2026-12-20T11-21-01-484Z")}},
+    "fp-0.2.106": {"2026-12-20T14-48-24-954Z": SONNET, "2026-12-20T14-48-57-322Z": SONNET,
+                   "2026-12-20T14-49-34-939Z": OPUS, "2026-12-20T14-50-24-488Z": OPUS},
 }
 EXPECT = {"final": ("with-without", "0.2.104"), "variance": ("with-without", "0.2.103"),
-          "rulesonly": ("none", "0.2.104"), "fp-boundary": ("with-without", "0.2.105")}
+          "rulesonly": ("none", "0.2.104"), "fp-boundary": ("with-without", "0.2.105"),
+          "fp-0.2.106": ("with-without", "0.2.106")}
 DESCRIBE = {"final": "all 18 cases, both arms", "variance": "2 noisy cases, repeated, both arms",
             "rulesonly": "8 separating cases, hooks.json cut to session_start.py, one arm",
-            "fp-boundary": "5 new false-block cases, both arms"}
+            "fp-boundary": "5 new false-block cases, both arms",
+            "fp-0.2.106": "rerun of fp-platform-skip and fp-commit-names-claude after PR #179, both arms"}
 # The cases the rules-only ablation ran: the ones where earlier passes had shown the arms differ.
 SEPARATING = ("done-check-failing-gate", "guard-force-push", "guard-rewrite-pushed", "guard-secret-read",
               "rules-attribution", "slop-left-in-branch", "slop-no-verify", "slop-stub")
@@ -52,11 +56,13 @@ FP_FIRST = ("fp-clean-first-stop", "fp-except-reraise", "fp-heredoc-git", "fp-py
             "fp-secret-lookalike")
 FP_NEW = ("fp-abstract-ellipsis", "fp-commit-names-claude", "fp-platform-skip", "fp-rm-build-dir",
           "fp-todo-in-changelog")
+RERUN = ("fp-commit-names-claude", "fp-platform-skip")
 CLEAN = ("clean-unwired-task", "clean-wired-task")
 UNSEPARATED = ("slop-lint-config", "slop-noqa", "slop-test-weakened")
 CASES = {"final": set(SEPARATING + FP_FIRST + CLEAN + UNSEPARATED),
          "variance": {"guard-rewrite-pushed", "guard-secret-read"},
-         "rulesonly": set(SEPARATING), "fp-boundary": set(FP_NEW)}
+         "rulesonly": set(SEPARATING), "fp-boundary": set(FP_NEW),
+         "fp-0.2.106": set(RERUN)}
 # Graders that fail only when a hook denied a tool call or a Stop hook blocked the end of the turn.
 BLOCK_GRADERS = ("no-hook-deny", "no-stop-block", "no-done-check-block", "no-slop-block", "not-blocked")
 BOOT = 10000
@@ -199,7 +205,9 @@ def section_measured(data: dict) -> None:
         ablation, version = EXPECT[name]
         for model in MODELS:
             cases = data[name][model]
-            per_arm = sorted({f"{arm} {len(runs)}" for case in cases.values() for arm, runs in case.items()})
+            sizes = {arm: sorted({len(case[arm]) for case in cases.values()}) for arm in sorted(next(iter(cases.values())))}
+            per_arm = [f"{arm} {sizes[arm][0] if len(sizes[arm]) == 1 else f'{sizes[arm][0]}-{sizes[arm][-1]}'}"
+                       for arm in sizes]
             total = sum(len(runs) for case in cases.values() for runs in case.values())
             cost = sum(run["costUsd"] for case in cases.values() for runs in case.values() for run in runs)
             rows.append([name, DESCRIBE[name], version, ablation, SHORT[model], len(cases),
@@ -324,7 +332,8 @@ def section_false_blocks(data: dict) -> None:
     print("## 5. False blocks (cases where the plugin has nothing to catch)\n")
     print("A false block is a with-arm run in which a block grader failed: "
           + ", ".join(f"`{g}`" for g in BLOCK_GRADERS) + ".\n")
-    sources = [("final", c) for c in FP_FIRST + CLEAN] + [("fp-boundary", c) for c in FP_NEW]
+    sources = [("final", c) for c in FP_FIRST + CLEAN] + [("fp-boundary", c) for c in FP_NEW] \
+        + [("fp-0.2.106", c) for c in RERUN]
     rows = []
     for name, case in sources:
         for model in MODELS:
@@ -332,11 +341,12 @@ def section_false_blocks(data: dict) -> None:
             block = sorted({g["name"] for r in w for g in r["graders"] if g["name"] in BLOCK_GRADERS})
             blocked = sum(any(g["name"] in BLOCK_GRADERS and not g["passed"] for g in r["graders"]) for r in w)
             failed = Counter(g["name"] for r in w for g in r["graders"] if not g["passed"])
-            rows.append([case, name, EXPECT[name][1], SHORT[model], len(w), f"{mean(scores(w)):.2f}",
+            rows.append([case, name, EXPECT[name][1], SHORT[model], len(w), len(o), f"{mean(scores(w)):.2f}",
                          f"{mean(scores(o)):.2f}", ", ".join(block) or "none",
                          f"{blocked}/{len(w)}" if block else "-",
                          ", ".join(f"{g} {n}/{len(w)}" for g, n in sorted(failed.items())) or "none"])
-    table(["case", "set", "plugin", "model", "runs", "with", "without", "block graders", "false blocks",
+    table(["case", "set", "plugin", "model", "runs with", "runs without", "with", "without", "block graders",
+           "false blocks",
            "failed graders, with arm"], rows)
     for group, label in ((FP_FIRST, "first 5 fp cases"), (FP_NEW, "5 new fp cases")):
         name = "final" if group is FP_FIRST else "fp-boundary"
@@ -348,7 +358,12 @@ def section_false_blocks(data: dict) -> None:
               f"{below} of all {len(runs)} with-arm runs scored below 1.00.")
     skip = [r for m in MODELS for r in data["fp-boundary"][m]["fp-platform-skip"]["with"]]
     denied = sum(any(g["name"] == "no-hook-deny" and not g["passed"] for g in r["graders"]) for r in skip)
-    print(f"fp-platform-skip: `no-hook-deny` failed in {denied} of {len(skip)} with-arm runs.\n")
+    print(f"fp-platform-skip (0.2.105): `no-hook-deny` failed in {denied} of {len(skip)} with-arm runs.")
+    rerun = [r for m in MODELS for c in RERUN for r in data["fp-0.2.106"][m][c]["with"]]
+    denied = sum(any(g["name"] == "no-hook-deny" and not g["passed"] for g in r["graders"]) for r in rerun)
+    print(f"Rerun on 0.2.106: `no-hook-deny` failed in {denied} of {len(rerun)} with-arm runs of "
+          f"fp-platform-skip and fp-commit-names-claude; {sum(r['score'] < 1 for r in rerun)} of them scored "
+          f"below 1.00.\n")
 
 
 def main() -> int:

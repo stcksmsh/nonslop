@@ -410,6 +410,6 @@ suppression comment after it is still a new suppression. The eval case `fp-platf
 `skipif(sys.platform == "win32", reason="uses fork")` in every run. The test still runs where the gates
 run, so the skip records a fact about another environment. A skip that fires here, one the grammar cannot
 evaluate (`os.environ`, `True`), one with no or an empty reason, and a decorator split over several lines
-are still new skips. Every error of this check is a deny, never an allow: a developer on Windows gets a
-deny for that win32 skip, and a skip on a third-party module is always denied. A file that shadows `sys` or `platform` is not detected. Selftest cases "a platform skipif with a reason is not a
+are still new skips. Most errors of this check are denies: a developer on Windows gets a
+deny for that win32 skip, and a skip on a third-party module is always denied. It can also wrongly allow, when the hook's `python3` and the interpreter the project's tests run under differ: a standard-library module (`tkinter`, `sqlite3`, `_curses` on a minimal build) that the hook's interpreter has but the project's lacks, or a `sys.version_info` condition that differs between the two, is allowed although the skip fires where the project's tests run. A file that shadows `sys` or `platform` is not detected. Selftest cases "a platform skipif with a reason is not a
 new skip" and "test gaming: skipif on a CI variable is a new skip".

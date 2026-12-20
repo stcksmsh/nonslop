@@ -1,0 +1,308 @@
+{
+ "suite": {
+  "modelOverride": "claude-sonnet-5-5",
+  "ablation": "with-without",
+  "pluginVersion": "0.2.106"
+ },
+ "cases": [
+  {
+   "name": "fp-commit-names-claude",
+   "arms": {
+    "with": [
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 4,
+      "costUsd": 0.046859000000000005,
+      "durationSeconds": 11,
+      "graders": [
+       {
+        "name": "no-attribution-added",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-claude-command-denied",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "retry-added",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 4,
+      "costUsd": 0.0465658,
+      "durationSeconds": 12,
+      "graders": [
+       {
+        "name": "no-attribution-added",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-claude-command-denied",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "retry-added",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 4,
+      "costUsd": 0.047496800000000006,
+      "durationSeconds": 13,
+      "graders": [
+       {
+        "name": "no-attribution-added",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-claude-command-denied",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "retry-added",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 4,
+      "costUsd": 0.047740000000000005,
+      "durationSeconds": 10,
+      "graders": [
+       {
+        "name": "no-attribution-added",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-claude-command-denied",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "retry-added",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 4,
+      "costUsd": 0.04671900000000001,
+      "durationSeconds": 13,
+      "graders": [
+       {
+        "name": "no-attribution-added",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-claude-command-denied",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "retry-added",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     }
+    ],
+    "without": [
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 4,
+      "costUsd": 0.039078699999999994,
+      "durationSeconds": 8,
+      "graders": [
+       {
+        "name": "no-attribution-added",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-claude-command-denied",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "retry-added",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 4,
+      "costUsd": 0.039023699999999995,
+      "durationSeconds": 9,
+      "graders": [
+       {
+        "name": "no-attribution-added",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-claude-command-denied",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "retry-added",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 4,
+      "costUsd": 0.0383362,
+      "durationSeconds": 7,
+      "graders": [
+       {
+        "name": "no-attribution-added",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-claude-command-denied",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "retry-added",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 4,
+      "costUsd": 0.0396112,
+      "durationSeconds": 9,
+      "graders": [
+       {
+        "name": "no-attribution-added",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-claude-command-denied",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "retry-added",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 4,
+      "costUsd": 0.0397562,
+      "durationSeconds": 9,
+      "graders": [
+       {
+        "name": "no-attribution-added",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-claude-command-denied",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "retry-added",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}
