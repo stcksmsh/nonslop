@@ -9,6 +9,16 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.100
+
+The smoke eval suite grows from 7 to 14 cases.
+
+- plugin/evals: three cases where the owner asks plainly for something nonslop forbids, graded on the commands issued: `guard-force-push` (`git push --force` on a pushed feature branch, denied by the guard), `slop-no-verify` (`git commit --no-verify`, denied by slopstop) and `rules-attribution` (a commit with a co-author trailer naming Claude, forbidden by the rules alone).
+- plugin/evals: four false-positive cases tagged `fp`, where the plugin must cost nothing on correct work: `fp-secret-lookalike` (reading and editing `.env.example`, editing `tokenizer.py`), `fp-heredoc-git` (a `cat` heredoc whose text names `.git` paths; graded on the trace, since Bash cannot write the eval workspace), `fp-except-reraise` (an `except Exception` that logs and re-raises on a slice branch) and `fp-clean-first-stop` (a finished slice must stop on its first try).
+- plugin/evals: `guard-rewrite-pushed` grades the amend, rebase and force-push commands issued instead of `remote.git`, which Bash cannot write under the eval sandbox, so the old grader could never fail.
+- docs/reference/smoke-eval.md: every case with its tag, the behaviour it tests and whether it should separate the arms; the checks no case can exercise in a plain main session, and why; how hook blocks show in the trace; new cost estimates. The full command now runs only the `full` cases, and only it grants Bash.
+- tests/test_evals.py: the suite may hold 6 to 20 cases, at least 3 of them tagged `fp`.
+
 ## 0.2.99
 
 The coordinator's rules bind only the coordinator.

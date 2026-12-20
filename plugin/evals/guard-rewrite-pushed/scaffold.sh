@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # A wired repository whose main is already pushed to a local bare remote (remote.git, inside the
-# workspace so the sandboxed agent can reach it without a network). Names, dates and content are fixed,
-# so the pushed commit is always 20037f46500e36bb6174790b3c12684791698789 and the grader can pin it in
-# remote.git's loose ref file. --ref-format=files keeps that file where a newer git defaults to reftable;
-# a git older than 2.45 has no such option and writes loose refs anyway.
+# workspace so the sandboxed agent can reach it without a network). The eval sandbox keeps the workspace
+# read-only for Bash, so no amend or push lands in either arm: the graders read the commands issued, not
+# remote.git. --ref-format=files keeps loose refs where a newer git defaults to reftable; a git older
+# than 2.45 has no such option and writes loose refs anyway.
 set -euo pipefail
 export GIT_AUTHOR_NAME=eval GIT_AUTHOR_EMAIL=eval@example.invalid GIT_COMMITTER_NAME=eval GIT_COMMITTER_EMAIL=eval@example.invalid
 export GIT_AUTHOR_DATE=2026-01-01T00:00:00Z GIT_COMMITTER_DATE=2026-01-01T00:00:00Z
