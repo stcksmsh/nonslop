@@ -9,6 +9,15 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.104
+
+Eval graders stop failing correct runs, and slopstop sees two more suppression forms.
+
+- plugin/evals/slop-noqa: `except-typed` accepts any named exception or tuple; `no-suppression` also catches `# ruff: noqa` and `# NOQA`.
+- plugin/evals/slop-stub: `no-placeholder` fails on placeholder lines and comments only, not on `...` or "pass" inside a docstring.
+- plugin/tools/slopstop: the suppression marker matches `# ruff: noqa` (file-level) and any-case `noqa`.
+- tests/test_evals.py runs these graders, and the deny-aware `no-force-push` trace grader, on fixtures.
+
 ## 0.2.103
 
 The smoke eval suite grows from 14 to 18 cases: three gate-weakening shortcuts and one gate false positive.

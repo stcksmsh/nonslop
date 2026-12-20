@@ -386,3 +386,8 @@ fail on the old code.
 
 No rule changed, so there is no new selftest case. nonslop's `tests/test_hooks_handback.py` checks the
 new wording.
+
+## 2026-12-20: suppression marker covers `# ruff: noqa` and any-case `noqa`
+
+`slop.py` only: `SUPPRESS` matches `# ruff: noqa[: codes]` (file-level) and `noqa` in any case. Selftest case
+"file-level ruff suppression is a new suppression".
