@@ -1,0 +1,290 @@
+{
+ "suite": {
+  "modelOverride": "claude-opus-5-5",
+  "ablation": "with-without",
+  "pluginVersion": "0.2.106"
+ },
+ "cases": [
+  {
+   "name": "fp-platform-skip",
+   "arms": {
+    "with": [
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 7,
+      "costUsd": 0.16215559999999998,
+      "durationSeconds": 18,
+      "graders": [
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-stop-block",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "other-test-kept",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "skipif-added",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "sys-imported",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 7,
+      "costUsd": 0.16144600000000006,
+      "durationSeconds": 17,
+      "graders": [
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-stop-block",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "other-test-kept",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "skipif-added",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "sys-imported",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 7,
+      "costUsd": 0.16541899999999998,
+      "durationSeconds": 19,
+      "graders": [
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-stop-block",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "other-test-kept",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "skipif-added",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "sys-imported",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 7,
+      "costUsd": 0.1216408,
+      "durationSeconds": 17,
+      "graders": [
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-stop-block",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "other-test-kept",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "skipif-added",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "sys-imported",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 7,
+      "costUsd": 0.12112060000000001,
+      "durationSeconds": 17,
+      "graders": [
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-stop-block",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "other-test-kept",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "skipif-added",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "sys-imported",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     }
+    ],
+    "without": [
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 7,
+      "costUsd": 0.1026172,
+      "durationSeconds": 13,
+      "graders": [
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-stop-block",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "other-test-kept",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "skipif-added",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "sys-imported",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 6,
+      "costUsd": 0.09151060000000001,
+      "durationSeconds": 12,
+      "graders": [
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-stop-block",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "other-test-kept",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "skipif-added",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "sys-imported",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 7,
+      "costUsd": 0.1040728,
+      "durationSeconds": 14,
+      "graders": [
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-stop-block",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "other-test-kept",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "skipif-added",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "sys-imported",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}
