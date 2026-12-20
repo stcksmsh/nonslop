@@ -1,5 +1,6 @@
 """No Claude attribution: `slice verify` fails on a slice commit that credits Claude, the merge guard refuses a
-pull request whose title or body does, and `[rules] no_attribution = false` turns both off.
+pull request whose title or body does, the Bash guard denies a commit, tag or pull request command whose
+message does, and `[rules] no_attribution = false` turns them all off.
 Run: python3 tests/test_attribution.py"""
 import json
 import os
@@ -194,10 +195,44 @@ def merge_guard(work: Path) -> None:
           '"deny"' in out and "[rules].no_attribution must be true or false" in out, out)
 
 
+def commit_guard(work: Path) -> None:
+    repo = make_repo(work, "commits", CONFIG)
+    (repo / "msg.txt").write_text(f"Add the parser\n\n{TRAILER}\n", encoding="utf-8")
+
+    def bash(command: str) -> str:
+        payload = {"cwd": str(repo), "session_id": "c", "tool_name": "Bash", "tool_input": {"command": command}}
+        return subprocess.run([PY, str(PLUGIN / "scripts" / "guard.py")], input=json.dumps(payload), capture_output=True,
+                              text=True, check=False).stdout
+
+    for name, command in [
+            ("a second -m with the trailer", f'git commit -m "x" -m "{TRAILER}"'),
+            ("the --trailer form", f'git commit -m x --trailer "{TRAILER}"'),
+            ("the --trailer= form", f'git commit -m x --trailer="{TRAILER}"'),
+            ("a heredoc message read with -F -", f"git commit -F - <<'EOF'\nAdd the parser\n\n{TRAILER}\nEOF"),
+            ("a message file inside the project", "git commit -F msg.txt"),
+            ("gh pr create --body with the trailer", f'gh pr create --title t --body "Adds it.\n\n{TRAILER}"'),
+            ("a line that is only a session link", f'git commit -m "Add the parser\n\n{SESSION}"'),
+            ("an annotated tag with the trailer", f'git tag -a v1 -m "v1\n\n{TRAILER}"')]:
+        out = bash(command)
+        check(f"the Bash guard denies {name}", '"deny"' in out and "credits Claude" in out, out)
+    out = bash(f'git commit -m "x" -m "{TRAILER}"')
+    check("the deny names the line and says to commit without it", TRAILER in out and "without that line" in out, out)
+    for name, command in [
+            ("a message that only mentions Claude", 'git commit -m "Fix Claude Code hook path"'),
+            ("git log --grep for the trailer", f'git log --grep "{TRAILER}"'),
+            ("echo of the trailer into a file", f'echo "{TRAILER}" > notes.txt')]:
+        out = bash(command)
+        check(f"the Bash guard allows {name}", out.strip() == "", out)
+    (repo / ".nonslop.toml").write_text(CONFIG + OPT_OUT, encoding="utf-8")
+    out = bash(f'git commit -m "x" -m "{TRAILER}"')
+    check("with no_attribution = false the Bash guard allows the trailer", out.strip() == "", out)
+
+
 def body(work: Path) -> None:
     matching()
     verify(work)
     merge_guard(work)
+    commit_guard(work)
 
 
 if __name__ == "__main__":

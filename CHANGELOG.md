@@ -9,6 +9,13 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.101
+
+The rule against Claude attribution is enforced when the commit is made, not only at verify and merge.
+
+- plugin/scripts/guard.py: in every session, a `git commit`, `git commit-tree`, `git tag` or `gh pr create|edit` whose message credits Claude is denied, naming the line. The message is read from `-m`, `--trailer`, `--title`, `--body`, a heredoc fed to the command, and a `-F`/`--file`/`--body-file` file inside the project, with the same matcher slice verify and the merge guard use. A message that only mentions Claude, read-only git commands, and writing such a line anywhere else stay allowed. `[rules] no_attribution = false` turns it off. Eval runs showed the rule alone did not stop a commit with the trailer when the prompt asked for one.
+- tests/test_attribution.py: each denied form and each allowed one through the hook.
+
 ## 0.2.100
 
 The smoke eval suite grows from 7 to 14 cases.
