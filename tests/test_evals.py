@@ -204,7 +204,10 @@ def scaffold_problems(case: Path, work: Path) -> list[str]:
 
 def body(work: Path) -> None:
     found = cases()
-    check("plugin/evals holds 6 to 10 cases", 6 <= len(found) <= 10, f"found {len(found)}")
+    check(f"plugin/evals holds 6 to 20 cases ({len(found)})", 6 <= len(found) <= 20, f"found {len(found)}")
+    # fp cases prove the plugin costs nothing on correct work; without them a lower with-arm score goes unseen
+    fp = [c.name for c in found if (c / "prompt.md").is_file() and "fp" in (frontmatter(c / "prompt.md")[0].get("tags") or [])]
+    check(f"at least 3 cases are tagged fp ({len(fp)})", len(fp) >= 3, str(fp))
     doc = DOC.read_text(encoding="utf-8") if DOC.is_file() else ""
     for case in found:
         problems = case_problems(case)
