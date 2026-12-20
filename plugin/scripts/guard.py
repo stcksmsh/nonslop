@@ -60,6 +60,7 @@ if TOO_OLD and __name__ == "__main__":  # the modules below may not load on this
         "permissionDecisionReason": f"{TOO_OLD}. Install Python 3.11 or newer as `python3`; until then every call here is refused."}}))
     sys.exit(0)
 
+import machine
 import slices  # noqa: E402
 from log_event import append  # noqa: E402
 
@@ -2364,7 +2365,29 @@ class Guard:
         command = tool_input.get("command", "")
         if not isinstance(command, str):
             raise TypeError("command is not a string")
-        return self.bash_verdict(command) or self.attribution_verdict(command)
+        return self.bash_verdict(command) or self.attribution_verdict(command) or self.heavy_verdict(command)
+
+    def heavy_verdict(self, command: str) -> tuple[str, str] | None:
+        """A heavy build run without `nonslop heavy`, on Linux, unless machine.toml says `enforce = false`.
+        The setting is the machine owner's, so nothing in the project turns it off."""
+        if not sys.platform.startswith("linux") or not machine.enforced():
+            return None
+        try:
+            _, scripts = script_parts(command, self.deadline)
+            simples = unwrapped(command, 0, self.deadline)
+            simples += [s for script in scripts for s in unwrapped(script, 1, self.deadline)]
+        except OutOfTime:
+            return None  # bash_verdict already judged what could not be read in time
+        heavy = [simple for simple in simples if machine.heavy_kind(simple.argv)]
+        if not heavy:
+            return None
+        build = shlex.join(heavy[0].argv)
+        fixed = machine.wrapped_command(command, [simple.argv for simple in heavy])
+        how = (f"Run it as:\n  {fixed}" if fixed else
+               f"Put `nonslop heavy -- ` before `{build}` and run it again.")
+        return "heavy-build", (f"`{build}` is a heavy build and must wait for its memory reservation, so two builds "
+                               f"cannot run this machine out of memory together. {how}\nThe machine owner can turn "
+                               f"this off with `enforce = false` in {machine.config_path()}.")
 
     def attribution_verdict(self, command: str) -> tuple[str, str] | None:
         """A commit, tag or pull request whose message would credit Claude, unless the project opts out."""

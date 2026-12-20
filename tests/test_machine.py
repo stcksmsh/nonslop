@@ -10,6 +10,7 @@ import re
 import signal
 import subprocess
 import sys
+import termios
 import time
 from pathlib import Path
 
@@ -139,6 +140,50 @@ def test_admission(box: Box) -> None:
           == ["gradle", "gradle", "cargo", "default"])
 
 
+def test_heavy_kind() -> None:
+    table = {"./gradlew test": "gradle", "./gradlew": "gradle", "/opt/gradle/bin/gradle build": "gradle",
+             "mvn package": "default", "mvn -q verify": "default", "timeout 600 ./gradlew test": "gradle",
+             "env FOO=1 cargo test": "cargo", "FOO=1 cargo test": "cargo", "cargo +nightly test": "cargo",
+             "./gradlew --stop": None, "./gradlew --version": None, "./gradlew --help": None,
+             "cargo fmt": None, "cargo --version": None, "cargo metadata": None, "cargo": None, "git status": None,
+             "nonslop heavy -- ./gradlew test": None, "": None}
+    for sub in ("build", "test", "check", "clippy", "run", "bench", "doc", "nextest"):
+        table[f"cargo {sub}"] = "cargo"
+    for command, kind in table.items():
+        got = machine.heavy_kind(command.split())
+        check(f"heavy_kind({command!r}) is {kind}", got == kind, got)
+
+
+def test_tmp_files(box: Box) -> None:
+    box.jobs.parent.mkdir(parents=True, exist_ok=True)
+    dead = subprocess.Popen(["true"])
+    dead.wait()
+    stale, live = (box.jobs.with_name(f"heavy.json.{pid}.tmp") for pid in (dead.pid, os.getppid()))
+    for path in (stale, live):
+        path.write_text("{", encoding="utf-8")
+    with machine.locked_jobs():
+        pass
+    check("a locked write prunes a tmp file whose writer is dead, not a live one", not stale.exists() and live.exists(),
+          sorted(p.name for p in box.jobs.parent.iterdir()))
+    live.unlink()
+    real = os.replace
+
+    def full(*_args: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    machine.os.replace = full
+    try:
+        with machine.locked_jobs():
+            pass
+        raised = False
+    except OSError:
+        raised = True
+    finally:
+        machine.os.replace = real
+    check("a write that fails before the rename raises and leaves no tmp file",
+          raised and not list(box.jobs.parent.glob("*.tmp")), sorted(p.name for p in box.jobs.parent.iterdir()))
+
+
 def wait_for(condition, timeout: float = 15) -> bool:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -204,17 +249,33 @@ def test_concurrency(box: Box) -> None:
     # A terminal's Ctrl-C sends SIGINT to the whole foreground process group; the child must get it once.
     ready, count = box.jobs.parent / "ready", box.jobs.parent / "count"
     script = ("import signal, sys, time\nn = []\nsignal.signal(signal.SIGINT, lambda *_: n.append(1))\n"
-              f"open({str(ready)!r}, 'w').close()\nend = time.time() + 30\n"
+              f"open({str(ready)!r}, 'w').close()\nend = time.time() + 10\n"
               "while not n and time.time() < end:\n    time.sleep(0.05)\ntime.sleep(1.5)\n"
               f"open({str(count)!r}, 'w').write(str(len(n)))\nsys.exit(5)\n")
-    proc = box.popen("heavy", "--", sys.executable, "-c", script)
+    master, slave = os.openpty()  # heavy's controlling terminal, so the Ctrl-C below comes from a real one
+    proc = subprocess.Popen([sys.executable, str(CLI), "heavy", "--", sys.executable, "-c", script], env=box.env,
+                            stdin=slave, stdout=slave, stderr=slave, start_new_session=True,
+                            preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))
+    os.close(slave)
     wait_for(ready.exists)
-    os.killpg(proc.pid, signal.SIGINT)
+    os.write(master, b"\x03")
     code = proc.wait(timeout=30)
+    os.close(master)
     got = count.read_text(encoding="utf-8") if count.exists() else None
-    check("Ctrl-C on the group reaches the child once, and heavy exits with its code", code == 5 and got == "1",
+    check("Ctrl-C on the terminal reaches the child once, and heavy exits with its code", code == 5 and got == "1",
           (code, got))
     check("and releases the reservation", box.reservations() == {}, box.reservations())
+
+    # A SIGINT sent to heavy alone (`kill -INT`, a gate runner) must reach the build, or it keeps running.
+    ready.unlink()
+    count.unlink()
+    proc = box.popen("heavy", "--", sys.executable, "-c", script)
+    wait_for(ready.exists)
+    proc.send_signal(signal.SIGINT)
+    code = proc.wait(timeout=30)
+    got = count.read_text(encoding="utf-8") if count.exists() else None
+    check("a SIGINT to heavy alone is passed on to the child once", code == 5 and got == "1", (code, got))
+    check("and releases the reservation too", box.reservations() == {}, box.reservations())
 
 
 def test_exit(box: Box) -> None:
@@ -250,6 +311,8 @@ def body(work: Path) -> None:
     box = Box(work)
     test_profiles(box)
     test_admission(box)
+    test_heavy_kind()
+    test_tmp_files(box)
     test_concurrency(box)
     test_exit(box)
 

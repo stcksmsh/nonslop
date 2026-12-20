@@ -1,5 +1,6 @@
 """Checks `nonslop gates`, the CLI's usage and config errors, and tests/run_all.py. Run: python3 tests/test_cli_gates.py [path/to/cli/nonslop]"""
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -22,8 +23,50 @@ def make_repo(work: Path, name: str, toml: str) -> Path:
     return repo
 
 
-def gates(repo: Path) -> subprocess.CompletedProcess:
-    return subprocess.run([PY, str(BIN), "gates"], cwd=repo, capture_output=True, text=True, check=False)
+def gates(repo: Path, env: dict | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run([PY, str(BIN), "gates"], cwd=repo, capture_output=True, text=True, check=False, env=env)
+
+
+def heavy_gates(work: Path) -> None:
+    """A gate that is a heavy build runs through `nonslop heavy`, except on CI; a timeout while it waits says so."""
+    proc = work / "proc"
+    proc.mkdir()
+    (proc / "meminfo").write_text(f"MemTotal: {64 * 1024 ** 2} kB\nMemAvailable: {60 * 1024 ** 2} kB\n", encoding="utf-8")
+    state = work / "state"
+    env = {key: value for key, value in os.environ.items() if key != "CI"}
+    env.update(XDG_CONFIG_HOME=str(work / "config"), XDG_STATE_HOME=str(state), NONSLOP_MACHINE_PROC=str(proc))
+    marker, tools = work / "reserved", work / "tools"
+    tools.mkdir()
+    stub = tools / "gradlew"  # named like a build so the gate is heavy; records the reservations it ran under
+    stub.write_text(f"#!{PY}\nimport json, pathlib, sys, time\n"
+                    f"jobs = pathlib.Path({str(state / 'nonslop' / 'heavy.json')!r})\n"
+                    "running = [j for j in json.loads(jobs.read_text() or '{}').values() if j['running']] "
+                    "if jobs.exists() else []\n"
+                    f"pathlib.Path({str(marker)!r}).write_text(json.dumps(running))\n"
+                    "time.sleep(30 if sys.argv[1:] == ['hang'] else 0)\n", encoding="utf-8")
+    stub.chmod(0o755)
+    repo = make_repo(work, "heavy", f"[commands]\nbuild = '{stub} test'\n[done]\nrun = ['build']\n")
+    result = gates(repo, env)
+    reserved = json.loads(marker.read_text(encoding="utf-8")) if marker.exists() else None
+    assert result.returncode == 0 and reserved and reserved[0]["kind"] == "gradle", (result.stdout, reserved)
+    marker.unlink()
+    result = gates(repo, {**env, "CI": "1"})
+    reserved = json.loads(marker.read_text(encoding="utf-8")) if marker.exists() else None
+    assert result.returncode == 0 and reserved == [], ("with CI set the gate must run directly", result.stdout, reserved)
+    marker.unlink()
+
+    # quiet admits nothing: the gate times out while waiting and says that, not that the build hung.
+    (state / "nonslop" / "profile").write_text("quiet\n", encoding="utf-8")
+    repo = make_repo(work, "waits", f"[commands]\nbuild = '{stub} test'\n[done]\nrun = ['build']\ngate_timeout_s = 3\n")
+    result = gates(repo, env)
+    output = result.stdout + result.stderr
+    assert result.returncode == 1 and "timed out after 3 s while waiting for memory" in output \
+        and "max_heavy 0" in output and not marker.exists(), output
+    (state / "nonslop" / "profile").write_text("all-in\n", encoding="utf-8")
+    repo = make_repo(work, "hangs", f"[commands]\nbuild = '{stub} hang'\n[done]\nrun = ['build']\ngate_timeout_s = 3\n")
+    result = gates(repo, env)
+    output = result.stdout + result.stderr
+    assert result.returncode == 1 and "timed out after 3 s:" in output and "waiting" not in output, output
 
 
 def run(args: list[str]) -> subprocess.CompletedProcess:
@@ -177,6 +220,7 @@ def main() -> None:
             assert result.returncode == 2 and "nonslop init" in result.stdout, (wrong, result.returncode, result.stdout)
 
         cli_contract(work, ok)
+        heavy_gates(work)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 

@@ -394,8 +394,59 @@ def expanded_without_project_links(repo: Path, outside: Path) -> None:
     shutil.rmtree(repo / ".claude" / "worktrees")
 
 
+def test_heavy_builds(repo: Path, work: Path) -> None:
+    """A heavy build run without `nonslop heavy` is denied with the wrapped command to run instead; a wrapped
+    one, a build tool call that builds nothing, and `enforce = false` in the machine's own machine.toml pass."""
+    config = work / "xdg-config"
+    env = {**os.environ, "XDG_CONFIG_HOME": str(config)}
+
+    def bash(command: str, agent: str = "") -> str:
+        payload = {"cwd": str(repo), "session_id": "t", "tool_name": "Bash", "tool_input": {"command": command}}
+        if agent:
+            payload["agent_id"] = agent
+        return subprocess.run([sys.executable, str(PLUGIN / "scripts" / "guard.py")], input=json.dumps(payload),
+                              capture_output=True, text=True, check=False, env=env).stdout
+
+    for command, fixed in [("./gradlew test", "nonslop heavy -- ./gradlew test"),
+                           ("cd a && ./gradlew build", "cd a && nonslop heavy -- ./gradlew build"),
+                           ("cargo test", "nonslop heavy -- cargo test"),
+                           ("timeout 600 ./gradlew test", "nonslop heavy -- timeout 600 ./gradlew test"),
+                           ("FOO=1 cargo test", "nonslop heavy -- env FOO=1 cargo test"),
+                           ("env FOO=1 cargo test", "nonslop heavy -- env FOO=1 cargo test"),
+                           ("bash -c './gradlew test'", "bash -c 'nonslop heavy -- ./gradlew test'")]:
+        out = bash(command)
+        reason = json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"] if out.strip() else ""
+        check(f"guard denies the unwrapped build `{command}` and suggests `{fixed}`",
+              '"deny"' in out and f"Run it as:\n  {fixed}\n" in reason, out)
+        out = bash(fixed)
+        check(f"guard allows the suggested `{fixed}`", out.strip() == "", out)
+        if " -c " not in fixed:  # a subagent may not run nonslop through a shell (slice guard)
+            out = bash(fixed, "a1")
+            check(f"guard allows a subagent the suggested `{fixed}`", out.strip() == "", out)
+    for command in ["nonslop heavy -- ./gradlew test", "nonslop heavy --kind gradle -- ./gradlew test",
+                    "nonslop heavy -- timeout 600 ./gradlew test", "timeout 600 nonslop heavy -- ./gradlew test",
+                    "sh -c 'nonslop heavy -- ./gradlew test'", "./gradlew --stop", "cargo fmt", "cargo --version",
+                    "git status"]:
+        out = bash(command)
+        check(f"guard allows `{command}`", out.strip() == "", out)
+    out = bash("nonslop heavy -- cargo test", "a1")
+    check("guard allows a subagent's wrapped build", out.strip() == "", out)
+
+    (config / "nonslop").mkdir(parents=True)
+    toml = config / "nonslop" / "machine.toml"
+    toml.write_text("enforce = false\n", encoding="utf-8")
+    out = bash("cargo test")
+    check("guard allows `cargo test` when machine.toml says enforce = false", out.strip() == "", out)
+    toml.write_text("enforce = [\n", encoding="utf-8")
+    out = bash("cargo test")
+    check("a malformed machine.toml keeps the deny and does not repeat its error",
+          '"deny"' in out and "heavy build" in out and "Expected" not in out, out)
+    toml.unlink()
+
+
 def run_tests(work: Path):
     repo = make_repo(work)
+    test_heavy_builds(repo, work)
     test_guard(repo)
     test_slop_pre_gate_ask(repo)
     test_secret_gaps(repo)

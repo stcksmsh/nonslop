@@ -6,6 +6,9 @@
   nonslop machine init             write the shipped defaults to machine.toml when it does not exist
   nonslop heavy [--size <S> | --kind <k>] [--no-wait] -- <cmd...>
 
+`heavy_kind` says which commands are heavy builds: project gates run those through `nonslop heavy` (gates.py), and
+the Bash guard denies one run without it unless machine.toml sets `enforce = false` (guard.py).
+
 Profiles and job sizes are in $XDG_CONFIG_HOME/nonslop/machine.toml (shipped defaults when it is missing,
 overlaid key by key when present). The active profile's name and the reservations are in $XDG_STATE_HOME/nonslop/.
 A heavy job of size S is admitted when fewer than max_heavy heavy jobs run, MemAvailable - S - the sizes of
@@ -31,6 +34,10 @@ from typing import NoReturn
 
 from nonslop_config import usage_error
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools" / "slopstop"))
+# the guard's own wrapper list, so `timeout 600 ./gradlew` reads the same everywhere
+import shellcmd
+
 PROC = Path(os.environ.get("NONSLOP_MACHINE_PROC") or "/proc")
 GB = 1024 ** 3
 FRESH = 120  # seconds a newly admitted job's whole size still counts against MemAvailable
@@ -42,6 +49,7 @@ DEFAULTS = """\
 # nonslop machine profiles: `nonslop machine use <name>` picks one; it applies to the next heavy job.
 # keep_free: memory left free after a job's size is reserved. max_heavy: heavy jobs at once (0: none start).
 # max_pressure (optional): highest memory PSI `some avg10` at which a job may start.
+# enforce (top level, default true): false stops the Bash guard denying a build run without `nonslop heavy`.
 
 [sizes]
 gradle = "14G"
@@ -63,6 +71,9 @@ max_heavy = 1
 [profile.quiet]
 max_heavy = 0
 """
+# Arguments with which gradle or maven only prints or stops a daemon; any other call builds.
+INFO_ONLY = {"--stop", "--status", "--version", "-v", "-V", "--help", "-h", "-?"}
+CARGO_HEAVY = {"build", "test", "check", "clippy", "run", "bench", "doc", "nextest"}
 HEAVY_USAGE = "usage: nonslop heavy [--size <S> | --kind <kind>] [--no-wait] -- <cmd...>"
 MACHINE_USAGE = "usage: nonslop machine [use <profile> | profiles | init]"
 
@@ -108,8 +119,10 @@ def load_config() -> tuple[dict[str, int], dict[str, dict]]:
     except (OSError, tomllib.TOMLDecodeError) as error:
         die(f"{path}: {error}")
     defaults = tomllib.loads(DEFAULTS)
-    if unknown := set(data) - {"sizes", "profile"}:
-        die(f"{path}: unknown table or key {sorted(unknown)} (expected [sizes] and [profile.<name>])")
+    if unknown := set(data) - {"sizes", "profile", "enforce"}:
+        die(f"{path}: unknown table or key {sorted(unknown)} (expected enforce, [sizes] and [profile.<name>])")
+    if not isinstance(data.get("enforce", True), bool):
+        die(f"{path}: enforce must be true or false")
     tables = {}
     for name in ("sizes", "profile"):
         if not isinstance(data.get(name, {}), dict):
@@ -138,6 +151,16 @@ def load_config() -> tuple[dict[str, int], dict[str, dict]]:
             die(f"{where}.max_pressure must be a number >= 0")
         profiles[name] = {"keep_free": keep_free, "keep_text": keep_text, "max_heavy": heavy, "max_pressure": pressure}
     return sizes, profiles
+
+
+def enforced() -> bool:
+    """Whether the guard denies an unwrapped heavy build: false only when machine.toml says `enforce = false`.
+    A missing or malformed file counts as true and says nothing; `nonslop heavy` reports the error itself."""
+    try:
+        with config_path().open("rb") as handle:
+            return tomllib.load(handle).get("enforce") is not False
+    except (OSError, tomllib.TOMLDecodeError):
+        return True
 
 
 def active(profiles: dict[str, dict]) -> str:
@@ -223,10 +246,18 @@ def locked_jobs() -> Iterator[dict[str, dict]]:
             die(f"{path}: not a JSON object (delete it when no `nonslop heavy` runs)")
         jobs = {key: job for key, job in jobs.items() if alive(job)}
         yield jobs
+        for stale in path.parent.glob("heavy.json.*.tmp"):  # left by a writer killed between write and rename
+            pid = stale.name.split(".")[2]
+            if not pid.isdigit() or start_time(int(pid)) is None:
+                stale.unlink(missing_ok=True)
         # Written whole beside it and renamed over it, so a kill mid-write never leaves a truncated file.
         temp = path.with_name(f"heavy.json.{os.getpid()}.tmp")
-        temp.write_text(json.dumps(jobs, indent=1), encoding="utf-8")
-        os.replace(temp, path)
+        try:
+            temp.write_text(json.dumps(jobs, indent=1), encoding="utf-8")
+            os.replace(temp, path)
+        except BaseException:  # ENOSPC, or the SIGINT/SIGTERM handler's SystemExit
+            temp.unlink(missing_ok=True)
+            raise
 
 
 def refusal(profile: dict, size: int, others: list[dict], now: float) -> str | None:
@@ -251,6 +282,49 @@ def refusal(profile: dict, size: int, others: list[dict], now: float) -> str | N
 def kind_of(program: str) -> str:
     name = Path(program).name
     return "gradle" if name in ("gradle", "gradlew") else "cargo" if name == "cargo" else "default"
+
+
+def heavy_kind(argv: list[str]) -> str | None:
+    """The size kind of a heavy build command, None for any other: gradle, gradlew or mvn unless it only
+    prints or stops a daemon, and cargo build, test, check, clippy, run, bench, doc or nextest. Leading
+    assignments and wrappers (`env FOO=1`, `timeout 600`) are looked through."""
+    words = list(argv)
+    while words and shellcmd.ASSIGN.match(words[0]):
+        words.pop(0)
+    words = shellcmd._unwrap(words, {})
+    if not words:
+        return None
+    name, args = Path(words[0]).name, words[1:]
+    if name in ("gradle", "gradlew", "mvn"):
+        return None if args and set(args) <= INFO_ONLY else kind_of(name)
+    if name == "cargo":
+        sub = next((arg for arg in args if not arg.startswith(("-", "+"))), None)
+        return "cargo" if sub in CARGO_HEAVY else None
+    return None
+
+
+def wrapped_command(command: str, builds: list[list[str]]) -> str | None:
+    """`command` with `nonslop heavy -- ` put before each simple command whose argv (wrappers and
+    assignments already dropped, as shellcmd.parse gives it) is in `builds`: before its wrappers
+    (`timeout 600`), inside the quotes of a `bash -c` script, and as `nonslop heavy -- env FOO=1 ...`
+    before assignments, which keeps them set for the build and `nonslop` the first word, as the guard
+    wants it in a subagent. None when no build is found in the text (a very long command)."""
+    if len(command) > 4000:  # every word start is parsed to its end
+        return None
+    starts, last = [], None
+    for match in re.finditer(r"(?:^|(?<=[\s;&|()`'\"]))(?=[^\s;&|()`'\"])", command):
+        at = match.start()
+        if last is not None and not re.search(r"[;&|()`'\"\n]", command[last:at]):
+            continue  # a later word of the build already found (`./gradlew` after `timeout 600 `)
+        parsed = shellcmd.parse(command[at:])
+        if parsed and parsed[0].argv in builds:
+            starts.append((at, "env " if shellcmd.ASSIGN.match(command[at:]) else ""))
+            last = at
+    if not starts:
+        return None
+    for at, env in reversed(starts):
+        command = f"{command[:at]}nonslop heavy -- {env}{command[at:]}"
+    return command
 
 
 def scope_works() -> bool:
@@ -286,6 +360,8 @@ def admit(key: str, entry: dict, size: int, no_wait: bool) -> bool:
             reason = refusal(profile, size, [job for other, job in jobs.items() if other != key], now)
             if reason is None:
                 jobs[key] = {**entry, "running": True, "since": now}
+                if said is not None:  # gates.py reads this to tell a build that hung from one that never started
+                    print(f"heavy: admitted (profile {name})", file=sys.stderr, flush=True)
                 return True
             if no_wait:
                 jobs.pop(key, None)
@@ -302,15 +378,30 @@ def stop(signum: int, _frame: object) -> NoReturn:
     raise SystemExit(128 + signum)
 
 
+def terminal_foreground(pid: int) -> bool:
+    """Whether `pid` is in the foreground process group of this process's controlling terminal."""
+    try:
+        fd = os.open("/dev/tty", os.O_RDONLY | os.O_NOCTTY)
+    except OSError:
+        return False
+    try:
+        return os.tcgetpgrp(fd) == os.getpgid(pid)
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
 def run(argv: list[str], preexec=None) -> int:
     child = None
 
     def forward(signum: int, _frame: object) -> None:
         if child is None or child.poll() is not None:
             stop(signum, _frame)
-        # A terminal's Ctrl-C already reaches the child, which shares this process group, so sending SIGINT
-        # again would interrupt it twice. Only SIGTERM, which is sent to this process alone, is passed on.
-        if signum == signal.SIGTERM:
+        # A terminal's Ctrl-C already reaches the child when it is in the terminal's foreground process group,
+        # so sending SIGINT again would interrupt it twice. Any other SIGINT (`kill -INT`, no terminal), and
+        # SIGTERM, which is sent to this process alone, are passed on.
+        if signum == signal.SIGTERM or not terminal_foreground(child.pid):
             child.send_signal(signum)  # the caller's finally releases the reservation once it exits
 
     signal.signal(signal.SIGINT, forward)
@@ -349,7 +440,7 @@ def cmd_heavy(args: list[str]) -> int:
             usage_error(f"nonslop heavy: --size {size_text!r} is not a size such as \"4G\"\n{HEAVY_USAGE}")
         kind = "default"
     else:
-        kind = kind or kind_of(command[0])
+        kind = kind or heavy_kind(command) or kind_of(command[0])
         if kind not in sizes:
             die(f"unknown kind {kind!r}; [sizes] in {config_path()} has: {', '.join(sizes)}")
         size = sizes[kind]
