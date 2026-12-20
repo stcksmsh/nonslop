@@ -395,7 +395,7 @@ def expanded_without_project_links(repo: Path, outside: Path) -> None:
 
 
 def test_heavy_builds(repo: Path, work: Path) -> None:
-    """A heavy build run without `nonslop heavy` is denied with the wrapped command to run instead; a wrapped
+    """A heavy build run without `nonslop heavy` is denied with each build listed in its wrapped form; a wrapped
     one, a build tool call that builds nothing, and `enforce = false` in the machine's own machine.toml pass."""
     config = work / "xdg-config"
     env = {**os.environ, "XDG_CONFIG_HOME": str(config)}
@@ -407,38 +407,44 @@ def test_heavy_builds(repo: Path, work: Path) -> None:
         return subprocess.run([sys.executable, str(PLUGIN / "scripts" / "guard.py")], input=json.dumps(payload),
                               capture_output=True, text=True, check=False, env=env).stdout
 
-    for command, fixed in [("./gradlew test", "nonslop heavy -- ./gradlew test"),
-                           ("cd a && ./gradlew build", "cd a && nonslop heavy -- ./gradlew build"),
-                           ("cargo test", "nonslop heavy -- cargo test"),
-                           ("timeout 600 ./gradlew test", "nonslop heavy -- timeout 600 ./gradlew test"),
-                           ("FOO=1 cargo test", "nonslop heavy -- env FOO=1 cargo test"),
-                           ("env FOO=1 cargo test", "nonslop heavy -- env FOO=1 cargo test"),
-                           ("bash -c './gradlew test'", "bash -c 'nonslop heavy -- ./gradlew test'"),
-                           ("exec ./gradlew test", "nonslop heavy -- ./gradlew test"),
-                           ("command ./gradlew test", "nonslop heavy -- ./gradlew test"),
-                           ("echo ./gradlew test; ./gradlew test", "echo ./gradlew test; nonslop heavy -- ./gradlew test"),
-                           ("if cargo test; then echo ok; fi", "if nonslop heavy -- cargo test; then echo ok; fi"),
-                           ("cargo --manifest-path a/Cargo.toml test", "nonslop heavy -- cargo --manifest-path a/Cargo.toml test"),
-                           ("cargo --color always build", "nonslop heavy -- cargo --color always build"),
-                           ("time ./gradlew build", "time nonslop heavy -- ./gradlew build"),
-                           ("time -p ./gradlew build", "time -p nonslop heavy -- ./gradlew build"),
-                           ("if time cargo test; then :; fi", "if time nonslop heavy -- cargo test; then :; fi"),
-                           ("cd a; time ./gradlew build", "cd a; time nonslop heavy -- ./gradlew build"),
-                           ("command -v gradle; gradle", "command -v gradle; nonslop heavy -- gradle"),
-                           ("nice -n 5 command ./gradlew build", "nonslop heavy -- nice -n 5 ./gradlew build"),
-                           ("timeout 9 exec -a x ./gradlew build", "nonslop heavy -- timeout 9 ./gradlew build"),
-                           ("find . -exec sh -c 'cargo test' \\;", "find . -exec sh -c 'nonslop heavy -- cargo test' \\;")]:
+    w = "nonslop heavy -- "
+    for command, lines in [("./gradlew test", [w + "./gradlew test"]),
+                           ("cd a && ./gradlew build", [w + "./gradlew build"]),
+                           ("cargo test", [w + "cargo test"]),
+                           ("timeout 600 ./gradlew test", [w + "./gradlew test"]),
+                           ("FOO=1 cargo test", [w + "env FOO=1 cargo test"]),
+                           ("env FOO=1 cargo test", [w + "env FOO=1 cargo test"]),
+                           ("FOO='a b' cargo test", [w + "env 'FOO=a b' cargo test"]),
+                           ("bash -c './gradlew test'", [w + "./gradlew test"]),
+                           ("exec ./gradlew test", [w + "./gradlew test"]),
+                           ("command ./gradlew test", [w + "./gradlew test"]),
+                           ("echo ./gradlew test; ./gradlew test", [w + "./gradlew test"]),
+                           ("if cargo test; then echo ok; fi", [w + "cargo test"]),
+                           ("cargo --manifest-path a/Cargo.toml test", [w + "cargo --manifest-path a/Cargo.toml test"]),
+                           ("cargo --color always build", [w + "cargo --color always build"]),
+                           ("time ./gradlew build", [w + "./gradlew build"]),
+                           ("if time cargo test; then :; fi", [w + "cargo test"]),
+                           ("cd a; time ./gradlew build", [w + "./gradlew build"]),
+                           ("command -v gradle; gradle", [w + "gradle"]),
+                           ("nice -n 5 command ./gradlew build", [w + "./gradlew build"]),
+                           ("sudo -u command cargo test", [w + "cargo test"]),
+                           ("cargo test; grep -c 'cargo test' log.txt", [w + "cargo test"]),
+                           ("./gradlew build; git commit -m \"ran sh -c './gradlew build'\"", [w + "./gradlew build"]),
+                           ("find . -exec sh -c 'cargo test' \\;", [w + "cargo test"]),
+                           ("find . -name build.gradle -execdir ./gradlew test \\;", [w + "./gradlew test"]),
+                           ("cargo build && ./gradlew test", [w + "cargo build", w + "./gradlew test"])]:
         out = bash(command)
         reason = json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"] if out.strip() else ""
-        check(f"guard denies the unwrapped build `{command}` and suggests `{fixed}`, not how to turn it off",
-              '"deny"' in out and reason.endswith(f"Run it as:\n  {fixed}") and "enforce" not in reason, out)
-        check(f"the suggestion for `{command}` wraps its one build once", reason.count("nonslop heavy") == 1, reason)
-        out = bash(fixed)
-        check(f"guard allows the suggested `{fixed}`", out.strip() == "", out)
-        # a subagent runs nonslop only as a plain call, not after a shell keyword or inside a script
-        if " -c " not in fixed and not fixed.startswith("if ") and "time " not in fixed:
-            out = bash(fixed, "a1")
-            check(f"guard allows a subagent the suggested `{fixed}`", out.strip() == "", out)
+        listed = [line[2:] for line in reason.splitlines() if line.startswith("  ")]
+        check(f"guard denies the unwrapped build `{command}` and lists {lines}, not how to turn it off",
+              '"deny"' in out and reason.startswith("nonslop: heavy build without the machine memory pool.")
+              and reason.endswith("(keep the rest of your command as it was).") and listed == lines
+              and "enforce" not in reason, out)
+        for line in lines:
+            out = bash(line)
+            check(f"guard allows the listed `{line}`", out.strip() == "", out)
+            out = bash(line, "a1")
+            check(f"guard allows a subagent the listed `{line}`", out.strip() == "", out)
     for command in ["nonslop heavy -- ./gradlew test", "nonslop heavy --kind gradle -- ./gradlew test",
                     "nonslop heavy -- timeout 600 ./gradlew test", "timeout 600 nonslop heavy -- ./gradlew test",
                     "sh -c 'nonslop heavy -- ./gradlew test'", "./gradlew --stop", "cargo fmt", "cargo --version",
@@ -449,9 +455,6 @@ def test_heavy_builds(repo: Path, work: Path) -> None:
         check(f"guard allows `{command}`", out.strip() == "", out)
     out = bash("nonslop heavy -- cargo test", "a1")
     check("guard allows a subagent's wrapped build", out.strip() == "", out)
-    out = bash("find . -name build.gradle -execdir ./gradlew test \\;")
-    check("guard denies a build `find -exec` runs, with the plain command to wrap",
-          '"deny"' in out and "Put `nonslop heavy -- ` before `./gradlew test`" in out, out)
 
     toml = config / "nonslop" / "machine.toml"
     for command in [f"echo 'enforce = false' > {toml}", f"cp /dev/null {toml.parent}/",

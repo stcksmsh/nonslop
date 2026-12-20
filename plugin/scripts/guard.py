@@ -2389,15 +2389,15 @@ class Guard:
                         for s in unwrapped(shlex.join(run), 1, self.deadline)]
         except OutOfTime:
             return None  # bash_verdict already judged what could not be read in time
-        heavy = [simple.argv for simple in simples if machine.heavy_kind(simple.argv)]
-        if not heavy:
+        # the parsed argv has wrappers and `exec`/`command` dropped; assignments go back in through `env`
+        lines = dict.fromkeys(shlex.join(["nonslop", "heavy", "--"] + (["env"] if simple.env else [])
+                                         + [f"{name}={value}" for name, value in simple.env.items()] + simple.argv)
+                              for simple in simples if machine.heavy_kind(simple.argv))
+        if not lines:
             return None
-        build = shlex.join(heavy[0])
-        fixed = machine.wrapped_command(command, heavy)
-        how = (f"Run it as:\n  {fixed}" if fixed else
-               f"Put `nonslop heavy -- ` before `{build}` and run that as its own command.")
-        return "heavy-build", (f"`{build}` is a heavy build and must wait for its memory reservation, so two builds "
-                               f"cannot run this machine out of memory together. {how}")
+        listed = "".join(f"\n  {line}" for line in lines)
+        return "heavy-build", ("heavy build without the machine memory pool. Run each build as its own command "
+                               f"through the wrapper:{listed}\n(keep the rest of your command as it was).")
 
     def attribution_verdict(self, command: str) -> tuple[str, str] | None:
         """A commit, tag or pull request whose message would credit Claude, unless the project opts out."""

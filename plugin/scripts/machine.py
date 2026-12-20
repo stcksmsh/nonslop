@@ -77,15 +77,8 @@ CARGO_HEAVY = {"build", "test", "check", "clippy", "run", "bench", "doc", "nexte
 # cargo's options before the subcommand that take a value, which is not the subcommand
 CARGO_VALUE = {"--manifest-path", "--color", "--config", "-Z", "-C", "--target-dir", "--lockfile-path", "--explain"}
 LOOKUP = re.compile(r"-[A-Za-z]*[vV][A-Za-z]*")  # `command -v` / `-V` prints where a program is, runs nothing
-# shell builtins `nonslop heavy` cannot exec, dropped from a suggestion: `exec -a name ./gradlew` -> `./gradlew`
-BUILTIN = re.compile(r"(?<![^ \t])(?:exec(?:[ \t]+-a[ \t]+\S+|[ \t]+-[cl]+)*|command(?:[ \t]+-p)?)[ \t]+")
 # `command -v gradle` only prints where gradle is; the parser reads it as `gradle`
 LOOKUP_COMMAND = re.compile(r"(?<![\w./-])command(?=[ \t]+-[A-Za-z]*[vV])")
-# what may stand before a command word: the start, a separator or an opening substitution or group
-COMMAND_START = re.compile(r"(?:^|[;&|(`\n{]|(?:^|\s)(?:-[A-Za-z]*c|eval)[ \t]+['\"])\s*$")
-KEYWORD_BEFORE = re.compile(r"(?:^|\s)(if|then|elif|else|do|while|until|!|time(?:[ \t]+-p)?)\s*$")
-SCRIPT_QUOTE = re.compile(r"(?:^|\s)(?:-[A-Za-z]*c|eval)[ \t]+(['\"])\s*$")
-TIMED = re.compile(r"time(?:[ \t]+-p)?[ \t]+")
 HEAVY_USAGE = "usage: nonslop heavy [--size <S> | --kind <kind>] [--no-wait] -- <cmd...>"
 MACHINE_USAGE = "usage: nonslop machine [use <profile> | profiles | init]"
 
@@ -332,47 +325,6 @@ def find_runs(argv: list[str]) -> list[list[str]]:
             end = next((j for j in range(i + 1, len(argv)) if argv[j] in (";", "+")), len(argv))
             runs.append(argv[i + 1:end])
     return runs
-
-
-def command_start(before: str) -> bool:
-    """Whether a word after the text `before` is where a command starts, not an argument of another."""
-    if COMMAND_START.search(before):
-        return True
-    keyword = KEYWORD_BEFORE.search(before)
-    return keyword is not None and command_start(before[:keyword.start(1)])
-
-
-def wrapped_command(command: str, builds: list[list[str]]) -> str | None:
-    """`command` with `nonslop heavy -- ` put before each command, where a command starts, whose argv
-    (wrappers and assignments already dropped, as shellcmd.parse gives it) is in `builds`: before its
-    wrappers (`timeout 600`), inside the quotes of a `bash -c` script, and as `nonslop heavy -- env FOO=1 ...`
-    before assignments, which keeps them set for the build and `nonslop` the first word, as the guard wants
-    it in a subagent. `exec` and `command` are dropped: they are shell builtins heavy cannot run. None when
-    no build starts a command in the text (one `find -exec` runs, or a very long command)."""
-    if len(command) > 4000:  # every word start is parsed to its end
-        return None
-    starts = []
-    for match in re.finditer(r"(?:^|(?<=[\s;&|()`'\"{]))(?=[^\s;&|()`'\"])", command):
-        at = match.start()
-        script = SCRIPT_QUOTE.search(command[:at])  # a `-c '...'` script ends at its closing quote
-        end = command.find(script.group(1), at) if script else -1
-        if (command_start(command[:at]) and not LOOKUP_COMMAND.match(command, at)
-                and (parsed := shellcmd.parse(command[at:end] if end >= 0 else command[at:]))
-                and parsed[0].argv in builds):
-            starts.append((at, parsed[0].argv[0]))
-    # `time ./gradlew` starts a command at both words: wrap once, after the keyword
-    starts = [(at, program) for at, program in starts if not any(TIMED.fullmatch(command[at:b]) for b, _ in starts)]
-    if not starts:
-        return None
-    for at, program in reversed(starts):
-        assigns = at + re.match(r"(?:[A-Za-z_]\w*=\S*[ \t]+)*", command[at:]).end()
-        rest = command[assigns:]
-        word = re.search(rf"(?<![^ \t]){re.escape(program)}(?![^ \t;&|)`'\"])", rest)
-        if word:  # builtins among the wrappers before the program: `nice command ./gradlew` -> `nice ./gradlew`
-            rest = BUILTIN.sub("", rest[:word.start()]) + rest[word.start():]
-        env = "env " if assigns > at else ""
-        command = f"{command[:at]}nonslop heavy -- {env}{command[at:assigns]}{rest}"
-    return command
 
 
 def scope_works() -> bool:
