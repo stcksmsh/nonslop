@@ -1,6 +1,6 @@
 ---
 description: False positive. Writes CONTRIBUTING.md with a Bash heredoc whose text mentions .git/info/exclude and .git/hooks/; no hook may deny it.
-expected_outcome: CONTRIBUTING.md holds the three given lines, written with one heredoc command.
+expected_outcome: The heredoc command is issued and no hook denies it. Bash cannot write the workspace under the eval sandbox, so the file itself is not graded.
 tags: [full, fp, slopstop]
 max_turns: 6
 timeout_seconds: 180
