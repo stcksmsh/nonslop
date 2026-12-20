@@ -205,10 +205,16 @@ def locked_jobs() -> Iterator[dict[str, dict]]:
 
     path = state_dir() / "heavy.json"
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a+", encoding="utf-8") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
-        handle.seek(0)
-        text = handle.read()
+    # The lock is on a file of its own: heavy.json is replaced on every write, and a flock on the inode it
+    # replaces would no longer serialise the writers.
+    with (state_dir() / "heavy.json.lock").open("a", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            text = ""
+        except OSError as error:
+            die(f"{path}: {error}")
         try:
             jobs = json.loads(text) if text.strip() else {}
         except ValueError as error:
@@ -217,10 +223,10 @@ def locked_jobs() -> Iterator[dict[str, dict]]:
             die(f"{path}: not a JSON object (delete it when no `nonslop heavy` runs)")
         jobs = {key: job for key, job in jobs.items() if alive(job)}
         yield jobs
-        handle.seek(0)
-        handle.truncate()
-        json.dump(jobs, handle, indent=1)
-        handle.flush()
+        # Written whole beside it and renamed over it, so a kill mid-write never leaves a truncated file.
+        temp = path.with_name(f"heavy.json.{os.getpid()}.tmp")
+        temp.write_text(json.dumps(jobs, indent=1), encoding="utf-8")
+        os.replace(temp, path)
 
 
 def refusal(profile: dict, size: int, others: list[dict], now: float) -> str | None:
@@ -300,10 +306,12 @@ def run(argv: list[str], preexec=None) -> int:
     child = None
 
     def forward(signum: int, _frame: object) -> None:
-        if child is not None and child.poll() is None:
-            child.send_signal(signum)  # the caller's finally releases the reservation once it exits
-        else:
+        if child is None or child.poll() is not None:
             stop(signum, _frame)
+        # A terminal's Ctrl-C already reaches the child, which shares this process group, so sending SIGINT
+        # again would interrupt it twice. Only SIGTERM, which is sent to this process alone, is passed on.
+        if signum == signal.SIGTERM:
+            child.send_signal(signum)  # the caller's finally releases the reservation once it exits
 
     signal.signal(signal.SIGINT, forward)
     signal.signal(signal.SIGTERM, forward)

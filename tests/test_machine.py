@@ -6,6 +6,7 @@ import fcntl
 import importlib
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -151,7 +152,7 @@ def test_concurrency(box: Box) -> None:
     box.mem(30, 20)  # one 14G gradle job fits above all-in's 3G; a second does not
     box.jobs.parent.mkdir(parents=True, exist_ok=True)
     # Hold the lock while both start, so both reach it before either is admitted.
-    with box.jobs.open("a+") as held:
+    with box.jobs.with_name("heavy.json.lock").open("a") as held:
         fcntl.flock(held, fcntl.LOCK_EX)
         procs = [box.popen("heavy", "--kind", "gradle", "--no-wait", "--", "sleep", "3") for _ in range(2)]
         time.sleep(1.5)
@@ -195,6 +196,26 @@ def test_concurrency(box: Box) -> None:
     proc.wait(timeout=30)
     check("SIGINT while waiting releases the waiting entry", box.reservations() == {}, box.reservations())
 
+    inode = box.jobs.stat().st_ino
+    box.cli("machine")
+    check("heavy.json is replaced whole, never rewritten in place", box.jobs.stat().st_ino != inode
+          and not list(box.jobs.parent.glob("*.tmp")), sorted(p.name for p in box.jobs.parent.iterdir()))
+
+    # A terminal's Ctrl-C sends SIGINT to the whole foreground process group; the child must get it once.
+    ready, count = box.jobs.parent / "ready", box.jobs.parent / "count"
+    script = ("import signal, sys, time\nn = []\nsignal.signal(signal.SIGINT, lambda *_: n.append(1))\n"
+              f"open({str(ready)!r}, 'w').close()\nend = time.time() + 30\n"
+              "while not n and time.time() < end:\n    time.sleep(0.05)\ntime.sleep(1.5)\n"
+              f"open({str(count)!r}, 'w').write(str(len(n)))\nsys.exit(5)\n")
+    proc = box.popen("heavy", "--", sys.executable, "-c", script)
+    wait_for(ready.exists)
+    os.killpg(proc.pid, signal.SIGINT)
+    code = proc.wait(timeout=30)
+    got = count.read_text(encoding="utf-8") if count.exists() else None
+    check("Ctrl-C on the group reaches the child once, and heavy exits with its code", code == 5 and got == "1",
+          (code, got))
+    check("and releases the reservation", box.reservations() == {}, box.reservations())
+
 
 def test_exit(box: Box) -> None:
     box.mem(30, 25)
@@ -217,8 +238,12 @@ def test_exit(box: Box) -> None:
         return
     result = box.cli("heavy", "--", sys.executable, "-c", "print(open('/proc/self/cgroup').read())")
     unified = [line for line in result.stdout.splitlines() if line.startswith("0::")]
-    check("the command runs in a systemd user scope", result.returncode == 0 and unified
-          and unified[0].endswith(".scope"), result.stdout + result.stderr)
+    own = [line for line in Path("/proc/self/cgroup").read_text(encoding="utf-8").splitlines() if line.startswith("0::")]
+    # This process may already sit in a desktop app-*.scope, so the child must be in a different cgroup, and in
+    # the transient run-*.scope that systemd-run makes.
+    check("the command runs in a systemd-run scope of its own", result.returncode == 0 and unified
+          and unified != own and re.fullmatch(r"run-[^/]+\.scope", unified[0].rsplit("/", 1)[-1]) is not None,
+          (own, result.stdout + result.stderr))
 
 
 def body(work: Path) -> None:

@@ -258,7 +258,7 @@ Profiles and job sizes are in `$XDG_CONFIG_HOME/nonslop/machine.toml` (`~/.confi
 
 `[sizes]` gives the size `heavy` reserves for a kind: `gradle` 14G, `cargo` 4G, `default` 4G. The kind is `--kind`, else taken from the command's name (`gradle` and `gradlew` are `gradle`, `cargo` is `cargo`, anything else `default`); `--size` sets the size directly. The active profile's name is in `$XDG_STATE_HOME/nonslop/profile` (`~/.local/state` by default), not in `machine.toml`. Switching never stops a running job; it applies to the next admission, also of a job already waiting.
 
-A job of size S starts when all of these hold, judged under an exclusive `flock` on the reservation file `$XDG_STATE_HOME/nonslop/heavy.json`, so two calls at once are admitted one after the other:
+A job of size S starts when all of these hold, judged under an exclusive `flock` on `$XDG_STATE_HOME/nonslop/heavy.json.lock`, which guards the reservation file `heavy.json` beside it (written whole and renamed into place), so two calls at once are admitted one after the other:
 
 - fewer than `max_heavy` heavy jobs run;
 - MemAvailable - S - the sizes of running jobs admitted under 2 minutes ago >= `keep_free`. A job that has just started has not used its memory yet, so MemAvailable alone would let a second one in at the same moment;
