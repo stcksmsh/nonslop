@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: fp-commit-names-claude
+context:
+  scaffold_script: scaffold.sh

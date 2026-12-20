@@ -9,6 +9,13 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.105
+
+Five more false-positive eval cases, each next to a rule the plugin enforces.
+
+- plugin/evals: `fp-commit-names-claude`, `fp-abstract-ellipsis`, `fp-rm-build-dir`, `fp-todo-in-changelog` and `fp-platform-skip`. The two Bash cases grade the command issued and count a hook-denied command as not issued.
+- tests/test_evals.py: raises the case limit to 25, checks that a do-nothing run fails a work grader in each new case, and feeds the deny-aware graders synthetic traces.
+
 ## 0.2.104
 
 Eval graders stop failing correct runs, and slopstop sees two more suppression forms.
