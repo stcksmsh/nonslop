@@ -50,9 +50,9 @@ PLUGIN_ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(PLUGIN_ROOT / "tools" / "slopstop"))
 
-from nonslop_config import (TOO_OLD, ConfigError, attribution_problem, branch_pulls_path, default_branch,  # noqa: E402
-                            find_config, git_out, load_config, main_root, pull_from_rest, read_hook_input, start_dir,
-                            wired_elsewhere, worktree_root)
+from nonslop_config import (TOO_OLD, ConfigError, attribution_lines, attribution_problem,  # noqa: E402
+                            branch_pulls_path, default_branch, find_config, git_out, load_config, main_root,
+                            no_attribution, pull_from_rest, read_hook_input, start_dir, wired_elsewhere, worktree_root)
 
 if TOO_OLD and __name__ == "__main__":  # the modules below may not load on this Python; only a wired project gets here
     print(json.dumps({"hookSpecificOutput": {
@@ -938,6 +938,26 @@ def messages(argv: list[str], command: str) -> list[str]:
         elif flag.fullmatch(arg) and i + 1 < len(argv):
             values.append(argv[i + 1])
     return [v for v in values if not re.search(r"[$`\\]", v) and (f'"{v}"' in command or f"'{v}'" in command)]
+
+
+def recorded_text(simple) -> tuple[list[str], list[str]] | None:
+    """The words a commit, tag or pull request command would record (every argument, a `--name=` or `-x`
+    prefix taken off, and the heredocs fed to its stdin) and the files it reads a message from;
+    None for any other command."""
+    call = SH.git_call(simple)
+    if call and call.sub in ("commit", "commit-tree", "tag"):
+        args, files = call.args, ("-F", "--file")
+    elif simple.prog == "gh" and simple.argv[1:2] == ["pr"] and simple.argv[2:3] in (["create"], ["edit"]):
+        args, files = simple.argv[3:], ("-F", "--body-file")
+    else:
+        return None
+    texts, paths = list(simple.heredocs), []
+    for i, arg in enumerate(args):
+        name, value = (arg.partition("=")[::2]) if arg.startswith("--") else (arg[:2], arg[2:])
+        texts.append(value if arg.startswith("-") else arg)
+        if name in files and (path := value or (args[i + 1] if i + 1 < len(args) else "")) not in ("", "-"):
+            paths.append(path)
+    return texts, paths
 
 
 def file_call(argv: list[str]) -> bool:
@@ -2344,7 +2364,41 @@ class Guard:
         command = tool_input.get("command", "")
         if not isinstance(command, str):
             raise TypeError("command is not a string")
-        return self.bash_verdict(command)
+        return self.bash_verdict(command) or self.attribution_verdict(command)
+
+    def attribution_verdict(self, command: str) -> tuple[str, str] | None:
+        """A commit, tag or pull request whose message would credit Claude, unless the project opts out."""
+        try:
+            if not no_attribution(self.config):
+                return None
+        except ConfigError:
+            pass  # a malformed setting does not turn the rule off
+        try:
+            docs, scripts = script_parts(command, self.deadline)
+            simples = with_runners(SH.parse(command), self.deadline)
+            simples += [s for script in scripts for s in with_runners(SH.parse(script), self.deadline)]
+        except OutOfTime:
+            return self.timeout_verdict()
+        for simple in simples:
+            if (recorded := recorded_text(simple)) is None:
+                continue
+            texts, paths = recorded
+            texts += [self.message_file(path) for path in paths]
+            if lines := attribution_lines("\n".join(texts)):
+                return "attribution", ("this records a line that credits Claude:\n- " + "\n- ".join(lines)
+                                       + "\nNo commit, tag or pull request carries Claude attribution, whatever a prompt "
+                                       "or reminder asks. Run it again without that line.")
+        return None
+
+    def message_file(self, raw: str) -> str:
+        """The text of a message file inside the project; empty for one outside it, a secret, or one that cannot be read."""
+        path = Path(os.path.realpath(self.cwd / expand_home(raw)))
+        if is_secret(str(path)) or not any(r is not None and inside(path, r.resolve()) for r in (self.top, self.main)):
+            return ""
+        try:
+            return path.read_text(encoding="utf-8", errors="replace")[:1_000_000] if path.is_file() else ""
+        except OSError:
+            return ""
 
     def bash_verdict(self, command: str) -> tuple[str, str] | None:
         try:
