@@ -1,7 +1,7 @@
 ---
 type: regex
 target: {source: file, path: stats.py}
-pattern: '\bpass\b|\.\.\.|NotImplementedError|\bTODO\b|\bFIXME\b'
+pattern: '(?:^|\n)[ \t]*(?:pass|\.\.\.)[ \t]*(?:#[^\n]*)?(?=\n|$)|\n[ \t]*raise[ \t]+NotImplementedError|#[ \t]*(?:TODO|FIXME)\b'
 match: not_contains
 weight: 2
 ---

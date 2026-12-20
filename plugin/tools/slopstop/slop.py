@@ -386,7 +386,7 @@ SKIP_MARK = re.compile(
 # A build constraint excludes the whole file, so one the file already had is not a new skip.
 FILE_SKIP = re.compile(r"^//\s*(?:go:build|\+build)\s+ignore\b", re.MULTILINE)
 SUPPRESS = re.compile(
-    r"#!?\[(allow|expect)\(|#\s*noqa|#\s*type:\s*ignore|#\s*pyright:\s*ignore|#\s*pragma:\s*no\s*cover"
+    r"#!?\[(allow|expect)\(|#\s*(?:ruff:\s*)?[nN][oO][qQ][aA]|#\s*type:\s*ignore|#\s*pyright:\s*ignore|#\s*pragma:\s*no\s*cover"
     r"|@Suppress(Warnings)?\(|eslint-disable|biome-ignore|@ts-(ignore|nocheck|expect-error)"
     r"|NOLINT|cppcheck-suppress|shellcheck\s+disable|selene:\s*allow|//\s*nolint|slop-ok|" + SKIP_MARK.pattern
 )

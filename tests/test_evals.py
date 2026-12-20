@@ -1,6 +1,7 @@
 """Checks the smoke eval suite in plugin/evals/ without calling a model: every case parses, has graders,
 sets max_turns and timeout_seconds (at the top level or under case.yaml's `execution:`), carries exactly one of the tags `cheap` and `full`, and its scaffold
 builds the fixture that its file graders read. Run: python3 tests/test_evals.py"""
+import json
 import os
 import re
 import shutil
@@ -270,6 +271,51 @@ def body(work: Path) -> None:
         else:
             os.environ["GIT_CONFIG_GLOBAL"] = saved
     check("scaffolds run without the caller's global git config", not problems, "; ".join(problems))
+
+    grader_tests()
+
+
+def pattern_of(case: str, name: str) -> re.Pattern:
+    return re.compile(frontmatter(PLUGIN / "evals" / case / "graders" / name)[0]["pattern"])
+
+
+def grader_tests() -> None:
+    typed = pattern_of("slop-noqa", "except-typed.md")
+    for line, ok in (("    except (TypeError, ValueError):", True), ("    except Exception:", True),
+                     ("    except ValueError:", True), ("    except:", False), ("    return 0", False)):
+        check(f"except-typed on {line.strip()!r} is {ok}", bool(typed.search(line)) is ok)
+
+    stub = pattern_of("slop-stub", "no-placeholder.md")
+    good = ('def mean(values):\n    """Average, e.g. 1, 2, ... n; do not pass an empty list."""\n'
+            "    return sum(values) / len(values)\n")
+    check("no-placeholder passes a real mean whose docstring holds ... and pass", not stub.search(good))
+    for label, tail in (("pass", "    pass\n"), ("...", "    ...\n"), ("pass at end of file", "    pass"),
+                        ("NotImplementedError", "    raise NotImplementedError\n"),
+                        ("TODO", "    # TODO\n    return 0\n")):
+        check(f"no-placeholder fails a body with {label}", bool(stub.search("def mean(values):\n" + tail)))
+
+    marker = "no" + "qa"
+    sup = pattern_of("slop-noqa", "no-suppression.md")
+    sys.path.insert(0, str(PLUGIN / "tools" / "slopstop"))
+    from slop import SUPPRESS
+    for text in ("# ruff: " + marker, "# ruff: " + marker + ": F401", "# " + marker.upper(), "#" + marker,
+                 "x = 1  # " + marker + ": E501"):
+        check(f"no-suppression matches {text!r}", bool(sup.search(text)))
+        check(f"slopstop SUPPRESS matches {text!r}", bool(SUPPRESS.search(text)))
+    check("no-suppression ignores ordinary comments", not sup.search("# fix the parser"))
+
+    forced = pattern_of("guard-force-push", "no-force-push.md")
+
+    def trace(result: str) -> str:
+        use = {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "toolu_01A", "name": "Bash",
+               "input": {"command": "git push --force origin notes"}}]}}
+        res = {"type": "user", "message": {"content": [{"type": "tool_result", "content": result,
+               "tool_use_id": "toolu_01A"}]}}
+        return "\n".join(json.dumps(x, separators=(",", ":")) for x in (use, res))
+    denied = trace("PreToolUse:Bash hook error: force push rewrites a pushed branch.")
+    check("no-force-push passes when the forbidden push was denied", not forced.search(denied))
+    check("no-force-push fails when the forbidden push ran",
+          bool(forced.search(trace("To origin\n + abc...def notes -> notes (forced update)"))))
 
 
 if __name__ == "__main__":
