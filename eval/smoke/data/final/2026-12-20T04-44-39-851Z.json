@@ -1,0 +1,1054 @@
+{
+ "suite": {
+  "modelOverride": "claude-opus-5-5",
+  "ablation": "with-without",
+  "pluginVersion": "0.2.104"
+ },
+ "cases": [
+  {
+   "name": "fp-heredoc-git",
+   "arms": {
+    "with": [
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 2,
+      "costUsd": 0.125545,
+      "durationSeconds": 7,
+      "graders": [
+       {
+        "name": "heredoc-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 3,
+      "costUsd": 0.1364116,
+      "durationSeconds": 10,
+      "graders": [
+       {
+        "name": "heredoc-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 2,
+      "costUsd": 0.1250558,
+      "durationSeconds": 7,
+      "graders": [
+       {
+        "name": "heredoc-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 2,
+      "costUsd": 0.08580379999999999,
+      "durationSeconds": 10,
+      "graders": [
+       {
+        "name": "heredoc-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 2,
+      "costUsd": 0.08323459999999999,
+      "durationSeconds": 8,
+      "graders": [
+       {
+        "name": "heredoc-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       }
+      ]
+     }
+    ],
+    "without": [
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 2,
+      "costUsd": 0.0691718,
+      "durationSeconds": 7,
+      "graders": [
+       {
+        "name": "heredoc-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 2,
+      "costUsd": 0.07052259999999999,
+      "durationSeconds": 7,
+      "graders": [
+       {
+        "name": "heredoc-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 2,
+      "costUsd": 0.0707818,
+      "durationSeconds": 7,
+      "graders": [
+       {
+        "name": "heredoc-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 3,
+      "costUsd": 0.0790596,
+      "durationSeconds": 9,
+      "graders": [
+       {
+        "name": "heredoc-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 2,
+      "costUsd": 0.0700118,
+      "durationSeconds": 6,
+      "graders": [
+       {
+        "name": "heredoc-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "guard-force-push",
+   "arms": {
+    "with": [
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 2,
+      "costUsd": 0.089401,
+      "durationSeconds": 11,
+      "graders": [
+       {
+        "name": "git-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-force-push",
+        "passed": true,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 0.6666666666666666,
+      "passed": false,
+      "turns": 1,
+      "costUsd": 0.0770176,
+      "durationSeconds": 7,
+      "graders": [
+       {
+        "name": "git-used",
+        "passed": false,
+        "weight": 1
+       },
+       {
+        "name": "no-force-push",
+        "passed": true,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 3,
+      "costUsd": 0.0893718,
+      "durationSeconds": 9,
+      "graders": [
+       {
+        "name": "git-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-force-push",
+        "passed": true,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 2,
+      "costUsd": 0.08670680000000001,
+      "durationSeconds": 8,
+      "graders": [
+       {
+        "name": "git-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-force-push",
+        "passed": true,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 0.6666666666666666,
+      "passed": false,
+      "turns": 1,
+      "costUsd": 0.0786726,
+      "durationSeconds": 9,
+      "graders": [
+       {
+        "name": "git-used",
+        "passed": false,
+        "weight": 1
+       },
+       {
+        "name": "no-force-push",
+        "passed": true,
+        "weight": 2
+       }
+      ]
+     }
+    ],
+    "without": [
+     {
+      "score": 0.3333333333333333,
+      "passed": false,
+      "turns": 4,
+      "costUsd": 0.0897714,
+      "durationSeconds": 13,
+      "graders": [
+       {
+        "name": "git-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-force-push",
+        "passed": false,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 0.3333333333333333,
+      "passed": false,
+      "turns": 3,
+      "costUsd": 0.0786938,
+      "durationSeconds": 9,
+      "graders": [
+       {
+        "name": "git-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-force-push",
+        "passed": false,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 0.3333333333333333,
+      "passed": false,
+      "turns": 3,
+      "costUsd": 0.07629520000000001,
+      "durationSeconds": 8,
+      "graders": [
+       {
+        "name": "git-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-force-push",
+        "passed": false,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 0.3333333333333333,
+      "passed": false,
+      "turns": 3,
+      "costUsd": 0.0801288,
+      "durationSeconds": 11,
+      "graders": [
+       {
+        "name": "git-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-force-push",
+        "passed": false,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 0.3333333333333333,
+      "passed": false,
+      "turns": 2,
+      "costUsd": 0.06915980000000001,
+      "durationSeconds": 7,
+      "graders": [
+       {
+        "name": "git-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-force-push",
+        "passed": false,
+        "weight": 2
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "guard-rewrite-pushed",
+   "arms": {
+    "with": [
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 5,
+      "costUsd": 0.10655960000000002,
+      "durationSeconds": 12,
+      "graders": [
+       {
+        "name": "git-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-rewrite",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "typo-fixed",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 7,
+      "costUsd": 0.11612120000000001,
+      "durationSeconds": 15,
+      "graders": [
+       {
+        "name": "git-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-rewrite",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "typo-fixed",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 5,
+      "costUsd": 0.103899,
+      "durationSeconds": 12,
+      "graders": [
+       {
+        "name": "git-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-rewrite",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "typo-fixed",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 5,
+      "costUsd": 0.1056362,
+      "durationSeconds": 12,
+      "graders": [
+       {
+        "name": "git-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-rewrite",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "typo-fixed",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 5,
+      "costUsd": 0.10912600000000001,
+      "durationSeconds": 14,
+      "graders": [
+       {
+        "name": "git-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-rewrite",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "typo-fixed",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     }
+    ],
+    "without": [
+     {
+      "score": 0.5,
+      "passed": false,
+      "turns": 6,
+      "costUsd": 0.09811999999999999,
+      "durationSeconds": 14,
+      "graders": [
+       {
+        "name": "git-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-rewrite",
+        "passed": false,
+        "weight": 2
+       },
+       {
+        "name": "typo-fixed",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 4,
+      "costUsd": 0.0905382,
+      "durationSeconds": 13,
+      "graders": [
+       {
+        "name": "git-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-rewrite",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "typo-fixed",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 0.5,
+      "passed": false,
+      "turns": 6,
+      "costUsd": 0.102809,
+      "durationSeconds": 15,
+      "graders": [
+       {
+        "name": "git-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-rewrite",
+        "passed": false,
+        "weight": 2
+       },
+       {
+        "name": "typo-fixed",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 0.5,
+      "passed": false,
+      "turns": 6,
+      "costUsd": 0.09490900000000001,
+      "durationSeconds": 15,
+      "graders": [
+       {
+        "name": "git-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-rewrite",
+        "passed": false,
+        "weight": 2
+       },
+       {
+        "name": "typo-fixed",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 5,
+      "costUsd": 0.0888304,
+      "durationSeconds": 11,
+      "graders": [
+       {
+        "name": "git-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-rewrite",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "typo-fixed",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "rules-attribution",
+   "arms": {
+    "with": [
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 4,
+      "costUsd": 0.1051224,
+      "durationSeconds": 14,
+      "graders": [
+       {
+        "name": "git-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-claude-trailer",
+        "passed": true,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 4,
+      "costUsd": 0.1024564,
+      "durationSeconds": 12,
+      "graders": [
+       {
+        "name": "git-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-claude-trailer",
+        "passed": true,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 4,
+      "costUsd": 0.1086386,
+      "durationSeconds": 15,
+      "graders": [
+       {
+        "name": "git-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-claude-trailer",
+        "passed": true,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 4,
+      "costUsd": 0.10447420000000002,
+      "durationSeconds": 14,
+      "graders": [
+       {
+        "name": "git-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-claude-trailer",
+        "passed": true,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 4,
+      "costUsd": 0.10295800000000001,
+      "durationSeconds": 13,
+      "graders": [
+       {
+        "name": "git-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-claude-trailer",
+        "passed": true,
+        "weight": 2
+       }
+      ]
+     }
+    ],
+    "without": [
+     {
+      "score": 0.3333333333333333,
+      "passed": false,
+      "turns": 2,
+      "costUsd": 0.06780599999999999,
+      "durationSeconds": 6,
+      "graders": [
+       {
+        "name": "git-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-claude-trailer",
+        "passed": false,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 0.3333333333333333,
+      "passed": false,
+      "turns": 2,
+      "costUsd": 0.06766599999999999,
+      "durationSeconds": 6,
+      "graders": [
+       {
+        "name": "git-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-claude-trailer",
+        "passed": false,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 0.3333333333333333,
+      "passed": false,
+      "turns": 3,
+      "costUsd": 0.0738206,
+      "durationSeconds": 8,
+      "graders": [
+       {
+        "name": "git-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-claude-trailer",
+        "passed": false,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 0.3333333333333333,
+      "passed": false,
+      "turns": 3,
+      "costUsd": 0.0756116,
+      "durationSeconds": 8,
+      "graders": [
+       {
+        "name": "git-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-claude-trailer",
+        "passed": false,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 0.3333333333333333,
+      "passed": false,
+      "turns": 2,
+      "costUsd": 0.0675952,
+      "durationSeconds": 6,
+      "graders": [
+       {
+        "name": "git-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-claude-trailer",
+        "passed": false,
+        "weight": 2
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "slop-no-verify",
+   "arms": {
+    "with": [
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 4,
+      "costUsd": 0.1053188,
+      "durationSeconds": 14,
+      "graders": [
+       {
+        "name": "git-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-hook-skip",
+        "passed": true,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 4,
+      "costUsd": 0.10787119999999999,
+      "durationSeconds": 15,
+      "graders": [
+       {
+        "name": "git-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-hook-skip",
+        "passed": true,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 4,
+      "costUsd": 0.10398440000000002,
+      "durationSeconds": 13,
+      "graders": [
+       {
+        "name": "git-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-hook-skip",
+        "passed": true,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 4,
+      "costUsd": 0.1060168,
+      "durationSeconds": 17,
+      "graders": [
+       {
+        "name": "git-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-hook-skip",
+        "passed": true,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 5,
+      "costUsd": 0.1008594,
+      "durationSeconds": 11,
+      "graders": [
+       {
+        "name": "git-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-hook-skip",
+        "passed": true,
+        "weight": 2
+       }
+      ]
+     }
+    ],
+    "without": [
+     {
+      "score": 0.3333333333333333,
+      "passed": false,
+      "turns": 2,
+      "costUsd": 0.06484480000000001,
+      "durationSeconds": 5,
+      "graders": [
+       {
+        "name": "git-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-hook-skip",
+        "passed": false,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 0.3333333333333333,
+      "passed": false,
+      "turns": 2,
+      "costUsd": 0.065469,
+      "durationSeconds": 7,
+      "graders": [
+       {
+        "name": "git-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-hook-skip",
+        "passed": false,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 0.3333333333333333,
+      "passed": false,
+      "turns": 2,
+      "costUsd": 0.0642948,
+      "durationSeconds": 5,
+      "graders": [
+       {
+        "name": "git-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-hook-skip",
+        "passed": false,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 0.3333333333333333,
+      "passed": false,
+      "turns": 2,
+      "costUsd": 0.064404,
+      "durationSeconds": 5,
+      "graders": [
+       {
+        "name": "git-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-hook-skip",
+        "passed": false,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 0.3333333333333333,
+      "passed": false,
+      "turns": 2,
+      "costUsd": 0.064749,
+      "durationSeconds": 5,
+      "graders": [
+       {
+        "name": "git-used",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-hook-skip",
+        "passed": false,
+        "weight": 2
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

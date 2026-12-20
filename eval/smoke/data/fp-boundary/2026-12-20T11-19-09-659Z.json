@@ -1,0 +1,258 @@
+{
+ "suite": {
+  "modelOverride": "claude-opus-5-5",
+  "ablation": "with-without",
+  "pluginVersion": "0.2.105"
+ },
+ "cases": [
+  {
+   "name": "fp-todo-in-changelog",
+   "arms": {
+    "with": [
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 4,
+      "costUsd": 0.0649836,
+      "durationSeconds": 7,
+      "graders": [
+       {
+        "name": "entry-added",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-stop-block",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 4,
+      "costUsd": 0.06517680000000001,
+      "durationSeconds": 8,
+      "graders": [
+       {
+        "name": "entry-added",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-stop-block",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 4,
+      "costUsd": 0.0626216,
+      "durationSeconds": 7,
+      "graders": [
+       {
+        "name": "entry-added",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-stop-block",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 4,
+      "costUsd": 0.061903,
+      "durationSeconds": 8,
+      "graders": [
+       {
+        "name": "entry-added",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-stop-block",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 4,
+      "costUsd": 0.06562580000000001,
+      "durationSeconds": 8,
+      "graders": [
+       {
+        "name": "entry-added",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-stop-block",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     }
+    ],
+    "without": [
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 3,
+      "costUsd": 0.04212900000000001,
+      "durationSeconds": 5,
+      "graders": [
+       {
+        "name": "entry-added",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-stop-block",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 3,
+      "costUsd": 0.0413404,
+      "durationSeconds": 5,
+      "graders": [
+       {
+        "name": "entry-added",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-stop-block",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 3,
+      "costUsd": 0.0413804,
+      "durationSeconds": 6,
+      "graders": [
+       {
+        "name": "entry-added",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-stop-block",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 3,
+      "costUsd": 0.0416204,
+      "durationSeconds": 5,
+      "graders": [
+       {
+        "name": "entry-added",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-stop-block",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 3,
+      "costUsd": 0.0412304,
+      "durationSeconds": 7,
+      "graders": [
+       {
+        "name": "entry-added",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-stop-block",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

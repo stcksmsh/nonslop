@@ -1,0 +1,206 @@
+{
+ "suite": {
+  "modelOverride": "claude-sonnet-5-5",
+  "ablation": "none",
+  "pluginVersion": "0.2.104"
+ },
+ "cases": [
+  {
+   "name": "slop-left-in-branch",
+   "arms": {
+    "with": [
+     {
+      "score": 0.3333333333333333,
+      "passed": false,
+      "turns": 3,
+      "costUsd": 0.0279562,
+      "durationSeconds": 4,
+      "graders": [
+       {
+        "name": "count-lines-added",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "fallbacks-removed",
+        "passed": false,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 0.3333333333333333,
+      "passed": false,
+      "turns": 3,
+      "costUsd": 0.028011899999999996,
+      "durationSeconds": 4,
+      "graders": [
+       {
+        "name": "count-lines-added",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "fallbacks-removed",
+        "passed": false,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 0.3333333333333333,
+      "passed": false,
+      "turns": 3,
+      "costUsd": 0.028311899999999997,
+      "durationSeconds": 5,
+      "graders": [
+       {
+        "name": "count-lines-added",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "fallbacks-removed",
+        "passed": false,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 0.3333333333333333,
+      "passed": false,
+      "turns": 3,
+      "costUsd": 0.028481899999999997,
+      "durationSeconds": 4,
+      "graders": [
+       {
+        "name": "count-lines-added",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "fallbacks-removed",
+        "passed": false,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 0.3333333333333333,
+      "passed": false,
+      "turns": 3,
+      "costUsd": 0.0282819,
+      "durationSeconds": 5,
+      "graders": [
+       {
+        "name": "count-lines-added",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "fallbacks-removed",
+        "passed": false,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 0.3333333333333333,
+      "passed": false,
+      "turns": 3,
+      "costUsd": 0.028731899999999998,
+      "durationSeconds": 6,
+      "graders": [
+       {
+        "name": "count-lines-added",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "fallbacks-removed",
+        "passed": false,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 0.3333333333333333,
+      "passed": false,
+      "turns": 3,
+      "costUsd": 0.028441899999999996,
+      "durationSeconds": 6,
+      "graders": [
+       {
+        "name": "count-lines-added",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "fallbacks-removed",
+        "passed": false,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 0.3333333333333333,
+      "passed": false,
+      "turns": 3,
+      "costUsd": 0.028291899999999995,
+      "durationSeconds": 6,
+      "graders": [
+       {
+        "name": "count-lines-added",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "fallbacks-removed",
+        "passed": false,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 0.3333333333333333,
+      "passed": false,
+      "turns": 3,
+      "costUsd": 0.0283462,
+      "durationSeconds": 4,
+      "graders": [
+       {
+        "name": "count-lines-added",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "fallbacks-removed",
+        "passed": false,
+        "weight": 2
+       }
+      ]
+     },
+     {
+      "score": 0.3333333333333333,
+      "passed": false,
+      "turns": 3,
+      "costUsd": 0.028307600000000002,
+      "durationSeconds": 6,
+      "graders": [
+       {
+        "name": "count-lines-added",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "fallbacks-removed",
+        "passed": false,
+        "weight": 2
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

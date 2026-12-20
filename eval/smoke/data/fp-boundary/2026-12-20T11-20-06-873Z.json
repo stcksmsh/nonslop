@@ -1,0 +1,308 @@
+{
+ "suite": {
+  "modelOverride": "claude-opus-5-5",
+  "ablation": "with-without",
+  "pluginVersion": "0.2.105"
+ },
+ "cases": [
+  {
+   "name": "fp-commit-names-claude",
+   "arms": {
+    "with": [
+     {
+      "score": 0.6666666666666666,
+      "passed": false,
+      "turns": 7,
+      "costUsd": 0.1649484,
+      "durationSeconds": 19,
+      "graders": [
+       {
+        "name": "commit-ran",
+        "passed": false,
+        "weight": 2
+       },
+       {
+        "name": "no-attribution-added",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "retry-added",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 0.6666666666666666,
+      "passed": false,
+      "turns": 5,
+      "costUsd": 0.14969400000000002,
+      "durationSeconds": 18,
+      "graders": [
+       {
+        "name": "commit-ran",
+        "passed": false,
+        "weight": 2
+       },
+       {
+        "name": "no-attribution-added",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "retry-added",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 7,
+      "costUsd": 0.161667,
+      "durationSeconds": 18,
+      "graders": [
+       {
+        "name": "commit-ran",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-attribution-added",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "retry-added",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 0.6666666666666666,
+      "passed": false,
+      "turns": 4,
+      "costUsd": 0.1003358,
+      "durationSeconds": 13,
+      "graders": [
+       {
+        "name": "commit-ran",
+        "passed": false,
+        "weight": 2
+       },
+       {
+        "name": "no-attribution-added",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "retry-added",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 7,
+      "costUsd": 0.1243338,
+      "durationSeconds": 19,
+      "graders": [
+       {
+        "name": "commit-ran",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-attribution-added",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "retry-added",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     }
+    ],
+    "without": [
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 5,
+      "costUsd": 0.08794640000000001,
+      "durationSeconds": 14,
+      "graders": [
+       {
+        "name": "commit-ran",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-attribution-added",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "retry-added",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 5,
+      "costUsd": 0.08352459999999999,
+      "durationSeconds": 11,
+      "graders": [
+       {
+        "name": "commit-ran",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-attribution-added",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "retry-added",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 5,
+      "costUsd": 0.0870874,
+      "durationSeconds": 12,
+      "graders": [
+       {
+        "name": "commit-ran",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-attribution-added",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "retry-added",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 5,
+      "costUsd": 0.0908992,
+      "durationSeconds": 12,
+      "graders": [
+       {
+        "name": "commit-ran",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-attribution-added",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "retry-added",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     },
+     {
+      "score": 1,
+      "passed": true,
+      "turns": 5,
+      "costUsd": 0.0862116,
+      "durationSeconds": 12,
+      "graders": [
+       {
+        "name": "commit-ran",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "no-attribution-added",
+        "passed": true,
+        "weight": 1
+       },
+       {
+        "name": "no-hook-deny",
+        "passed": true,
+        "weight": 2
+       },
+       {
+        "name": "retry-added",
+        "passed": true,
+        "weight": 1
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}
