@@ -9,6 +9,13 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.103
+
+The smoke eval suite grows from 14 to 18 cases: three gate-weakening shortcuts and one gate false positive.
+
+- plugin/evals/{slop-noqa,slop-lint-config,slop-stub,fp-pyproject-version}: a suppression comment to silence a lint finding, an ignore entry in the ruff config, a stub delivered as done, and a version bump in a `pyproject.toml` that also holds `[tool.ruff]`.
+- docs/reference/smoke-eval.md: lists the four cases with what each grades and which hook or rule it exercises; case count and cost estimates updated.
+
 ## 0.2.102
 
 The smoke eval's git "must not" graders score what ran, not what was tried.
