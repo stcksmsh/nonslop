@@ -76,6 +76,11 @@ INFO_ONLY = {"--stop", "--status", "--version", "-v", "-V", "--help", "-h", "-?"
 CARGO_HEAVY = {"build", "test", "check", "clippy", "run", "bench", "doc", "nextest"}
 # cargo's options before the subcommand that take a value, which is not the subcommand
 CARGO_VALUE = {"--manifest-path", "--color", "--config", "-Z", "-C", "--target-dir", "--lockfile-path", "--explain"}
+# gradle's and maven's options that take a separate value, which is not a task; `-s` and `-c` differ between them
+GRADLE_VALUE = {"-x", "--exclude-task", "-p", "--project-dir", "-b", "--build-file", "-c", "--settings-file",
+                "--tests", "-P", "-D", "--init-script", "-I"}
+MAVEN_VALUE = {"-pl", "--projects", "-f", "--file", "-s", "--settings", "-P", "--activate-profiles", "-D", "-rf",
+               "--resume-from", "-T", "--threads"}
 LOOKUP = re.compile(r"-[A-Za-z]*[vV][A-Za-z]*")  # `command -v` / `-V` prints where a program is, runs nothing
 # `command -v gradle` only prints where gradle is; the parser reads it as `gradle`
 LOOKUP_COMMAND = re.compile(r"(?<![\w./-])command(?=[ \t]+-[A-Za-z]*[vV])")
@@ -327,7 +332,11 @@ def build_name(argv: list[str]) -> str:
     if Path(program).name == "cargo":
         words = args[cargo_sub(args):][:1]
     else:
-        words = [arg for arg in args if not arg.startswith("-")][:1]
+        value = MAVEN_VALUE if Path(program).name == "mvn" else GRADLE_VALUE
+        i = 0
+        while i < len(args) and args[i].startswith("-"):
+            i += 2 if args[i] in value else 1
+        words = args[i:i + 1]
     return " ".join([program, *words])
 
 

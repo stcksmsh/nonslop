@@ -161,7 +161,13 @@ def test_heavy_kind() -> None:
     check("find_runs gives each -exec command up to its terminator", runs == [["./gradlew", "test"], ["cat", "{}"]], runs)
     for command, name in {"cargo --manifest-path a/Cargo.toml test --release": "cargo test",
                           "cargo +nightly -Z x build": "cargo build", "./gradlew --info test -x lint": "./gradlew test",
-                          "mvn -q package": "mvn package", "gradle": "gradle"}.items():
+                          "mvn -q package": "mvn package", "gradle": "gradle",
+                          "./gradlew -x lint test": "./gradlew test", "./gradlew --tests Foo test": "./gradlew test",
+                          "gradle -p sub build": "gradle build", "gradle -P k=v -D a=b -Pc=d check": "gradle check",
+                          "gradle --init-script i.gradle -I j.gradle -c s.gradle -b b.gradle build": "gradle build",
+                          "gradle -s build": "gradle build", "mvn -pl core package": "mvn package",
+                          "mvn -f p.xml -s s.xml -P prof -D x=1 -Dy=2 -rf :core -T 4 install": "mvn install",
+                          "mvn --projects core --threads 2C verify": "mvn verify"}.items():
         got = machine.build_name(command.split())
         check(f"build_name({command!r}) is {name!r}", got == name, got)
 

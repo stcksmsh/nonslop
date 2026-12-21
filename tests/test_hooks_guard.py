@@ -410,7 +410,8 @@ def test_heavy_builds(repo: Path, work: Path) -> None:
     # (command, builds the deny names, the command with `nonslop heavy -- ` put before each build program by hand,
     #  the same with it put at the start of each simple command, a leading assignment as `env` and no `exec`, as a
     #  subagent is told; None where the slice guard's plain-call rule refuses that in a subagent: a word the shell
-    #  expands, which the subagent writes out literally, or `if`)
+    #  expands, which the subagent writes out literally, or a build inside `if`, a loop, `{ }`, `!` or `$( )`, which
+    #  it splits out as its own command)
     w = "nonslop heavy -- "
     for command, names, fixed, sub_fixed in [
             ("./gradlew test", ["./gradlew test"], w + "./gradlew test", w + "./gradlew test"),
@@ -438,6 +439,12 @@ def test_heavy_builds(repo: Path, work: Path) -> None:
             ("echo ./gradlew test; ./gradlew test", ["./gradlew test"], "echo ./gradlew test; " + w + "./gradlew test",
              "echo ./gradlew test; " + w + "./gradlew test"),
             ("if cargo test; then echo ok; fi", ["cargo test"], "if " + w + "cargo test; then echo ok; fi", None),
+            ("for d in a b; do cargo test; done", ["cargo test"], "for d in a b; do " + w + "cargo test; done", None),
+            ("while true; do cargo test; done", ["cargo test"], "while true; do " + w + "cargo test; done", None),
+            ("until false; do cargo test; done", ["cargo test"], "until false; do " + w + "cargo test; done", None),
+            ("{ cargo test; }", ["cargo test"], "{ " + w + "cargo test; }", None),
+            ("! cargo test", ["cargo test"], "! " + w + "cargo test", None),
+            ("echo $(cargo test)", ["cargo test"], "echo $(" + w + "cargo test)", None),
             ("cargo --manifest-path a/Cargo.toml test", ["cargo test"], w + "cargo --manifest-path a/Cargo.toml test",
              w + "cargo --manifest-path a/Cargo.toml test"),
             ("cargo --color always build", ["cargo build"], w + "cargo --color always build",
