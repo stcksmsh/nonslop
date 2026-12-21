@@ -2394,9 +2394,13 @@ class Guard:
         if not names:
             return None
         listed = ", ".join(f"`{name}`" for name in names)
-        return "heavy-build", (f"heavy build without the machine memory pool: {listed}. Put `nonslop heavy -- ` "
-                               "directly before the build program, inside any timeout/sudo/env/nice wrapper, and keep "
-                               "its arguments exactly as written (e.g. `timeout 600 nonslop heavy -- ./gradlew test`).")
+        # a subagent may run nonslop only as the first word of a command, so it wraps the whole command
+        how = ("Put `nonslop heavy -- ` at the very start of the command, before any timeout/sudo/env/nice wrapper, "
+               "and keep the rest exactly as written (e.g. `nonslop heavy -- timeout 600 ./gradlew test`)."
+               if self.subagent else
+               "Put `nonslop heavy -- ` directly before the build program, inside any timeout/sudo/env/nice wrapper, "
+               "and keep its arguments exactly as written (e.g. `timeout 600 nonslop heavy -- ./gradlew test`).")
+        return "heavy-build", f"heavy build without the machine memory pool: {listed}. {how}"
 
     def attribution_verdict(self, command: str) -> tuple[str, str] | None:
         """A commit, tag or pull request whose message would credit Claude, unless the project opts out."""
