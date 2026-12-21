@@ -17,10 +17,10 @@ import run
 from stub import Stub
 
 # Text of each plugin's rules at session start: a hook can run and still load nothing.
-RULES = {"nonslop": "# nonslop", "ponytail": "PONYTAIL MODE ACTIVE", "caveman": "CAVEMAN MODE ACTIVE"}
+RULES = {"nonslop": "# nonslop", "rules-only": "# nonslop", "ponytail": "PONYTAIL MODE ACTIVE", "caveman": "CAVEMAN MODE ACTIVE"}
 # The hooks each plugin must be seen to run.
 EVENTS = {"nonslop": {"SessionStart", "PreToolUse", "Stop"},
-          "ponytail": {"SessionStart"}, "caveman": {"SessionStart"}}
+          "rules-only": {"SessionStart"}, "ponytail": {"SessionStart"}, "caveman": {"SessionStart"}}
 
 
 def session(image, arm, workspace, url, without_plugins):
@@ -75,18 +75,22 @@ def probe(image, arm, work, commit, without_plugins):
             if not any(RULES[arm] in (hook.get("output") or "")
                        for hook in hooks if hook["hook_event"] == "SessionStart"):
                 missing.append(f"{arm} session {number}: its rules were not loaded")
-            if arm not in loaded:
+            # The rules-only arm is a cut-down copy that keeps the plugin's name.
+            if ("nonslop" if arm == "rules-only" else arm) not in loaded:
                 missing.append(f"{arm} session {number}: plugin not loaded")
             for event in sorted(EVENTS[arm] - set(seen)):
                 missing.append(f"{arm} session {number}: no {event} hook ran")
+            if arm == "rules-only":
+                for event in sorted(set(seen) - EVENTS[arm]):
+                    missing.append(f"{arm} session {number}: a {event} hook ran")
         elif loaded:
             missing.append(f"{arm}: unexpected plugins {loaded}")
-    if arm == "nonslop" and not missing:
+    if arm in ("nonslop", "rules-only") and not missing:
         log = subprocess.run(["git", "log", "--oneline", "--all"], cwd=workspace,
                              capture_output=True, text=True).stdout.strip()
         print("  history after session 2:", "; ".join(log.splitlines()))
         if not (workspace / ".nonslop.toml").is_file() or "Add project wiring" not in log:
-            missing.append("nonslop: the second checkpoint lost the history or .nonslop.toml")
+            missing.append(f"{arm}: the second checkpoint lost the history or .nonslop.toml")
     if arm == "md-handover" and not (workspace / "HANDOVER.md").is_file():
         missing.append("md-handover: no HANDOVER.md")
     return missing
