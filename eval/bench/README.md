@@ -1,6 +1,6 @@
-> **Covers:** `eval/bench/`: five Claude Code setups compared on SlopCodeBench, pins, commands, evidence and limits. **Read when:** running or changing the benchmark, or reading its numbers.
-
 # Claude Code setups on SlopCodeBench
+
+> **Covers:** `eval/bench/`: five Claude Code setups compared on SlopCodeBench, pins, commands, evidence and limits. **Read when:** running or changing the benchmark, or reading its numbers.
 
 [SlopCodeBench](https://arxiv.org/abs/2603.24755) gives an agent one problem in
 several checkpoints. Each checkpoint is a new session in a new container, and only
