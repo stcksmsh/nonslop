@@ -11,7 +11,7 @@ From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:"
 
 ## 0.2.110
 
-The Bash guard denies hand-written CI waits and names the replacement: `gh pr checks --watch`, a foreground `gh run watch`, a loop (or `watch`) that sleeps between CI reads, and a foreground `sleep` over 5 seconds beside a CI read or on its own. Waiting for a local server or file, a single CI read, background sleeps and `nonslop ci <pr>` stay allowed.
+The Bash guard denies hand-written CI waits and names the replacement: `gh pr checks --watch`, a foreground `gh run watch`, a loop (or `watch`) that sleeps between CI reads, and a foreground `sleep` over 5 seconds beside a CI read or on its own. Waiting for a local server or file, a single CI read, a `for` loop that reads each item once, background sleeps and `nonslop ci <pr>` stay allowed.
 
 Upgrade: nothing. `[rules] ci_polling = false` turns the rule off.
 

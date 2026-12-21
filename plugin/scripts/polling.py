@@ -13,7 +13,11 @@ SH = importlib.import_module("shellcmd")  # guard.py put slopstop on the path
 
 LIMIT = 5  # seconds a foreground sleep may take
 UNITS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
-CI_PATH = re.compile(r"(?:^|/)(?:check-runs|check-suites|status|statuses|actions/runs)(?=/|\?|$)")
+CI_PATH = re.compile(r"(?:^|/)(?:commits/[^?]*/(?:status|statuses)|check-runs|check-suites|actions/runs"
+                     r"|actions/workflows/[^/?]+/runs)(?=/|\?|$)")
+API_REPO = re.compile(r"/?repos/([^/{}:$]+/[^/{}?$]+)/")
+PULL_URL = re.compile(r"https://([^/\s]+)/([^/\s]+/[^/\s]+)/pull/\d+\S*")
+FOR_VAR = re.compile(r"for\s+([A-Za-z_]\w*)\s+in\b")
 # options of `gh pr checks|view` and `gh run list|view|watch` whose next word is their value
 GH_VALUED = {"-R", "--repo", "-i", "--interval", "-q", "--jq", "--json", "-t", "--template", "-L", "--limit", "-b",
              "--branch", "-w", "--workflow", "-j", "--job", "-s", "--status", "-c", "--commit", "-e", "--event",
@@ -43,19 +47,51 @@ def gh_words(argv: list[str], api_valued: set[str]) -> list[str]:
     return words
 
 
-def ci_read(simple, api_valued: set[str]) -> tuple[str, str | None] | None:
-    """(`pr` or `run`, the number the command names) for a `gh` call that reads CI state."""
+def named_repo(simple, words: list[str]) -> str | None:
+    """The repository a gh call names itself: `-R`, a pull request or API URL, or `GH_REPO=`."""
+    args = simple.argv[1:]
+    for i, arg in enumerate(args):
+        if arg in ("-R", "--repo") and i + 1 < len(args):
+            return args[i + 1]
+        if arg.startswith("--repo="):
+            return arg.removeprefix("--repo=")
+        if arg.startswith("-R") and len(arg) > 2:
+            return arg[2:].removeprefix("=")
+    for word in words[1:]:
+        if url := PULL_URL.fullmatch(word):
+            return url[2] if url[1] == "github.com" else f"{url[1]}/{url[2]}"
+        if words[0] == "api" and (found := API_REPO.match(word)):
+            return found[1]
+    return simple.env.get("GH_REPO")
+
+
+def writes(argv: list[str]) -> bool:
+    """Whether a `gh api` call sends something instead of reading."""
+    method, fields = None, False
+    for i, arg in enumerate(argv):
+        if arg in ("-X", "--method") and i + 1 < len(argv):
+            method = argv[i + 1]
+        elif given := re.match(r"(?:-X=?|--method=)(.+)", arg):
+            method = given[1]
+        elif re.match(r"-[fF]|--(?:raw-)?field\b|--input\b", arg):
+            fields = True
+    return method.upper() != "GET" if method else fields
+
+
+def ci_read(simple, api_valued: set[str]) -> tuple[str, str | None, str | None] | None:
+    """(`pr` or `run`, the number the command names, the repository it names) for a `gh` call that
+    reads CI state."""
     if simple.prog != "gh":
         return None
     words = gh_words(simple.argv, api_valued)
     group, sub, target = [*words, "", "", ""][:3]
     if group == "pr" and sub in ("checks", "view"):
         number = re.fullmatch(r"#?(\d+)|https://\S+/pull/(\d+)\S*", target)
-        return "pr", number and (number[1] or number[2])
+        return "pr", number and (number[1] or number[2]), named_repo(simple, words)
     if group == "run" and sub in ("list", "view"):
-        return "run", target if sub == "view" and target.isdigit() else None
-    if group == "api" and any(CI_PATH.search(word) for word in words[1:]):
-        return "run", None
+        return "run", target if sub == "view" and target.isdigit() else None, named_repo(simple, words)
+    if group == "api" and any(CI_PATH.search(word) for word in words[1:]) and not writes(simple.argv):
+        return "run", None, named_repo(simple, words)
     return None
 
 
@@ -93,16 +129,24 @@ def watched(argv: list[str]) -> str:
     return " ".join(argv[i:])
 
 
-def at_command_start(prefix: str) -> bool:
-    """Whether a word written right after `prefix` is a command name or keyword of this text: not inside
-    quotes, a comment, a heredoc or a substitution, and not an argument."""
-    tokens = SH._lex(prefix + MARK)[0]
-    if not tokens or tokens[-1] != ("w", MARK):
-        return False
-    before = len(tokens) - 2
-    while before >= 0 and tokens[before][0] == "w" and tokens[before][1] in BEFORE_COMMAND:
-        before -= 1
-    return before < 0 or tokens[before][0] == "o" and tokens[before][1] in SH.SEPARATORS
+def command_words(text: str) -> list[re.Match]:
+    """The loop keywords in `text` that stand at a command start: not inside quotes, a comment, a heredoc
+    or a substitution, and not an argument. One lex of the whole text, each keyword marked by number."""
+    matches = list(LOOP_WORD.finditer(text))
+    parts = LOOP_WORD.split(text)
+    parts[1::2] = [f"{MARK}{i}" for i in range(len(matches))]
+    found, start = [], True
+    for kind, word in SH._lex("".join(parts))[0]:
+        if kind != "w":
+            start = kind == "o" and word in SH.SEPARATORS
+            continue
+        if word.startswith(MARK) and word.removeprefix(MARK).isdigit():
+            match = matches[int(word.removeprefix(MARK))]
+            word = match[1]
+            if start:
+                found.append(match)
+        start = start and word in BEFORE_COMMAND
+    return found
 
 
 def loops(texts: list[str], shell_body) -> list[str]:
@@ -117,9 +161,7 @@ def loops(texts: list[str], shell_body) -> list[str]:
         todo += SH._lex(text)[1]
         todo += [body for simple in SH.parse(text) if (body := shell_body(simple)) is not None]
         starts = []
-        for match in LOOP_WORD.finditer(text):
-            if not at_command_start(text[:match.start()]):
-                continue
+        for match in command_words(text):
             if match[1] != "done":
                 starts.append(match.start())
             elif starts:
@@ -127,33 +169,53 @@ def loops(texts: list[str], shell_body) -> list[str]:
     return found
 
 
-def poll_reason(reads: list[tuple[str, str | None]]) -> str:
-    number = next((n for kind, n in reads if kind == "pr" and n), None)
-    reason = f"Do not poll CI by hand: run `nonslop ci {number or '<pr>'}` {BACKGROUND} and wait for its notification."
-    if number:
+def visits_items(loop: str, reads: list) -> bool:
+    """Whether `loop` is a `for` loop whose every CI read uses its variable: it reads each item once."""
+    if not (head := FOR_VAR.match(loop)):
+        return False
+    use = re.compile(rf"\$\{{?[#!]?{head[1]}(?!\w)")
+    return all(use.search(" ".join([*simple.argv, *simple.env.values()])) for simple in reads)
+
+
+def checkout(repo: str | None) -> str:
+    # `nonslop ci` reads the repository of its directory, and no `GH_REPO=` prefix passes for a subagent
+    return f" from a checkout of {repo}" if repo else ""
+
+
+def run_watch(run: str, repo: str | None) -> str:
+    return f"`gh run watch {run} --exit-status{f' -R {repo}' if repo else ''}`"
+
+
+def poll_reason(reads: list[tuple], exported: str | None) -> str:
+    pr = next((read for read in reads if read[0] == "pr" and read[1]), None)
+    repo = next((read[2] for read in ([pr] if pr else reads) if read[2]), exported)
+    reason = (f"Do not poll CI by hand: run `nonslop ci {pr[1] if pr else '<pr>'}`{checkout(repo)} {BACKGROUND} "
+              "and wait for its notification.")
+    if pr:
         return reason
-    run = next((n for kind, n in reads if kind == "run" and n), "<run-id>")
-    return reason + f" For a run that has no pull request (the default branch), run `gh run watch {run}` the same way."
+    run = next((n for kind, n, _ in reads if kind == "run" and n), "<run-id>")
+    return reason + f" For a run that has no pull request (the default branch), run {run_watch(run, repo)} the same way."
 
 
-def watch_reason(simple, background: bool, api_valued: set[str]) -> str | None:
+def watch_reason(simple, background: bool, api_valued: set[str], exported: str | None) -> str | None:
     """A `gh` call that itself waits: `pr checks --watch`, or `run watch` in the foreground."""
-    if simple.prog != "gh":
+    if simple.prog != "gh" or "--help" in simple.argv:
         return None
-    group, sub, target = [*gh_words(simple.argv, api_valued), "", "", ""][:3]
+    words = gh_words(simple.argv, api_valued)
+    group, sub, target = [*words, "", "", ""][:3]
     if group == "pr" and sub == "checks" and watching(simple.argv):
-        return poll_reason([ci_read(simple, api_valued)])
+        return poll_reason([ci_read(simple, api_valued)], exported)
     if group == "run" and sub == "watch" and not background:
-        run = target if target.isdigit() else "<run-id>"
-        return (f"Run `gh run watch {run}` {BACKGROUND}, not in the foreground. "
-                "For a pull request, run `nonslop ci <pr>` that way.")
+        repo = named_repo(simple, words) or exported
+        return (f"Run {run_watch(target if target.isdigit() else '<run-id>', repo)} {BACKGROUND}, not in the "
+                f"foreground. For a pull request, run `nonslop ci <pr>`{checkout(repo)} that way.")
     return None
 
 
-def sleep_reason(simples: list, reads: list, shell_body) -> str | None:
+def sleep_reason(simples: list, reads: list, shell_body, exported: str | None) -> str | None:
     """A foreground sleep beside a CI read, or on its own."""
     if reads and any((sleeps(s) or 0) > LIMIT for s in simples):
-        return poll_reason(reads)
+        return poll_reason(reads, exported)
     # `bash -c 'sleep 30'` is only a sleep too; the `}` of a group is no command
     ran = [s for s in simples if s.argv and s.prog not in CLOSERS and shell_body(s) is None]
     waits = [sleeps(s) for s in ran]
@@ -172,18 +234,31 @@ def reason(command: str, scripts: list[str], background: bool, read, shell_body,
         repeated = [s for simple in simples if simple.prog == "watch" for s in read(watched(simple.argv))]
         return simples + repeated, repeated
 
-    def reads_of(simples: list) -> list[tuple[str, str | None]]:
+    def reads_of(simples: list) -> list[tuple]:
         return [hit for simple in simples if (hit := ci_read(simple, api_valued))]
 
     texts = [command, *scripts]
     parsed = [commands(text) for text in texts]
     simples = [s for found, _ in parsed for s in found]
-    if hit := next(filter(None, (watch_reason(s, background, api_valued) for s in simples)), None):
+    exported = next((arg.removeprefix("GH_REPO=") for s in simples if s.prog == "export"
+                     for arg in s.argv[1:] if arg.startswith("GH_REPO=")), None)
+    if hit := next(filter(None, (watch_reason(s, background, api_valued, exported) for s in simples)), None):
         return hit
     if reads := reads_of([s for _, repeated in parsed for s in repeated]):
-        return poll_reason(reads)
+        return poll_reason(reads, exported)
+    visits = []  # loops over items with a long sleep, which the foreground rule must not count
     for loop in loops(texts, shell_body):
         inside = commands(loop)[0]
-        if (reads := reads_of(inside)) and any(sleeps(s) is not None for s in inside):
-            return poll_reason(reads)
-    return None if background else sleep_reason(simples, reads_of(simples), shell_body)
+        waits = [wait for s in inside if (wait := sleeps(s)) is not None]
+        if not (reads := reads_of(inside)) or not waits:
+            continue
+        if not visits_items(loop, [s for s in inside if ci_read(s, api_valued)]):
+            return poll_reason(reads, exported)
+        if max(waits) > LIMIT:
+            visits.append(loop)
+    if background:
+        return None
+    for loop in sorted(visits, key=len, reverse=True):
+        texts = [text.replace(loop, "true") for text in texts]
+    simples = [s for text in texts for s in commands(text)[0]]
+    return sleep_reason(simples, reads_of(simples), shell_body, exported)

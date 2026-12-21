@@ -4,9 +4,14 @@ Run: python3 tests/test_polling.py"""
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 from harness import PLUGIN, run
+
+sys.path.insert(0, str(PLUGIN / "scripts"))
+import guard  # noqa: E402
 
 results: list[bool] = []
 PR = "nonslop ci 12"
@@ -51,6 +56,33 @@ DENIED = [
     ("edge: subshell", "(sleep 30; gh pr checks 12)", False, PR),
     ("edge: group", "{ sleep 30; }", False, ANY),
     ("edge: only a sleep in bash -c", "bash -c 'sleep 30'", False, ANY),
+    ("repo: -R", "gh pr checks 12 -R other/thing --watch", False, "`nonslop ci 12` from a checkout of other/thing"),
+    ("repo: --repo=", "gh pr view 12 --repo=other/thing; sleep 30", False, "from a checkout of other/thing"),
+    ("repo: a URL", "gh pr checks https://github.com/other/thing/pull/12 --watch", False,
+     "`nonslop ci 12` from a checkout of other/thing"),
+    ("repo: GH_REPO=", "GH_REPO=other/thing gh pr checks 12 --watch", False, "from a checkout of other/thing"),
+    ("repo: env GH_REPO=", "env GH_REPO=other/thing gh pr checks 12 --watch", True, "from a checkout of other/thing"),
+    ("repo: exported GH_REPO", "export GH_REPO=other/thing; until gh pr checks 12; do sleep 30; done", True,
+     "from a checkout of other/thing"),
+    ("repo: an api path", "while :; do gh api repos/other/thing/commits/abc/status; sleep 1; done", True,
+     "from a checkout of other/thing"),
+    ("repo: run watch keeps -R", "gh run watch 345 -R other/thing", False,
+     "`gh run watch 345 --exit-status -R other/thing`"),
+    ("repo: run view in a loop", "while :; do gh run view 345 --repo other/thing; sleep 1; done", True,
+     "`gh run watch 345 --exit-status -R other/thing`"),
+    ("run watch keeps --exit-status", "gh run watch 345 --exit-status", False, "`gh run watch 345 --exit-status`"),
+    ("run view names --exit-status", "while :; do gh run view 345; sleep 1; done", True,
+     "`gh run watch 345 --exit-status`"),
+    ("api: a branch status", "until gh api repos/o/r/commits/claude/x/statuses; do sleep 1; done", True, ANY),
+    ("api: workflow runs", "while :; do gh api repos/o/r/actions/workflows/ci.yml/runs; sleep 30; done", True, ANY),
+    ("api: fields with GET", "while :; do gh api -X GET repos/o/r/actions/runs -f per_page=1; sleep 1; done", True, ANY),
+    ("for: a read without the variable", "for i in 1 2 3; do gh pr checks 12; echo $i; sleep 1; done", True, PR),
+    ("for: one read of two without it", "for p in 1 2; do gh pr view $p; gh pr checks 12; sleep 1; done", True, PR),
+    ("for: a longer variable name", "for p in 1 2; do gh pr checks 12 -q $pr; sleep 1; done", True, PR),
+    ("for: the outer loop repeats", "for i in 1 2 3; do for p in 1 2; do gh pr view $p; sleep 1; done; done", True,
+     "nonslop ci"),
+    ("for: a while loop inside", "for p in 1 2; do while :; do gh pr checks $p; sleep 30; done; done", True, "nonslop ci"),
+    ("for: a sleep after it", "for p in 1 2; do gh pr view $p; sleep 10; done; gh pr checks 12; sleep 60", False, PR),
 ]
 
 # The same without the last part.
@@ -82,6 +114,17 @@ ALLOWED = [
      "git commit -m \"$(cat <<'EOF'\nDon't poll\n\nwhile x; do sleep 30; gh pr checks 12 --watch; done\nEOF\n)\"", False),
     ("a comment", "gh pr checks 12 # then sleep 30 and --watch", False),
     ("a search for the words", "grep -rn 'sleep 30' src; gh pr view 12", False),
+    ("an api path named status", "gh api repos/o/status; sleep 10", False),
+    ("a file named status", "gh api repos/o/r/contents/src/status; sleep 10", False),
+    ("deployment statuses", "gh api repos/o/r/deployments/1/statuses; sleep 10", False),
+    ("a loop that posts a status", "for i in 1 2; do gh api repos/o/r/statuses/$sha -f state=success; sleep 1; done", True),
+    ("a write beside a sleep", "gh api -X POST repos/o/r/check-runs; sleep 30", False),
+    ("run watch --help", "gh run watch --help", False),
+    ("pr checks --watch --help", "gh pr checks --watch --help", False),
+    ("for: each item once", "for p in 1 2 3; do gh pr view $p --json title; sleep 1; done", False),
+    ("for: run view of each", "for id in 1 2; do gh run view \"${id}\" --log; sleep 1; done", True),
+    ("for: each repository", "for r in a/b c/d; do GH_REPO=$r gh pr checks 1; sleep 1; done", False),
+    ("for: a long wait between items", "for p in 1 2 3; do gh pr view $p; sleep 10; done", False),
 ]
 
 
@@ -126,6 +169,24 @@ def run_tests(work: Path) -> None:
         check(f"allowed: {name}", text == "", text)
     text = deny_reason(mistyped, "gh pr checks 12 --watch", False)
     check("a mistyped ci_polling keeps the rule on", PR in text, text)
+    no_verdict()
+    for name, command in (("for", "for " * 4000), ("done", "done " * 3000)):
+        started = time.monotonic()
+        deny_reason(on, command, False)
+        took = time.monotonic() - started
+        check(f"{name} repeated is read in one pass", took < 15, f"{took:.1f} s")
+
+
+def no_verdict() -> None:
+    """A command too long, or one that cannot be read in time, gets no polling verdict."""
+    def verdict(command: str, seconds: float):
+        judge = SimpleNamespace(config={}, deadline=time.monotonic() + seconds)
+        return guard.Guard.polling_verdict(judge, command, False)
+
+    poll = "gh pr checks 12 --watch"
+    check("read in time: a verdict", verdict(poll, 60) is not None)
+    check("too long to track: no verdict", verdict(poll + " #" + "x" * guard.MAX_TRACKED, 60) is None)
+    check("out of time: no verdict", verdict(poll, -1) is None)
 
 
 if __name__ == "__main__":
