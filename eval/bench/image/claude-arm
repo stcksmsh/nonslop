@@ -1,0 +1,65 @@
+#!/bin/bash
+# Prepares /workspace for one setup, then runs Claude Code.
+# Runs before every session.
+set -euo pipefail
+arm=$1
+shift
+plugin=()
+
+start_work_branch() {
+  if [ ! -d .git ]; then
+    git init -q -b main
+    git config user.name dev
+    git config user.email dev@localhost
+    printf '%s\n' .venv/ __pycache__/ '*.pyc' .claude/tmp/ >>.git/info/exclude
+    python3 /opt/plugins/nonslop/cli/nonslop init >/dev/null
+    # There is no pull request host here, so the finish check cannot ask for one.
+    sed -i 's/^require = \["clean_tree", "pushed", "pr"\]$/require = ["clean_tree", "pushed"]/' .nonslop.toml
+    grep -q '^require = \["clean_tree", "pushed"\]$' .nonslop.toml
+    git add -A
+    git commit -qm "Add project wiring"
+    git init -q --bare .git/origin.git
+    git remote add origin "$PWD/.git/origin.git"
+  else
+    local branch
+    branch=$(git rev-parse --abbrev-ref HEAD)
+    git add -A
+    git diff --cached --quiet || git commit -qm "Finish $branch"
+    git checkout -q main
+    git merge -q --no-edit "$branch"
+  fi
+  git push -q origin main
+  git remote set-head origin main
+  git checkout -q -b "claude/work-$(($(git branch --list 'claude/work-*' | wc -l) + 1))"
+}
+
+case $arm in
+  plain) ;;
+  nonslop)
+    start_work_branch
+    plugin=(--plugin-dir /opt/plugins/nonslop)
+    ;;
+  ponytail)
+    plugin=(--plugin-dir /opt/plugins/ponytail)
+    ;;
+  caveman)
+    # Under `claude -p` caveman loads no rules unless a mode is named.
+    export CAVEMAN_DEFAULT_MODE=caveman
+    plugin=(--plugin-dir /opt/plugins/caveman)
+    ;;
+  md-handover)
+    for file in CLAUDE.md HANDOVER.md; do
+      [ -e "$file" ] || cp "/opt/setup/md-handover/$file" "$file"
+    done
+    ;;
+  *)
+    echo "unknown setup: $arm" >&2
+    exit 2
+    ;;
+esac
+# Claude Code starts without a missing plugin and says nothing, which would turn the arm into plain.
+if [ ${#plugin[@]} -gt 0 ] && [ ! -f "${plugin[1]}/.claude-plugin/plugin.json" ]; then
+  echo "plugin missing: ${plugin[1]}" >&2
+  exit 3
+fi
+exec claude "${plugin[@]}" "$@"
