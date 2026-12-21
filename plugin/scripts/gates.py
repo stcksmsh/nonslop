@@ -12,15 +12,27 @@ not run twice.
 
 All the gates of one run share DEADLINE_S: the done-check hook that runs them is killed at 1900 s
 (hooks/hooks.json), and a killed hook lets the agent go unchecked.
+
+A gate that is a heavy build (machine.heavy_kind) runs as `nonslop heavy -- <command>`, so it waits for its
+memory reservation like every other build on this machine; the wait counts against its timeout. It runs
+directly on CI (`CI` set: a runner has no machine.toml and too little memory for a gradle reservation) and
+off Linux, where `heavy` reserves nothing.
 """
 
 import hashlib
 import json
+import os
 import re
 import shlex
 import subprocess
+import sys
 import time
 from pathlib import Path
+
+import machine
+
+CLI = Path(__file__).resolve().parent.parent / "cli" / "nonslop"
+STOP_GRACE_S = 10  # a wrapped gate's build gets this long to stop on SIGTERM before it is killed
 
 TAIL_LINES = 12
 FAILURE_LINES = 12
@@ -74,6 +86,35 @@ def _remember(cache: Path, key: str | None) -> None:
         pass
 
 
+def wraps(argv: list[str]) -> bool:
+    """Whether this gate runs through `nonslop heavy`: a heavy build, on Linux, and not on CI."""
+    return bool(machine.heavy_kind(argv)) and sys.platform.startswith("linux") and not os.environ.get("CI")
+
+
+def stop_gate(proc: subprocess.Popen, wrapped: bool) -> None:
+    """Stops a gate that ran out of time. `heavy` passes SIGTERM on to the build and releases its reservation;
+    killing it outright would leave the build running without one."""
+    if wrapped:
+        proc.terminate()
+        try:
+            proc.wait(timeout=STOP_GRACE_S)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+    proc.kill()
+    proc.wait()
+
+
+def waiting_line(log: Path) -> str | None:
+    """`heavy`'s last "waiting" line when it was still waiting for admission, None once it admitted the build."""
+    try:
+        lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+    heavy = [line for line in lines if line.startswith(("heavy: waiting", "heavy: admitted"))]
+    return heavy[-1] if heavy and heavy[-1].startswith("heavy: waiting") else None
+
+
 def run_gate(name: str, command: str, cwd: Path, log_dir: Path, timeout: int, expect: str | None = None,
              deadline: float | None = None, run: str = "") -> str | None:
     """Run one gate, for `timeout` seconds or until `deadline` (time.monotonic()), whichever comes first.
@@ -89,20 +130,28 @@ def run_gate(name: str, command: str, cwd: Path, log_dir: Path, timeout: int, ex
     if left <= 0:
         return f"gate '{name}' not run: the gates' shared deadline of {DEADLINE_S} s has passed: `{command}`"
     try:
+        argv = shlex.split(command)
+        wrapped = wraps(argv)
+        if wrapped:
+            argv = [sys.executable, str(CLI), "heavy", "--", *argv]
         with log.open("w", encoding="utf-8") as handle:
-            result = subprocess.run(
-                shlex.split(command), cwd=cwd, stdout=handle, stderr=subprocess.STDOUT,
-                timeout=left, check=False,
-            )
+            proc = subprocess.Popen(argv, cwd=cwd, stdout=handle, stderr=subprocess.STDOUT)
+            try:
+                code = proc.wait(timeout=left)
+            except subprocess.TimeoutExpired:
+                stop_gate(proc, wrapped)
+                raise
     except subprocess.TimeoutExpired:
+        waited = waiting_line(log) if wrapped else None
+        why = f" while waiting for memory, before the build started ({waited}; see `nonslop machine`)" if waited else ""
         if cut:
-            return (f"gate '{name}' cut off at the gates' shared deadline of {DEADLINE_S} s, after {left:.0f} s: "
+            return (f"gate '{name}' cut off at the gates' shared deadline of {DEADLINE_S} s, after {left:.0f} s{why}: "
                     f"`{command}` (log: {log})")
-        return f"gate '{name}' timed out after {timeout} s: `{command}` (log: {log})"
+        return f"gate '{name}' timed out after {timeout} s{why}: `{command}` (log: {log})"
     except (OSError, ValueError) as error:
         return f"gate '{name}' could not start: `{command}`: {error}"
-    if result.returncode != 0:
-        return f"gate '{name}' failed (exit {result.returncode}): `{command}`\n{_report(log)}\n      full log: {log}"
+    if code != 0:
+        return f"gate '{name}' failed (exit {code}): `{command}`\n{_report(log)}\n      full log: {log}"
     if expect:
         try:
             shown = re.search(expect, log.read_text(encoding="utf-8", errors="replace"))

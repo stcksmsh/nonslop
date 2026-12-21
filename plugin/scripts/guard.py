@@ -8,7 +8,8 @@ Denies, in a project wired with .nonslop.toml:
     pushed commits, `add -f`, `git add`/`git commit` of a file in the scratch directory; and inside
     a subagent or a linked worktree also `reset --hard`, `clean`, `stash`, whole-tree `checkout`/`restore`; removing a worktree that holds unsaved work;
   - an edit that leaves the worktree for the main checkout, or touches nonslop's own state
-    (`<scratch>/nonslop/`) or the installed plugin;
+    (`<scratch>/nonslop/`), the installed plugin or the machine owner's machine.toml;
+  - a heavy build (machine.heavy_kind) run without `nonslop heavy`, unless machine.toml says `enforce = false`;
   - a symlink made in the scratch directory (`ln -s`, `cp -s`), and anywhere a deletion that follows
     a symlink: a removed path with a trailing `/` on a link or a symlinked parent; one the shell may
     expand (a pattern or brace, any `$`, quoted or not, a substitution, a `~user`), or one run after a
@@ -60,6 +61,7 @@ if TOO_OLD and __name__ == "__main__":  # the modules below may not load on this
         "permissionDecisionReason": f"{TOO_OLD}. Install Python 3.11 or newer as `python3`; until then every call here is refused."}}))
     sys.exit(0)
 
+import machine
 import slices  # noqa: E402
 from log_event import append  # noqa: E402
 
@@ -1454,6 +1456,10 @@ class Guard:
         if any((path.relative_to(r).as_posix() + "/").startswith(f"{self.scratch}/nonslop/") for r in roots):
             return (f"`{raw}` is nonslop's own state (logs, slice records, retry counters). "
                     "It is written by the hooks and by `nonslop slice ...`, never by hand.")
+        settings = Path(os.path.realpath(machine.config_path()))
+        if path in (settings, settings.parent):  # the directory: `cp x ~/.config/nonslop/` writes the file in it
+            return (f"`{raw}` holds the machine owner's nonslop settings (machine.toml): the memory budget for "
+                    "builds on this machine. Only the owner edits it; report what you needed instead.")
         installed = PLUGIN_ROOT.resolve()
         develops_plugin = inside(installed, top) or inside(installed, main) or inside(top, installed)
         # every installed version lives under the cache, not only the one running: a new file there counts too
@@ -2364,7 +2370,39 @@ class Guard:
         command = tool_input.get("command", "")
         if not isinstance(command, str):
             raise TypeError("command is not a string")
-        return self.bash_verdict(command) or self.attribution_verdict(command)
+        return self.bash_verdict(command) or self.attribution_verdict(command) or self.heavy_verdict(command)
+
+    def heavy_verdict(self, command: str) -> tuple[str, str] | None:
+        """A heavy build run without `nonslop heavy`, on Linux, unless machine.toml says `enforce = false`.
+        The setting is the machine owner's, so nothing in the project turns it off, and the deny does not
+        name it: an agent told how to turn a gate off tends to."""
+        if not sys.platform.startswith("linux") or not machine.enforced():
+            return None
+        # the parser reads `command -v gradle` as `gradle`; `type gradle` is the same lookup, and runs nothing
+        lookups = machine.LOOKUP_COMMAND.sub("type", command)
+        try:
+            _, scripts = script_parts(lookups, self.deadline)
+            simples = unwrapped(lookups, 0, self.deadline)
+            simples += [s for script in scripts for s in unwrapped(script, 1, self.deadline)]
+            # what `find -exec` runs, a `sh -c` script included
+            simples += [s for simple in list(simples) for run in machine.find_runs(simple.argv)
+                        for s in unwrapped(shlex.join(run), 1, self.deadline)]
+        except OutOfTime:
+            return None  # bash_verdict already judged what could not be read in time
+        # only names: the parsed argv has lost the shell's expansions, so it is no command to copy
+        names = dict.fromkeys(machine.build_name(simple.argv) for simple in simples if machine.heavy_kind(simple.argv))
+        if not names:
+            return None
+        listed = ", ".join(f"`{name}`" for name in names)
+        # a subagent may run nonslop only as the first word of a command, so it wraps the whole command
+        how = ("Put `nonslop heavy -- ` at the very start of the command, before any timeout/sudo/env/nice wrapper, "
+               "and keep the rest exactly as written (e.g. `nonslop heavy -- timeout 600 ./gradlew test`); write a "
+               "leading `FOO=1` as `env FOO=1` and drop a leading `exec`; values the guard refuses in a nonslop call "
+               "($VAR, $(..), globs) must be written out literally."
+               if self.subagent else
+               "Put `nonslop heavy -- ` directly before the build program, inside any timeout/sudo/env/nice wrapper, "
+               "and keep its arguments exactly as written (e.g. `timeout 600 nonslop heavy -- ./gradlew test`).")
+        return "heavy-build", f"heavy build without the machine memory pool: {listed}. {how}"
 
     def attribution_verdict(self, command: str) -> tuple[str, str] | None:
         """A commit, tag or pull request whose message would credit Claude, unless the project opts out."""

@@ -9,6 +9,16 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.108
+
+Heavy builds go through the machine's memory budget without anyone remembering to wrap them (experimental, Linux only).
+
+- Gates: a `[commands]` gate that is a heavy build (`gradlew`, `gradle` or `mvn` other than `--stop`/`--version`/`--help`; `cargo build`, `test`, `check`, `clippy`, `run`, `bench`, `doc` or `nextest`) runs through `heavy` in `gates`, `slice verify` and the done-check. A gate that times out while still waiting for admission says so, with the last waiting line. With `CI` set, or off Linux, the gate runs directly.
+- Guard: a Bash call that runs a heavy build without `heavy -- ` before it, also through `bash -c`, a substitution or `find -exec`, is denied as `heavy-build`; the deny names each build (`cargo test`, `./gradlew build`) and says to put `heavy -- ` directly before the build program, inside any wrapper, keeping its arguments as written; a subagent is told to put it at the start of the command, before any wrapper, which its plain-call rule allows for a plain build command; builds inside loops, `if`, `{ }`, `!` or `$( )`, and ones with shell expansions, are split out by hand (see docs/reference/workflow.md). Lookups (`command -v gradle`, `type`, `which`) and `./gradlew -q --version` pass. The machine's owner turns this off with `enforce = false` in `~/.config/nonslop/machine.toml`; an `enforce` that is not a boolean makes `machine` and `heavy` exit 2. Agents may not edit or write that file.
+- `heavy`: the kind looks through `FOO=1`, `env` and `timeout`; a SIGINT sent to `heavy` alone is passed to the build (a terminal's Ctrl-C, which the build already got, is not sent twice); a reservation write that fails leaves no temp file, and temp files of dead writers are removed at the next write; prints `heavy: admitted` after it has waited.
+
+Upgrade: nothing. Builds an agent runs by hand now need `heavy -- ` before them, which the deny message gives.
+
 ## 0.2.107
 
 One memory budget for heavy builds across every project on the machine, with switchable profiles (experimental, Linux only).

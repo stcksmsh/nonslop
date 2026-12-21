@@ -394,8 +394,137 @@ def expanded_without_project_links(repo: Path, outside: Path) -> None:
     shutil.rmtree(repo / ".claude" / "worktrees")
 
 
+def test_heavy_builds(repo: Path, work: Path) -> None:
+    """A heavy build run without `nonslop heavy` is denied naming each build and where to put the wrapper; a wrapped
+    one, a build tool call that builds nothing, and `enforce = false` in the machine's own machine.toml pass."""
+    config = work / "xdg-config"
+    env = {**os.environ, "XDG_CONFIG_HOME": str(config)}
+
+    def bash(command: str, agent: str = "") -> str:
+        payload = {"cwd": str(repo), "session_id": "t", "tool_name": "Bash", "tool_input": {"command": command}}
+        if agent:
+            payload["agent_id"] = agent
+        return subprocess.run([sys.executable, str(PLUGIN / "scripts" / "guard.py")], input=json.dumps(payload),
+                              capture_output=True, text=True, check=False, env=env).stdout
+
+    # (command, builds the deny names, the command with `nonslop heavy -- ` put before each build program by hand,
+    #  the same with it put at the start of each simple command, a leading assignment as `env` and no `exec`, as a
+    #  subagent is told; None where the slice guard's plain-call rule refuses that in a subagent: a word the shell
+    #  expands, which the subagent writes out literally, or a build inside `if`, a loop, `{ }`, `!` or `$( )`, which
+    #  it splits out as its own command)
+    w = "nonslop heavy -- "
+    for command, names, fixed, sub_fixed in [
+            ("./gradlew test", ["./gradlew test"], w + "./gradlew test", w + "./gradlew test"),
+            ("cd a && ./gradlew build", ["./gradlew build"], "cd a && " + w + "./gradlew build",
+             "cd a && " + w + "./gradlew build"),
+            ("cargo test", ["cargo test"], w + "cargo test", w + "cargo test"),
+            ("timeout 600 ./gradlew test", ["./gradlew test"], "timeout 600 " + w + "./gradlew test",
+             w + "timeout 600 ./gradlew test"),
+            ("FOO=1 cargo test", ["cargo test"], "FOO=1 " + w + "cargo test", w + "env FOO=1 cargo test"),
+            ("env FOO=1 cargo test", ["cargo test"], "env FOO=1 " + w + "cargo test", w + "env FOO=1 cargo test"),
+            ("nice -n 5 ./gradlew build", ["./gradlew build"], "nice -n 5 " + w + "./gradlew build",
+             w + "nice -n 5 ./gradlew build"),
+            ("sudo -u x cargo test", ["cargo test"], "sudo -u x " + w + "cargo test", w + "sudo -u x cargo test"),
+            ("cargo test --target-dir \"$HOME/t\"", ["cargo test"], w + "cargo test --target-dir \"$HOME/t\"", None),
+            ("cargo test --target-dir $(pwd)/t", ["cargo test"], w + "cargo test --target-dir $(pwd)/t", None),
+            ("cargo test --target-dir `pwd`/t", ["cargo test"], w + "cargo test --target-dir `pwd`/t", None),
+            ("./gradlew test -Pdir=\"$VAR\"", ["./gradlew test"], w + "./gradlew test -Pdir=\"$VAR\"", None),
+            ("cargo build --manifest-path ~/p/Cargo.toml", ["cargo build"], w + "cargo build --manifest-path ~/p/Cargo.toml",
+             w + "cargo build --manifest-path ~/p/Cargo.toml"),
+            ("./gradlew test --tests '*Foo*' -I *.gradle", ["./gradlew test"],
+             w + "./gradlew test --tests '*Foo*' -I *.gradle", None),
+            ("bash -c './gradlew test'", ["./gradlew test"], "bash -c '" + w + "./gradlew test'",
+             w + "bash -c './gradlew test'"),
+            ("exec ./gradlew test", ["./gradlew test"], "exec " + w + "./gradlew test", w + "./gradlew test"),
+            ("echo ./gradlew test; ./gradlew test", ["./gradlew test"], "echo ./gradlew test; " + w + "./gradlew test",
+             "echo ./gradlew test; " + w + "./gradlew test"),
+            ("if cargo test; then echo ok; fi", ["cargo test"], "if " + w + "cargo test; then echo ok; fi", None),
+            ("for d in a b; do cargo test; done", ["cargo test"], "for d in a b; do " + w + "cargo test; done", None),
+            ("while true; do cargo test; done", ["cargo test"], "while true; do " + w + "cargo test; done", None),
+            ("until false; do cargo test; done", ["cargo test"], "until false; do " + w + "cargo test; done", None),
+            ("{ cargo test; }", ["cargo test"], "{ " + w + "cargo test; }", None),
+            ("! cargo test", ["cargo test"], "! " + w + "cargo test", None),
+            ("echo $(cargo test)", ["cargo test"], "echo $(" + w + "cargo test)", None),
+            ("cargo --manifest-path a/Cargo.toml test", ["cargo test"], w + "cargo --manifest-path a/Cargo.toml test",
+             w + "cargo --manifest-path a/Cargo.toml test"),
+            ("cargo --color always build", ["cargo build"], w + "cargo --color always build",
+             w + "cargo --color always build"),
+            ("time ./gradlew build", ["./gradlew build"], "time " + w + "./gradlew build", w + "time ./gradlew build"),
+            ("command -v gradle; gradle", ["gradle"], "command -v gradle; " + w + "gradle",
+             "command -v gradle; " + w + "gradle"),
+            ("cargo test; grep -c 'cargo test' log.txt", ["cargo test"], w + "cargo test; grep -c 'cargo test' log.txt",
+             w + "cargo test; grep -c 'cargo test' log.txt"),
+            ("./gradlew build; git commit -m \"ran sh -c './gradlew build'\"", ["./gradlew build"],
+             w + "./gradlew build; git commit -m \"ran sh -c './gradlew build'\"",
+             w + "./gradlew build; git commit -m \"ran sh -c './gradlew build'\""),
+            ("find . -exec sh -c 'cargo test' \\;", ["cargo test"], "find . -exec sh -c '" + w + "cargo test' \\;",
+             w + "find . -exec sh -c 'cargo test' \\;"),
+            ("find . -name build.gradle -execdir ./gradlew test \\;", ["./gradlew test"],
+             "find . -name build.gradle -execdir " + w + "./gradlew test \\;",
+             w + "find . -name build.gradle -execdir ./gradlew test \\;"),
+            ("cargo build && cargo build && ./gradlew test", ["cargo build", "./gradlew test"],
+             w + "cargo build && " + w + "cargo build && " + w + "./gradlew test",
+             w + "cargo build && " + w + "cargo build && " + w + "./gradlew test")]:
+        listed = ", ".join(f"`{name}`" for name in names)
+        for agent, how in [("", "Put `nonslop heavy -- ` directly before the build program, inside any "),
+                           ("a1", "`nonslop heavy -- timeout 600 ./gradlew test`); write a leading `FOO=1` as "
+                                  "`env FOO=1` and drop a leading `exec`; values the guard refuses in a nonslop call "
+                                  "($VAR, $(..), globs) must be written out literally.")]:
+            out = bash(command, agent)
+            reason = json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"] if out.strip() else ""
+            check(f"guard denies {'a subagent' if agent else 'the main session'} the unwrapped build `{command}`, "
+                  f"naming {listed}, with its own instruction and not how to turn it off",
+                  '"deny"' in out and reason.startswith(f"nonslop: heavy build without the machine memory pool: {listed}. ")
+                  and reason.count("Put `nonslop heavy -- `") == 1 and how in reason and "enforce" not in reason, out)
+        out = bash(fixed)
+        check(f"guard allows the build wrapped by hand: `{fixed}`", out.strip() == "", out)
+        if sub_fixed:
+            out = bash(sub_fixed, "a1")
+            check(f"guard allows a subagent the command wrapped at its start: `{sub_fixed}`", out.strip() == "", out)
+    for command in ["nonslop heavy -- ./gradlew test", "nonslop heavy --kind gradle -- ./gradlew test",
+                    "nonslop heavy -- timeout 600 ./gradlew test", "timeout 600 nonslop heavy -- ./gradlew test",
+                    "sh -c 'nonslop heavy -- ./gradlew test'", "sudo -u x nonslop heavy -- cargo test",
+                    "env FOO=1 nonslop heavy -- cargo test", "nice -n 5 nonslop heavy -- ./gradlew build", "./gradlew --stop", "cargo fmt", "cargo --version",
+                    "git status", "command -v gradle", "command -v ./gradlew", "command -V cargo", "type gradle",
+                    "which ./gradlew", "hash gradle", "./gradlew -q --version", "mvn -q -v", "cargo --explain E0499",
+                    "echo ./gradlew test"]:
+        out = bash(command)
+        check(f"guard allows `{command}`", out.strip() == "", out)
+    out = bash("nonslop heavy -- cargo test", "a1")
+    check("guard allows a subagent's wrapped build", out.strip() == "", out)
+
+    toml = config / "nonslop" / "machine.toml"
+    for command in [f"echo 'enforce = false' > {toml}", f"cp /dev/null {toml.parent}/",
+                    "echo 'enforce = false' > ~/.config/nonslop/machine.toml"]:
+        home_env = {**env, "XDG_CONFIG_HOME": "", "HOME": str(work / "home")} if "~" in command else env
+        payload = {"cwd": str(repo), "session_id": "t", "tool_name": "Bash", "tool_input": {"command": command}}
+        out = subprocess.run([sys.executable, str(PLUGIN / "scripts" / "guard.py")], input=json.dumps(payload),
+                             capture_output=True, text=True, check=False, env=home_env).stdout
+        check(f"guard denies writing the machine settings: `{command}`", '"deny"' in out and "machine.toml" in out, out)
+    for tool, tool_input in [("Write", {"file_path": str(toml), "content": "enforce = false\n"}),
+                             ("Edit", {"file_path": str(toml), "old_string": "a", "new_string": "b"})]:
+        payload = {"cwd": str(repo), "session_id": "t", "tool_name": tool, "tool_input": tool_input}
+        out = subprocess.run([sys.executable, str(PLUGIN / "scripts" / "guard.py")], input=json.dumps(payload),
+                             capture_output=True, text=True, check=False, env=env).stdout
+        check(f"guard denies a {tool} of machine.toml", '"deny"' in out and "machine.toml" in out, out)
+    for command in ["nonslop machine use quiet", "nonslop machine"]:
+        out = bash(command)
+        check(f"guard allows `{command}`", out.strip() == "", out)
+
+    (config / "nonslop").mkdir(parents=True)
+    toml.write_text("enforce = false\n", encoding="utf-8")
+    out = bash("cargo test")
+    check("guard allows `cargo test` when machine.toml says enforce = false", out.strip() == "", out)
+    toml.write_text("enforce = [\n", encoding="utf-8")
+    out = bash("cargo test")
+    check("a malformed machine.toml keeps the deny and does not repeat its error",
+          '"deny"' in out and "heavy build" in out and "Expected" not in out, out)
+    toml.unlink()
+
+
 def run_tests(work: Path):
     repo = make_repo(work)
+    test_heavy_builds(repo, work)
     test_guard(repo)
     test_slop_pre_gate_ask(repo)
     test_secret_gaps(repo)
