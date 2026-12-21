@@ -1,58 +1,143 @@
 """Unit checks for run.py: python3 eval/bench/test_bench.py. No Docker, no network."""
 
+import io
 import json
 import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import run
+import snapshot_check
 
 HERE = Path(__file__).resolve().parent
 
 
-class CostCap(unittest.TestCase):
+class FakeRunner:
+    """Stands in for `slop-code run`: it writes what the real one writes and stops as it does."""
+
+    def __init__(self, costs=(), error=False, tokens=1, reported=True, say=""):
+        self.costs, self.error, self.tokens = costs, error, tokens
+        self.reported, self.say, self.limits = reported, say, []
+
+    def __call__(self, command, **kwargs):
+        config = json.loads(Path(command[-1]).read_text())
+        limit = config["agent"]["cost_limits"]["net_cost_limit"]
+        self.limits.append(limit)
+        problem = Path(config["save_dir"]) / config["save_template"] / config["problems"][0]
+        total, state, statuses = 0, "completed", ["skipped"] * len(self.costs)
+        for index, cost in enumerate(self.costs):
+            checkpoint = problem / f"checkpoint_{index + 1}"
+            (checkpoint / "agent").mkdir(parents=True)
+            (checkpoint / "inference_result.json").write_text(json.dumps(
+                {"usage": {"cost": cost, "net_tokens": {"input": self.tokens}}}))
+            (checkpoint / "agent" / "stdout.jsonl").write_text(
+                self.say + ('{"total_cost_usd": 0}' if self.reported else ""))
+            total += cost
+            statuses[index] = "error" if self.error else "ran"
+            if self.error:
+                state = "error"
+                break
+            # The real runner reports the limit after the last checkpoint too.
+            if limit and total >= limit:
+                state = "hit_rate_limited"
+                break
+        lines = [f"    checkpoint_{number}: {status}" for number, status in enumerate(statuses, 1)]
+        (problem / "run_info.yaml").write_text(
+            "\n".join(["summary:", "  checkpoints:", *lines, f"  state: {state}", ""]))
+        return mock.Mock(returncode=0)
+
+
+class Runs(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory(dir=HERE)
         self.addCleanup(directory.cleanup)
         self.out = Path(directory.name)
-        self.calls = []
 
-    def runner(self, costs):
-        """A runner that records fake checkpoint costs and, like the real one, stops at its cap."""
+    def go(self, runner, arms=("plain",), problems=("p",), cap=None, key=None):
         def run_pair(arm, problem, directory, remaining):
-            self.calls.append((arm, problem, remaining))
-            total = 0
-            for number, cost in enumerate(costs, 1):
-                checkpoint = directory / "attempt-1" / f"checkpoint_{number}"
-                checkpoint.mkdir(parents=True)
-                (checkpoint / "inference_result.json").write_text(
-                    json.dumps({"usage": {"cost": cost}}))
-                total += cost
-                if remaining and total >= remaining and number < len(costs):
-                    return None
-            return True
-        return run_pair
+            return run.runner_call(self.out / "work", arm, problem, directory, remaining)
 
-    def test_no_new_checkpoint_once_the_cap_is_reached(self):
-        run.run_all(["plain", "nonslop", "caveman"], ["p", "q"], self.out, 5, self.runner([2, 2]))
-        self.assertEqual(self.calls, [("plain", "p", 5), ("nonslop", "p", 1)])
+        with mock.patch.object(run.subprocess, "run", runner):
+            return run.run_all(list(arms), list(problems), self.out, cap, run_pair, key)
+
+    def done(self, arm="plain"):
+        return (self.out / arm / "p" / "done").exists()
+
+    def test_the_runner_is_given_what_is_left_of_the_cap(self):
+        runner = FakeRunner([2, 2])
+        self.go(runner, ["plain", "nonslop", "caveman"], ["p", "q"], cap=5)
+        self.assertEqual(runner.limits, [5, 1])
         self.assertEqual(run.spent(self.out), 6)
 
-    def test_a_problem_the_cap_cut_short_runs_again_under_a_higher_cap(self):
-        run.run_all(["plain"], ["p"], self.out, 2, self.runner([2, 2]))
-        self.assertFalse((self.out / "plain" / "p" / "done").exists())
+    def test_a_problem_the_cap_cut_short_is_not_finished(self):
+        self.go(FakeRunner([2, 2]), cap=2)
+        self.assertFalse(self.done())
+
+    def test_a_cap_crossed_by_the_last_checkpoint_leaves_the_problem_finished(self):
+        self.go(FakeRunner([2, 2]), cap=3)
+        self.assertTrue(self.done())
 
     def test_finished_pairs_are_not_run_again_and_their_cost_counts(self):
-        run.run_all(["plain"], ["p"], self.out, None, self.runner([3]))
-        run.run_all(["plain", "nonslop"], ["p"], self.out, 3, self.runner([3]))
-        self.assertEqual(self.calls, [("plain", "p", 0)])
+        self.go(FakeRunner([3]))
+        runner = FakeRunner([3])
+        self.go(runner, ["plain", "nonslop"], cap=3)
+        self.assertEqual(runner.limits, [])
 
-    def test_a_pair_without_a_result_is_reported_and_the_rest_still_run(self):
-        failed = run.run_all(["plain", "nonslop"], ["p"], self.out, None,
-                             lambda arm, *_: arm != "plain")
-        self.assertEqual(failed, [("plain", "p")])
-        self.assertTrue((self.out / "nonslop" / "p" / "done").exists())
+    def test_a_limit_hit_is_not_done_and_the_rest_still_run(self):
+        failed = self.go(FakeRunner([1], error=True), ["plain", "nonslop"])
+        self.assertEqual(failed, [("plain", "p"), ("nonslop", "p")])
+        self.assertFalse(self.done())
+
+    def test_an_error_with_no_answer_from_the_model_stops_the_grid(self):
+        runner = FakeRunner([0], error=True, tokens=0)
+        with self.assertRaisesRegex(SystemExit, "bad key or outage"):
+            self.go(runner, ["plain", "nonslop"])
+        self.assertEqual(len(runner.limits), 1)
+        self.assertFalse(self.done())
+
+    def test_unknown_spend_stops_the_grid_and_stays_stopped(self):
+        runner = FakeRunner([0], error=True, reported=False)
+        for _ in range(2):
+            with self.assertRaisesRegex(SystemExit, "spend unknown"):
+                self.go(runner, ["plain", "nonslop"])
+        self.assertEqual(len(runner.limits), 1)
+
+    def test_token_cost_without_a_total_from_claude_code_counts(self):
+        self.go(FakeRunner([2], error=True, reported=False))
+        self.assertEqual(run.spent(self.out), 2)
+
+    def test_the_key_in_a_result_fails_without_being_printed(self):
+        with self.assertRaises(SystemExit) as caught:
+            self.go(FakeRunner([1], say="sk-secret-value "), key="sk-secret-value")
+        self.assertIn("stdout.jsonl", str(caught.exception))
+        self.assertNotIn("sk-secret-value", str(caught.exception))
+
+    def test_results_of_another_commit_are_refused(self):
+        self.go(FakeRunner([1]))
+        (self.out / "plain" / "p" / "nonslop_commit").write_text("a" * 40 + "\n")
+        run.check_commit(self.out, "a" * 40)
+        with self.assertRaisesRegex(SystemExit, "another --out"):
+            run.check_commit(self.out, "b" * 40)
+
+    def test_a_paid_run_needs_an_explicit_results_directory(self):
+        with mock.patch.object(sys, "stderr", io.StringIO()) as stderr, self.assertRaises(SystemExit):
+            run.main(["--problems", "p"])
+        self.assertIn("pass --out", stderr.getvalue())
+
+
+class Snapshots(unittest.TestCase):
+    def test_a_setup_file_in_a_snapshot_fails(self):
+        with tempfile.TemporaryDirectory(dir=HERE) as directory:
+            snapshot = Path(directory) / "plain/p/attempt-1/p/checkpoint_1/snapshot"
+            snapshot.mkdir(parents=True)
+            with mock.patch.object(sys, "stdout", io.StringIO()):
+                snapshot_check.main(Path(directory))
+            (snapshot / "HANDOVER.md").write_text("notes")
+            with self.assertRaisesRegex(SystemExit, "holds HANDOVER.md"):
+                snapshot_check.main(Path(directory))
 
 
 class Arms(unittest.TestCase):
@@ -70,6 +155,11 @@ class Arms(unittest.TestCase):
 
     def test_shipped_arms_pass(self):
         self.assertEqual(run.check(self.arms), [])
+
+    def test_retries_are_refused_even_when_every_arm_has_them(self):
+        for arm in run.ARMS:
+            found = self.change(arm, "cost_limits", {"net_cost_limit": 0})
+        self.assertIn("max_retries must be 0", found[0])
 
     def test_missing_arm(self):
         (self.arms / "caveman.json").unlink()

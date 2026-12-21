@@ -19,7 +19,9 @@ Model, effort, base prompt, Claude Code version, tools, limits and image are the
 same: `run.py --check` fails when an arm is missing or differs in anything but
 `binary`, which only picks the setup (`image/claude-arm`). Web tools are off for
 all. No file the agent can see names the benchmark (`--check` and `--setup` look),
-and the hidden tests are never in the agent's container.
+and the hidden tests are never in the agent's container. The runner's retries are
+off (`max_retries: 0`): its default would run a checkpoint that failed or timed out
+twice more and record only the last cost.
 
 ## Pins
 
@@ -48,48 +50,62 @@ python3 eval/bench/probe.py           # no model: each setup loads inside the im
 python3 eval/bench/run.py --stub --problems dag_execution --out .claude/tmp/bench/dry
 ```
 
+The image records the nonslop commit, each result directory gets it in
+`nonslop_commit`, and `run.py` refuses an `--out` that holds another commit's
+results.
+
 `--work DIR` moves the clones and results. The image is
-`slop-code:claude_code-2.1.354-python3.12`, 7.65 GB, of which 4.36 GB is
+`slop-code:claude_code-2.1.354-python3.12`, 7.48 GB, of which 4.36 GB is
 the runner's base image. `--setup` again after changing `image/` or the nonslop
 ref.
 
 ### The paid pilot
 
-Three problems of three checkpoints each, five arms, 45 sessions. Put the key in
-the environment variable `ANTHROPIC_API_KEY`; the script writes it to no file.
-Fill in the four prices in USD per million tokens from Anthropic's pricing page.
-The cap of 50 USD is an example.
+The approved pilot is one problem, `plain` against `nonslop`, six sessions, capped
+at 15 USD. Put the key in the environment variable `ANTHROPIC_API_KEY`, and fill in
+the four prices in USD per million tokens from Anthropic's pricing page. A paid run
+must name `--out`, because the default directory is scratch.
 
 ```sh
 read -rs ANTHROPIC_API_KEY && export ANTHROPIC_API_KEY
-python3 eval/bench/run.py --problems dag_execution,eve_jump_planner,eve_route_planner \
-  --max-cost-usd 50 --price INPUT,OUTPUT,CACHE_READ,CACHE_WRITE
-python3 eval/bench/run.py --check && .claude/tmp/bench/runner/.venv/bin/python \
-  eval/bench/quality_check.py .claude/tmp/bench/results
+python3 eval/bench/run.py --arms plain,nonslop --problems dag_execution \
+  --max-cost-usd 15 --price INPUT,OUTPUT,CACHE_READ,CACHE_WRITE --out "$HOME/scb-results"
+python3 eval/bench/snapshot_check.py "$HOME/scb-results"
 ```
+
+**The cap is checked between checkpoints**, so the checkpoint that is running can
+take the total past it.
+
+**The key.** `run.py` writes it to no file, but the runner passes it on the
+`docker exec` command line, where other users of the machine can see it, and the
+agent has it in its environment and can print it into `stdout.jsonl`. After each
+paid run `run.py` searches that problem's results for the key and stops, naming the
+file, if it is there. Rotate the key then.
 
 **Price entry.** The pinned runner has **none for `claude-sonnet-5-6`** (its
 `configs/models/` stops at `sonnet-5`), so `run.py` writes one from `--price`.
 The cost recorded per checkpoint is the figure Claude Code reports
-(`total_cost_usd`), not one computed from these prices; they serve the runner's
-estimates while a session is running.
+(`total_cost_usd`). A session that ends without one (the time limit) is counted
+from the token usage in its stream at `--price`; treat that as a lower bound. If
+there is no usage either, the spend is unknown and `run.py` stops, on this run and
+on every later one over the same `--out`, until you move that attempt directory out
+and lower the cap by what the Anthropic console shows.
 
 **Cost cap.** `--max-cost-usd` counts every recorded checkpoint under `--out`,
-earlier invocations included. No checkpoint starts once it is reached; the one
-running can go past it. Problems are the outer loop, so a cap stops all arms at
-about the same place. A session killed before the runner records it is not
-counted.
+earlier invocations included. No checkpoint starts once it is reached. Problems are
+the outer loop, so a cap stops all arms at about the same place.
 
-**Stopping half way.** Run the same command again. A finished problem and arm has
-a `done` file and is not run or paid for again. A partly finished one **starts
-again at checkpoint 1 and is paid again**: the runner resumes from snapshots,
-which leave out git history and `HANDOVER.md`. Delete a `done` file to repeat
-that pair.
+**Stopping half way.** Run the same command again. A problem and arm whose
+checkpoints all ran has a `done` file and is not run or paid for again. Any other
+one **starts again at checkpoint 1 and is paid again**: the runner resumes from
+snapshots, which leave out git history and `HANDOVER.md`. Delete a `done` file to
+repeat that pair.
 
-**Stuck sessions.** Claude Code 2.1.354 ends a session after a Stop hook has
-blocked it 8 times in a row. A checkpoint is limited to 200 turns and 3600 s; a
-checkpoint that hits the limit is recorded as an error, the runner ends that
-problem for that arm, and `run.py` goes on with the next one.
+**Failed and stuck sessions.** Claude Code 2.1.354 ends a session after a Stop hook
+has blocked it 8 times in a row. A checkpoint is limited to 200 turns and 3600 s. A
+problem that ends in state `error` is not marked done and `run.py` exits non-zero.
+If the model had answered (a limit), it goes on with the next one; if nothing came
+back (a rejected key, an outage), it stops there.
 
 ### Results
 
@@ -102,8 +118,9 @@ Per checkpoint, under `results/<arm>/<problem>/attempt-N/`:
 `environment.json` is the runner's `docker-python3.12-uv` environment with
 `.git/`, `.nonslop.toml`, `CLAUDE.md`, `HANDOVER.md`, `.gitignore` and `.claude/`
 added to the snapshot ignore list. They stay in the workspace between checkpoints
-and never enter a snapshot, which is what tests and quality metrics read.
-`quality_check.py` confirms it on a finished run.
+and never enter a snapshot, which is what tests and quality metrics read. The
+metrics also read Python only, and no setup file is Python.
+`snapshot_check.py <results>` fails when a finished run has one in a snapshot.
 
 ## Evidence
 
@@ -147,27 +164,37 @@ nonslop checkpoint_2 ran tests 0/41 verbosity 0.0 erosion 0.0 cost 0.018 duratio
 nonslop checkpoint_3 ran tests 0/51 verbosity 0.0 erosion 0.0 cost 0.018 duration 5.5
 ```
 
-`quality_check.py` on that run printed this form of line for all 15 checkpoints:
+`snapshot_check.py` on a stub run:
 
 ```text
-nonslop dag_execution checkpoint_3: files ['launch.py', 'requirements.txt'], quality unchanged with setup files added
+ok: 3 snapshots, no setup file in any
 ```
 
-With `--max-cost-usd 0.03 --arms plain,caveman` the plain run ended
-`hit_rate_limited` with `checkpoint_3: skipped`, and the caveman arm never
-started. With a 20 s limit and a stub that waits 60 s, the run recorded
-`checkpoint_1: error`, skipped the other two and exited.
+Also seen on stub runs through the runner:
+
+- `--arms plain --max-cost-usd 0.05`: the third checkpoint crossed the cap, the
+  runner reported `hit_rate_limited` with all three `ran`, and the pair was marked
+  done. At `0.03` it reported `checkpoint_3: skipped`.
+- A 25 s limit with a stub that waits 10 s per answer: one attempt,
+  `checkpoint_1: error`, cost 0.0022 from two answers, not marked done.
+- A stub that answers 401: Claude Code retries for about four minutes, then
+  `run.py` stops before the next arm with "nothing came back from the model".
 
 ## What this does not measure
 
-- nonslop's coordinator, reviewer, pull request and CI workflow. There is no pull
-  request host, and no coordinator writes a slice record, so **nonslop's finish
-  check (`done-check`) does not judge the main session**: what is measured is its
-  session-start rules, its tool guard and its slop checks.
+- nonslop's coordinator, reviewer, pull request and CI workflow.
+- nonslop's finish checks. No coordinator writes a slice record, so neither
+  `done-check` nor the slop check at Stop judges the main session. Active in the
+  `nonslop` arm: the session-start rules, the PreToolUse guards and the advisory
+  per-edit warnings. No finish check blocks. `pr` is also removed from
+  `[done].require`, since there is no pull request host.
 - Languages other than Python.
 - Anything a person does between sessions.
-- Three problems with one run each are a pilot, not a result: repeat runs before
-  claiming a difference.
+- Isolation between setups: every container holds all three plugins and the
+  wrapper, and has network access and Bash, so an agent could fetch the public
+  problems repository. Check the streams before trusting a surprising score.
+- One run of one problem is a pilot, not a result: use more problems and repeat
+  runs before claiming a difference.
 
 ## Checkpoints per problem
 
@@ -184,5 +211,5 @@ textdrop 6, trajectory_api 5, xjq 5.
 
 ## Checks on these files
 
-`python3 eval/bench/test_bench.py`: the cost cap on recorded fake costs, resume,
-and the fairness rules. No Docker.
+`python3 eval/bench/test_bench.py`: the cost cap, spend accounting, resume, error
+handling and the fairness rules, against a fake runner. No Docker.

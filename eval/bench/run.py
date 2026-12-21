@@ -5,6 +5,7 @@ import argparse
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -35,6 +36,9 @@ def check(arms_dir=HERE / "arms", image_dir=HERE / "image"):
         if binary != f"/opt/setup/claude-arm {arm}":
             problems.append(f"{arm}: binary is {binary!r}")
         shared[arm] = config
+        # A retry is another full session whose cost replaces the one recorded before it.
+        if config["agent"].get("cost_limits", {}).get("max_retries") != 0:
+            problems.append(f"{arm}: cost_limits.max_retries must be 0")
     if shared:
         first, expected = next(iter(shared.items()))
         for arm, config in shared.items():
@@ -95,7 +99,10 @@ def setup(work, nonslop_ref):
     if context.exists():
         shutil.rmtree(context)
     plugins = context / "plugins"
-    export(REPO, nonslop_ref or pins["nonslop"]["ref"], plugins / "_repo", "plugin")
+    commit = subprocess.run(
+        ["git", "-C", str(REPO), "rev-parse", f"{nonslop_ref or pins['nonslop']['ref']}^{{commit}}"],
+        check=True, capture_output=True, text=True).stdout.strip()
+    export(REPO, commit, plugins / "_repo", "plugin")
     (plugins / "_repo" / "plugin").rename(plugins / "nonslop")
     (plugins / "_repo").rmdir()
     for name in ("ponytail", "caveman"):
@@ -113,26 +120,75 @@ def setup(work, nonslop_ref):
     sh("uv", "sync", "-q", cwd=runner)
     cli = runner / ".venv" / "bin" / "slop-code"
     sh(cli, "docker", "build-base", HERE / "environment.json", cwd=runner)
-    sh(cli, "docker", "build-agent", work / "agent.json", HERE / "environment.json", cwd=runner)
     image = agent_image(pins["claude_code"])
+    # The runner keeps an image it finds under this tag, and the overlay below would
+    # stack on the previous one. It may not exist yet.
+    subprocess.run(["docker", "rmi", image], capture_output=True)
+    sh(cli, "docker", "build-agent", work / "agent.json", HERE / "environment.json", cwd=runner)
     sh("docker", "build", "--build-arg", f"AGENT_IMAGE={image}", "-t", image,
+       "--label", f"nonslop.commit={commit}",
        "-f", HERE / "image" / "Dockerfile", context)
 
 
+def image_commit(image):
+    """The nonslop commit the image was built with."""
+    result = subprocess.run(
+        ["docker", "image", "inspect", "-f", '{{index .Config.Labels "nonslop.commit"}}', image],
+        capture_output=True, text=True)
+    commit = result.stdout.strip()
+    if result.returncode != 0 or not re.fullmatch("[0-9a-f]{40}", commit):
+        sys.exit(f"{image}: no nonslop commit recorded, run --setup")
+    return commit
+
+
+def check_commit(out, commit):
+    """Results of two nonslop commits must not end up in one table."""
+    for attempt in sorted(out.glob("*/*/attempt-*")):
+        record = attempt.parent / "nonslop_commit"
+        found = record.read_text().strip() if record.exists() else "an unrecorded commit"
+        if found != commit:
+            sys.exit(f"{attempt.parent}: results from nonslop {found}, the image has {commit}: "
+                     "use another --out")
+
+
+def checkpoint_cost(directory):
+    """USD spent on one started checkpoint. Exits rather than guess."""
+    try:
+        cost = json.loads((directory / "inference_result.json").read_text())["usage"]["cost"]
+    except (OSError, ValueError, KeyError):
+        cost = None
+    # Without Claude Code's own total, the runner's figure is its sum over the token
+    # usage in the stream. Zero then means the stream had none, not that it was free.
+    stream = directory / "agent" / "stdout.jsonl"
+    reported = stream.exists() and '"total_cost_usd"' in stream.read_text(errors="ignore")
+    if cost is None or not (cost or reported):
+        sys.exit(f"spend unknown for {directory}: no cost from Claude Code and no token usage. "
+                 "Stopping. Look up the spend in the Anthropic console, move that attempt "
+                 "directory out of the results and lower --max-cost-usd by the amount.")
+    return cost
+
+
 def spent(out):
-    """Total recorded cost in USD of every checkpoint under out, finished or not."""
-    return sum(
-        json.loads(path.read_text())["usage"]["cost"]
-        for path in out.rglob("inference_result.json")
-    )
+    """Total cost in USD of every checkpoint started under out, finished or not."""
+    return sum(checkpoint_cost(path)
+               for path in sorted(out.glob("*/*/attempt-*/*/checkpoint_*")) if path.is_dir())
 
 
-def run_all(arms, problems, out, max_cost, run_pair):
+def leaked(directory, key):
+    """The first file under directory that holds the API key, or None."""
+    needle = key.encode()
+    for path in sorted(directory.rglob("*")):
+        if path.is_file() and not path.is_symlink() and needle in path.read_bytes():
+            return path
+    return None
+
+
+def run_all(arms, problems, out, max_cost, run_pair, key=None):
     """Run every (problem, arm) pair not finished yet, until max_cost is spent.
 
-    run_pair(arm, problem, directory, remaining) returns True when the runner
-    saved a result, False when it saved none and None when the cap cut the
-    problem short. Problems are the outer loop so a cap cuts all arms alike.
+    run_pair(arm, problem, directory, remaining) returns True when the problem
+    finished, False when it failed and None when the cap cut it short. Problems
+    are the outer loop so a cap cuts all arms alike.
     """
     failed = []
     for problem in problems:
@@ -141,17 +197,24 @@ def run_all(arms, problems, out, max_cost, run_pair):
             if (directory / "done").exists():
                 print(f"{arm} {problem}: finished earlier, skipped")
                 continue
-            remaining = 0 if max_cost is None else max_cost - spent(out)
+            total = spent(out)
+            remaining = 0 if max_cost is None else max_cost - total
             if max_cost is not None and remaining <= 0:
-                print(f"cost cap of {max_cost} USD reached ({spent(out):.2f} spent), stopping")
+                print(f"cost cap of {max_cost} USD reached ({total:.2f} spent), stopping")
                 return failed
             directory.mkdir(parents=True, exist_ok=True)
-            finished = run_pair(arm, problem, directory, remaining)
-            if finished:
-                (directory / "done").touch()
-            elif finished is False:
-                print(f"{arm} {problem}: the runner saved no result, going on")
-                failed.append((arm, problem))
+            try:
+                finished = run_pair(arm, problem, directory, remaining)
+                if finished:
+                    (directory / "done").touch()
+                elif finished is False:
+                    print(f"{arm} {problem}: failed, not marked done")
+                    failed.append((arm, problem))
+            finally:
+                # The agent holds the key in its environment and can print it.
+                if key and (found := leaked(directory, key)):
+                    sys.exit(f"the API key is in {found}: remove it before sharing the results, "
+                             "and rotate the key")
     return failed
 
 
@@ -192,12 +255,32 @@ def runner_call(work, arm, problem, directory, remaining, base_url=None):
     with (directory / f"{attempt}.log").open("w") as log:
         code = subprocess.run(command, cwd=work / "runner", env=env, stdout=log,
                               stderr=subprocess.STDOUT).returncode
-    results = list((directory / attempt).rglob("run_info.yaml"))
     print(f"{arm} {problem}: runner exit {code}, log {directory / attempt}.log", flush=True)
+    results = list((directory / attempt).glob("*/run_info.yaml"))
     if code != 0 or not results:
         return False
-    # A problem the cap cut short is not finished: a later, higher cap runs it again.
-    return None if "state: hit_rate_limited" in results[0].read_text() else True
+    return outcome(results[0])
+
+
+def outcome(run_info):
+    """True, False or None for run_all, from the summary the runner saved."""
+    text = run_info.read_text()
+    found = re.search(r"^  state: (\w+)$", text, re.MULTILINE)
+    state = found[1] if found else "unknown"
+    if state == "completed":
+        return True
+    if state == "hit_rate_limited":
+        # The runner reports this even when the last checkpoint is the one that crossed the cap.
+        return None if re.search(r"^    \S+: skipped$", text, re.MULTILINE) else True
+    checkpoints = sorted(run_info.parent.glob("checkpoint_*/inference_result.json"),
+                         key=lambda path: path.stat().st_mtime)
+    usage = json.loads(checkpoints[-1].read_text())["usage"] if checkpoints else {}
+    # A limit is hit after the model has answered. No tokens at all means a bad key or
+    # an outage, and every later run would fail the same way.
+    if not sum(usage.get("net_tokens", {}).values()):
+        sys.exit(f"{run_info.parent}: state {state} and nothing came back from the model "
+                 "(bad key or outage?), stopping")
+    return False
 
 
 def main(argv=None):
@@ -231,6 +314,8 @@ def main(argv=None):
         parser.error("--problems is required")
     if args.max_cost_usd is not None and args.max_cost_usd <= 0:
         parser.error("--max-cost-usd must be above 0")
+    if not args.stub and not args.out:
+        parser.error("pass --out for a paid run: the default directory is scratch")
     out = (args.out or work / "results").resolve()
     model = load_arm(arms[0])["model"]["name"]
     if args.stub:
@@ -244,8 +329,11 @@ def main(argv=None):
         if len(price) != 4:
             parser.error("--price takes four numbers")
     write_model(work / "runner", model, price)
+    commit = image_commit(agent_image(load_arm(arms[0])["agent"]["version"]))
+    check_commit(out, commit)
 
     def run_pair(arm, problem, directory, remaining):
+        (directory / "nonslop_commit").write_text(commit + "\n")
         if not args.stub:
             return runner_call(work, arm, problem, directory, remaining)
         from stub import Stub
@@ -253,10 +341,11 @@ def main(argv=None):
         with Stub(entry_of(work / "problems" / problem)) as stub:
             return runner_call(work, arm, problem, directory, remaining, base_url=stub.url)
 
-    failed = run_all(arms, args.problems.split(","), out, args.max_cost_usd, run_pair)
+    key = None if args.stub else os.environ["ANTHROPIC_API_KEY"]
+    failed = run_all(arms, args.problems.split(","), out, args.max_cost_usd, run_pair, key)
     print(f"recorded cost: {spent(out):.2f} USD")
     if failed:
-        sys.exit(f"{len(failed)} run(s) saved no result")
+        sys.exit(f"{len(failed)} run(s) failed")
 
 
 def entry_of(problem):
