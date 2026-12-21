@@ -78,9 +78,9 @@ CARGO_HEAVY = {"build", "test", "check", "clippy", "run", "bench", "doc", "nexte
 CARGO_VALUE = {"--manifest-path", "--color", "--config", "-Z", "-C", "--target-dir", "--lockfile-path", "--explain"}
 # gradle's and maven's options that take a separate value, which is not a task; `-s` and `-c` differ between them
 GRADLE_VALUE = {"-x", "--exclude-task", "-p", "--project-dir", "-b", "--build-file", "-c", "--settings-file",
-                "--tests", "-P", "-D", "--init-script", "-I"}
+                "--tests", "-P", "-D", "--init-script", "-I", "--console", "--warning-mode", "-g", "--gradle-user-home"}
 MAVEN_VALUE = {"-pl", "--projects", "-f", "--file", "-s", "--settings", "-P", "--activate-profiles", "-D", "-rf",
-               "--resume-from", "-T", "--threads"}
+               "--resume-from", "-T", "--threads", "-gs", "--global-settings", "-t", "--toolchains", "-l", "--log-file"}
 LOOKUP = re.compile(r"-[A-Za-z]*[vV][A-Za-z]*")  # `command -v` / `-V` prints where a program is, runs nothing
 # `command -v gradle` only prints where gradle is; the parser reads it as `gradle`
 LOOKUP_COMMAND = re.compile(r"(?<![\w./-])command(?=[ \t]+-[A-Za-z]*[vV])")

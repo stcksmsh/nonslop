@@ -28,7 +28,7 @@ A long coordinator session fills its context with builder and reviewer reports t
 
    It could print the `nonslop status` lines for open records directly.
 2. A stale-state fix. `session_start.py` reads `[state].file` from the main checkout, which can be a stale detached HEAD. Overgrown hit this: its session began with an old STATE. Two options: read the file from `origin/<default>` (`git show origin/<default>:<path>` after a quick fetch), or warn when the local copy differs from it.
-3. An optional per-project threshold. Document `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=45` for coordinator sessions in `.claude/settings.local.json`. Decide whether nonslop recommends it.
+3. An optional per-project threshold with `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`. Advised against on a local machine: it also compacts subagents early. `nonslop doctor` warns when it is set and suggests an auto-compact window instead ([workflow.md](../reference/workflow.md)).
 4. A coordinator rule: write the state file before the context gets large, so that a manual `/clear` plus `/nonslop:coordinator` loses nothing.
 
 Owner decides whether to build any of this.

@@ -127,6 +127,7 @@ merge     guard=True require=['verify', 'review', 'ci'] allow_no_ci=False
 guard     secret_read=True
 state     STATE.md (present)
 plugin    nonslop@nonslop <installed> scope=user enabled=True; this copy <this copy>
+note      compaction: no auto-compact window is set; add "autoCompactWindow": 250000 to <home>/.claude/settings.json, or run `/autocompact 250k`
 --- slopstop
 repo: /tmp/qs/demo
 languages: python

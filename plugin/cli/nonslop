@@ -56,6 +56,7 @@ TEMPLATES = PLUGIN_ROOT / "templates"
 SLOP = PLUGIN_ROOT / "tools" / "slopstop" / "slop.py"
 sys.path.insert(0, str(PLUGIN_ROOT / "scripts"))
 
+from advice import lines as advice_lines  # noqa: E402
 from ci_wait import cmd_ci  # noqa: E402
 from dispatch import cmd_dispatch  # noqa: E402
 from docs_check import cmd_docs  # noqa: E402
@@ -252,6 +253,8 @@ def cmd_doctor(args: list[str]) -> int:
     if state := config.get("state", {}).get("file"):
         print(f"state     {state} ({'present' if (root / state).exists() else 'missing'})")
     print(f"plugin    {plugin_status()}")
+    for line in advice_lines(root, config):
+        print(line)
     # Flush first: slopstop writes straight to the terminal and would land above this heading.
     print("--- slopstop", flush=True)
     return subprocess.run([sys.executable, str(SLOP), "doctor"], cwd=root, check=False).returncode
