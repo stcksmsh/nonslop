@@ -2396,7 +2396,9 @@ class Guard:
         listed = ", ".join(f"`{name}`" for name in names)
         # a subagent may run nonslop only as the first word of a command, so it wraps the whole command
         how = ("Put `nonslop heavy -- ` at the very start of the command, before any timeout/sudo/env/nice wrapper, "
-               "and keep the rest exactly as written (e.g. `nonslop heavy -- timeout 600 ./gradlew test`)."
+               "and keep the rest exactly as written (e.g. `nonslop heavy -- timeout 600 ./gradlew test`); write a "
+               "leading `FOO=1` as `env FOO=1` and drop a leading `exec`; values the guard refuses in a nonslop call "
+               "($VAR, $(..), globs) must be written out literally."
                if self.subagent else
                "Put `nonslop heavy -- ` directly before the build program, inside any timeout/sudo/env/nice wrapper, "
                "and keep its arguments exactly as written (e.g. `timeout 600 nonslop heavy -- ./gradlew test`).")

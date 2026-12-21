@@ -408,8 +408,9 @@ def test_heavy_builds(repo: Path, work: Path) -> None:
                               capture_output=True, text=True, check=False, env=env).stdout
 
     # (command, builds the deny names, the command with `nonslop heavy -- ` put before each build program by hand,
-    #  the same with it put at the start of each simple command, as a subagent is told; None where the slice
-    #  guard's plain-call rule refuses that in a subagent: a word the shell expands, or `if`)
+    #  the same with it put at the start of each simple command, a leading assignment as `env` and no `exec`, as a
+    #  subagent is told; None where the slice guard's plain-call rule refuses that in a subagent: a word the shell
+    #  expands, which the subagent writes out literally, or `if`)
     w = "nonslop heavy -- "
     for command, names, fixed, sub_fixed in [
             ("./gradlew test", ["./gradlew test"], w + "./gradlew test", w + "./gradlew test"),
@@ -459,7 +460,9 @@ def test_heavy_builds(repo: Path, work: Path) -> None:
              w + "cargo build && " + w + "cargo build && " + w + "./gradlew test")]:
         listed = ", ".join(f"`{name}`" for name in names)
         for agent, how in [("", "Put `nonslop heavy -- ` directly before the build program, inside any "),
-                           ("a1", "Put `nonslop heavy -- ` at the very start of the command, before any ")]:
+                           ("a1", "`nonslop heavy -- timeout 600 ./gradlew test`); write a leading `FOO=1` as "
+                                  "`env FOO=1` and drop a leading `exec`; values the guard refuses in a nonslop call "
+                                  "($VAR, $(..), globs) must be written out literally.")]:
             out = bash(command, agent)
             reason = json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"] if out.strip() else ""
             check(f"guard denies {'a subagent' if agent else 'the main session'} the unwrapped build `{command}`, "
