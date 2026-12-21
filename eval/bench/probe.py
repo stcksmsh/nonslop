@@ -16,6 +16,8 @@ from pathlib import Path
 import run
 from stub import Stub
 
+# Text of each plugin's rules at session start: a hook can run and still load nothing.
+RULES = {"nonslop": "# nonslop", "ponytail": "PONYTAIL MODE ACTIVE", "caveman": "CAVEMAN MODE ACTIVE"}
 # The hooks each plugin must be seen to run.
 EVENTS = {"nonslop": {"SessionStart", "PreToolUse", "Stop"},
           "ponytail": {"SessionStart"}, "caveman": {"SessionStart"}}
@@ -56,7 +58,8 @@ def probe(image, arm, work, commit, without_plugins):
         with Stub("main", commit=commit) as stub:
             code, events, stderr = session(image, arm, workspace, stub.url, without_plugins)
         init = next((e for e in events if e.get("subtype") == "init"), {})
-        loaded = [p["name"] for p in init.get("plugins", [])]
+        # Claude Code lists its own built-in plugins too, all named cc-plugin-*.
+        loaded = [p["name"] for p in init.get("plugins", []) if not p["name"].startswith("cc-plugin-")]
         hooks = [e for e in events if e.get("subtype") == "hook_response"]
         seen = sorted({e["hook_event"] for e in hooks})
         result = next((e for e in events if e.get("type") == "result"), {})
@@ -69,6 +72,9 @@ def probe(image, arm, work, commit, without_plugins):
         if code != 0 or not result:
             missing.append(f"{arm} session {number}: did not finish: {stderr[-300:]}")
         if arm in EVENTS:
+            if not any(RULES[arm] in (hook.get("output") or "")
+                       for hook in hooks if hook["hook_event"] == "SessionStart"):
+                missing.append(f"{arm} session {number}: its rules were not loaded")
             if arm not in loaded:
                 missing.append(f"{arm} session {number}: plugin not loaded")
             for event in sorted(EVENTS[arm] - set(seen)):

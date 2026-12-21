@@ -39,8 +39,13 @@ case $arm in
     start_work_branch
     plugin=(--plugin-dir /opt/plugins/nonslop)
     ;;
-  ponytail | caveman)
-    plugin=(--plugin-dir "/opt/plugins/$arm")
+  ponytail)
+    plugin=(--plugin-dir /opt/plugins/ponytail)
+    ;;
+  caveman)
+    # Under `claude -p` caveman loads no rules unless a mode is named.
+    export CAVEMAN_DEFAULT_MODE=caveman
+    plugin=(--plugin-dir /opt/plugins/caveman)
     ;;
   md-handover)
     for file in CLAUDE.md HANDOVER.md; do
