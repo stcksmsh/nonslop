@@ -167,7 +167,11 @@ def test_heavy_kind() -> None:
                           "gradle --init-script i.gradle -I j.gradle -c s.gradle -b b.gradle build": "gradle build",
                           "gradle -s build": "gradle build", "mvn -pl core package": "mvn package",
                           "mvn -f p.xml -s s.xml -P prof -D x=1 -Dy=2 -rf :core -T 4 install": "mvn install",
-                          "mvn --projects core --threads 2C verify": "mvn verify"}.items():
+                          "mvn --projects core --threads 2C verify": "mvn verify",
+                          "gradle --console plain --warning-mode all build": "gradle build",
+                          "./gradlew -g home --gradle-user-home h2 test": "./gradlew test",
+                          "mvn -gs g.xml --global-settings h.xml package": "mvn package",
+                          "mvn -t t.xml --toolchains u.xml -l a.log --log-file b.log verify": "mvn verify"}.items():
         got = machine.build_name(command.split())
         check(f"build_name({command!r}) is {name!r}", got == name, got)
 
