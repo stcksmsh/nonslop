@@ -14,7 +14,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
-ARMS = ("plain", "nonslop", "ponytail", "caveman", "md-handover")
+ARMS = ("plain", "nonslop", "ponytail", "caveman", "md-handover", "rules-only")
 PLUGINS = ("nonslop", "ponytail", "caveman")
 MARKERS = ("slopcode", "slop-code", "slop_code", "scbench", "scb-problems", "2603.24755")
 
@@ -86,6 +86,34 @@ def export(source, ref, target, subdir=""):
         tar.extractall(target, filter="data")
 
 
+def rules_only(config):
+    """hooks.json cut down to what injects the rules, so no hook denies or blocks anything.
+
+    session_start.py also runs after tools and prompts, to repeat the rules where
+    SessionStart did not reach. Those entries go too: the arm runs no tool hook.
+    """
+    kept = {}
+    for event in ("SessionStart", "SubagentStart"):
+        entries = []
+        for entry in config["hooks"].get(event, []):
+            hooks = [h for h in entry["hooks"] if "/scripts/session_start.py" in h.get("command", "")]
+            if hooks:
+                entries.append({**entry, "hooks": hooks})
+        if entries:
+            kept[event] = entries
+    if "SessionStart" not in kept:
+        sys.exit("plugin/hooks/hooks.json runs no scripts/session_start.py at SessionStart: "
+                 "the rules-only arm would be plain")
+    return {"hooks": kept}
+
+
+def add_rules_only(plugins):
+    """Derive the rules-only plugin from the exported nonslop one, so both are one commit."""
+    shutil.copytree(plugins / "nonslop", plugins / "rules-only")
+    path = plugins / "rules-only" / "hooks" / "hooks.json"
+    path.write_text(json.dumps(rules_only(json.loads(path.read_text())), indent=2) + "\n")
+
+
 def agent_image(version):
     return f"slop-code:claude_code-{version}-python3.12"
 
@@ -105,6 +133,7 @@ def setup(work, nonslop_ref):
     export(REPO, commit, plugins / "_repo", "plugin")
     (plugins / "_repo" / "plugin").rename(plugins / "nonslop")
     (plugins / "_repo").rmdir()
+    add_rules_only(plugins)
     for name in ("ponytail", "caveman"):
         export(clones[name], pins[name]["commit"], plugins / name)
     shutil.copytree(HERE / "image", context / "setup", ignore=shutil.ignore_patterns("Dockerfile"))

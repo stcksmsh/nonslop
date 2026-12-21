@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import probe
 import run
 import snapshot_check
 
@@ -140,6 +141,65 @@ class Snapshots(unittest.TestCase):
                 snapshot_check.main(Path(directory))
 
 
+def unignored(environment):
+    """Setup files the runner would copy into a snapshot, and so into the quality score."""
+    globs = environment["snapshot"]["ignore_globs"]
+    return [name for name in snapshot_check.SETUP_FILES if not {name, f"{name}/*"} & set(globs)]
+
+
+class Environment(unittest.TestCase):
+    def test_every_setup_file_is_left_out_of_snapshots(self):
+        environment = json.loads((HERE / "environment.json").read_text())
+        self.assertEqual(unignored(environment), [])
+        environment["snapshot"]["ignore_globs"].remove("HANDOVER.md")
+        self.assertEqual(unignored(environment), ["HANDOVER.md"])
+
+
+class RulesOnly(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(dir=HERE)
+        self.addCleanup(directory.cleanup)
+        self.plugins = Path(directory.name)
+        shutil.copytree(run.REPO / "plugin" / "hooks", self.plugins / "nonslop" / "hooks")
+
+    def commands(self, plugin):
+        hooks = json.loads((self.plugins / plugin / "hooks" / "hooks.json").read_text())["hooks"]
+        return [(event, hook["command"].split("/scripts/")[-1])
+                for event, entries in hooks.items() for entry in entries for hook in entry["hooks"]]
+
+    def test_only_the_hooks_that_inject_the_rules_stay(self):
+        before = self.commands("nonslop")
+        run.add_rules_only(self.plugins)
+        self.assertEqual(self.commands("rules-only"), [
+            ("SessionStart", "session_start.py"), ("SubagentStart", "session_start.py --subagent")])
+        self.assertEqual(self.commands("nonslop"), before)
+
+    def test_another_hook_beside_session_start_is_dropped(self):
+        hook = {"command": "python3 x/scripts/session_start.py"}
+        other = {"command": "python3 x/scripts/guard.py"}
+        derived = run.rules_only({"hooks": {"SessionStart": [{"hooks": [hook, other]}],
+                                            "NewEvent": [{"hooks": [hook]}]}})
+        self.assertEqual(derived, {"hooks": {"SessionStart": [{"hooks": [hook]}]}})
+
+    def test_setup_fails_when_no_session_start_entry_is_left(self):
+        hooks = {"SessionStart": [{"hooks": [{"command": "python3 x/scripts/renamed.py"}]}]}
+        with self.assertRaisesRegex(SystemExit, "would be plain"):
+            run.rules_only({"hooks": hooks})
+
+
+class Probe(unittest.TestCase):
+    def test_a_tool_or_finish_hook_in_rules_only_fails(self):
+        for event in ("PreToolUse", "PostToolUse", "Stop"):
+            events = [{"subtype": "init", "plugins": [{"name": "nonslop"}]}, {"type": "result"}]
+            events += [{"subtype": "hook_response", "hook_event": name, "output": "# nonslop"}
+                       for name in ("SessionStart", event)]
+            with self.subTest(event=event), tempfile.TemporaryDirectory(dir=HERE) as work, \
+                    mock.patch.object(probe, "session", return_value=(0, events, "")), \
+                    mock.patch.object(probe, "Stub"), mock.patch.object(sys, "stdout", io.StringIO()):
+                found = probe.probe("image", "rules-only", Path(work), True, False)
+                self.assertEqual(found, [f"rules-only session {n}: a {event} hook ran" for n in (1, 2)])
+
+
 class Arms(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory(dir=HERE)
@@ -164,6 +224,12 @@ class Arms(unittest.TestCase):
     def test_missing_arm(self):
         (self.arms / "caveman.json").unlink()
         self.assertIn("caveman: missing", run.check(self.arms)[0])
+
+    def test_missing_or_unfair_rules_only_arm(self):
+        self.assertIn("rules-only differs from plain in: timeout",
+                      self.change("rules-only", "timeout", 1))
+        (self.arms / "rules-only.json").unlink()
+        self.assertIn("rules-only: missing", run.check(self.arms)[0])
 
     def test_unfair_arms(self):
         for key, value, inside in [

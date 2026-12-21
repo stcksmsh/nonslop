@@ -35,9 +35,10 @@ start_work_branch() {
 
 case $arm in
   plain) ;;
-  nonslop)
+  nonslop | rules-only)
+    # rules-only is the same plugin with fewer hooks, on a workspace prepared the same way.
     start_work_branch
-    plugin=(--plugin-dir /opt/plugins/nonslop)
+    plugin=(--plugin-dir "/opt/plugins/$arm")
     ;;
   ponytail)
     plugin=(--plugin-dir /opt/plugins/ponytail)

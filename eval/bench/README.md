@@ -5,7 +5,7 @@
 [SlopCodeBench](https://arxiv.org/abs/2603.24755) gives an agent one problem in
 several checkpoints. Each checkpoint is a new session in a new container, and only
 the working directory carries over. It scores hidden tests, verbosity and
-structural erosion. These files run it once per setup:
+structural erosion. These files run it once per setup, six setups in all:
 
 | Arm | What differs |
 |---|---|
@@ -14,6 +14,7 @@ structural erosion. These files run it once per setup:
 | `ponytail` | the plugin |
 | `caveman` | the plugin, with `CAVEMAN_DEFAULT_MODE=caveman`: under `claude -p` it otherwise loads no rules |
 | `md-handover` | a short `CLAUDE.md` of rules and a `HANDOVER.md`, read first and updated last |
+| `rules-only` | as `nonslop`, with the plugin's hooks cut down to the ones that inject the rules |
 
 Model, effort, base prompt, Claude Code version, tools, limits and image are the
 same: `run.py --check` fails when an arm is missing or differs in anything but
@@ -22,6 +23,30 @@ all. No file the agent can see names the benchmark (`--check` and `--setup` look
 and the hidden tests are never in the agent's container. The runner's retries are
 off (`max_retries: 0`): its default would run a checkpoint that failed or timed out
 twice more and record only the last cost.
+
+## The rules-only arm
+
+It tells whether a `nonslop` result comes from the written rules or from the hooks
+that enforce them. `--setup` copies the exported plugin, from the same commit, and
+cuts its `hooks/hooks.json` down to the `session_start.py` entries of `SessionStart`
+and `SubagentStart`. Every other hook goes, new kinds included, and so do the
+`session_start.py` entries that run after tools and prompts or at `SubagentStop`:
+they print nothing when `SessionStart` already ran. `--setup` fails if no
+`SessionStart` entry is left. The workspace is prepared as for `nonslop`, and no
+hook can deny or block.
+
+- **Against `nonslop`** it shows what the other hooks add here: the PreToolUse
+  guards, the per-edit warnings, and the context budget and compaction hooks. It
+  says nothing about the finish checks, which block in neither arm (see below).
+- **Against `plain`** it shows the whole setup without those hooks, not the rules
+  text alone: the git repository and work branch, `nonslop init`'s files, the
+  plugin's skills, agents and CLI come with it. `init` writes permission deny rules
+  (force push, `rm -rf` and others) to `.claude/settings.json`, and Claude Code
+  applies them in this arm and in `nonslop`.
+- The rules text is unchanged, so it still announces hooks that do not run. The
+  agent may behave as if they did.
+
+It is for the main run and is not part of the approved pilot.
 
 ## Pins
 
@@ -140,6 +165,11 @@ ponytail session 1: exit 0, plugins ['ponytail'], hooks ['SessionStart', 'UserPr
 caveman session 1: exit 0, plugins ['caveman'], hooks ['SessionStart', 'UserPromptSubmit'], turns 6
   SessionStart exit 0: CAVEMAN MODE ACTIVE — mode: caveman # caveman ...
 md-handover session 1: exit 0, plugins [], hooks [], turns 6
+rules-only session 1: exit 0, plugins ['nonslop'], hooks ['SessionStart'], turns 6
+  SessionStart exit 0: # nonslop ## Rules for every agent in a project wired to nonslop ...
+rules-only session 2: exit 0, plugins ['nonslop'], hooks ['SessionStart'], turns 6
+  SessionStart exit 0: # nonslop ## Rules for every agent in a project wired to nonslop ...
+  history after session 2: bac243c Add the canned step; 42475ea Add the canned step; 7309afd Add project wiring
 ok: every setup loaded
 ```
 
@@ -148,6 +178,8 @@ The same command with `--without-plugins` (an empty `/opt/plugins`) exits 1:
 ```text
 nonslop session 1: plugin not loaded
 nonslop session 1: no Stop hook ran
+rules-only session 1: its rules were not loaded
+rules-only session 1: plugin not loaded
 ponytail session 1: did not finish: plugin missing: /opt/plugins/ponytail
 caveman session 1: did not finish: plugin missing: /opt/plugins/caveman
 ```
@@ -164,11 +196,22 @@ nonslop checkpoint_2 ran tests 0/41 verbosity 0.0 erosion 0.0 cost 0.018 duratio
 nonslop checkpoint_3 ran tests 0/51 verbosity 0.0 erosion 0.0 cost 0.018 duration 5.5
 ```
 
+The same command with `--arms rules-only`, run later:
+
+```text
+rules-only checkpoint_1 ran tests 0/33 verbosity 0.0 erosion 0.0 cost 0.018 duration 4.2
+rules-only checkpoint_2 ran tests 0/41 verbosity 0.0 erosion 0.0 cost 0.018 duration 1.5
+rules-only checkpoint_3 ran tests 0/51 verbosity 0.0 erosion 0.0 cost 0.018 duration 2.1
+```
+
 `snapshot_check.py` on a stub run:
 
 ```text
 ok: 3 snapshots, no setup file in any
 ```
+
+In a `rules-only` container, a canned `git clean -n` came back as "Permission to
+use Bash with command git clean -n has been denied.": the deny rules from `init`.
 
 Also seen on stub runs through the runner:
 
@@ -190,8 +233,8 @@ Also seen on stub runs through the runner:
   `[done].require`, since there is no pull request host.
 - Languages other than Python.
 - Anything a person does between sessions.
-- Isolation between setups: every container holds all three plugins and the
-  wrapper, and has network access and Bash, so an agent could fetch the public
+- Isolation between setups: every container holds all three plugins, the
+  rules-only copy and the wrapper, and has network access and Bash, so an agent could fetch the public
   problems repository. Check the streams before trusting a surprising score.
 - One run of one problem is a pilot, not a result: use more problems and repeat
   runs before claiming a difference.
@@ -212,4 +255,5 @@ textdrop 6, trajectory_api 5, xjq 5.
 ## Checks on these files
 
 `python3 eval/bench/test_bench.py`: the cost cap, spend accounting, resume, error
-handling and the fairness rules, against a fake runner. No Docker.
+handling and the fairness rules, against a fake runner; the rules-only hooks and
+the snapshot ignore list, from the files. No Docker.
