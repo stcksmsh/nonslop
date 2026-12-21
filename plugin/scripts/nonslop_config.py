@@ -249,6 +249,15 @@ def self_fix(config: dict) -> bool:
     return value
 
 
+def ci_polling(config: dict) -> bool:
+    """`[rules] ci_polling`: true unless the project sets it to false. ConfigError when it is not a boolean."""
+    rules = config.get("rules", {})
+    value = rules.get("ci_polling", True) if isinstance(rules, dict) else True
+    if not isinstance(value, bool):
+        raise ConfigError(f"[rules].ci_polling must be true or false, got {value!r}")
+    return value
+
+
 def attribution_problem(info: dict, base: str, config: dict, repo: str) -> str | None:
     """Why a pull request whose title or body credits Claude may not merge, unless the project opts out."""
     try:

@@ -35,6 +35,7 @@ import glob
 import importlib
 import itertools
 import json
+import logging
 import os
 import re
 import shlex
@@ -52,7 +53,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(PLUGIN_ROOT / "tools" / "slopstop"))
 
 from nonslop_config import (TOO_OLD, ConfigError, attribution_lines, attribution_problem,  # noqa: E402
-                            branch_pulls_path, default_branch, find_config, git_out, load_config, main_root,
+                            branch_pulls_path, ci_polling, default_branch, find_config, git_out, load_config, main_root,
                             no_attribution, pull_from_rest, read_hook_input, start_dir, wired_elsewhere, worktree_root)
 
 if TOO_OLD and __name__ == "__main__":  # the modules below may not load on this Python; only a wired project gets here
@@ -67,6 +68,7 @@ from log_event import append  # noqa: E402
 
 # slopstop lives outside this directory and stays self-contained; load its two modules by name.
 SH = importlib.import_module("shellcmd")
+polling = importlib.import_module("polling")  # reads SH, so it loads after the path and Python check
 slop = importlib.import_module("slop")
 INTERNAL_ERRORS = slop.INTERNAL_ERRORS
 
@@ -2370,7 +2372,8 @@ class Guard:
         command = tool_input.get("command", "")
         if not isinstance(command, str):
             raise TypeError("command is not a string")
-        return self.bash_verdict(command) or self.attribution_verdict(command) or self.heavy_verdict(command)
+        return (self.bash_verdict(command) or self.attribution_verdict(command) or self.heavy_verdict(command)
+                or self.polling_verdict(command, bool(tool_input.get("run_in_background"))))
 
     def heavy_verdict(self, command: str) -> tuple[str, str] | None:
         """A heavy build run without `nonslop heavy`, on Linux, unless machine.toml says `enforce = false`.
@@ -2403,6 +2406,25 @@ class Guard:
                "Put `nonslop heavy -- ` directly before the build program, inside any timeout/sudo/env/nice wrapper, "
                "and keep its arguments exactly as written (e.g. `timeout 600 nonslop heavy -- ./gradlew test`).")
         return "heavy-build", f"heavy build without the machine memory pool: {listed}. {how}"
+
+    def polling_verdict(self, command: str, background: bool) -> tuple[str, str] | None:
+        """A hand-written CI wait (polling.py), unless the project opts out."""
+        try:
+            if not ci_polling(self.config):
+                return None
+        except ConfigError:
+            pass  # a malformed setting does not turn the rule off
+        if len(command) > MAX_TRACKED:
+            return None
+        deadline = min(self.deadline, time.monotonic() + polling.BUDGET)
+        try:
+            _, scripts = script_parts(command, deadline)
+            hit = polling.reason(command, scripts, background, lambda text: unwrapped(text, 0, deadline),
+                                 shell_body, GH_API_VALUED, deadline)
+        except Exception:  # fail open, unlike every other check: polling only saves tokens and protects nothing
+            logging.getLogger("nonslop").exception("polling check skipped")
+            return None
+        return ("ci-polling", hit) if hit else None
 
     def attribution_verdict(self, command: str) -> tuple[str, str] | None:
         """A commit, tag or pull request whose message would credit Claude, unless the project opts out."""

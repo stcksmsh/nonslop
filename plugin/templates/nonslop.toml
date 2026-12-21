@@ -130,6 +130,9 @@ notes = []
 # trailer naming Claude or noreply@anthropic.com, or a "Generated with Claude Code" line): `slice verify`
 # fails on such a commit and the merge guard refuses such a pull request. Default true.
 # no_attribution = false
+# The Bash guard denies hand-written CI waits: `gh pr checks --watch`, a foreground `gh run watch`, a loop that
+# sleeps between CI reads, and a foreground `sleep` over 5 seconds beside a CI read or on its own. Default true.
+# ci_polling = false
 
 # [profile.cloud]
 # EXPERIMENTAL: tables laid over the rest of this file, key by key, in a cloud session; [profile.laptop]
