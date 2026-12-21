@@ -41,6 +41,7 @@
 - Send long output (tests, builds, scripts) to a file under scratch and read the tail or the failing part.
 - One plain command per call where you can. Compound commands (`&&`, `;`, pipes, `$(...)`) can trip the guards.
 - No `rm -rf`. Use `git rm` for tracked files.
+- Wait for CI with `nonslop ci <pr>` in the background, not a sleep loop or `--watch`.
 
 **Style**
 - Replies are terse: no filler, pleasantries, hedging or narration of tool calls. Code, commands, numbers and exact error text stay verbatim. Use full sentences for warnings, uncertainty, destructive actions and the final report. Commits, pull requests, code comments and docs are normal English.

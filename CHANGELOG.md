@@ -9,6 +9,12 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.110
+
+The Bash guard denies hand-written CI waits and names the replacement: `gh pr checks --watch`, a foreground `gh run watch`, a loop (or `watch`) that sleeps between CI reads, and a foreground `sleep` over 5 seconds beside a CI read or on its own. Waiting for a local server or file, a single CI read, background sleeps and `nonslop ci <pr>` stay allowed.
+
+Upgrade: nothing. `[rules] ci_polling = false` turns the rule off.
+
 ## 0.2.109
 
 `nonslop doctor` advises on settings nonslop cannot set itself. It only prints, and its exit code is unchanged.

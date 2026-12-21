@@ -78,6 +78,16 @@ def run_tests(work: Path) -> None:
         raised = str(error)
     check("R29: a self_fix that is not a boolean is a ConfigError naming the key",
           "[rules].self_fix must be true or false" in raised, raised)
+    check("R1: ci_polling is on by default", nonslop_config.ci_polling({}) is True
+          and nonslop_config.ci_polling({"rules": {"notes": []}}) is True)
+    check("R1: ci_polling = false turns it off", nonslop_config.ci_polling({"rules": {"ci_polling": False}}) is False)
+    try:
+        nonslop_config.ci_polling({"rules": {"ci_polling": "no"}})
+        raised = ""
+    except nonslop_config.ConfigError as error:
+        raised = str(error)
+    check("R1: a ci_polling that is not a boolean is a ConfigError naming the key",
+          "[rules].ci_polling must be true or false" in raised, raised)
 
 
 if __name__ == "__main__":
