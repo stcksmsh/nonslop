@@ -34,8 +34,19 @@ COMPACT_MARGIN = 33_000
 MIN_WINDOW = 100_000
 SUGGESTED_WINDOW = 250_000
 ASSUMED_BUDGET = 150_000  # when [context] budget_tokens is not set
+# No count, size or window is this long or large. A value that is counts as unset: converting or printing it can
+# raise, and no file or variable may change doctor's exit code.
+DIGITS = 15
 WINDOW_ENV = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
 PCT_ENV = "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"
+
+
+def bounded(value: object) -> int | None:
+    return value if type(value) is int and abs(value) < 10 ** DIGITS else None
+
+
+def number(text: str) -> int | None:
+    return int(text) if re.fullmatch(rf"-?[0-9]{{1,{DIGITS}}}", text) else None
 
 
 def read_file(path: Path, parse, notes: list[str]) -> dict:
@@ -69,8 +80,10 @@ def properties(data: bytes) -> dict[str, str]:
     """A Java .properties file: `key=value`, `key: value` or `key value`, `\\` continuing a line."""
     values = {}
     pending = ""
-    for line in data.decode("latin-1").splitlines():
-        line = pending + line.lstrip()
+    # Only the line ends and blanks Java knows: splitlines() and strip() also take 0x85, a byte of many UTF-8
+    # letters. The empty line at the end keeps a last line that ends in a continuation.
+    for line in [*re.split(r"\r\n|\r|\n", data.decode("latin-1")), ""]:
+        line = pending + line.lstrip(" \t\f")
         pending = ""
         if line.startswith(("#", "!")):
             continue
@@ -80,7 +93,7 @@ def properties(data: bytes) -> dict[str, str]:
         if re.search(r"(?<!\\)(?:\\\\)*\\u(?![0-9a-fA-F]{4})", line):
             raise ValueError("malformed \\u escape")
         if match := re.match(r"((?:\\.|[^=:\s\\])+)\s*[=:]?\s*(.*)", line):
-            values[re.sub(r"\\(.)", r"\1", match[1])] = re.sub(r"\\(.)", r"\1", match[2]).strip()
+            values[re.sub(r"\\(.)", r"\1", match[1])] = re.sub(r"\\(.)", r"\1", match[2]).strip(" \t\f")
     return values
 
 
@@ -89,8 +102,9 @@ def max_heap(value: str) -> int | None:
     found = re.findall(r"(?:^|[\s\"'])-Xmx(\d+)([kKmMgG]?)(?=$|[\s\"'])", value)
     if not found:
         return None
-    number, unit = found[-1]
-    return int(number) * 1024 ** " kmg".index(unit.lower() or " ")
+    digits, unit = found[-1]
+    size = number(digits)
+    return None if size is None else size * 1024 ** " kmg".index(unit.lower() or " ")
 
 
 def xmx(size: int) -> str:
@@ -114,7 +128,8 @@ def gradle_lines(root: Path, size: int, notes: list[str]) -> list[str]:
                      f"{machine.fmt(size)}; change -Xmx to the following and keep the other arguments, {raise_it}")
         lines += [f"{INDENT}{key}={xmx(heap * size // total)}  (in {path})" for key, (heap, path) in heaps.items()]
     text = values.get("org.gradle.workers.max", ("", None))[0]
-    workers = int(text) if text.isdecimal() and int(text) else None
+    workers = number(text)
+    workers = workers if workers and workers > 0 else None
     count = workers or os.cpu_count() or 1
     limit = max(1, size // GRADLE_WORKER_BYTES)
     if count > limit:
@@ -130,7 +145,7 @@ def job_count(value: object, cpus: int) -> int | None:
     """cargo's `jobs`: a positive number, a negative one counting down from the CPUs, or "default" for all."""
     if value == "default":
         return cpus
-    if type(value) is not int or value == 0:
+    if not (value := bounded(value)):
         return None
     return value if value > 0 else max(1, cpus + value)
 
@@ -143,7 +158,7 @@ def cargo_config(data: bytes) -> dict:
 def cargo_lines(root: Path, size: int, notes: list[str]) -> list[str]:
     cpus = os.cpu_count() or 1
     text = os.environ.get("CARGO_BUILD_JOBS", "").strip()
-    jobs = job_count(int(text) if re.fullmatch(r"-?\d+", text) else text, cpus)
+    jobs = job_count("default" if text == "default" else number(text), cpus)
     source = "CARGO_BUILD_JOBS" if jobs else None
     if jobs is None:
         for path in (root / ".cargo" / "config.toml", home_dir("CARGO_HOME", ".cargo") / "config.toml"):
@@ -172,7 +187,7 @@ def build_lines(root: Path, config: dict) -> list[str]:
             name = machine.active(profiles)
             path = machine.PROC / "meminfo"
             total, _ = machine.meminfo()
-    except (SystemExit, ValueError):
+    except (SystemExit, ArithmeticError, RecursionError, ValueError):
         return [(f"{NOTE}{path}: unreadable or malformed, so there is no build memory advice "
                  "(`nonslop machine` says why)")]
     profile = profiles[name]
@@ -202,10 +217,16 @@ def settings(data: bytes) -> dict:
 
 def env_window(text: str) -> int | None:
     """The window Claude Code takes from the variable: `250000` or `250k`, at least MIN_WINDOW."""
-    match = re.fullmatch(r"(\d+)([kKmM]?)", text.strip())
-    if not match or not int(match[1]):
+    match = re.fullmatch(r"([0-9]+)([kKmM]?)", text.strip())
+    if not match or not (count := number(match[1])):
         return None
-    return max(MIN_WINDOW, int(match[1]) * {"": 1, "k": 1000, "m": 1_000_000}[match[2].lower()])
+    return max(MIN_WINDOW, count * {"": 1, "k": 1000, "m": 1_000_000}[match[2].lower()])
+
+
+def set_window(value: object) -> int | None:
+    """A settings file's window; Claude Code takes none under MIN_WINDOW."""
+    tokens = bounded(value)
+    return tokens if tokens and tokens >= MIN_WINDOW else None
 
 
 def windows(data: dict) -> list[tuple[str, int | None]]:
@@ -215,9 +236,9 @@ def windows(data: dict) -> list[tuple[str, int | None]]:
     models = data.get("modelSettings")
     for model in models.values() if isinstance(models, dict) else []:
         value = model.get("autoCompactWindow") if isinstance(model, dict) else None
-        if positive_int(value) or value == "auto":
-            found.append(("modelSettings autoCompactWindow", positive_int(value)))
-    if value := positive_int(data.get("autoCompactWindow")):
+        if set_window(value) or value == "auto":
+            found.append(("modelSettings autoCompactWindow", set_window(value)))
+    if value := set_window(data.get("autoCompactWindow")):
         found.append(("autoCompactWindow", value))
     return found
 
@@ -260,7 +281,7 @@ def set_windows(files: list[tuple[Path, dict]]) -> list[tuple[str, int | None, o
 def low_window(config: dict, found: list[tuple[str, int | None, object]]) -> list[str]:
     context = config.get("context", {})
     budget = context.get("budget_tokens") if isinstance(context, dict) else None
-    budget = positive_int(ASSUMED_BUDGET if budget is None else budget)  # 0 turns the budget off
+    budget = positive_int(bounded(ASSUMED_BUDGET if budget is None else budget))  # 0 turns the budget off
     numbers = [item for item in found if item[1] is not None]
     if not budget or not numbers:
         return []

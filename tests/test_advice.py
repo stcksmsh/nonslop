@@ -284,11 +284,104 @@ def test_exit_code(work: Path) -> None:
             path.write_bytes(before)
 
 
+def test_implausible(work: Path) -> None:
+    box = Fixture(work)
+    box.write("repo/gradlew", "")
+    box.write("repo/Cargo.toml", "")
+    fine = {"repo/gradle.properties": "org.gradle.workers.max=1\n", "repo/.cargo/config.toml": "[build]\njobs = 1\n"}
+    for name, text in fine.items():
+        box.write(name, text)
+    clean, _, _ = box.doctor()
+    nines, long = "9" * 400, "9" * 5000
+
+    def survives(name: str, **env: str) -> str:
+        code, out, everything = box.doctor(**env)
+        check(f"{name}: the same exit code and no traceback", code == clean and "Traceback" not in everything,
+              (code, everything[-900:]))
+        return out
+
+    for label, value in (("-Xmx of 400 digits", nines + "g"), ("-Xmx of 5000 digits", long + "g")):
+        box.write("repo/gradle.properties", f"org.gradle.jvmargs=-Xmx20g -Xmx{value}\norg.gradle.workers.max=1\n")
+        check(f"{label} counts as unset", survives(label) == "", label)
+    box.write("repo/gradle.properties", f"org.gradle.workers.max={long}\n")
+    survives("workers.max of 5000 digits")
+    box.write("repo/gradle.properties", fine["repo/gradle.properties"])
+    (box.work / "home" / ".claude" / "settings.json").unlink()
+    note = "no auto-compact window is set"
+    check("a huge window in the shell is unset", note in survives("shell window", CLAUDE_CODE_AUTO_COMPACT_WINDOW=long), "")
+    box.settings("home/.claude/settings.json", env={"CLAUDE_CODE_AUTO_COMPACT_WINDOW": long})
+    check("a huge window in a settings env is unset", note in survives("settings env window"), "")
+    for label, window in (("a window under 100000", 1000), ("a huge window", int(nines))):
+        box.settings("home/.claude/settings.json", autoCompactWindow=window,
+                     modelSettings={"m": {"autoCompactWindow": window}})
+        out = survives(label)
+        check(f"{label} is unset", note in out and "compacts near" not in out, out)
+    box.settings("home/.claude/settings.json", autoCompactWindow=100000)
+    box.write("repo/.nonslop.toml", f"[context]\nbudget_tokens = 0x{'f' * 5000}\n")
+    survives("a huge budget_tokens")
+    box.write("repo/.nonslop.toml", "")
+    box.settings("home/.claude/settings.json", autoCompactWindow=250000)
+
+    (box.repo / ".cargo" / "config.toml").unlink()
+    survives("CARGO_BUILD_JOBS of 5000 digits", CARGO_BUILD_JOBS=long)
+    box.write("repo/.cargo/config.toml", f"[build]\njobs = 0x{'f' * 5000}\n")
+    survives("a huge hex jobs")
+    box.write("repo/.cargo/config.toml", fine["repo/.cargo/config.toml"])
+
+    deep = "[" * 100_000
+    for name, text in [("config/nonslop/machine.toml", f'[sizes]\ngradle = "{nines}G"\n'),
+                       ("config/nonslop/machine.toml", "a = " + deep),
+                       ("home/.claude/settings.json", '{"a": ' + deep),
+                       ("cargo/config.toml", "a = " + deep)]:
+        path = box.write(name, text)
+        if name == "cargo/config.toml":
+            (box.repo / ".cargo" / "config.toml").unlink()
+        out = survives(f"{name} {text[:12]!r}")
+        noted = [line for line in out.splitlines() if line.startswith("note ") and str(path) in line]
+        check(f"{name} {text[:12]!r}: one note naming it", len(noted) == 1, out)
+        path.unlink()
+        box.write("repo/.cargo/config.toml", fine["repo/.cargo/config.toml"])
+        box.settings("home/.claude/settings.json", autoCompactWindow=250000)
+
+
+def test_properties(work: Path) -> None:
+    box = Fixture(work)
+    box.write("repo/gradlew", "")
+    path = box.repo / "gradle.properties"
+    path.write_bytes("# \u0145 org.gradle.jvmargs=-Xmx99g\norg.gradle.workers.max=1\n".encode())
+    _, out, _ = box.doctor()
+    check("byte 0x85 in a comment does not end the line", out == "", out)
+    path.write_bytes("org.gradle.jvmargs=-Dn=\u00c5 -Xmx20g\r\norg.gradle.workers.max=1\r".encode())
+    _, out, _ = box.doctor()
+    check("byte 0x85 in a value does not end the line", "= 20.0G is above" in out, out)
+    path.write_bytes(b"org.gradle.workers.max=1\norg.gradle.jvmargs=-Xmx20g \\")
+    _, out, _ = box.doctor()
+    check("a continuation on the last line keeps the line", "= 20.0G is above" in out, out)
+
+
+def test_markers(work: Path) -> None:
+    for marker in ("build.gradle", "build.gradle.kts"):
+        box = Fixture(work)
+        box.write(f"repo/{marker}", "")
+        box.write("repo/gradle.properties", HEAPS)
+        _, out, _ = box.doctor()
+        check(f"{marker} marks a gradle project", "gradle: -Xmx" in out, out)
+    for table in ("done", "verify"):
+        box = Fixture(work)
+        box.write("repo/.nonslop.toml", f'[commands]\nt = "timeout 60 ./gradlew test"\n[{table}]\nrun = ["t"]\n')
+        box.write("repo/gradle.properties", HEAPS)
+        _, out, _ = box.doctor()
+        check(f"a gradle gate in [{table}] is enough", "gradle: -Xmx" in out, out)
+
+
 def body(work: Path) -> None:
     if LINUX:
         test_gradle(work)
         test_cargo(work)
         test_build_scope(work)
+        test_markers(work)
+        test_properties(work)
+        test_implausible(work)
         test_exit_code(work)
     test_compaction(work)
 
