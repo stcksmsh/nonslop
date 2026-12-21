@@ -112,8 +112,8 @@ def setup(work, nonslop_ref):
     runner = clones["runner"]
     sh("uv", "sync", "-q", cwd=runner)
     cli = runner / ".venv" / "bin" / "slop-code"
-    sh(cli, "docker", "build-base", HERE / "environment.yaml", cwd=runner)
-    sh(cli, "docker", "build-agent", work / "agent.json", HERE / "environment.yaml", cwd=runner)
+    sh(cli, "docker", "build-base", HERE / "environment.json", cwd=runner)
+    sh(cli, "docker", "build-agent", work / "agent.json", HERE / "environment.json", cwd=runner)
     image = agent_image(pins["claude_code"])
     sh("docker", "build", "--build-arg", f"AGENT_IMAGE={image}", "-t", image,
        "-f", HERE / "image" / "Dockerfile", context)
@@ -131,7 +131,8 @@ def run_all(arms, problems, out, max_cost, run_pair):
     """Run every (problem, arm) pair not finished yet, until max_cost is spent.
 
     run_pair(arm, problem, directory, remaining) returns True when the runner
-    saved a result. Problems are the outer loop so a cap cuts all arms alike.
+    saved a result, False when it saved none and None when the cap cut the
+    problem short. Problems are the outer loop so a cap cuts all arms alike.
     """
     failed = []
     for problem in problems:
@@ -145,9 +146,10 @@ def run_all(arms, problems, out, max_cost, run_pair):
                 print(f"cost cap of {max_cost} USD reached ({spent(out):.2f} spent), stopping")
                 return failed
             directory.mkdir(parents=True, exist_ok=True)
-            if run_pair(arm, problem, directory, remaining):
+            finished = run_pair(arm, problem, directory, remaining)
+            if finished:
                 (directory / "done").touch()
-            else:
+            elif finished is False:
                 print(f"{arm} {problem}: the runner saved no result, going on")
                 failed.append((arm, problem))
     return failed
@@ -172,7 +174,8 @@ def runner_call(work, arm, problem, directory, remaining, base_url=None):
     # The runner's own cap: it stops before the next checkpoint once reached.
     config["agent"]["cost_limits"]["net_cost_limit"] = remaining
     attempt = f"attempt-{len(list(directory.glob('attempt-*'))) + 1}"
-    config.update(environment=str(HERE / "environment.yaml"), problems=[problem],
+    environment = json.loads((HERE / "environment.json").read_text())
+    config.update(environment=environment, problems=[problem],
                   save_dir=str(directory), save_template=attempt)
     command = [str(work / "runner" / ".venv" / "bin" / "slop-code"), "run",
                "--no-live-progress", "--config", str(directory / f"{attempt}.json")]
@@ -184,14 +187,17 @@ def runner_call(work, arm, problem, directory, remaining, base_url=None):
             env.pop(name, None)
         env["ANTHROPIC_API_KEY"] = "stub-not-a-key"
         config["agent"]["base_url"] = base_url
-        command.append("environment.docker.network=host")
+        environment["docker"]["network"] = "host"  # so the container reaches the stub
     (directory / f"{attempt}.json").write_text(json.dumps(config, indent=2) + "\n")
     with (directory / f"{attempt}.log").open("w") as log:
         code = subprocess.run(command, cwd=work / "runner", env=env, stdout=log,
                               stderr=subprocess.STDOUT).returncode
     results = list((directory / attempt).rglob("run_info.yaml"))
     print(f"{arm} {problem}: runner exit {code}, log {directory / attempt}.log", flush=True)
-    return code == 0 and bool(results)
+    if code != 0 or not results:
+        return False
+    # A problem the cap cut short is not finished: a later, higher cap runs it again.
+    return None if "state: hit_rate_limited" in results[0].read_text() else True
 
 
 def main(argv=None):

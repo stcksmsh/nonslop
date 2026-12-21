@@ -29,8 +29,8 @@ class CostCap(unittest.TestCase):
                 (checkpoint / "inference_result.json").write_text(
                     json.dumps({"usage": {"cost": cost}}))
                 total += cost
-                if remaining and total >= remaining:
-                    break
+                if remaining and total >= remaining and number < len(costs):
+                    return None
             return True
         return run_pair
 
@@ -38,6 +38,10 @@ class CostCap(unittest.TestCase):
         run.run_all(["plain", "nonslop", "caveman"], ["p", "q"], self.out, 5, self.runner([2, 2]))
         self.assertEqual(self.calls, [("plain", "p", 5), ("nonslop", "p", 1)])
         self.assertEqual(run.spent(self.out), 6)
+
+    def test_a_problem_the_cap_cut_short_runs_again_under_a_higher_cap(self):
+        run.run_all(["plain"], ["p"], self.out, 2, self.runner([2, 2]))
+        self.assertFalse((self.out / "plain" / "p" / "done").exists())
 
     def test_finished_pairs_are_not_run_again_and_their_cost_counts(self):
         run.run_all(["plain"], ["p"], self.out, None, self.runner([3]))
