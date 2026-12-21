@@ -2,6 +2,7 @@
 foreground sleeps, naming `nonslop ci <pr>`; `[rules] ci_polling = false` turns it off.
 Run: python3 tests/test_polling.py"""
 import json
+import os
 import subprocess
 import sys
 import time
@@ -11,7 +12,7 @@ from types import SimpleNamespace
 from harness import PLUGIN, run
 
 sys.path.insert(0, str(PLUGIN / "scripts"))
-import guard  # noqa: E402
+import guard
 
 results: list[bool] = []
 PR = "nonslop ci 12"
@@ -82,6 +83,13 @@ DENIED = [
     ("for: the outer loop repeats", "for i in 1 2 3; do for p in 1 2; do gh pr view $p; sleep 1; done; done", True,
      "nonslop ci"),
     ("for: a while loop inside", "for p in 1 2; do while :; do gh pr checks $p; sleep 30; done; done", True, "nonslop ci"),
+    ("repo: a full API URL", "gh api https://api.github.com/repos/o/r/actions/runs; sleep 30", False,
+     "from a checkout of o/r"),
+    ("for: a substitution without the variable", "for p in 1 2; do gh pr checks \"$(echo 12)\"; sleep 1; done", True,
+     "nonslop ci"),
+    ("for: bash -c, a read without the variable", "bash -c \"for p in 1 2; do gh pr view 12; sleep 10; done\"", False,
+     PR),
+    ("a sleep beside another command", "gh pr checks 12; sleep 30; gh pr checks --help", False, PR),
     ("for: a sleep after it", "for p in 1 2; do gh pr view $p; sleep 10; done; gh pr checks 12; sleep 60", False, PR),
 ]
 
@@ -124,6 +132,14 @@ ALLOWED = [
     ("for: each item once", "for p in 1 2 3; do gh pr view $p --json title; sleep 1; done", False),
     ("for: run view of each", "for id in 1 2; do gh run view \"${id}\" --log; sleep 1; done", True),
     ("for: each repository", "for r in a/b c/d; do GH_REPO=$r gh pr checks 1; sleep 1; done", False),
+    ("for: the variable in a substitution", "for p in 1 2; do gh pr view \"$(echo $p)\"; sleep 1; done", True),
+    ("for: bash -c in double quotes", "bash -c \"for p in 1 2; do gh pr view \\$p; sleep 10; done\"", False),
+    ("for: bash -c in single quotes", "bash -c 'for p in 1 2; do gh pr view $p; sleep 10; done'", False),
+    ("a --help call beside a sleep", "gh pr checks --help; sleep 30", False),
+    ("a keyword joined to a double quote", "echo for\"2\"", False),
+    ("a keyword joined to a single quote", "echo for'7'", False),
+    ("a keyword joined to an escape", "echo done\\1", False),
+    ("watch without a value", "watch -n", False),
     ("for: a long wait between items", "for p in 1 2 3; do gh pr view $p; sleep 10; done", False),
 ]
 
@@ -170,11 +186,44 @@ def run_tests(work: Path) -> None:
     text = deny_reason(mistyped, "gh pr checks 12 --watch", False)
     check("a mistyped ci_polling keeps the rule on", PR in text, text)
     no_verdict()
+    fails_open(on)
+    slow_shapes()
     for name, command in (("for", "for " * 4000), ("done", "done " * 3000)):
         started = time.monotonic()
         deny_reason(on, command, False)
         took = time.monotonic() - started
         check(f"{name} repeated is read in one pass", took < 15, f"{took:.1f} s")
+
+
+def fails_open(directory: Path) -> None:
+    """A crash inside polling lets the call through; a crash in another check still denies."""
+    def broken(*_args):
+        raise KeyError("boom")
+
+    judge = SimpleNamespace(config={}, deadline=time.monotonic() + 60)
+    real, guard.polling.reason = guard.polling.reason, broken
+    try:
+        verdict = guard.Guard.polling_verdict(judge, "gh pr checks 12 --watch", False)
+    finally:
+        guard.polling.reason = real
+    check("a crash in polling: no verdict", verdict is None, verdict)
+    script = ("import sys; sys.path.insert(0, sys.argv[1]); import guard; "
+              "guard.Guard.heavy_verdict = lambda *_: {}['boom']; sys.exit(guard.main())")
+    payload = {"cwd": str(directory), "session_id": "s", "tool_name": "Bash", "tool_input": {"command": "ls"}}
+    env = {key: value for key, value in os.environ.items() if key != "SLOP_FAIL_OPEN"}
+    result = subprocess.run([sys.executable, "-c", script, str(PLUGIN / "scripts")], input=json.dumps(payload),
+                            capture_output=True, text=True, check=False, env=env)
+    check("a crash in another check still denies", "internal error" in result.stdout, result.stdout + result.stderr)
+
+
+def slow_shapes() -> None:
+    """Shapes that are slow to parse end at polling's own budget."""
+    judge = SimpleNamespace(config={}, deadline=time.monotonic() + 60)
+    command = "for x;do " * 1000 + "gh pr checks 12; sleep 1;" + "done;" * 1000
+    started = time.monotonic()
+    guard.Guard.polling_verdict(judge, command, True)
+    took = time.monotonic() - started
+    check("nested loops stop at the budget", took < 15, f"{took:.1f} s")
 
 
 def no_verdict() -> None:

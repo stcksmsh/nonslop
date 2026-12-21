@@ -6,16 +6,20 @@ guard.py parses the command and passes the parser in; this module only judges wh
 """
 from __future__ import annotations
 
+import functools
 import importlib
 import re
+import time
+from collections import Counter
 
 SH = importlib.import_module("shellcmd")  # guard.py put slopstop on the path
 
 LIMIT = 5  # seconds a foreground sleep may take
+BUDGET = 3  # seconds the whole polling check may take before it gives up
 UNITS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
 CI_PATH = re.compile(r"(?:^|/)(?:commits/[^?]*/(?:status|statuses)|check-runs|check-suites|actions/runs"
                      r"|actions/workflows/[^/?]+/runs)(?=/|\?|$)")
-API_REPO = re.compile(r"/?repos/([^/{}:$]+/[^/{}?$]+)/")
+API_REPO = re.compile(r"(?:https://api\.github\.com)?/?repos/([^/{}:$]+/[^/{}?$]+)/")
 PULL_URL = re.compile(r"https://([^/\s]+)/([^/\s]+/[^/\s]+)/pull/\d+\S*")
 FOR_VAR = re.compile(r"for\s+([A-Za-z_]\w*)\s+in\b")
 # options of `gh pr checks|view` and `gh run list|view|watch` whose next word is their value
@@ -81,7 +85,7 @@ def writes(argv: list[str]) -> bool:
 def ci_read(simple, api_valued: set[str]) -> tuple[str, str | None, str | None] | None:
     """(`pr` or `run`, the number the command names, the repository it names) for a `gh` call that
     reads CI state."""
-    if simple.prog != "gh":
+    if simple.prog != "gh" or "--help" in simple.argv:
         return None
     words = gh_words(simple.argv, api_valued)
     group, sub, target = [*words, "", "", ""][:3]
@@ -123,8 +127,9 @@ def watched(argv: list[str]) -> str:
     """The shell command `watch` runs over and over."""
     i = 1
     while i < len(argv) and argv[i].startswith("-"):
-        i += 2 if argv[i] in ("-n", "--interval", "-q", "--equexit") else 1
-        if argv[i - 1] == "--":
+        option = argv[i]
+        i += 2 if option in ("-n", "--interval", "-q", "--equexit") else 1
+        if option == "--":
             break
     return " ".join(argv[i:])
 
@@ -134,14 +139,15 @@ def command_words(text: str) -> list[re.Match]:
     or a substitution, and not an argument. One lex of the whole text, each keyword marked by number."""
     matches = list(LOOP_WORD.finditer(text))
     parts = LOOP_WORD.split(text)
-    parts[1::2] = [f"{MARK}{i}" for i in range(len(matches))]
+    # the closing NUL keeps a marker from merging with what follows it: `done\1` is not marker 1
+    marks = {f"{MARK}{i}\x00": match for i, match in enumerate(matches)}
+    parts[1::2] = marks
     found, start = [], True
     for kind, word in SH._lex("".join(parts))[0]:
         if kind != "w":
             start = kind == "o" and word in SH.SEPARATORS
             continue
-        if word.startswith(MARK) and word.removeprefix(MARK).isdigit():
-            match = matches[int(word.removeprefix(MARK))]
+        if match := marks.get(word):
             word = match[1]
             if start:
                 found.append(match)
@@ -149,7 +155,7 @@ def command_words(text: str) -> list[re.Match]:
     return found
 
 
-def loops(texts: list[str], shell_body) -> list[str]:
+def loops(texts: list[str], shell_body, check) -> list[str]:
     """The source of every `for`, `while` and `until` loop in `texts`, their substitutions and the
     scripts they hand to a shell."""
     found, todo, seen = [], list(texts), set()
@@ -158,6 +164,7 @@ def loops(texts: list[str], shell_body) -> list[str]:
         if text in seen:
             continue
         seen.add(text)
+        check()
         todo += SH._lex(text)[1]
         todo += [body for simple in SH.parse(text) if (body := shell_body(simple)) is not None]
         starts = []
@@ -174,7 +181,10 @@ def visits_items(loop: str, reads: list) -> bool:
     if not (head := FOR_VAR.match(loop)):
         return False
     use = re.compile(rf"\$\{{?[#!]?{head[1]}(?!\w)")
-    return all(use.search(" ".join([*simple.argv, *simple.env.values()])) for simple in reads)
+    # a substitution leaves an empty word, so the variable may be inside it
+    filled = any(use.search(sub) for sub in SH._lex(loop)[1])
+    return all(use.search(" ".join([*simple.argv, *simple.env.values()])) or (filled and "" in simple.argv)
+               for simple in reads)
 
 
 def checkout(repo: str | None) -> str:
@@ -225,11 +235,33 @@ def sleep_reason(simples: list, reads: list, shell_body, exported: str | None) -
     return None
 
 
-def reason(command: str, scripts: list[str], background: bool, read, shell_body, api_valued: set[str]) -> str | None:
+def check_time(deadline: float) -> None:
+    if time.monotonic() > deadline:
+        raise TimeoutError
+
+
+def outside(simples: list, visits: list) -> list:
+    """`simples` without the sleeps and gh calls of the loops in `visits`. By command, not by source
+    text: in `bash -c "... \\$p"` the loop is not a substring of the command."""
+    spare = Counter(tuple(s.argv) for inside in visits for s in inside if s.prog in ("sleep", "gh"))
+    rest = []
+    for simple in simples:
+        if spare[tuple(simple.argv)]:
+            spare[tuple(simple.argv)] -= 1
+        else:
+            rest.append(simple)
+    return rest
+
+
+def reason(command: str, scripts: list[str], background: bool, read, shell_body, api_valued: set[str],
+           deadline: float) -> str | None:
     """Why `command` is refused as CI polling, or None. `read` gives the simple commands of a text and
-    `scripts` are the heredoc scripts the command runs."""
+    `scripts` are the heredoc scripts the command runs. TimeoutError past `deadline`."""
+    check = functools.partial(check_time, deadline)
+
     def commands(text: str) -> tuple[list, list]:
         """The commands of `text`, and those that `watch` repeats."""
+        check()
         simples = read(text)
         repeated = [s for simple in simples if simple.prog == "watch" for s in read(watched(simple.argv))]
         return simples + repeated, repeated
@@ -247,7 +279,7 @@ def reason(command: str, scripts: list[str], background: bool, read, shell_body,
     if reads := reads_of([s for _, repeated in parsed for s in repeated]):
         return poll_reason(reads, exported)
     visits = []  # loops over items with a long sleep, which the foreground rule must not count
-    for loop in loops(texts, shell_body):
+    for loop in loops(texts, shell_body, check):
         inside = commands(loop)[0]
         waits = [wait for s in inside if (wait := sleeps(s)) is not None]
         if not (reads := reads_of(inside)) or not waits:
@@ -255,10 +287,6 @@ def reason(command: str, scripts: list[str], background: bool, read, shell_body,
         if not visits_items(loop, [s for s in inside if ci_read(s, api_valued)]):
             return poll_reason(reads, exported)
         if max(waits) > LIMIT:
-            visits.append(loop)
-    if background:
-        return None
-    for loop in sorted(visits, key=len, reverse=True):
-        texts = [text.replace(loop, "true") for text in texts]
-    simples = [s for text in texts for s in commands(text)[0]]
-    return sleep_reason(simples, reads_of(simples), shell_body, exported)
+            visits.append(inside)
+    simples = outside(simples, visits)
+    return None if background else sleep_reason(simples, reads_of(simples), shell_body, exported)

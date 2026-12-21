@@ -35,6 +35,7 @@ import glob
 import importlib
 import itertools
 import json
+import logging
 import os
 import re
 import shlex
@@ -2415,12 +2416,14 @@ class Guard:
             pass  # a malformed setting does not turn the rule off
         if len(command) > MAX_TRACKED:
             return None
+        deadline = min(self.deadline, time.monotonic() + polling.BUDGET)
         try:
-            _, scripts = script_parts(command, self.deadline)
-            hit = polling.reason(command, scripts, background, lambda text: unwrapped(text, 0, self.deadline),
-                                 shell_body, GH_API_VALUED)
-        except OutOfTime:
-            return None  # bash_verdict already judged what could not be read in time
+            _, scripts = script_parts(command, deadline)
+            hit = polling.reason(command, scripts, background, lambda text: unwrapped(text, 0, deadline),
+                                 shell_body, GH_API_VALUED, deadline)
+        except Exception:  # fail open, unlike every other check: polling only saves tokens and protects nothing
+            logging.getLogger("nonslop").exception("polling check skipped")
+            return None
         return ("ci-polling", hit) if hit else None
 
     def attribution_verdict(self, command: str) -> tuple[str, str] | None:
