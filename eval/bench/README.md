@@ -36,8 +36,10 @@ they print nothing when `SessionStart` already ran. `--setup` fails if no
 hook can deny or block.
 
 - **Against `nonslop`** it shows what the other hooks add here: the PreToolUse
-  guards, the per-edit warnings, and the context budget and compaction hooks. It
-  says nothing about the finish checks, which block in neither arm (see below).
+  guards, the per-edit warnings, and the context budget and compaction hooks. The
+  finish checks differ too, but only for subagents: they never block the main
+  session (see below), while a `nonslop:builder` that the `nonslop` arm spawns can
+  be blocked at its hand-back or stop, and `rules-only` has no such hook.
 - **Against `plain`** it shows the whole setup without those hooks, not the rules
   text alone: the git repository and work branch, `nonslop init`'s files, the
   plugin's skills, agents and CLI come with it. `init` writes permission deny rules
@@ -229,7 +231,8 @@ Also seen on stub runs through the runner:
 - nonslop's finish checks. No coordinator writes a slice record, so neither
   `done-check` nor the slop check at Stop judges the main session. Active in the
   `nonslop` arm: the session-start rules, the PreToolUse guards and the advisory
-  per-edit warnings. No finish check blocks. `pr` is also removed from
+  per-edit warnings. No finish check blocks the main session; one can block a
+  `nonslop:builder` subagent. `pr` is also removed from
   `[done].require`, since there is no pull request host.
 - Languages other than Python.
 - Anything a person does between sessions.
