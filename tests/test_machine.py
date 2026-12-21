@@ -159,6 +159,11 @@ def test_heavy_kind() -> None:
         check(f"heavy_kind({command!r}) is {kind}", got == kind, got)
     runs = machine.find_runs(["find", ".", "-execdir", "./gradlew", "test", ";", "-exec", "cat", "{}", "+"])
     check("find_runs gives each -exec command up to its terminator", runs == [["./gradlew", "test"], ["cat", "{}"]], runs)
+    for command, name in {"cargo --manifest-path a/Cargo.toml test --release": "cargo test",
+                          "cargo +nightly -Z x build": "cargo build", "./gradlew --info test -x lint": "./gradlew test",
+                          "mvn -q package": "mvn package", "gradle": "gradle"}.items():
+        got = machine.build_name(command.split())
+        check(f"build_name({command!r}) is {name!r}", got == name, got)
 
 
 def test_tmp_files(box: Box) -> None:

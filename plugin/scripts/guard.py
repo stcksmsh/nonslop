@@ -2389,15 +2389,14 @@ class Guard:
                         for s in unwrapped(shlex.join(run), 1, self.deadline)]
         except OutOfTime:
             return None  # bash_verdict already judged what could not be read in time
-        # the parsed argv has wrappers and `exec`/`command` dropped; assignments go back in through `env`
-        lines = dict.fromkeys(shlex.join(["nonslop", "heavy", "--"] + (["env"] if simple.env else [])
-                                         + [f"{name}={value}" for name, value in simple.env.items()] + simple.argv)
-                              for simple in simples if machine.heavy_kind(simple.argv))
-        if not lines:
+        # only names: the parsed argv has lost the shell's expansions, so it is no command to copy
+        names = dict.fromkeys(machine.build_name(simple.argv) for simple in simples if machine.heavy_kind(simple.argv))
+        if not names:
             return None
-        listed = "".join(f"\n  {line}" for line in lines)
-        return "heavy-build", ("heavy build without the machine memory pool. Run each build as its own command "
-                               f"through the wrapper:{listed}\n(keep the rest of your command as it was).")
+        listed = ", ".join(f"`{name}`" for name in names)
+        return "heavy-build", (f"heavy build without the machine memory pool: {listed}. Put `nonslop heavy -- ` "
+                               "directly before the build program, inside any timeout/sudo/env/nice wrapper, and keep "
+                               "its arguments exactly as written (e.g. `timeout 600 nonslop heavy -- ./gradlew test`).")
 
     def attribution_verdict(self, command: str) -> tuple[str, str] | None:
         """A commit, tag or pull request whose message would credit Claude, unless the project opts out."""

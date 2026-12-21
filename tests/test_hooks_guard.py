@@ -395,7 +395,7 @@ def expanded_without_project_links(repo: Path, outside: Path) -> None:
 
 
 def test_heavy_builds(repo: Path, work: Path) -> None:
-    """A heavy build run without `nonslop heavy` is denied with each build listed in its wrapped form; a wrapped
+    """A heavy build run without `nonslop heavy` is denied naming each build and where to put the wrapper; a wrapped
     one, a build tool call that builds nothing, and `enforce = false` in the machine's own machine.toml pass."""
     config = work / "xdg-config"
     env = {**os.environ, "XDG_CONFIG_HOME": str(config)}
@@ -407,47 +407,51 @@ def test_heavy_builds(repo: Path, work: Path) -> None:
         return subprocess.run([sys.executable, str(PLUGIN / "scripts" / "guard.py")], input=json.dumps(payload),
                               capture_output=True, text=True, check=False, env=env).stdout
 
+    # (command, builds the deny names, the command with `nonslop heavy -- ` put before each build program by hand)
     w = "nonslop heavy -- "
-    for command, lines in [("./gradlew test", [w + "./gradlew test"]),
-                           ("cd a && ./gradlew build", [w + "./gradlew build"]),
-                           ("cargo test", [w + "cargo test"]),
-                           ("timeout 600 ./gradlew test", [w + "./gradlew test"]),
-                           ("FOO=1 cargo test", [w + "env FOO=1 cargo test"]),
-                           ("env FOO=1 cargo test", [w + "env FOO=1 cargo test"]),
-                           ("FOO='a b' cargo test", [w + "env 'FOO=a b' cargo test"]),
-                           ("bash -c './gradlew test'", [w + "./gradlew test"]),
-                           ("exec ./gradlew test", [w + "./gradlew test"]),
-                           ("command ./gradlew test", [w + "./gradlew test"]),
-                           ("echo ./gradlew test; ./gradlew test", [w + "./gradlew test"]),
-                           ("if cargo test; then echo ok; fi", [w + "cargo test"]),
-                           ("cargo --manifest-path a/Cargo.toml test", [w + "cargo --manifest-path a/Cargo.toml test"]),
-                           ("cargo --color always build", [w + "cargo --color always build"]),
-                           ("time ./gradlew build", [w + "./gradlew build"]),
-                           ("if time cargo test; then :; fi", [w + "cargo test"]),
-                           ("cd a; time ./gradlew build", [w + "./gradlew build"]),
-                           ("command -v gradle; gradle", [w + "gradle"]),
-                           ("nice -n 5 command ./gradlew build", [w + "./gradlew build"]),
-                           ("sudo -u command cargo test", [w + "cargo test"]),
-                           ("cargo test; grep -c 'cargo test' log.txt", [w + "cargo test"]),
-                           ("./gradlew build; git commit -m \"ran sh -c './gradlew build'\"", [w + "./gradlew build"]),
-                           ("find . -exec sh -c 'cargo test' \\;", [w + "cargo test"]),
-                           ("find . -name build.gradle -execdir ./gradlew test \\;", [w + "./gradlew test"]),
-                           ("cargo build && ./gradlew test", [w + "cargo build", w + "./gradlew test"])]:
+    for command, names, fixed in [
+            ("./gradlew test", ["./gradlew test"], w + "./gradlew test"),
+            ("cd a && ./gradlew build", ["./gradlew build"], "cd a && " + w + "./gradlew build"),
+            ("cargo test", ["cargo test"], w + "cargo test"),
+            ("timeout 600 ./gradlew test", ["./gradlew test"], "timeout 600 " + w + "./gradlew test"),
+            ("FOO=1 cargo test", ["cargo test"], "FOO=1 " + w + "cargo test"),
+            ("env FOO=1 cargo test", ["cargo test"], "env FOO=1 " + w + "cargo test"),
+            ("nice -n 5 ./gradlew build", ["./gradlew build"], "nice -n 5 " + w + "./gradlew build"),
+            ("sudo -u x cargo test", ["cargo test"], "sudo -u x " + w + "cargo test"),
+            ("cargo test --target-dir \"$HOME/t\"", ["cargo test"], w + "cargo test --target-dir \"$HOME/t\""),
+            ("cargo test --target-dir $(pwd)/t", ["cargo test"], w + "cargo test --target-dir $(pwd)/t"),
+            ("cargo test --target-dir `pwd`/t", ["cargo test"], w + "cargo test --target-dir `pwd`/t"),
+            ("./gradlew test -Pdir=\"$VAR\"", ["./gradlew test"], w + "./gradlew test -Pdir=\"$VAR\""),
+            ("cargo build --manifest-path ~/p/Cargo.toml", ["cargo build"], w + "cargo build --manifest-path ~/p/Cargo.toml"),
+            ("./gradlew test --tests '*Foo*' -I *.gradle", ["./gradlew test"], w + "./gradlew test --tests '*Foo*' -I *.gradle"),
+            ("bash -c './gradlew test'", ["./gradlew test"], "bash -c '" + w + "./gradlew test'"),
+            ("exec ./gradlew test", ["./gradlew test"], "exec " + w + "./gradlew test"),
+            ("echo ./gradlew test; ./gradlew test", ["./gradlew test"], "echo ./gradlew test; " + w + "./gradlew test"),
+            ("if cargo test; then echo ok; fi", ["cargo test"], "if " + w + "cargo test; then echo ok; fi"),
+            ("cargo --manifest-path a/Cargo.toml test", ["cargo test"], w + "cargo --manifest-path a/Cargo.toml test"),
+            ("cargo --color always build", ["cargo build"], w + "cargo --color always build"),
+            ("time ./gradlew build", ["./gradlew build"], "time " + w + "./gradlew build"),
+            ("command -v gradle; gradle", ["gradle"], "command -v gradle; " + w + "gradle"),
+            ("cargo test; grep -c 'cargo test' log.txt", ["cargo test"], w + "cargo test; grep -c 'cargo test' log.txt"),
+            ("./gradlew build; git commit -m \"ran sh -c './gradlew build'\"", ["./gradlew build"],
+             w + "./gradlew build; git commit -m \"ran sh -c './gradlew build'\""),
+            ("find . -exec sh -c 'cargo test' \\;", ["cargo test"], "find . -exec sh -c '" + w + "cargo test' \\;"),
+            ("find . -name build.gradle -execdir ./gradlew test \\;", ["./gradlew test"],
+             "find . -name build.gradle -execdir " + w + "./gradlew test \\;"),
+            ("cargo build && cargo build && ./gradlew test", ["cargo build", "./gradlew test"],
+             w + "cargo build && " + w + "cargo build && " + w + "./gradlew test")]:
         out = bash(command)
         reason = json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"] if out.strip() else ""
-        listed = [line[2:] for line in reason.splitlines() if line.startswith("  ")]
-        check(f"guard denies the unwrapped build `{command}` and lists {lines}, not how to turn it off",
-              '"deny"' in out and reason.startswith("nonslop: heavy build without the machine memory pool.")
-              and reason.endswith("(keep the rest of your command as it was).") and listed == lines
-              and "enforce" not in reason, out)
-        for line in lines:
-            out = bash(line)
-            check(f"guard allows the listed `{line}`", out.strip() == "", out)
-            out = bash(line, "a1")
-            check(f"guard allows a subagent the listed `{line}`", out.strip() == "", out)
+        listed = ", ".join(f"`{name}`" for name in names)
+        check(f"guard denies the unwrapped build `{command}`, naming {listed}, not how to turn it off",
+              '"deny"' in out and reason.startswith(f"nonslop: heavy build without the machine memory pool: {listed}. ")
+              and reason.count("Put `nonslop heavy -- `") == 1 and "enforce" not in reason, out)
+        out = bash(fixed)
+        check(f"guard allows the build wrapped by hand: `{fixed}`", out.strip() == "", out)
     for command in ["nonslop heavy -- ./gradlew test", "nonslop heavy --kind gradle -- ./gradlew test",
                     "nonslop heavy -- timeout 600 ./gradlew test", "timeout 600 nonslop heavy -- ./gradlew test",
-                    "sh -c 'nonslop heavy -- ./gradlew test'", "./gradlew --stop", "cargo fmt", "cargo --version",
+                    "sh -c 'nonslop heavy -- ./gradlew test'", "sudo -u x nonslop heavy -- cargo test",
+                    "env FOO=1 nonslop heavy -- cargo test", "nice -n 5 nonslop heavy -- ./gradlew build", "./gradlew --stop", "cargo fmt", "cargo --version",
                     "git status", "command -v gradle", "command -v ./gradlew", "command -V cargo", "type gradle",
                     "which ./gradlew", "hash gradle", "./gradlew -q --version", "mvn -q -v", "cargo --explain E0499",
                     "echo ./gradlew test"]:

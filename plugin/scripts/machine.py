@@ -308,11 +308,27 @@ def heavy_kind(argv: list[str]) -> str | None:
         tasks = [arg for arg in args if not arg.startswith("-")]
         return None if not tasks and INFO_ONLY & set(args) else kind_of(name)
     if name == "cargo":
-        i = 0
-        while i < len(args) and args[i].startswith(("-", "+")):
-            i += 2 if args[i] in CARGO_VALUE else 1
+        i = cargo_sub(args)
         return "cargo" if i < len(args) and args[i] in CARGO_HEAVY else None
     return None
+
+
+def cargo_sub(args: list[str]) -> int:
+    """The index of cargo's subcommand in its arguments, past its own options and their values."""
+    i = 0
+    while i < len(args) and args[i].startswith(("-", "+")):
+        i += 2 if args[i] in CARGO_VALUE else 1
+    return i
+
+
+def build_name(argv: list[str]) -> str:
+    """A build named by its program and subcommand or first task, `cargo test` or `./gradlew build`."""
+    program, args = argv[0], argv[1:]
+    if Path(program).name == "cargo":
+        words = args[cargo_sub(args):][:1]
+    else:
+        words = [arg for arg in args if not arg.startswith("-")][:1]
+    return " ".join([program, *words])
 
 
 def find_runs(argv: list[str]) -> list[list[str]]:
