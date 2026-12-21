@@ -9,6 +9,16 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.109
+
+`nonslop doctor` advises on settings nonslop cannot set itself. It only prints, and its exit code is unchanged.
+
+- Build memory (Linux): warns when a project's Gradle `-Xmx` and workers or cargo jobs do not fit the size `heavy` reserves for that kind, with the lines to change, and when such a build cannot start under the active profile.
+- Claude Code compaction (local sessions): warns about `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`, `autoCompactEnabled` false and an auto-compact window too low for `[context] budget_tokens`; notes when no window is set.
+- The deny message of the Bash guard names a build by its task also after gradle's `--console`, `--warning-mode`, `-g`, `--gradle-user-home` and maven's `-gs`, `--global-settings`, `-t`, `--toolchains`, `-l`, `--log-file`.
+
+Upgrade: nothing.
+
 ## 0.2.108
 
 Heavy builds go through the machine's memory budget without anyone remembering to wrap them (experimental, Linux only).

@@ -481,6 +481,9 @@ def test_heavy_builds(repo: Path, work: Path) -> None:
         if sub_fixed:
             out = bash(sub_fixed, "a1")
             check(f"guard allows a subagent the command wrapped at its start: `{sub_fixed}`", out.strip() == "", out)
+        else:
+            out = bash(fixed, "a1")
+            check(f"guard denies a subagent the wrapped form it has no way to use: `{fixed}`", '"deny"' in out, out)
     for command in ["nonslop heavy -- ./gradlew test", "nonslop heavy --kind gradle -- ./gradlew test",
                     "nonslop heavy -- timeout 600 ./gradlew test", "timeout 600 nonslop heavy -- ./gradlew test",
                     "sh -c 'nonslop heavy -- ./gradlew test'", "sudo -u x nonslop heavy -- cargo test",
