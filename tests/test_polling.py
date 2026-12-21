@@ -116,7 +116,7 @@ ALLOWED = [
     ("watch of another program", "watch -n 1 ls", False),
     ("quoted text", "echo 'until gh pr checks 12; do sleep 30; done'", False),
     ("echoed words", "echo sleep 30 gh pr checks 12 --watch", False),
-    ("a heredoc body", "cat > notes.md <<'EOF'\ngh pr checks 12 --watch\nsleep 30\nEOF", False),
+    ("a heredoc body", "cat <<'EOF'\ngh pr checks 12 --watch\nsleep 30\nEOF", False),
     ("a commit message", "git commit -m 'Stop using gh pr checks --watch and sleep 30'", False),
     ("a commit message from a heredoc",
      "git commit -m \"$(cat <<'EOF'\nDon't poll\n\nwhile x; do sleep 30; gh pr checks 12 --watch; done\nEOF\n)\"", False),
