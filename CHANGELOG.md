@@ -9,6 +9,12 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.116
+
+A new slop check, `function-growth`, catches a new feature written inside an existing function: in Python, a function that grew in cyclomatic complexity by 10 or more to over 15, or a new one over 25. It is an advisory: `slice verify` prints it as a `note:` line and does not fail on it, and the Stop hook of a slice or plain session stops the agent once per function and then lets go. A builder's `SubagentHandback` is not denied for it. `slice verify` now prints one `FAIL slop checks:` line per blocking finding and counts each as a failure, and that failure text holds no advisories. `[slop] disable = ["function-growth"]` turns it off. Two new rules: a new feature gets its own function or module, and before finishing, the task's requirements and examples are checked one by one.
+
+Upgrade: nothing.
+
 ## 0.2.115
 
 Two hooks no longer refuse harmless commands. A literal `rm` beside a heredoc with a quoted delimiter that goes to `cat > file` or `python3` passes although the body holds a backtick or `$(` and the project holds a symlink, when only plain commands, joined by `;`, `&&` or `||` and redirecting output to plain paths, come before it. `python3`, `node`, `ruby`, `perl`, `php`, `fish` or `bash` with a version or help flag as its only argument no longer counts as one that reads its program from stdin. The rules now say that a changed requirement changes the old code and its tests, and how to settle a choice the task leaves open when nobody can be asked; the `test-weakened` messages agree. The SessionStart output may now be 9000 bytes, below Claude Code's limit of 10,000 characters.

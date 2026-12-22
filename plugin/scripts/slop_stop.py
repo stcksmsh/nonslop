@@ -10,7 +10,8 @@ A main session that is on no slice and no coordinator (done_check.plain_session)
 is judged only on the files it changed itself since its start: those of commits
 it made and of files whose content differs from what was uncommitted then.
 Blocking findings there keep it working once per set; `gate-tampered` does not
-count, since the user can approve a gate edit in such a session. Every other
+count, since the user can approve a gate edit in such a session. `function-growth`
+is only a warning, but counts too, once per function. Every other
 session is let through in silence.
 
 A builder that reports through the SubagentHandback tool has delivered its
@@ -21,7 +22,7 @@ shows the findings to the builder. slopstop counts a repeat only when
 once this agent has had a hand-back denied by this check. After
 [nonslop_config.HANDBACK_DENIALS] denied hand-backs the next one is let through
 as a release; the findings it was released with are noted for done-check, which
-appends them to the report. The SubagentStop after a checked hand-back does not check again;
+appends them to the report. A function-growth warning alone denies no hand-back; `slice verify` notes it. The SubagentStop after a checked hand-back does not check again;
 one after an unchecked, delivered hand-back logs a block as `undelivered` and exits 0.
 """
 
@@ -47,6 +48,8 @@ from nonslop_config import (BUILDER, HANDBACK_DENIALS, default_branch, dirty_fil
 
 PLAIN_LIMIT_S = 60  # a plain session stops after every turn, so its one check must stay short
 PLAIN_SHOWN = 8
+# A finding as slopstop prints it; group 1 is set on an advisory.
+FINDING = re.compile(r"^  \S.*?:\d+  \[[^\]]+\]( \(advisory\))? ")
 # How git words a HEAD reflog entry for a commit made in this checkout, not one a pull or merge moved onto.
 MADE_HERE = re.compile(r"^(commit\b|cherry-pick:|revert:|am:)|\((pick|reword|squash|fixup|continue)\)")
 
@@ -127,6 +130,7 @@ def check(hook_input: dict, on_handback: bool, config: dict, root: Path, release
         slop_input = {**slop_input, "cwd": str(work)}
     result = subprocess.run(slop_command(config, work, branch), input=json.dumps(slop_input), text=True,
                             capture_output=True, check=False)
+    crash = ""
     if result.returncode not in (0, 2):  # a crash ran no checks, so it must not read as a pass
         crash = f"nonslop: slopstop crashed (exit {result.returncode}): " + \
                 (result.stderr.strip().splitlines() or ["no output"])[-1]
@@ -138,8 +142,20 @@ def check(hook_input: dict, on_handback: bool, config: dict, root: Path, release
             return 0
         result = subprocess.CompletedProcess(result.args, 2, result.stdout, f"{crash}\n{result.stderr[-1500:]}")
     if result.returncode == 2 and (notes := approved_gates_only(config, work, branch)):
-        log("pass", branch=branch, code=0, reason="owner-approved gate change")
-        print(json.dumps({"systemMessage": "nonslop: " + "; ".join(notes)}))
+        # A function-growth warning in the block is one not yet shown, which the approved gates must not
+        # swallow; the findings on those gates are dropped, or the builder would revert approved work.
+        growth = [line for line in result.stderr.splitlines() if "  [function-growth] (advisory) " in line]
+        if not growth or on_handback:
+            log("pass", branch=branch, code=0, reason="owner-approved gate change")
+            print(json.dumps({"systemMessage": "nonslop: " + "; ".join(notes)}))
+            note_release(config, work, branch)
+            return 0
+        head = ("slopstop: a function this branch changed became much more complex. This stops you once per "
+                "function: fix it, or if it is right to be that long, say why.")
+        result.stderr = "\n".join([head, *growth, *(f"nonslop: {note}" for note in notes)]) + "\n"
+    if result.returncode == 2 and on_handback and not crash and only_advisories(result.stderr):
+        # A warning alone must not spend a denial that a blocker needs; `slice verify` notes it instead.
+        log("pass", branch=branch, code=0, reason="advisory only")
         note_release(config, work, branch)
         return 0
     if result.returncode == 2 and handback:
@@ -156,8 +172,9 @@ def check(hook_input: dict, on_handback: bool, config: dict, root: Path, release
         print(json.dumps({"systemMessage": "nonslop: slopstop findings were still open when the builder handed "
                                            "back; the slice is recorded as released, not done."}))
         return 0
-    if on_handback and result.returncode == 0:
-        released.append(slop_release(result.stdout))
+    # "not blocking again" on a warning is no release, so it stays out of the report
+    if on_handback and result.returncode == 0 and not only_advisories(note := slop_release(result.stdout)):
+        released.append(note)
     sys.stdout.write(result.stdout)
     sys.stderr.write(result.stderr)
     log("block" if result.returncode == 2 else "pass", branch=branch, code=result.returncode)
@@ -260,6 +277,15 @@ def slop_findings(top: Path, base: str) -> list[dict] | str:
     return f"exit {process.returncode}: " + (err.strip().splitlines() or ["no output"])[-1][:300]
 
 
+def plain_mark(finding: dict) -> str:
+    """What makes a finding the same one at the next stop: not line numbers, the finding's own or one in its
+    message, which move with every edit above them."""
+    rule, message = finding.get("rule"), str(finding.get("msg"))
+    # function-growth blocks once per function, whose name opens the message, not once per pair of numbers
+    what = message.split("`")[:2] if rule == "function-growth" else re.sub(r":\d+\b", ":N", message)
+    return json.dumps([rule, finding.get("file"), what])
+
+
 def plain_slop(config: dict, root: Path, cwd: Path, hook_input: dict, log) -> int:
     """The slop check of a plain session: only findings in files it changed, and one block per set of them."""
     session = hook_input["session_id"]
@@ -316,10 +342,9 @@ def plain_slop(config: dict, root: Path, cwd: Path, hook_input: dict, log) -> in
         told, state["crashed"] = state.get("crashed"), True
         keep("" if told else f"slopstop crashed, so this session's changes were not slop-checked ({found}).")
         return 0
-    found = [f for f in found
-             if f.get("sev") == "block" and f.get("rule") != "gate-tampered" and f.get("file") in changed]
-    # without line numbers, the finding's own or one in its message, which move with every edit above them
-    marks = {json.dumps([f.get("rule"), f.get("file"), re.sub(r":\d+\b", ":N", str(f.get("msg")))]) for f in found}
+    found = [f for f in found if f.get("file") in changed and f.get("rule") != "gate-tampered"
+             and (f.get("sev") == "block" or f.get("rule") == "function-growth")]
+    marks = {plain_mark(f) for f in found}
     # a finding that is gone is forgotten, so the same one written again blocks again
     for key in ("blocked", "told"):
         state[key] = sorted(marks & set(state.get(key, [])))
@@ -334,7 +359,7 @@ def plain_slop(config: dict, root: Path, cwd: Path, hook_input: dict, log) -> in
         if not keep():  # a block that cannot be remembered would repeat: let go instead
             return 0
         log("block", reason=PLAIN, findings=len(found))
-        print(f"nonslop slop-stop: {len(found)} blocking slop finding(s) in files this session changed:",
+        print(f"nonslop slop-stop: {len(found)} slop finding(s) to act on in files this session changed:",
               file=sys.stderr)
         for finding, line in zip(found, lines, strict=True):
             print(f"  {line}" + (f"  -> {finding['hint']}" if finding.get("hint") else ""), file=sys.stderr)
@@ -344,6 +369,9 @@ def plain_slop(config: dict, root: Path, cwd: Path, hook_input: dict, log) -> in
         print("Fix them before you finish; do not suppress them, skip tests or edit lint config. If the user asked "
               "for what is reported (a test deleted, a dependency added), do not undo it: tell the user what the "
               "check reports, then stop. Do the same for a finding you can show is wrong.", file=sys.stderr)
+        if any(f.get("rule") == "function-growth" for f in found):
+            print("function-growth is a heuristic: if a function is right to be that long, say why and finish; it "
+                  "does not block again.", file=sys.stderr)
         return 2
     log("released", reason=PLAIN, findings=len(found))
     told = set(state.get("told", []))
@@ -388,9 +416,15 @@ def approved_gates_only(config: dict, cwd: Path, branch: str) -> list[str]:
     # A default branch not wired yet has none, and slopstop refuses a ref without one.
     wired = git_out(["show", f"origin/{default}:.nonslop.toml"], cwd)[0] == 0
     config_ref = ["--config-ref", f"origin/{default}"] if wired else []
-    if not base or slices.slop_failures_with_approved_gates(cwd, base, config_ref, record, notes):
+    if not base or slices.slop_failures(cwd, base, config_ref, record, notes):
         return []
-    return notes
+    return [note for note in notes if note.startswith("owner-approved")]
+
+
+def only_advisories(text: str) -> bool:
+    """Whether `text` lists findings and every one of them is advisory, whatever else was printed with it."""
+    found = [match for line in text.splitlines() if (match := FINDING.match(line))]
+    return bool(found) and all(match[1] for match in found)
 
 
 def slop_release(stdout: str) -> str:

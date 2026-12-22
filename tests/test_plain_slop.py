@@ -32,6 +32,12 @@ ENV = {key: value for key, value in os.environ.items() if key != "CLAUDE_CODE_RE
 passed = failed = 0
 
 
+def branchy(score: int) -> str:
+    """A function of cyclomatic complexity `score`."""
+    body = "".join(f"    if x == {i}:\n        x += {i}\n" for i in range(score - 1))
+    return f"def one(x=0):\n{body}    return x\n"
+
+
 def check(name: str, condition: bool, detail: object = "") -> None:
     global passed, failed
     if condition:
@@ -535,7 +541,23 @@ def test_odd_places(work: Path) -> None:
           result)
 
 
+def test_function_growth(work: Path) -> None:
+    path = repo(work, "growth")
+    start(path)
+    write(path, "app.py", branchy(20))
+    code, _, err = stop(path)
+    check("a function grown far blocks a plain session",
+          code == 2 and "`one` grew from complexity 1 to 20" in err and "heuristic" in err, (code, err))
+    code, out, err = stop(path, active=True)
+    check("then it is let go with a note to the user", code == 0 and "grew from complexity 1 to 20" in out,
+          (code, out, err))
+    write(path, "app.py", branchy(22))
+    result = stop(path)
+    check("growing it further does not block again", result[0] == 0 and result[2] == "", result)
+
+
 def run_tests(work: Path) -> None:
+    test_function_growth(work)
     test_blocks_then_passes(work)
     test_work_from_before_the_start(work)
     test_pulled_commits(work)

@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import warnings
 from collections import Counter
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
@@ -950,6 +951,116 @@ def is_protected(p: str, cfg: dict) -> bool:
     pats = PROTECTED_DEFAULT + list(cfg.get("protected", []))
     return any(fnmatch.fnmatch(p, g) or fnmatch.fnmatch(Path(p).name, g) for g in pats)
 
+# --------------------------------------------------------------------------- function growth (Python)
+# Fixed limits, from what fired on real commits: lower ones fire on ordinary work.
+GROWN_BY, GROWN_OVER, NEW_OVER = 10, 15, 25
+_DEFS = (ast.FunctionDef, ast.AsyncFunctionDef)
+_BRANCHES = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.ExceptHandler, ast.IfExp, ast.comprehension, ast.Assert,
+             ast.match_case)
+
+def complexity(func) -> int:
+    """Cyclomatic complexity of a function's own body; a function or class inside it is not counted."""
+    score, todo = 1, list(func.body)
+    while todo:
+        node = todo.pop()
+        if isinstance(node, (*_DEFS, ast.ClassDef)):
+            continue
+        score += isinstance(node, _BRANCHES) + (len(node.values) - 1 if isinstance(node, ast.BoolOp) else 0)
+        todo.extend(ast.iter_child_nodes(node))
+    return score
+
+def functions(source: str) -> list[tuple] | None:
+    """(qualified name, node, complexity, body dump) of every function, or None when `source` does not parse."""
+    try:
+        with warnings.catch_warnings():  # an invalid escape in the judged file is not this check's to report
+            warnings.simplefilter("ignore")
+            tree = ast.parse(source.removeprefix("\ufeff"))
+        found, todo = [], [("", tree)]
+        while todo:
+            prefix, parent = todo.pop()
+            for node in ast.iter_child_nodes(parent):
+                inner = f"{prefix}{node.name}." if isinstance(node, (*_DEFS, ast.ClassDef)) else prefix
+                if isinstance(node, _DEFS):
+                    found.append((inner[:-1], node, complexity(node), "".join(map(ast.dump, node.body))))
+                todo.append((inner, node))
+        return sorted(found, key=lambda f: f[1].lineno)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return None
+
+def both_sides(root: Path, p: str, d: FileDiff, old: str | None) -> tuple[list, list] | None:
+    """The functions of one Python file before and after its diff, or None when there is nothing to compare:
+    no base, another language, or a side that cannot be read or parsed. `old` is the path git says it had."""
+    if not d.base or lang_of(p, root) != "python":
+        return None
+    shown = None if d.new_file and not old else sh(["git", "show", f"{d.base}:{old or p}"], root)
+    if shown and shown.returncode != 0:
+        return None
+    try:
+        now = "" if d.deleted else (root / p).read_text(errors="replace")
+    except OSError:
+        return None
+    before, after = functions(shown.stdout if shown else ""), functions(now)
+    return None if before is None or after is None else (before, after)
+
+def renamed_from(root: Path, diffs: dict[str, FileDiff]) -> dict[str, str]:
+    """{new path: old path} of the files git takes for renamed. The diff itself is read with --no-renames."""
+    base = next((d.base for d in diffs.values() if d.base), None)
+    if not base:
+        return {}
+    r = sh(["git", "-c", "core.quotePath=false", "diff", "--no-ext-diff", "--name-status", "-M",
+            "--diff-filter=R", base], root)
+    return {row[2]: row[1] for line in r.stdout.splitlines() if len(row := line.split("\t")) == 3}
+
+def changed_functions(before: list, after: list) -> list[tuple]:
+    """The functions of `after` that differ, each with the score of the one it replaces, None when the file
+    had none of that name. Of same-named ones (getter and setter, overloads) an unchanged one keeps its
+    own, and the rest pair in order of appearance."""
+    left: dict[str, list] = {}
+    for name, _, score, body in before:
+        left.setdefault(name, []).append((score, body))
+    changed = []
+    for name, node, score, body in after:
+        if (score, body) in left.get(name, []):
+            left[name].remove((score, body))
+        else:
+            changed.append((name, node, score, body))
+    return [(name, node, score, body, left[name].pop(0)[0] if left.get(name) else None)
+            for name, node, score, body in changed]
+
+def growth_findings(root: Path, diffs: dict[str, FileDiff], cfg: dict) -> list[Finding]:
+    """Functions the diff made far more complex, or added far too complex. Names are compared within a file
+    or a git rename of it; across files only an unchanged body counts, so `diffs` includes excluded paths:
+    a function moved out of one is not new."""
+    renames = renamed_from(root, diffs)
+    files = []
+    moved_bodies: dict[str, int] = {}
+    for p, d in diffs.items():
+        if (sides := both_sides(root, p, d, renames.get(p))) is None:
+            continue
+        before, after = sides
+        kept = {(name, body) for name, _, _, body in after}
+        for name, _, score, body in before:
+            if (name, body) not in kept:
+                moved_bodies[body] = max(score, moved_bodies.get(body, 0))
+        if not is_test_path(p) and not excluded(p, cfg):
+            files.append((p, changed_functions(before, after)))
+    out = []
+    for p, changed in files:
+        for name, node, score, body, same_name in changed:
+            old = moved_bodies.get(body, same_name)  # moved over one of the same name: the body says which it is
+            if old is None and score > NEW_OVER:
+                msg = f"`{name}` is new with complexity {score}, over {NEW_OVER}"
+            elif old is not None and score - old >= GROWN_BY and score > GROWN_OVER:
+                msg = f"`{name}` grew from complexity {old} to {score}"
+            else:
+                continue
+            f = Finding("function-growth", p, node.lineno, msg, sev="warn", text=name,
+                        hint="give the new part its own function with a name that says what it does; do not "
+                             "split it into wrappers that add nothing")
+            vars(f).update(span=(node.lineno, node.end_lineno))  # read by run_checks; not a field, not in --json
+            out.append(f)
+    return out
+
 # --------------------------------------------------------------------------- tool adapters
 # Each adapter: (root, files[rel], cfg) -> list[Finding]. Missing tool => [] (doctor reports it).
 
@@ -1367,12 +1478,14 @@ def semantic_findings(root: Path, diffs: dict[str, FileDiff], live: list[str], c
 
 
 def run_checks(root: Path, diffs: dict[str, FileDiff], cfg: dict, fast: bool) -> list[Finding]:
-    diffs = {p: d for p, d in diffs.items() if not excluded(p, cfg)}
+    everything, diffs = diffs, {p: d for p, d in diffs.items() if not excluded(p, cfg)}
     findings: list[Finding] = []
     for d in diffs.values():
         findings += lexical_checks(d, root, cfg)
     live = [p for p, d in diffs.items() if not d.deleted and d.added and (root / p).is_file()]
     findings += semantic_findings(root, diffs, live, cfg, fast)
+    if not fast:  # a diff of one edited file cannot tell a moved function from a new one
+        findings += growth_findings(root, everything, cfg)
     for adapter in FAST + ([] if fast else SLOW):
         try:
             findings += adapter(root, live, cfg)
@@ -1929,6 +2042,13 @@ def hook_stop(inp: dict) -> int:
              [(f.rule, f.sev, "block" if rc == 2 and f.sev == "block" else "warn", f.file) for f in shown])
     return rc
 
+def growth_state(st: dict, fs: list[Finding]) -> tuple[list[Finding], list[Finding]]:
+    """The function-growth warnings that have not stopped this session yet, and those that have. The rule
+    is a heuristic, so each function stops the agent once and then lets go."""
+    growth = [f for f in fs if f.rule == "function-growth" and f.sev != "block"]
+    stopped = set(st.get("grown", []))
+    return [f for f in growth if f.fp() not in stopped], [f for f in growth if f.fp() in stopped]
+
 def stop_verdict(inp: dict, root: Path, cfg: dict) -> tuple[int, list[Finding]]:
     """Exit code for the Stop hook and the findings it showed (none when it stayed silent)."""
     try:
@@ -1951,10 +2071,24 @@ def stop_verdict(inp: dict, root: Path, cfg: dict) -> tuple[int, list[Finding]]:
     blocking = [f for f in fs if f.sev == "block"]
     fps = sorted(f.fp() for f in fs)
     active = bool(inp.get("stop_hook_active"))
-    if not blocking:
+    due, stopped = growth_state(st, fs)
+    if not blocking and not due:
         # Advisories reach the agent through PostToolUse; blocking Stop on them cost tokens for few edits.
+        told = set(st.get("told", []))
+        if untold := [f for f in stopped if f.fp() not in told]:
+            print(json.dumps({"systemMessage": fmt(untold, cfg, "slopstop: not blocking again, check these:")}))
+            st["told"] = sorted(told | {f.fp() for f in untold})
         sf.write_text(json.dumps({**st, "strikes": 0, "fps": []}))
         return 0, [] if active else fs
+    # `due` ahead of the advisories, so the cut at max_findings cannot hide what is about to be marked
+    printed = blocking + due + [f for f in fs if f not in blocking and f not in due and f not in stopped]
+    st["grown"] = sorted({*st.get("grown", []), *(f.fp() for f in printed[:cfg["max_findings"]] if f in due)})
+    if not blocking:
+        sf.write_text(json.dumps({**st, "strikes": 0, "fps": []}))
+        print(fmt(printed, cfg, "slopstop: a function this branch changed became much more complex. This stops "
+                                "you once per function: fix it, or if it is right to be that long, say why."),
+              file=sys.stderr)
+        return 2, fs
     if active and set(fps) <= set(st.get("fps", [])):
         st["strikes"] = st.get("strikes", 0) + 1
     else:
@@ -1969,7 +2103,7 @@ def stop_verdict(inp: dict, root: Path, cfg: dict) -> tuple[int, list[Finding]]:
             "line this branch added or changed, not older code, so it is yours to fix before finishing. "
             "Do not suppress, skip tests or edit lint config. Only if you can show a finding is wrong (quote the "
             "line and say why the rule does not apply to it) say so to the user instead of fixing it.")
-    print(fmt(fs, cfg, head), file=sys.stderr)
+    print(fmt(printed, cfg, head), file=sys.stderr)
     return 2, fs
 
 # --------------------------------------------------------------------------- CLI commands

@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import unittest.mock
 from pathlib import Path
 
 try:
@@ -632,6 +633,91 @@ CASES = [
 # must be wanted by a case above, so a rule can never ship without a test that shows it going red.
 NOT_SEEDED = {"duplicate-code", "go-vet", "file-too-large", "test-deleted", "slop-crashed"}
 
+
+def branchy(name: str, score: int, indent: str = "") -> str:
+    """A Python function of cyclomatic complexity `score`."""
+    body = "".join(f"    if x == {i}:\n        x += {i}\n" for i in range(score - 1))
+    return textwrap.indent(f"def {name}(x):\n{body}    return x\n", indent)
+
+
+CASES.append(dict(name="python: a new function far too complex", path="src/sprawl.py", tools=[], base=None,
+                  new=branchy("sprawl", 26), want={"function-growth"}))
+
+
+def growth_checks(check, slop) -> None:
+    """function-growth: what it reports and what it leaves alone, one repository per case."""
+    nested = "def outer(x):\n" + branchy("inner", 26, "    ") + "    return inner(x)\n"
+    classes = "class A:\n" + branchy("run", 30, "    ") + "\n\nclass B:\n"
+    cases = [  # (case, {path: (before, after)}, the (path, function) pairs reported)
+        ("growth from 6 to 25", {"a.py": (branchy("run_job", 6), branchy("run_job", 25))}, {("a.py", "run_job")}),
+        ("growth of 10 to 16", {"a.py": (branchy("f", 6), branchy("f", 16))}, {("a.py", "f")}),
+        ("growth of 9", {"a.py": (branchy("f", 10), branchy("f", 19))}, set()),
+        ("growth to exactly 15", {"a.py": (branchy("f", 5), branchy("f", 15))}, set()),
+        ("a new function of 26", {"a.py": (None, branchy("f", 26))}, {("a.py", "f")}),
+        ("a new function of exactly 25", {"a.py": (None, branchy("f", 25))}, set()),
+        ("moved to another file", {"a.py": (branchy("f", 30), None), "b.py": (None, branchy("f", 30))}, set()),
+        ("git mv with no edit", {"a.py": (branchy("main", 72), None), "b.py": (None, branchy("main", 72))}, set()),
+        ("git mv and edited", {"a.py": (branchy("f", 30), None), "b.py": (None, branchy("f", 31))}, set()),
+        ("git mv and grown", {"a.py": (branchy("f", 20), None), "b.py": (None, branchy("f", 30))}, {("b.py", "f")}),
+        ("moved out of an excluded path",
+         {"eval/a.py": (branchy("f", 30), None), "src/a.py": (None, branchy("f", 30))}, set()),
+        ("the same name in an unrelated file",
+         {"a.py": (branchy("main", 40), None), "b.py": (None, branchy("main", 45).replace("x", "value"))},
+         {("b.py", "main")}),
+        ("a getter grown beside a larger setter",
+         {"a.py": (branchy("v", 1) + branchy("v", 20), branchy("v", 18) + branchy("v", 20))}, {("a.py", "v")}),
+        ("moved unchanged over a smaller function of the same name",
+         {"a.py": (branchy("main", 40), None), "b.py": (branchy("main", 2), branchy("main", 40))}, set()),
+        ("renamed with its body kept", {"a.py": (branchy("f", 30), branchy("g", 30))}, set()),
+        ("the same name in two classes", {"a.py": (classes + branchy("run", 2, "    "),
+                                                   classes + branchy("run", 20, "    "))}, {("a.py", "B.run")}),
+        ("a nested function counts on its own", {"a.py": ("def outer(x):\n    return x\n", nested)},
+         {("a.py", "outer.inner")}),
+        ("does not parse before", {"a.py": ("def f(:\n", branchy("f", 30))}, set()),
+        ("does not parse after", {"a.py": (branchy("f", 2), branchy("f", 30) + "def g(:\n")}, set()),
+        ("a test file", {"tests/test_a.py": (None, branchy("f", 40))}, set()),
+        ("a vendored file", {"vendor/a.py": (None, branchy("f", 40))}, set()),
+        ("far over and growing by 9", {"a.py": (branchy("f", 30), branchy("f", 39))}, set()),
+        ("another language", {"a.js": (None, "function f(x) {\n" + "  if (x) { x++ }\n" * 40 + "}\n")}, set()),
+    ]
+
+    def reported(root: Path, cfg: dict) -> set:
+        found = slop.run_checks(root, slop.collect_diff(root, "base", "HEAD"), cfg, fast=False)
+        return {(f.file, f.msg.split("`")[1]) for f in found if f.rule == "function-growth"}
+
+    for error in (MemoryError, RecursionError):
+        with unittest.mock.patch.object(slop.ast, "parse", side_effect=error):
+            try:
+                got = slop.functions("def f():\n    pass\n")
+            except error:
+                got = error
+        check(f"function-growth: {error.__name__} from the parser is unparsable", got is None, str(got))
+
+    with tempfile.TemporaryDirectory() as td:
+        for n, (name, files, want) in enumerate(cases):
+            root = Path(td) / str(n)
+            root.mkdir()
+            git(root, "init", "-q", "-b", "main")
+            git(root, "config", "user.email", "t@t")
+            git(root, "config", "user.name", "t")
+            for side in (0, 1):
+                for path, texts in files.items():
+                    (root / path).parent.mkdir(parents=True, exist_ok=True)
+                    if texts[side] is not None:
+                        (root / path).write_text(texts[side])
+                    elif side:
+                        (root / path).unlink()
+                if not side:
+                    git(root, "add", "-A")
+                    git(root, "commit", "-qm", "base", "--allow-empty")
+            if name.startswith("git mv"):  # git pairs a rename only once the new path is in the index
+                git(root, "add", "-A")
+            got = reported(root, {**slop.load_config(root), "exclude": ["eval/**", "vendor/**"]})
+            check(f"function-growth: {name}", got == want, str(got))
+            if n == 0:
+                off = reported(root, {**slop.load_config(root), "disable": ["function-growth"]})
+                check("function-growth: turned off by [slop] disable", off == set(), str(off))
+
 DUP_BASE = D("""\
     def compute_stats(values):
         total = 0
@@ -853,6 +939,13 @@ def main(kit: Path) -> int:
             else:
                 fails += 1
                 print(f"FAIL jscpd: duplicate not detected, got={sorted(got)}")
+
+        def check_growth(name, ok, detail):
+            nonlocal passes, fails
+            passes, fails = passes + bool(ok), fails + (not ok)
+            print(f"ok   {name}" if ok else f"FAIL {name}: {detail}")
+
+        growth_checks(check_growth, slop)
 
         hints = [f.hint for f in found if f.rule == "test-weakened"]
         if hints and all("if the task changed the required behaviour" in h for h in hints):
