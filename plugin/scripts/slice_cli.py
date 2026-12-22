@@ -66,6 +66,14 @@ def remote_head(root: Path, branch: str, fetch: bool = True, local: bool = True)
     return None
 
 
+def fetch_base(root: Path, base: str) -> bool:
+    """Bring `origin/<base>` up to date. False when origin has no such branch (or cannot be read), so a
+    tracking ref left from before it was deleted is not compared with. A name that is not one branch name
+    (`*` would fetch every branch) is False too."""
+    return git_out(["check-ref-format", f"refs/heads/{base}"], root)[0] == 0 and git_out(["fetch", "--quiet", "origin", f"+refs/heads/{base}:refs/remotes/origin/{base}"],
+                   root, timeout=120)[0] == 0
+
+
 # ---------------------------------------------------------------- new
 
 DEFAULT_MAX_IN_FLIGHT = 1
@@ -107,6 +115,10 @@ def cmd_new(args: list[str]) -> int:
     missing = [glob for glob in fields["scope_in"] if not any(ch in glob for ch in "*?[") and not (root / glob).exists()]
     if missing:
         print(f"note: scope names paths that do not exist yet (fine if the slice creates them): {', '.join(missing)}")
+    base, main = fields["base"], main_root(root) or root
+    if base and base != default_branch(main) and not fetch_base(main, base):
+        problems.append(f"base branch `{base}` (`## Branch`: from origin/{base}) is not on origin, or origin "
+                        "cannot be read")
     if problems:
         print("nonslop: this brief is not ready to dispatch:")
         for problem in problems:
@@ -149,7 +161,7 @@ def cmd_new(args: list[str]) -> int:
         record = {**existing, **fields, "brief": record["brief"], "dispatches": record["dispatches"],
                   "status": "open" if existing["status"] == "blocked" else existing["status"]}
         # A verify judged the old scope and gate files: it says nothing about the new ones.
-        rescoped = any((existing.get(key) or []) != (fields.get(key) or []) for key in ("scope_in", "gate_files"))
+        rescoped = any((existing.get(key) or []) != (fields.get(key) or []) for key in ("scope_in", "gate_files", "base"))
         if rescoped:
             record.pop("verify", None)
         print(f"note: kept {len(existing.get('reviews') or [])} review(s) ({slices.must_fix_rounds(existing)} must-fix "
@@ -205,6 +217,11 @@ def cmd_verify(args: list[str]) -> int:
     record = slices.load(config, main, branch)
     if not record.get("scope_in"):
         sys.exit("nonslop: no slice record: run `nonslop slice new <brief>` first")
+    against = slices.base_of(record, main)
+    if against != default and not fetch_base(main, against):
+        sys.exit(f"nonslop: this slice's base `{against}` is not on origin (deleted since `slice new`?), or origin "
+                 "cannot be read. Name the pull request's base in the brief's `## Branch` line, re-run "
+                 "`nonslop slice new <brief> --force`, then verify")
     failures: list[str] = []
     notes: list[str] = []
     # The default branch's config judges the branch: the branch's own could switch off what checks it.
@@ -218,9 +235,9 @@ def cmd_verify(args: list[str]) -> int:
     else:
         default_config, slop_args = None, []
         notes.append(f"origin/{default} has no .nonslop.toml: verified with the branch's own config")
-    base = git_out(["merge-base", f"origin/{default}", head], main)[1]
-    if git_out(["merge-base", "--is-ancestor", f"origin/{default}", head], main)[0] != 0:
-        failures.append(f"`{branch}` does not contain the current `origin/{default}`: merge it in and re-run the checks")
+    base = git_out(["merge-base", f"origin/{against}", head], main)[1]
+    if git_out(["merge-base", "--is-ancestor", f"origin/{against}", head], main)[0] != 0:
+        failures.append(f"`{branch}` does not contain the current `origin/{against}`: merge it in and re-run the checks")
     # The pid keeps two verifies of one head out of each other's tree.
     tree = state_dir(config, main) / "verify" / f"{head[:12]}-{os.getpid()}"
     # Each verify leaves its gate logs behind; only those per-run logs are pruned, never a gate-<name>.log.
@@ -252,13 +269,13 @@ def cmd_verify(args: list[str]) -> int:
             tree_config = loaded[0] if loaded else config
         try:
             if no_attribution(tree_config):
-                failures.extend(slices.attribution_failures(main, f"origin/{default}", head))
+                failures.extend(slices.attribution_failures(main, f"origin/{against}", head))
         except ConfigError as error:
             failures.append(f".nonslop.toml: {error}")
         try:
             check_commits, subject_max, need_body = slices.commit_settings(tree_config)
             if check_commits:
-                failures.extend(slices.commit_failures(main, f"origin/{default}", head, subject_max, need_body))
+                failures.extend(slices.commit_failures(main, f"origin/{against}", head, subject_max, need_body))
         except ConfigError as error:
             failures.append(f".nonslop.toml: {error}")
         if base:
@@ -304,7 +321,7 @@ def cmd_verify(args: list[str]) -> int:
     finally:
         git_out(["worktree", "remove", "--force", str(tree)], main)
     ok = not failures
-    fields: dict = {"verify": {"sha": head, "ok": ok, "failures": failures, "notes": notes, "ts": int(time.time())}}
+    fields: dict = {"verify": {"sha": head, "base": against, "ok": ok, "failures": failures, "notes": notes, "ts": int(time.time())}}
     record = slices.load(config, main, branch)
     if ok and record.get("status") == "released":
         fields["status"] = "open"  # what was let go unresolved has since been proven
@@ -501,6 +518,7 @@ def slice_lines(config: dict, root: Path, remote: bool) -> tuple[list[str], str]
     lines, detail_errors = [], []
     for branch in names:
         record = records.get(branch, {})
+        against = record.get("base") or default
         if record.get("status") in ("merged", "closed") and branch not in trees and (prs or {}).get(branch, {}).get("state") != "OPEN":
             continue
         head = remote_head(main, branch, fetch=False) or ""
@@ -521,9 +539,12 @@ def slice_lines(config: dict, root: Path, remote: bool) -> tuple[list[str], str]
                 if pr["state"] == "MERGED" and record.get("status") != "merged":
                     actions.append(f"merged: `nonslop slice close {branch} merged` (removes its worktree when nothing in it is unsaved)")
                 if pr["state"] == "OPEN" and pr.get("mergeable") == "CONFLICTING":
-                    actions.append("conflicts with the default branch: have the builder merge it in")
-        if head and git_out(["merge-base", "--is-ancestor", f"origin/{default}", head], main)[0] != 0:
-            parts.append(f"behind {default}")
+                    where = "the default branch" if against == default else f"`{against}`"
+                    actions.append(f"conflicts with {where}: have the builder merge it in")
+        if against != default and git_out(["rev-parse", "--verify", "-q", f"origin/{against}"], main)[0] != 0:
+            parts.append(f"base {against} not on origin")
+        elif head and git_out(["merge-base", "--is-ancestor", f"origin/{against}", head], main)[0] != 0:
+            parts.append(f"behind {against}")
         if not record:
             parts.append("no slice record")
         else:

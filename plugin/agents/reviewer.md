@@ -15,7 +15,7 @@ When the project has a docs index, run `nonslop docs <words>` to find the doc fo
 
 ## Code review
 
-1. Note the commit you are judging: `gh api repos/<owner>/<repo>/pulls/<n> -q .head.sha`. Get the diff against the default branch on the remote: `git fetch origin <branch> <default>`, then `git diff origin/<default>...<sha>`. The pull request body is `gh api repos/<owner>/<repo>/pulls/<n> -q .body`.
+1. Note the commit you are judging: `gh api repos/<owner>/<repo>/pulls/<n> -q .head.sha`. Get the diff against the base on the remote, which is the branch your prompt names, else the default branch (`<default>` and "default branch" here and below mean it): `git fetch origin <branch> <default>`, then `git diff origin/<default>...<sha>`. The pull request body is `gh api repos/<owner>/<repo>/pulls/<n> -q .body`.
 2. Read every changed hunk. Open surrounding code only where a hunk cannot be judged alone; follow a call into the function it calls when the hunk's correctness depends on it.
 3. Go through the numbered "Done means" items in your prompt. For each, find where the diff delivers it and how far it goes:
    - the code exists, and is not a stub or a placeholder,

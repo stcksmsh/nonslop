@@ -9,6 +9,12 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.113
+
+A slice whose pull request targets another branch than the default one is compared with that branch. The brief's `## Branch` line `claude/<slice>, from origin/<base>` is now kept in the slice record, and `slice new` refuses a base that is not on origin. `slice verify`, the stop checks and `status` use it for the contains-the-base, scope, commit, docs and slop checks; the merge guard compares with the target GitHub gives for the pull request, refuses when verify ran against another branch or GitHub names no target, and wants a merge into a non-default branch as a command of its own. Gates, `[merge]` and slop settings are still read from the default branch. Pull requests to the default branch behave as before. The builder branches from, diffs against and merges that base, and opens its pull request into it; the reviewer diffs against it.
+
+Upgrade: nothing. A brief that names no base, and a record made before this version, mean the default branch.
+
 ## 0.2.112
 
 The `near-duplicate-code` check no longer reads the quote of a Rust lifetime or loop label as the start of a string. That swallowed everything up to the next apostrophe in the file, so files sharing only trait boilerplate were reported as duplicates and real duplicates in the swallowed stretch were missed. In other languages a single-quoted literal now ends on its own line. A Python triple-quoted string is now read as one string, so a quote inside a docstring no longer hides the code after it; a docstring without quotes in it tokenizes as before. A Rust raw string is read as one string. The clone fingerprint cache is now `clones-v3.json`, so fingerprints from the old tokenizer are not reused.
