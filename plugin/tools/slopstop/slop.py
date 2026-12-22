@@ -816,6 +816,45 @@ CHAR_LITERAL = re.compile(r"'(?:\\.[^']*|[^\\'])'")
 REGEX_LANGS = JS_LANGS | {"astro", "svelte", "vue", "ruby"}
 REGEX_AHEAD = re.compile(r"(?:^|[(,=:\[!&|?{};+\-*%>~^]|\breturn|\btypeof)\s*$")
 
+def _comment_openers(lang: str | None) -> list[tuple[str, str | None]]:
+    """(opening, closing) of each comment form; no closing means the comment runs to the end of the line."""
+    if lang in DASH_COMMENT:
+        return [("--[[", "]]"), ("--", None)]
+    openers = [("#", None)] if lang in HASH_COMMENT | {"php"} else []
+    if lang not in HASH_COMMENT:
+        openers += [("//", None), ("/*", "*/")] + ([("<!--", "-->")] if lang in ("astro", "svelte", "vue") else [])
+    return openers
+
+def _string_span(line: str, i: int, lang: str | None) -> tuple[int, int, int] | None:
+    """(body start, body end, end) of the string opening at `i`; None when this line alone does not say."""
+    c = line[i]
+    opening = line[i:i + 3] if line[i:i + 3] in ('"""', "\'\'\'") else "[[" if c == "[" else c
+    close = "]]" if c == "[" else opening
+    escapes = c != "[" and not (lang == "go" and c == "`") and not (
+        lang == "bash" and c == "'" and line[i - 1:i] != "$") and not (lang == "csharp" and line[i - 1:i] == "@")
+    if lang == "cpp" and line[i - 1:i] == "R":
+        return None
+    if lang == "rust" and c == '"' and (raw := re.search(r"\bb?r(#*)$", line[:i])):
+        close, escapes = '"' + raw[1], False
+    j = i + len(opening)
+    while j < len(line) and not line.startswith(close, j):
+        j += 2 if escapes and line[j] == "\\" else 1
+    if j >= len(line):
+        return None
+    body = line[i + len(opening):j]
+    if c != "'" and lang not in ("python", "lua") and re.search(r"#\{" if lang == "ruby" else r"\$[{(]", body):
+        return None
+    return i + len(opening), j, j + len(close)
+
+def _comment_end(line: str, i: int, openers: list, lang: str | None) -> int | None:
+    """Where the comment opening at `i` ends, or None when none opens there."""
+    opener = next((o for o in openers if line.startswith(o[0], i)), None)
+    # in a shell, `#` opens a comment only where a word would start
+    if not opener or (lang == "bash" and i and line[i - 1] not in " \t;&|()"):
+        return None
+    found = line.find(opener[1], i + len(opener[0])) if opener[1] else -1
+    return found + len(opener[1]) if found >= 0 else len(line)
+
 def split_line(line: str, lang: str | None) -> tuple[str, str]:
     """(code, comment): `line` twice, same length, with string contents and everything that is not code, or not
     comment, blanked. Both are the whole line when one line alone does not say which is which: an open string,
@@ -824,20 +863,13 @@ def split_line(line: str, lang: str | None) -> tuple[str, str]:
     blocks = lang not in HASH_COMMENT | DASH_COMMENT
     if blocks and line.lstrip().startswith("*"):
         return unsure
-    openers = ([("#", None)] if lang in HASH_COMMENT | {"php"} else [])
-    if lang in DASH_COMMENT:
-        openers = [("--[[", "]]"), ("--", None)]
-    elif lang not in HASH_COMMENT:
-        openers += [("//", None), ("/*", "*/")] + ([("<!--", "-->")] if lang in ("astro", "svelte", "vue") else [])
+    openers = _comment_openers(lang)
     code, comment = list(line), [" "] * len(line)
     i = 0
     while i < len(line):
         c = line[i]
-        opener = next((o for o in openers if line.startswith(o[0], i)), None)
-        # in a shell, `#` opens a comment only where a word would start
-        if opener and not (lang == "bash" and i and line[i - 1] not in " \t;&|()"):
-            found = line.find(opener[1], i + len(opener[0])) if opener[1] else -1
-            end = found + len(opener[1]) if found >= 0 else len(line)
+        end = _comment_end(line, i, openers, lang)
+        if end:
             comment[i:end] = line[i:end]
             code[i:end] = " " * (end - i)
             i = end
@@ -854,24 +886,11 @@ def split_line(line: str, lang: str | None) -> tuple[str, str]:
             i = m.end() if m else i + 1
             continue
         if c in "\"'`" or (lang == "lua" and line.startswith("[[", i)):
-            opening = line[i:i + 3] if line[i:i + 3] in ('"""', "\'\'\'") else "[[" if c == "[" else c
-            close = "]]" if c == "[" else opening
-            escapes = c != "[" and not (lang == "go" and c == "`") and not (
-                lang == "bash" and c == "'" and line[i - 1:i] != "$") and not (lang == "csharp" and line[i - 1:i] == "@")
-            if lang == "cpp" and line[i - 1:i] == "R":
+            span = _string_span(line, i, lang)
+            if not span:
                 return unsure
-            if lang == "rust" and c == '"' and (raw := re.search(r"\bb?r(#*)$", line[:i])):
-                close, escapes = '"' + raw[1], False
-            j = i + len(opening)
-            while j < len(line) and not line.startswith(close, j):
-                j += 2 if escapes and line[j] == "\\" else 1
-            if j >= len(line):
-                return unsure
-            body = line[i + len(opening):j]
-            if c != "'" and lang not in ("python", "lua") and re.search(r"#\{" if lang == "ruby" else r"\$[{(]", body):
-                return unsure
-            code[i + len(opening):j] = " " * len(body)
-            i = j + len(close)
+            first, last, i = span
+            code[first:last] = " " * (last - first)
             continue
         if c == "/" and lang in REGEX_LANGS and REGEX_AHEAD.search("".join(code[:i])):
             return unsure
