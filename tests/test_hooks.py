@@ -574,7 +574,7 @@ base = "repos/{owner}/{repo}/"
 pulls = {"7": "claude/ready", "8": "claude/unready", "9": "claude/ready"}
 def pull(number):
     merged = "2026-12-11T00:00:00Z" if number == "9" else None
-    return {"number": int(number), "head": {"ref": pulls[number], "sha": head}, "state": "closed" if merged else "open",
+    return {"number": int(number), "base": {"ref": "main"}, "head": {"ref": pulls[number], "sha": head}, "state": "closed" if merged else "open",
             "merged_at": merged}
 if (hit := re.fullmatch(re.escape(base) + r"pulls/(\\d+)", path)) and hit[1] in pulls:
     print(json.dumps(pull(hit[1])))
@@ -695,7 +695,7 @@ if path == "contents/.nonslop.toml":
         sys.exit(1)
     print(json.dumps({"content": base64.b64encode(os.environ["OTHER_TOML"].encode()).decode()}))
 elif path == "pulls/5":
-    print(json.dumps({"number": 5, "head": {"ref": "claude/x", "sha": head}, "state": "open", "merged_at": None}))
+    print(json.dumps({"number": 5, "base": {"ref": "main"}, "head": {"ref": "claude/x", "sha": head}, "state": "open", "merged_at": None}))
 elif path == "":
     print(json.dumps({"default_branch": "main"}))
 elif path == "compare/main..." + head:

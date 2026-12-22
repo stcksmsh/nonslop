@@ -149,11 +149,11 @@ One JSON file per slice branch under `<scratch>/nonslop/slices/` in the main che
 
 | Field | Written by |
 |---|---|
-| `branch`, `title`, `scope_in`, `scope_out`, `done`, `gate_files`, `brief`, `created`, `dispatches` | `slice new` |
+| `branch`, `title`, `scope_in`, `scope_out`, `done`, `gate_files`, `brief`, `created`, `dispatches`, `base` (the branch the pull request targets, when the brief names one; `""` or absent means the default branch) | `slice new` |
 | `status`: `open`, `blocked`, `released`, `merged` or `closed` (the first three count as in flight) | every writer |
 | `updated` | every save |
 | `reviews`: list of `{sha, verdict, ts}` | `slice review` |
-| `verify`: `{sha, ok, failures, notes, ts}` | `slice verify` |
+| `verify`: `{sha, ok, failures, notes, ts, base}` (`base` is the branch it compared with; absent means the default branch) | `slice verify` |
 | `done_check`: `{sha, ok}`, with `failures` when `ok` is false | the finish check ([scripts/done_check.py](../../plugin/scripts/done_check.py)) |
 | `blocked`: `{sha, uncommitted, worktree}` | the finish check, when a builder stops to ask |
 | `slop_released`: `{ts, session, sha, output}` or slopstop's own release entry | the slop-stop hook ([scripts/slop_stop.py](../../plugin/scripts/slop_stop.py)) |

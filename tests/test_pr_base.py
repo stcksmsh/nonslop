@@ -18,6 +18,13 @@ import slices
 BIN = PLUGIN / "cli" / "nonslop"
 PY = sys.executable
 BASE = "claude/av-main"
+# A doc that covers other/, which the base changes without updating it: verify's docs check must not see that.
+ROW = "> **Covers:** {} **Read when:** {}\n"
+DOCS = {"other/seed.txt": "seed\n",
+        "docs/INDEX.md": "# Index\n\n" + ROW.format("the docs.", "looking.") + "\n| Doc | Covers | Read when | Code |\n"
+                         "|---|---|---|---|\n| [Index](INDEX.md) | the docs. | looking. | - |\n"
+                         "| [Other](other.md) | other files. | changing them. | `other/*` |\n",
+        "docs/other.md": "# Other\n\n" + ROW.format("other files.", "changing them.")}
 passed = failed = 0
 
 # The gate fails on a source that says BROKEN, so a test can tell whether it still ran.
@@ -86,7 +93,7 @@ def commit(cwd: Path, subject: str, files: dict) -> None:
 
 class Project:
     """A clone of a bare origin with a `main` that has moved since `claude/av-main` left it. The base
-    holds what a slice must not be blamed for: a bad commit subject, a deleted test and a file no slice
+    holds what a slice must not be blamed for: a bad commit subject, a stale doc, a deleted test and a file no slice
     may touch. `loose` adds a .nonslop.toml on the base that switches every check off."""
 
     def __init__(self, work: Path, name: str, loose: bool = False):
@@ -97,7 +104,7 @@ class Project:
         commit(self.repo, "Add the app", {".gitignore": ".claude/\n", ".nonslop.toml": CONFIG,
                                           "src/app.py": "def app():\n    return 1\n",
                                           "tests/test_old.py": test.format("old"),
-                                          "tests/test_kept.py": test.format("kept")})
+                                          "tests/test_kept.py": test.format("kept"), **DOCS})
         git(self.repo, "push", "-q", "-u", "origin", "main")
         files = {"other/legacy.txt": "old\n", "tests/test_old.py": None}
         self.advance(BASE, "wip", {**files, ".nonslop.toml": LOOSE} if loose else files, start="origin/main")
