@@ -27,6 +27,7 @@ WRONG = [
     ("[done]\nmin_free_gb = 'lots'", "[done].min_free_gb must be a number"),
     ("[done]\nrequire = 'pushed'", "[done].require must be a list of check names"),
     ("[done]\nauto_clean = 'yes'", "[done].auto_clean must be true or false"),
+    ("[done]\nplain = 'no'", "[done].plain must be true or false"),
     ("[done]\nstop_retries = 'two'", "[done].stop_retries must be a whole number"),
     ("[rules]\nnotes = 'one note'", "[rules].notes must be a list of strings"),
     ("[state]\nfile = 5", "[state].file must be a path string"),

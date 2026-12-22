@@ -155,6 +155,7 @@ TABLE_KEYS: dict[str, dict[str, tuple[str, Callable[[object], bool]]]] = {
              "min_free_gb": ("a number", lambda v: _whole_number(v) or isinstance(v, float)),
              "require": ("a list of check names", _strings),
              "auto_clean": ("true or false", lambda v: isinstance(v, bool)),
+             "plain": ("true or false", lambda v: isinstance(v, bool)),
              "stop_retries": ("a whole number", _whole_number)},
     "rules": {"notes": ("a list of strings", _strings)},
     "state": {"file": ("a path string", lambda v: isinstance(v, str))},
@@ -303,7 +304,7 @@ def tree_state(cwd: Path) -> str:
 
 def session_file(config: dict, root: Path, session_id: str, suffix: str) -> Path:
     """A per-session file in scratch: `.txt` the start record, `.late` the cloud rules marker,
-    `.context` the context estimate (see context_budget.py)."""
+    `.context` the context estimate (see context_budget.py), `.plain` what done-check's plain check last judged."""
     return scratch_dir(config, root) / "sessions" / f"{re.sub(r'[^A-Za-z0-9_-]', '_', session_id)}{suffix}"
 
 
