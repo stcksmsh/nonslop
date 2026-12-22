@@ -204,23 +204,25 @@ GIT_RUNS = re.compile(r"--ext-diff|--textconv|-c|--config-env(=.*)?|--exec-path(
 CHECKOUT_WRITES = {"add", "am", "apply", "bisect", "checkout", "checkout-index", "cherry-pick", "clean", "commit",
                    "filter-branch", "merge", "mv", "pull", "read-tree", "rebase", "reset", "restore", "revert", "rm",
                    "sparse-checkout", "stash", "switch", "update-index"}
-# those that move a branch: after one in the same command, what a later rewrite drops cannot be read beforehand
-HEAD_MOVES = {"am", "checkout", "cherry-pick", "commit", "filter-branch", "merge", "pull", "rebase", "reset", "revert",
-              "switch", "update-ref"}
+# those that change what is on a branch or a remote: after one, what a later rewrite drops cannot be read
+# beforehand (a switch or checkout is followed by switched_to)
+HISTORY_MOVES = {"am", "cherry-pick", "commit", "filter-branch", "merge", "pull", "push", "rebase", "reset", "revert",
+                 "update-ref"}
 REBASE_VALUED = ("--onto", "--exec", "--strategy", "--strategy-option", "--empty", "--whitespace")
 PULL_VALUED = ("--strategy", "--strategy-option", "--depth", "--deepen", "--shallow-since", "--shallow-exclude",
                "--upload-pack", "--server-option", "--jobs", "--negotiation-tip", "--refmap")
-# data_only: programs that only read the files they are named, and print
-DATA_READERS = SEARCHERS | {"ls", "stat", "du", "file", "realpath", "readlink", "basename", "dirname", "test", "[",
-                            "tree", "cmp", "diff", "md5sum", "sha256sum", "cd", "pushd", "popd", "mkdir", "pwd",
-                            "date", "true", "false", ":"}
+REWRITE_GIT_LIMIT = 5  # seconds for one git call that judges a rewrite; the first to fail ends the judging
+# data_only: programs that read, print or make files, and run nothing they are given
+DATA_PROGRAMS = SEARCHERS | {"ls", "stat", "du", "file", "realpath", "readlink", "basename", "dirname", "test", "[",
+                             "tree", "cmp", "diff", "md5sum", "sha256sum", "cd", "pushd", "popd", "pwd", "date",
+                             "true", "false", ":", "mkdir", "touch", "cp", "mv", "ln", "tee"}
 # git subcommands that run nothing they are given, and gh commands that only call GitHub
 DATA_GIT = {"add", "blame", "branch", "checkout", "clone", "commit", "diff", "fetch", "log", "ls-files", "ls-tree",
             "merge-base", "pull", "push", "restore", "rev-list", "rev-parse", "show", "status", "switch", "tag"}
 DATA_GH = {"api", "issue", "label", "pr", "run", "search", "workflow"}
 GIT_HANDS_OVER = re.compile(r"--(upl|rec|exe|ext|textc|outp|open|conf|templ).*|-O.*")
-# words after which the command words no longer say what runs: a function, a sourced file, a group, `exec >f`
-REDEFINES = {"alias", "function", "source", ".", "eval", "exec", "enable", "hash", "coproc", "{"}
+# the operators data_only models; any other (a subshell, `case`, `&`) is judged as a mention
+PLAIN_OPERATORS = {"&&", "||", ";", "|", "\n", "<", ">", ">>", ">&", "&>"}
 MARK = "NONSLOP\x00MARK"  # a word no command holds, to see where the parser stands after a prefix
 MAX_NESTING = 8  # substitutions open around a `<<`, at most
 
@@ -237,6 +239,10 @@ class Place:
 
 class OutOfTime(Exception):
     """The time budget ran out before the command was fully read."""
+
+
+class Unjudged(Exception):
+    """A git call that judges a history rewrite failed or ran too long."""
 
 
 def unwrapped(command: str, depth: int, deadline: float, seen: dict | None = None) -> list:
@@ -1185,7 +1191,7 @@ def command_groups(tokens: list[tuple[str, str]]) -> list[tuple[list[str], list[
 
 
 def reads_only(words: list[str]) -> bool:
-    """A call of a program that only reads what it is named: nothing it is given is run or stored."""
+    """A call of a program in DATA_PROGRAMS, or a find or sed that runs nothing."""
     prog, args = words[0], words[1:]
     if prog == "find":
         return not any(a.startswith(("-exec", "-ok", "-fprint", "-fls")) for a in args)
@@ -1193,16 +1199,13 @@ def reads_only(words: list[str]) -> bool:
         return (args[:1] == ["-n"] and bool(re.fullmatch(r"\d+(,(\d+|\$))?p", "".join(args[1:2])))
                 and not any(a.startswith("-") for a in args[2:]))
     # `test -v` evaluates an array subscript, which can run a command from quoted text
-    return prog in DATA_READERS and not (prog in ("test", "[") and "-v" in args)
+    return prog in DATA_PROGRAMS and not (prog in ("test", "[") and "-v" in args)
 
 
 def carries_only(words: list[str]) -> bool:
-    """A call that runs none of its words and may stand beside a mention: echo, printf without -v, and
-    the git and gh commands in DATA_GIT and DATA_GH. Of git and gh only a repository URL given to a
-    network command may itself name nonslop: their other mentions are left to plain_mentions."""
+    """A git or gh call that runs none of its words. Only a repository URL given to a network command
+    may itself name nonslop: their other mentions are left to plain_mentions."""
     prog = words[0]
-    if prog in ("echo", "printf"):
-        return not any(w.startswith("-v") for w in words[1:])
     named = sum(len(NONSLOP.findall(dequoted(w))) for w in words)
     if prog == "gh":
         return not named and bool(words[1:2]) and words[1] in DATA_GH
@@ -1216,65 +1219,28 @@ def carries_only(words: list[str]) -> bool:
     return named == (repo_names(["git", *rest]) if rest[0] in ("clone", "fetch", "pull", "push") else 0)
 
 
+def data_part(words: list[str], files: list[str], piped: bool) -> bool:
+    """One simple command that can neither run a word nor hand it to what would: a `for` over literal
+    words, echo or printf to the terminal, or a program that only reads or makes files."""
+    if words[:1] == ["for"]:
+        return not (files or piped or any(NOT_LITERAL.search(w) for w in words[2:]))
+    while words[:1] in (["do"], ["done"]):
+        words = words[1:]
+    if not words or words[0] in ("echo", "printf"):
+        return not (files or piped or any(w.startswith("-v") for w in words[1:]))
+    return reads_only(words) or carries_only(words)
+
+
 def data_only(command: str, docs: list[tuple[str, bool]]) -> bool:
-    """True when every `nonslop` in `command` is surely data: a word of a program that only reads it or,
-    where nothing in the command can run anything, a word it prints or records, or heredoc text (`docs`).
-    Whatever cannot be told (a substitution, a comment, a redirection to or from such a path) is False."""
+    """True when `command` is a plain list or pipeline in which every part is a data_part, so no
+    `nonslop` in it can run. A substitution, a heredoc (`docs`), any other construct, or a mention in a
+    comment or a redirection is False."""
     tokens, subs = SH._lex(command)
-    if subs or any(not quoted and re.search(r"\$\(|`", body) for body, quoted in docs):
+    if subs or docs or any(kind == "o" and word not in PLAIN_OPERATORS for kind, word in tokens):
         return False
     groups = command_groups(tokens)
-    in_bodies = sum(len(NONSLOP.findall(dequoted(body))) for body, _ in docs)
-    named = [sum(len(NONSLOP.findall(dequoted(w))) for w in words) for words, _, _ in groups]
-    if in_bodies + sum(named) < len(NONSLOP.findall(dequoted(command))):
-        return False  # in a redirection target or a comment
-    if ("o", "(") in tokens or any(w in REDEFINES for words, _, _ in groups for w in words[:2]):
-        return False
-    bare = [(without_keywords(words), files, piped) for words, files, piped in groups]
-    # a variable, a compound command, a heredoc or recorded text may reach any other part of the command
-    strict = "$" in command or in_bodies > 0 or bare != groups or any(
-        count and words and not reads_only(words) for count, (words, _, _) in zip(named, bare, strict=True))
-    return mentions_stay(named, bare, strict)
-
-
-def without_keywords(words: list[str]) -> list[str]:
-    """`words` without the shell keywords before the command; nothing is left of a `for` header, which
-    runs nothing."""
-    while words and words[0] in KEYWORDS | {"fi", "done", "for"}:
-        words = [] if words[0] == "for" else words[1:]
-    return words
-
-
-def mentions_stay(named: list[int], groups: list[tuple[list[str], list[str], bool]], strict: bool) -> bool:
-    """Whether no mention (`named` counts them per group) can reach a program that runs it: not by a
-    file or a pipe, and with `strict` not by any other group either."""
-    feeds = False
-    for count, (words, files, piped) in zip(named, groups, strict=True):
-        if (strict or feeds or count) and words and not (reads_only(words) or carries_only(words)):
-            return False
-        if count and files:
-            return False
-        feeds = piped and (feeds or count > 0)
-    return True
-
-
-def rebase_range(args: list[str]) -> tuple[list[str], str | None]:
-    """(the commits `git rebase` keeps: its upstream and `--onto`; the branch it names) from its
-    arguments. "@{upstream}" stands for an upstream left out, "" for the start of history (`--root`)."""
-    onto, rest, i = None, [], 0
-    while i < len(args):
-        name, eq, value = args[i].partition("=")
-        if name.startswith("--on") and "--onto".startswith(name):
-            onto = value if eq else "".join(args[i + 1:i + 2])
-            i += 1 if eq else 2
-        else:
-            rest.append(args[i])
-            i += 1
-    _, longs, positional = SH.options(rest, "sXxC", REBASE_VALUED)
-    if "--root" in longs:
-        return [onto or ""], positional[0] if positional else None
-    bases = [positional[0] if positional else "@{upstream}", *([onto] if onto is not None else [])]
-    return bases, positional[1] if len(positional) > 1 else None
+    named = sum(len(NONSLOP.findall(dequoted(w))) for words, _, _ in groups for w in words)
+    return named >= len(NONSLOP.findall(dequoted(command))) and all(data_part(*group) for group in groups)
 
 
 def pull_base(args: list[str]) -> str:
@@ -1290,14 +1256,31 @@ def pull_base(args: list[str]) -> str:
     return name if remote == "." else f"refs/remotes/{remote}/{name}"
 
 
-def filter_base(args: list[str]) -> str:
-    """The start of the one range `A..B` that `git filter-branch` is given and that ends at HEAD, else ""
-    (the whole history)."""
-    revs = args[args.index("--") + 1:] if "--" in args else args[-1:]
-    if len(revs) != 1 or args[-2:-1] and args[-2].startswith("--") and args[-2] != "--":
-        return ""
-    base, dots, tip = revs[0].partition("..")
-    return base if dots and tip in ("", "HEAD") and not base.startswith("-") else ""
+def history_range(call, shorts: set[str], longs: list[str]) -> tuple[str, str, str | None] | None:
+    """(how it rewrites, the commit it keeps, the branch it names) of a git call that rewrites history,
+    else None. "reset" moves the branch to the commit, "unstage" does so only if that word is a commit,
+    "range" rewrites what is above the commit, "all" rewrites everything."""
+    sub, args = call.sub, call.args
+    if sub == "filter-branch":
+        return "all", "", None
+    if sub == "reset":
+        letters, names, positional = SH.options(args)
+        paths = ("--" in args and args[-1] != "--") or "p" in letters or any(
+            name in ("--patch", "--pathspec-from-file") for name in names)
+        if paths or len(positional) != 1 or positional[0] in ("HEAD", "@"):
+            return None
+        moves = any(name in ("--soft", "--mixed", "--hard", "--merge", "--keep") for name in names)
+        return "reset" if moves else "unstage", positional[0], None
+    if not (sub == "rebase" or sub == "pull" and ("r" in shorts or "--rebase" in longs)):
+        return None
+    if any(name in ("--abort", "--continue", "--skip", "--quit") for name in longs):
+        return None
+    if sub == "pull":
+        return "range", pull_base(args), None
+    _, names, positional = SH.options(args, "sXxC", REBASE_VALUED)
+    if SH.has_long(names, "--root", 4):
+        return "all", "", positional[0] if positional else None
+    return "range", positional[0] if positional else "@{upstream}", positional[1] if len(positional) > 1 else None
 
 
 def short_values(argv: list[str], letter: str, takes: str, old_style: bool = False) -> list[str]:
@@ -1934,9 +1917,7 @@ class Guard:
             return reason
         if sub == "add" and ("f" in shorts or "--force" in longs):
             return "`git add -f` commits files the project ignores on purpose. Add the files you changed by name."
-        if sub == "commit" and "--amend" in longs and self.pushed(call.directory):
-            return "`--amend` rewrites a commit that is already pushed. Make a new commit."
-        if reason := self.rewrite_reason(call, simple, shorts, longs):
+        if reason := self.history_reason(call, simple, shorts, longs):
             return reason
         if isolated and (reason := self.checkout_reason(call, shorts, longs, positional)):
             return reason
@@ -2006,102 +1987,83 @@ class Guard:
             return None
         return self.path_reason(os.path.join(self.cwd, expand_home(call.directory or "")))
 
-    def rewrite_reason(self, call, simple, shorts: set[str], longs: list[str]) -> str | None:
-        """Why a rebase, reset, rebasing pull or filter-branch is refused: a commit it would rewrite is on
-        a remote branch, so the next push would be refused."""
-        sub, args, branch = call.sub, call.args, None
-        if sub == "rebase" or sub == "pull" and ("r" in shorts or "--rebase" in longs):
-            if any(name in ("--abort", "--continue", "--skip", "--quit") for name in longs):
+    def history_reason(self, call, simple, shorts: set[str], longs: list[str]) -> str | None:
+        """Why an amend, rebase, reset, rebasing pull or filter-branch is refused: the next push would be."""
+        sub, directory = call.sub, call.directory
+        amend = sub == "commit" and "--amend" in longs
+        span = history_range(call, shorts, longs)
+        where = (self.cwd / directory if directory else self.cwd).resolve()
+        # outside a repository (or one a part of this command is still to make) nothing is pushed
+        if not (amend or span) or not any((path / ".git").exists() for path in (where, *where.parents)):
+            return None
+        try:
+            if amend:
+                return "`--amend` rewrites a commit that is already pushed. Make a new commit." if self.pushed(directory) else None
+            if not (self.drops_counterpart(simple, directory, *span)
+                    or sub in ("rebase", "pull") and self.pushed(directory)):
                 return None
-            bases, branch = rebase_range(args) if sub == "rebase" else ([pull_base(args)], None)
-        elif sub == "reset":
-            bases = self.reset_bases(call)
-        elif sub == "filter-branch":
-            bases = [filter_base(args)]
-        else:
-            return None
-        # a rebase of a pushed tip rewrites nothing local, even where its range looks empty (a detached
-        # HEAD has no upstream to bound it)
-        stays = sub == "rebase" and self.pushed(call.directory) and (
-            not branch or bool(self.git(["branch", "-r", "--contains", branch], call.directory)[1]))
-        if not (stays or self.drops_pushed(call.directory, simple, bases, branch)):
-            return None
-        default = default_branch(self.cwd / call.directory if call.directory else self.cwd)
+        except Unjudged:
+            return (f"git failed or took too long, so whether `git {sub}` rewrites pushed commits cannot be told. "
+                    "Check `git status` and run it again as its own call.")
         return (f"`git {sub}` would rewrite commits that are already pushed, and the next push would be refused. "
-                f"Update with `git merge origin/{default}` instead; undo a pushed commit with `git revert`.")
+                f"Update with `git merge origin/{default_branch(where)}` instead; undo a pushed commit with `git revert`.")
 
-    def commit_exists(self, ref: str, directory: str | None) -> bool:
-        return self.git(["rev-parse", "--verify", "-q", f"{ref}^{{commit}}"], directory)[0] == 0
-
-    def reset_bases(self, call) -> list[str | None]:
-        """What a `git reset` keeps of the branch: [] when it does not move it, [None] when that cannot be told."""
-        args = call.args
-        _, longs, positional = SH.options(args)
-        if ("--" in args and args[-1] != "--") or len(positional) != 1 or positional[0] in ("HEAD", "@") \
-                or any(name in ("--patch", "--pathspec-from-file") for name in longs):
-            return []
-        target = positional[0]
-        if self.commit_exists(target, call.directory):
-            return [target]
-        moves = any(name in ("--soft", "--mixed", "--hard", "--merge", "--keep") for name in longs)
-        where = self.cwd / call.directory if call.directory else self.cwd
-        if not moves and target and (os.path.exists(where / target)
-                                     or self.git(["ls-files", "--error-unmatch", "--", target], call.directory)[0] == 0):
-            return []  # unstaging a path
-        return [None]
+    def judged(self, args: list[str], directory: str | None, ok: tuple[int, ...] = (0,)) -> tuple[int, str]:
+        """git for judging a rewrite, where a failure or a slow call must not read as "nothing pushed"."""
+        left = max(min(REWRITE_GIT_LIMIT, self.deadline - time.monotonic()), 0.1)
+        try:
+            done = subprocess.run(["git", *args], cwd=self.cwd / directory if directory else self.cwd,
+                                  capture_output=True, text=True, timeout=left, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            raise Unjudged from None
+        if done.returncode not in ok:
+            raise Unjudged
+        return done.returncode, done.stdout.strip()
 
     def moved_before(self, simple) -> set[str]:
-        """The git subcommands of the parts before `simple` that change what is on a branch or a remote."""
-        found = set()
-        for other in self.simples:
-            if other is simple:
-                break
-            if (call := SH.git_call(other)) and (call.sub == "push" or call.sub in HEAD_MOVES and (
-                    call.sub not in ("checkout", "switch") or {"-B", "-C", "--force-create"} & set(call.args))):
-                found.add(call.sub)
-        return found
+        """The git subcommands of the parts before `simple` that are in HISTORY_MOVES."""
+        before = itertools.takewhile(lambda other: other is not simple, self.simples)
+        return {call.sub for other in before if (call := SH.git_call(other)) and call.sub in HISTORY_MOVES}
 
-    def drops_pushed(self, directory: str | None, simple, bases: list[str | None], branch: str | None) -> bool:
-        """Whether a commit of `branch` (else of HEAD, or the branch an earlier part switched to) that is on
-        none of `bases` is on a remote branch. A base of "" keeps nothing; None, or one that does not
-        resolve, leaves the range unknown, and then any pushed commit of the branch counts."""
-        if not bases:
+    def counterparts(self, branch: str, directory: str | None) -> list[str]:
+        """The remote refs that are `branch`'s own: `<remote>/<branch>`, and its push target when that
+        has another name and is not only its upstream (the base it was cut from)."""
+        refs = self.judged(["for-each-ref", "--format=%(refname)", f"refs/remotes/*/{branch}"], directory)[1].split()
+        (code, target), upstream = (self.judged(["rev-parse", "--symbolic-full-name", f"{branch}@{{{name}}}"],
+                                                directory, ok=(0, 128)) for name in ("push", "upstream"))
+        default = default_branch(self.cwd / directory if directory else self.cwd)
+        if code == 0 and target.startswith("refs/remotes/") and target != upstream[1] and not target.endswith(f"/{default}"):
+            refs.append(target)
+        return list(dict.fromkeys(refs))
+
+    def drops_counterpart(self, simple, directory: str | None, how: str, kept: str, branch: str | None) -> bool:
+        """Whether the rewrite (history_range) drops or copies a commit that a counterpart of the branch
+        holds. A range that cannot be read counts, when there is a counterpart."""
+        switched = self.switched_to(directory)
+        name = branch or switched
+        if not name:
+            code, name = self.judged(["symbolic-ref", "-q", "--short", "HEAD"], directory, ok=(0, 1))
+            if code:
+                return False  # detached: no branch whose push could be refused
+        resolved = self.judged(["rev-parse", "--verify", "-q", f"{kept}^{{commit}}"], directory, ok=(0, 1, 128))[0] == 0
+        if how == "unstage" and not resolved:
+            return False  # a path
+        if name in ("HEAD", default_branch(self.cwd / directory if directory else self.cwd)):
             return False
         moved = self.moved_before(simple)
         if "push" in moved:
             return True  # what is local now is pushed when this part runs
-        switched = self.switched_to(directory)
-        tip = branch or switched or "HEAD"
-        known = not moved and switched != "HEAD"
-        if not self.commit_exists(tip, directory):
-            tip, known = "HEAD", False
-        for base in bases:
-            if base and switched:
-                base = re.sub(r"^(HEAD|@(?!\{))", switched, base)
-                base = switched + base if base.startswith("@{u") else base
-            if not known or base is None or base and not self.commit_exists(base, directory):
-                if self.has_pushed(tip, directory):
-                    return True
-            elif self.commits_outside(tip, base, directory, "--remotes") != self.commits_outside(tip, base, directory):
-                return True
-        return False
+        refs = self.counterparts(name, directory)
+        if not refs or how == "all" or moved or switched or not resolved:
+            return bool(refs)
+        return any(self.loses(ref, how, name, kept, directory) for ref in refs)
 
-    def commits_outside(self, tip: str, base: str, directory: str | None, *besides: str) -> str:
-        """How many commits of `tip` are on neither `base` (when given) nor `besides`."""
-        excluded = [*([base] if base else []), *besides]
-        return self.git(["rev-list", "--count", tip, *(["--not", *excluded] if excluded else [])], directory)[1]
-
-    def has_pushed(self, tip: str, directory: str | None) -> bool:
-        """Whether the branch at `tip` was pushed: its tip or a commit of its own (not on the default
-        branch) is on a remote, a remote holds a branch of its name, or it is the default branch."""
-        name = self.git(["rev-parse", "--abbrev-ref", tip], directory)[1]
-        default = default_branch(self.cwd / directory if directory else self.cwd)
-        if name == default or self.git(["branch", "-r", "--contains", tip], directory)[1]:
-            return True
-        if self.git(["for-each-ref", f"refs/remotes/*/{name}"], directory)[1]:
-            return True
-        base = f"origin/{default}" if self.commit_exists(f"origin/{default}", directory) else ""
-        return self.commits_outside(tip, base, directory, "--remotes") != self.commits_outside(tip, base, directory)
+    def loses(self, ref: str, how: str, name: str, kept: str, directory: str | None) -> bool:
+        if how == "range":  # a commit above `kept` that `ref` holds is copied
+            count = ["rev-list", "--count", name, "--not", kept]
+            return self.judged(count, directory) != self.judged([*count, ref], directory)
+        holds = lambda tip: self.judged(["merge-base", "--is-ancestor", ref, tip], directory, ok=(0, 1))[0] == 0
+        return holds(name) and not holds(kept)
 
     def push_reason(self, call, simple, shorts: set[str], longs: list[str], positional: list[str]) -> str | None:
         if "f" in shorts or any(name.startswith("--force") for name in longs) or any(p.startswith("+") for p in positional):
@@ -2232,7 +2194,7 @@ class Guard:
         """True when HEAD (or the branch an earlier part switched to) is already on a remote branch."""
         switched = self.switched_to(directory)
         for ref in ([switched] if switched else []) + ["HEAD"]:  # a branch still to be created is not a ref yet
-            code, out = self.git(["branch", "-r", "--contains", ref], directory)
+            code, out = self.judged(["branch", "-r", "--contains", ref], directory, ok=(0, 129))
             if code == 0:
                 return bool(out.strip())
         return False

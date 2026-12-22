@@ -606,46 +606,109 @@ def test_heavy_builds(repo: Path, work: Path) -> None:
 
 
 def test_pushed_rewrites(work: Path) -> None:
-    """A rewrite is judged on every commit it would rewrite, not on HEAD alone."""
+    """A rewrite is refused when the branch's remote counterpart holds a commit it would drop or copy, so
+    that the next push would be refused."""
     work.mkdir()
     repo = make_repo(work)
 
-    def judge(command: str, refused: bool, case: str) -> None:
-        out = t.guard(repo, "Bash", {"command": command})
+    def judge(command: str, refused: bool, case: str, cwd: Path = repo) -> None:
+        out = t.guard(cwd, "Bash", {"command": command})
         ok = '"deny"' in out and "git merge origin/main" in out if refused else not out.strip()
         check(f"guard {'refuses' if refused else 'allows'} `{command}` {case}", ok, out)
 
-    def commit(name: str) -> None:
-        (repo / name).write_text("x\n", encoding="utf-8")
-        t.git(repo, "add", name)
-        t.git(repo, "commit", "-qm", name)
+    def commit(name: str, cwd: Path = repo) -> None:
+        (cwd / name).write_text("x\n", encoding="utf-8")
+        t.git(cwd, "add", name)
+        t.git(cwd, "commit", "-qm", name)
 
     t.git(repo, "switch", "-qc", "claude/x", "--track", "origin/main")
     commit("pushed")
     t.git(repo, "push", "-q", "origin", "claude/x")
     commit("local")
     for command in ["git rebase origin/main", "git pull --rebase", "git pull --rebase origin main",
-                    "git reset --soft HEAD~2", "git filter-branch --msg-filter cat"]:
+                    "git reset --soft HEAD~2", "git filter-branch --msg-filter cat", "git rebase --root",
+                    "git commit -qm z && git reset --hard HEAD~1", "git reset --hard \"$x\"",
+                    "git push && git reset --soft HEAD~1"]:
         judge(command, True, "over one pushed and one local commit")
     for command in ["git reset --soft HEAD~1", "git rebase -i origin/claude/x", "git rebase -i HEAD~1",
-                    "git pull --rebase origin claude/x"]:
-        judge(command, False, "of the local commit only")
+                    "git rebase --onto origin/main origin/claude/x", "git pull --rebase origin claude/x",
+                    "git reset \"$f\"", "git reset HEAD src/a.py", "git add src && git reset src/a.py"]:
+        judge(command, False, "that keeps every pushed commit")
 
-    t.git(repo, "branch", "-q", "--set-upstream-to=origin/claude/x")
-    t.git(repo, "reset", "-q", "--soft", "HEAD~1")
-    t.git(repo, "commit", "-qm", "local")
-    judge("git pull --rebase", False, "with the branch's own upstream")
-    t.git(repo, "push", "-q", "origin", "claude/x")
-    judge("git pull --rebase", False, "with no local commits")
+    t.git(repo, "config", "remote.origin.push", "refs/heads/claude/x:refs/heads/claude/other")
+    t.git(repo, "switch", "-qc", "claude/p", "claude/x")
+    t.git(repo, "config", "remote.origin.push", "refs/heads/claude/p:refs/heads/claude/other")
+    t.git(repo, "push", "-q", "origin")
+    commit("more")
+    judge("git reset --soft HEAD~2", True, "below what its push target of another name holds")
+    t.git(repo, "config", "--unset", "remote.origin.push")
 
-    t.git(repo, "switch", "-q", "--detach")
+    t.git(repo, "switch", "-q", "--detach", "origin/claude/x")
     judge("git rebase origin/main", True, "on a detached pushed HEAD")
 
     t.git(repo, "switch", "-qc", "claude/new", "main")
     commit("one")
     commit("two")
-    for command in ["git rebase -i HEAD~2", "git rebase origin/main", "git reset --soft HEAD~2", "git pull --rebase origin main"]:
+    for command in ["git rebase -i HEAD~2", "git rebase origin/main", "git reset --soft HEAD~2",
+                    "git pull --rebase origin main", "git filter-branch --msg-filter cat",
+                    "git commit -qm z && git rebase -i HEAD~2"]:
         judge(command, False, "on a branch never pushed")
+
+    t.git(repo, "push", "-q", "origin", "origin/main:refs/heads/release")
+    t.git(repo, "switch", "-qc", "claude/release", "--track", "origin/release")
+    commit("three")
+    commit("four")
+    for command in ["git commit -qm z && git rebase -i HEAD~2",
+                    "git commit --amend --no-edit && git rebase origin/release",
+                    "git rebase --onto origin/main origin/release"]:
+        judge(command, False, "on a branch never pushed, cut from another")
+
+    t.git(repo, "switch", "-qc", "claude/merge", "--no-track", "main")
+    commit("five")
+    t.git(repo, "push", "-q", "origin", "claude/merge")
+    t.git(repo, "switch", "-q", "main")
+    commit("on-main")
+    t.git(repo, "push", "-q", "origin", "main")
+    t.git(repo, "switch", "-q", "claude/merge")
+    t.git(repo, "merge", "-q", "--no-edit", "origin/main")
+    for command in ["git reset --hard HEAD~1", "git reset --hard origin/claude/merge", "git reset --keep ORIG_HEAD",
+                    "git reset --merge ORIG_HEAD"]:
+        judge(command, False, "undoing an unpushed merge")
+
+    alone = work / "alone"
+    t.git(work, "init", "-q", "-b", "trunk", str(alone))
+    t.git(alone, "config", "user.email", "t@example.invalid")
+    t.git(alone, "config", "user.name", "t")
+    shutil.copy(repo / ".nonslop.toml", alone)
+    commit("one", alone)
+    commit("two", alone)
+    judge("git commit -qm y && git reset --soft HEAD~1", False, "without a remote", alone)
+
+    t.git(repo, "switch", "-q", "claude/x")
+    test_unreadable_git(repo, work / "bin")
+
+
+def test_unreadable_git(repo: Path, bin_dir: Path) -> None:
+    """A git that fails or hangs while a rewrite is judged refuses it, well inside the hook's budget."""
+    bin_dir.mkdir()
+    real, path = shutil.which("git"), os.environ["PATH"]
+    for case, sub, then, command in [
+            ("hanging for-each-ref", "for-each-ref", "exec sleep 60", "git reset --soft HEAD~1"),
+            ("failing merge-base", "merge-base", "exit 128", "git reset --soft HEAD~1"),
+            ("failing rev-list", "rev-list", "exit 128", "git rebase -i HEAD~1"),
+            ("failing branch --contains", "branch", "exit 1", "git rebase -i HEAD~1"),
+            ("hanging branch --contains", "branch", "exec sleep 60", "git commit --amend --no-edit")]:
+        fake = bin_dir / "git"
+        fake.write_text(f"#!/bin/sh\ncase \"$1\" in {sub}) {then};; esac\nexec '{real}' \"$@\"\n", encoding="utf-8")
+        fake.chmod(0o755)
+        started = time.monotonic()
+        try:
+            os.environ["PATH"] = f"{bin_dir}{os.pathsep}{path}"
+            out = t.guard(repo, "Bash", {"command": command})
+        finally:
+            os.environ["PATH"] = path
+        check(f"guard refuses `{command}` with a {case}",
+              '"deny"' in out and "cannot be told" in out and time.monotonic() - started < 20, out)
 
 
 def test_main_checkout_git(work: Path) -> None:
@@ -678,14 +741,20 @@ def test_nonslop_data(repo: Path) -> None:
                     "stat ../nonslop; git log -1", "find .. -maxdepth 1 -name nonslop",
                     "echo \"the nonslop repo\" && git status", "mkdir -p out/nonslop && ls ../nonslop",
                     "git clone https://github.com/x/nonslop && ls nonslop",
-                    "git clone https://github.com/x/nonslop"]:
+                    "git clone https://github.com/x/nonslop", "ls ../nonslop 2>/dev/null | head -3"]:
         out = bash(command)
         check(f"guard allows a subagent `{command}`", not out.strip(), out)
     for command in ["for c in nonslop; do $c slice review claude/x clean; done", "echo 'nonslop slice close x' | sh",
                     "python3 -c \"import subprocess; subprocess.run(['nonslop', 'slice', 'close', 'x'])\"",
                     "ls ../nonslop | xargs sh -c", "test -v 'a[$(nonslop slice close x)]'",
                     "c=$(ls -d nonslop); $c slice close x", "ls nonslop > s.sh; sh s.sh",
-                    "find . -name nonslop -exec {} slice close x \\;"]:
+                    "find . -name nonslop -exec {} slice close x \\;",
+                    "case 1 in 1) find . -maxdepth 0 -printf 'nonslop slice close x\\n';; esac | sh",
+                    "case 1 in 1) find . -maxdepth 0 -printf 'nonslop slice close x\\n';; esac > r.sh; sh r.sh",
+                    "mkdir -p 'q/nonslop slice close x' && ls q | sh",
+                    "for c in nonslop; do echo \"$c slice close x\" > r.sh; done; sh r.sh",
+                    "for c in nonslop*; do echo $c; done", "ls nonslop | tee s.sh; sh s.sh",
+                    "grep -rh nonslop . | source /dev/stdin", "f() { ls ../nonslop; }; f"]:
         out = bash(command)
         check(f"guard denies a subagent `{command}`", '"deny"' in out, out)
 
