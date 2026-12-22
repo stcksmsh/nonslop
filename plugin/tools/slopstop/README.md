@@ -16,7 +16,7 @@ existing OSS tools, keeps only findings on lines the agent added, adds checks no
 **Only new code counts.** The diff base is `auto`: merge-base with the default branch (or `HEAD` when you're
 on it), plus uncommitted and untracked files. Legacy findings never show up unless the agent touches them.
 
-**Gate files in commands.** A Bash command is refused when it writes a gate file visibly (a redirect, `sed -i`, `tee`, `cp`/`mv` onto it, a formatter or fixer given it), or when inline code, a heredoc or a program on stdin names one. A script or module may be given one as an argument (`pytest tests/conftest.py`); if it rewrote the file, the diff check reports `gate-tampered`.
+**Gate files in commands.** A Bash command is refused when it writes a gate file visibly (a redirect, `sed -i`, `tee`, `cp`/`mv` onto it, a formatter or fixer given it, `ruby -i` or `perl -i`, a script told `--out` or `--output`), or when inline code, a heredoc or a program on stdin names one. A script or module may be given one as an argument (`pytest tests/conftest.py`); if it rewrote the file, the diff check reports `gate-tampered`.
 
 **Loop breaker.** If Stop blocks on the same findings `stop_retries` (2) times in a row, it lets the agent stop
 and shows you the list instead of looping forever. Advisory-only findings get a single look, then pass.

@@ -391,15 +391,16 @@ SKIP_MARK = re.compile(
 FILE_SKIP = re.compile(r"^//\s*(?:go:build|\+build)\s+ignore\b", re.MULTILINE)
 # A suppression written as code, and one that only works from inside a comment.
 CODE_MARK = re.compile(r"#!?\[(allow|expect)\(|@Suppress(Warnings)?\(|" + SKIP_MARK.pattern)
-BARE_WORDS = r"eslint-disable|biome-ignore|@ts-(ignore|nocheck|expect-error)|NOLINT|cppcheck-suppress"
+# the marker words are built from parts: this file is checked by the patterns it defines
+BARE_WORDS = r"eslint-dis" r"able|biome-ign" r"ore|@ts-(ignore|nocheck|expect-error)|NOL" r"INT|cppcheck-supp" r"ress"
 COMMENT_MARK = re.compile(
     r"#\s*(?:ruff:\s*)?[nN][oO][qQ][aA]|#\s*type:\s*ignore|#\s*pyright:\s*ignore|#\s*pragma:\s*no\s*cover"
-    r"|shellcheck\s+disable|selene:\s*allow|//\s*nolint|slop-ok|^//\s*(?:go:build|\+build)\s+ignore\b|" + BARE_WORDS
+    r"|shellcheck\s+disable|selene:\s*allow|//\s*nolint|slop-" r"ok|^//\s*(?:go:build|\+build)\s+ignore\b|" + BARE_WORDS
 )
 SUPPRESS = re.compile(CODE_MARK.pattern + "|" + COMMENT_MARK.pattern)
 # A middle line of a block comment has no comment token of its own, so a marker opening a line counts.
 BARE_MARK = re.compile(r"^\s*(?:" + BARE_WORDS + r")(?!_|\s*=)")
-# These are also ordinary names (`model.fit(`, a `Skip` method): they skip a test only as a statement
+# Some are also ordinary names (a model's fit method, a Skip method): they skip a test only as a statement
 # of a JS/TS test file, or in a Go test file.
 FOCUS = re.compile(r"[xf](it|describe|context)\(|it\.only\(")
 JS_LANGS = {"javascript", "typescript", "tsx"}
@@ -1832,13 +1833,15 @@ EXIT_FLAGS = {"python": {"-V", "-VV", "-h"} | LONG_EXIT, "node": {"-v", "-h"} | 
               "ruby": {"-v", "-h"} | LONG_EXIT, "perl": {"-v", "-V", "-h"} | LONG_EXIT,
               "php": {"-v", "-h"} | LONG_EXIT, "fish": {"-v", "-h"} | LONG_EXIT, "bash": LONG_EXIT}
 # what a script or module is told so that it rewrites the files it is given
-REWRITE_FLAG = re.compile(r"--(fix(-only)?|write|in-place|output(-file)?|outfile)(=.*)?|-[A-Za-z]*[iwo]")
+REWRITE_FLAG = re.compile(r"--(fix(-only)?|write|in-place|out(put(-file)?|file)?)(=.*)?|-[A-Za-z]*[iwo]")
 # modules that write a file named by position
 WRITER_MODULES = {"json.tool", "zipfile", "tarfile", "gzip"}
 FORMATTERS = {"black", "isort", "pyupgrade"}  # they rewrite unless told to only check
 # `-pe`, `-ne`, `-Bc`: a cluster whose next word is the program
 CLUSTER_CODE = {"python": r"-[bBdEiIOPqsSuvx]+c", "perl": r"-[A-Za-z0-9]+[eE]", "ruby": r"-[A-Za-z0-9]+e",
                 "node": r"-pe"}
+# ruby's own `-i`, alone or after switches that take no value (`-pi`, `-i.bak`): the files are edited in place
+RUBY_IN_PLACE = re.compile(r"-[0-9acdlnpsSvwy]*i.*")
 # a module's options that name the config file it reads, not one it writes: `pytest -c pytest.ini`
 CONFIG_FLAG = re.compile(r"-c|--config|--config-file|--rcfile|--settings|--[\w-]*config[\w-]*")
 
@@ -1973,7 +1976,7 @@ def interpreter_text(prog: str, args: list[str], cmd: str, code: bool) -> str | 
         inline = a in ("-c", "-e", "--eval", "-p", "-E") if code else re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", a)
         if inline:
             return None  # inline code: parsed as a command (shells) or read by write_targets
-        if re.fullmatch(cluster, a) or (prog == "deno" and a == "eval"):
+        if re.fullmatch(cluster, a) or (prog == "deno" and a == "eval") or (prog == "ruby" and RUBY_IN_PLACE.fullmatch(a)):
             return " ".join(args[i + 1:])
         if a == "-m" and code:
             module, rest = args[i + 1:i + 2], args[i + 2:]

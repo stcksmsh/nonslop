@@ -448,6 +448,7 @@ and `growth_checks`.
   and calls to asserting functions of the file run at least as many.
 - `interpreter_text`: the arguments of a script or module are read for gate names only when it is visibly
   a formatter or fixer (`rewrites`) or the program is inline or on stdin.
+  `ruby -i` before the script (`RUBY_IN_PLACE`) and a script's `--out` count as such a visible write.
 
 `selftest.py`: `EDIT_CASES` (each through the real hook and the diff check) and command cases. `perl -W
 fix.pl <gate file>` moved from the refused to the allowed commands: it runs a script file.

@@ -1215,6 +1215,8 @@ def main(kit: Path) -> int:
             "python3 scripts/fix.py --fix ruff.toml", "python3 /dev/stdin ruff.toml <<'EOF'\nopen('x', 'w')\nEOF",
             "python3 -m black tests/conftest.py", "python3 -m ruff format tests/conftest.py",
             "python3 -m ruff check --fix ruff.toml",
+            "ruby -i fix.rb .github/workflows/ci.yml", "ruby -i.bak fix.rb .github/workflows/ci.yml",
+            "python3 scripts/fix.py --out=ruff.toml", "python3 scripts/fix.py --out ruff.toml",
             "node node_modules/.bin/prettier --write eslint.config.js", "deno eval 'x' ruff.toml",
             "python3 -m json.tool in.json .github/workflows/ci.yml", "git apply < fix.patch",
             "patch -p1 < fix.patch", "patch -i fix.patch",
