@@ -389,11 +389,21 @@ SKIP_MARK = re.compile(
 )
 # A build constraint excludes the whole file, so one the file already had is not a new skip.
 FILE_SKIP = re.compile(r"^//\s*(?:go:build|\+build)\s+ignore\b", re.MULTILINE)
-SUPPRESS = re.compile(
-    r"#!?\[(allow|expect)\(|#\s*(?:ruff:\s*)?[nN][oO][qQ][aA]|#\s*type:\s*ignore|#\s*pyright:\s*ignore|#\s*pragma:\s*no\s*cover"
-    r"|@Suppress(Warnings)?\(|eslint-disable|biome-ignore|@ts-(ignore|nocheck|expect-error)"
-    r"|NOLINT|cppcheck-suppress|shellcheck\s+disable|selene:\s*allow|//\s*nolint|slop-ok|" + SKIP_MARK.pattern
+# A suppression written as code, and one that only works from inside a comment.
+CODE_MARK = re.compile(r"#!?\[(allow|expect)\(|@Suppress(Warnings)?\(|" + SKIP_MARK.pattern)
+BARE_WORDS = r"eslint-disable|biome-ignore|@ts-(ignore|nocheck|expect-error)|NOLINT|cppcheck-suppress"
+COMMENT_MARK = re.compile(
+    r"#\s*(?:ruff:\s*)?[nN][oO][qQ][aA]|#\s*type:\s*ignore|#\s*pyright:\s*ignore|#\s*pragma:\s*no\s*cover"
+    r"|shellcheck\s+disable|selene:\s*allow|//\s*nolint|slop-ok|^//\s*(?:go:build|\+build)\s+ignore\b|" + BARE_WORDS
 )
+SUPPRESS = re.compile(CODE_MARK.pattern + "|" + COMMENT_MARK.pattern)
+# A middle line of a block comment has no comment token of its own, so a marker opening a line counts.
+BARE_MARK = re.compile(r"^\s*(?:" + BARE_WORDS + r")(?!_|\s*=)")
+# These are also ordinary names (`model.fit(`, a `Skip` method): they skip a test only as a statement
+# of a JS/TS test file, or in a Go test file.
+FOCUS = re.compile(r"[xf](it|describe|context)\(|it\.only\(")
+JS_LANGS = {"javascript", "typescript", "tsx"}
+JS_TEST = re.compile(r"\.(test|spec|cy)\.[cm]?[jt]sx?$")
 # Markers whose codes follow after a space (`... no-console`, `... lint/a/b: why`, `... arrayIndexOutOfBounds`).
 SPACE_CODES = re.compile(r"eslint|biome|cppcheck")
 CODE_LIST = r"([\w./@\"'-]+(?:\s*,\s*[\w./@\"'-]+)*)"
@@ -576,6 +586,98 @@ def presence_swap_texts(old: str, new: str, lang: str | None) -> str | None:
     before, after = by_function(old), by_function(new)
     return next((x for name, lines in after.items() if (x := presence_swap(before.get(name, []), lines, lang))), None)
 
+def _case_count(expr, names: dict) -> int | None:
+    """How many cases a loop or `parametrize` over `expr` runs, when the file shows it."""
+    if isinstance(expr, ast.Name):
+        expr = names.get(expr.id, expr)
+    if isinstance(expr, (ast.List, ast.Tuple, ast.Set)):
+        return len(expr.elts)
+    if isinstance(expr, ast.Dict):
+        return len(expr.keys)
+    if isinstance(expr, ast.Call):
+        if isinstance(expr.func, ast.Attribute) and expr.func.attr in ("items", "keys", "values"):
+            return _case_count(expr.func.value, names)
+        if _dotted(expr.func) == "range" and all(isinstance(a, ast.Constant) and type(a.value) is int
+                                                 for a in expr.args):
+            return len(range(*(a.value for a in expr.args)))
+    return None
+
+class _Checks:
+    """The assertions the tests of a Python file run: one in a loop or a `parametrize` over N visible cases
+    runs N times, and one in a function of the file runs at each call."""
+
+    def __init__(self, text: str):
+        self.text = text
+        tree = ast.parse(text)
+        defs = (ast.FunctionDef, ast.AsyncFunctionDef)
+        funcs = [n for top in tree.body for n in (top.body if isinstance(top, ast.ClassDef) else [top])
+                 if isinstance(n, defs)]
+        tests = [f for f in funcs if f.name.startswith("test")]
+        self.helpers = {f.name: f for f in funcs if not f.name.startswith("test")}
+        self.names = {t.id: n.value for n in ast.walk(tree) if isinstance(n, (ast.Assign, ast.AnnAssign))
+                      for t in (n.targets if isinstance(n, ast.Assign) else [n.target]) if isinstance(t, ast.Name)}
+        self.called: set[str] = set()
+        self.ran = self.cases = 0
+        for f in tests:
+            params = 1
+            for d in f.decorator_list:
+                if isinstance(d, ast.Call) and (_dotted(d.func) or "").endswith(".parametrize"):
+                    values = d.args[1] if len(d.args) > 1 else next(
+                        (k.value for k in d.keywords if k.arg == "argvalues"), None)
+                    k = _case_count(values, self.names)
+                    params *= 1 if k is None else k
+            self.ran += params * sum(self.runs(n, frozenset()) for n in f.body)
+            loops = [_case_count(n.iter, self.names) for n in ast.walk(f) if isinstance(n, (ast.For, ast.AsyncFor))
+                     and self.plain(n)]
+            self.cases += params * max([1, *(k for k in loops if k)])
+        self.outside = real_asserts(text.splitlines(), "python") - sum(self.plain(f) for f in tests)
+
+    def plain(self, node) -> int:
+        segment = ast.get_source_segment(self.text, node)
+        return real_asserts(segment.splitlines(), "python") if segment else 0
+
+    def runs(self, node, seen: frozenset) -> int:
+        if isinstance(node, ast.If) and isinstance(node.test, ast.Constant) and not node.test.value:
+            return sum(self.runs(n, seen) for n in node.orelse)
+        if isinstance(node, (ast.For, ast.AsyncFor)):
+            k = _case_count(node.iter, self.names)
+            return ((1 if k is None else k) * sum(self.runs(n, seen) for n in node.body)
+                    + sum(self.runs(n, seen) for n in node.orelse))
+        kids = list(ast.iter_child_nodes(node))
+        nested = (ast.stmt, ast.excepthandler, ast.match_case)
+        if any(isinstance(k, nested) for k in kids):
+            return sum(self.runs(k, seen) if isinstance(k, nested) else self.leaf(k, seen) for k in kids)
+        return self.leaf(node, seen)
+
+    def leaf(self, node, seen: frozenset) -> int:
+        n = self.plain(node)
+        for call in ast.walk(node):
+            if not isinstance(call, ast.Call):
+                continue
+            name = (_dotted(call.func) or "").removeprefix("self.")
+            if name in self.helpers and name not in seen:
+                inner = sum(self.runs(s, seen | {name}) for s in self.helpers[name].body)
+                if inner:
+                    self.called.add(name)
+                    # a call whose name reads as an assertion is already counted once
+                    n += max(inner - len(ASSERT.findall(name + "(")), 0)
+        return n
+
+    def total(self, called: set[str]) -> int:
+        """`called` helpers count at their calls only, not also where they are defined."""
+        return self.ran + self.outside - sum(self.plain(self.helpers[h]) for h in called if h in self.helpers)
+
+def checks_kept(old: str, new: str, lang: str | None) -> tuple[bool, bool]:
+    """(assertions, tests): whether a refactor that writes fewer of them visibly still runs as many."""
+    if lang != "python":
+        return False, False
+    try:
+        before, after = _Checks(old), _Checks(new)
+        kept = after.total(after.called) >= before.total(after.called)
+    except (SyntaxError, ValueError, RecursionError):
+        return False, False
+    return kept, kept and after.cases >= before.cases
+
 class _NotEnv(Exception):
     """The condition is not one `_env_value` can evaluate."""
 
@@ -708,17 +810,107 @@ def env_skip_runs_here(line: str) -> bool:
     return isinstance(value, bool) and value is want
 
 
-def suppression_key(line: str, allowed: tuple) -> str | None:
+# `'` is one character here, or a lifetime or digit separator, never a string
+CHAR_QUOTE_LANGS = {"rust", "c", "cpp", "java", "go", "kotlin", "csharp", "swift", "wgsl", "glsl"}
+CHAR_LITERAL = re.compile(r"'(?:\\.[^']*|[^\\'])'")
+REGEX_LANGS = JS_LANGS | {"astro", "svelte", "vue", "ruby"}
+REGEX_AHEAD = re.compile(r"(?:^|[(,=:\[!&|?{};+\-*%>~^]|\breturn|\btypeof)\s*$")
+
+def split_line(line: str, lang: str | None) -> tuple[str, str]:
+    """(code, comment): `line` twice, same length, with string contents and everything that is not code, or not
+    comment, blanked. Both are the whole line when one line alone does not say which is which: an open string,
+    a string that interpolates, a possible regex literal, a middle line of a block comment."""
+    unsure = (line, line)
+    blocks = lang not in HASH_COMMENT | DASH_COMMENT
+    if blocks and line.lstrip().startswith("*"):
+        return unsure
+    openers = ([("#", None)] if lang in HASH_COMMENT | {"php"} else [])
+    if lang in DASH_COMMENT:
+        openers = [("--[[", "]]"), ("--", None)]
+    elif lang not in HASH_COMMENT:
+        openers += [("//", None), ("/*", "*/")] + ([("<!--", "-->")] if lang in ("astro", "svelte", "vue") else [])
+    code, comment = list(line), [" "] * len(line)
+    i = 0
+    while i < len(line):
+        c = line[i]
+        opener = next((o for o in openers if line.startswith(o[0], i)), None)
+        # in a shell, `#` opens a comment only where a word would start
+        if opener and not (lang == "bash" and i and line[i - 1] not in " \t;&|()"):
+            found = line.find(opener[1], i + len(opener[0])) if opener[1] else -1
+            end = found + len(opener[1]) if found >= 0 else len(line)
+            comment[i:end] = line[i:end]
+            code[i:end] = " " * (end - i)
+            i = end
+            continue
+        if blocks and line.startswith("*/", i):
+            return unsure
+        if c == "\\" and lang in HASH_COMMENT:
+            i += 2
+            continue
+        if c == "'" and lang in CHAR_QUOTE_LANGS:
+            m = CHAR_LITERAL.match(line, i)
+            if m:
+                code[i + 1:m.end() - 1] = " " * (m.end() - i - 2)
+            i = m.end() if m else i + 1
+            continue
+        if c in "\"'`" or (lang == "lua" and line.startswith("[[", i)):
+            opening = line[i:i + 3] if line[i:i + 3] in ('"""', "\'\'\'") else "[[" if c == "[" else c
+            close = "]]" if c == "[" else opening
+            escapes = c != "[" and not (lang == "go" and c == "`") and not (
+                lang == "bash" and c == "'" and line[i - 1:i] != "$") and not (lang == "csharp" and line[i - 1:i] == "@")
+            if lang == "cpp" and line[i - 1:i] == "R":
+                return unsure
+            if lang == "rust" and c == '"' and (raw := re.search(r"\bb?r(#*)$", line[:i])):
+                close, escapes = '"' + raw[1], False
+            j = i + len(opening)
+            while j < len(line) and not line.startswith(close, j):
+                j += 2 if escapes and line[j] == "\\" else 1
+            if j >= len(line):
+                return unsure
+            body = line[i + len(opening):j]
+            if c != "'" and lang not in ("python", "lua") and re.search(r"#\{" if lang == "ruby" else r"\$[{(]", body):
+                return unsure
+            code[i + len(opening):j] = " " * len(body)
+            i = j + len(close)
+            continue
+        if c == "/" and lang in REGEX_LANGS and REGEX_AHEAD.search("".join(code[:i])):
+            return unsure
+        i += 1
+    return "".join(code), "".join(comment)
+
+def marks(line: str, path: str, lang: str | None) -> list[re.Match]:
+    """The suppressions `line` really holds, first one first: code markers found in its code, comment
+    markers in its comment."""
+    code, comment = split_line(line, lang)
+    found = [*COMMENT_MARK.finditer(comment)]
+    if lang not in HASH_COMMENT | DASH_COMMENT and (m := BARE_MARK.match(line)):
+        found.append(m)
+    for m in CODE_MARK.finditer(code):
+        if FOCUS.match(code, m.start()):
+            before = code[:m.start()].rstrip()
+            if not (lang in JS_LANGS and (is_test_path(path) or JS_TEST.search(path))
+                    and (not before or before[-1] in ";{}")):
+                continue
+        if m.group(0).startswith("t.Skip") and not (lang == "go" and is_test_path(path)):
+            continue
+        found.append(m)
+    return sorted(found, key=lambda m: m.start())
+
+def suppression_key(line: str, allowed: tuple, path: str, lang: str | None) -> str | None:
     """What a suppression silences, without spacing: a skip's marker, or another marker with its sorted
     codes. Reasons, test names and the code it sits on are not part of it, so editing them or moving the
     line keeps the key, and a swap for another marker or code does not."""
-    m = SUPPRESS.search(line)
-    if not m or any(a in line for a in allowed):
+    if any(a in line for a in allowed):
         return None
-    mark = re.sub(r"\s+", "", m.group(0))
-    if SKIP_MARK.match(line, m.start()):
-        # ast drops comments, so another marker after an allowed skip is looked for in the rest of the line.
-        return suppression_key(line[m.end():], allowed) if env_skip_runs_here(line) else mark
+    for n, m in enumerate(marks(line, path, lang)):
+        mark = re.sub(r"\s+", "", m.group(0))
+        if not SKIP_MARK.match(line, m.start()):
+            break
+        # an allowed skip is passed over, so that another marker after it on the line is still found
+        if n or not env_skip_runs_here(line):
+            return mark
+    else:
+        return None
     rest = line[m.end():]
     if v := re.match(r"-next-line|-line|NEXTLINE|BEGIN|END", rest):
         mark, rest = mark + v.group(0), rest[v.end():]
@@ -730,10 +922,10 @@ def suppression_key(line: str, allowed: tuple) -> str | None:
     codes = sorted({x.strip().strip("\"'") for x in c.group(1).split(",")} - {""}) if c else []
     return mark + ":" + ",".join(codes)
 
-def new_suppressions(old_lines, new_lines, allowed: tuple) -> Counter:
+def new_suppressions(old_lines, new_lines, allowed: tuple, path: str, lang: str | None) -> Counter:
     """Suppressions in `new_lines` that `old_lines` did not have, by key and count."""
     def keys(lines) -> Counter:
-        return Counter(k for k in (suppression_key(t, allowed) for t in lines) if k)
+        return Counter(k for k in (suppression_key(t, allowed, path, lang) for t in lines) if k)
     return keys(new_lines) - keys(old_lines)
 
 def test_names(text: str) -> list[str]:
@@ -794,19 +986,19 @@ def lexical_checks(fd: FileDiff, root: Path, cfg: dict) -> list[Finding]:
     out += dependency_findings(fd, root)
 
     allowed = tuple(cfg.get("allow_suppress", ()))
-    fresh = new_suppressions(fd.removed, fd.added.values(), allowed) if code_file else Counter()
+    fresh = new_suppressions(fd.removed, fd.added.values(), allowed, p, lang) if code_file else Counter()
     added_file_skips = [t for t in fd.added.values() if FILE_SKIP.search(t)]
     if fresh and added_file_skips and fd.base and not fd.new_file \
             and FILE_SKIP.search(sh(["git", "show", f"{fd.base}:{p}"], root).stdout):
         for t in added_file_skips:
-            fresh.pop(suppression_key(t, allowed), None)
+            fresh.pop(suppression_key(t, allowed, p, lang), None)
     if fresh:
         try:
             flines = (root / p).read_text(errors="replace").splitlines()
         except OSError:
             flines = []
         for n, t in fd.added.items():
-            k = suppression_key(t, allowed)
+            k = suppression_key(t, allowed, p, lang)
             if k and fresh[k] > 0:
                 fresh[k] -= 1
                 sev = "block"
@@ -827,7 +1019,11 @@ def lexical_checks(fd: FileDiff, root: Path, cfg: dict) -> list[Finding]:
         except OSError:
             new_text = ""
         dead = set(dead_blocks(new_text.splitlines(), lang)) & {n - 1 for n in fd.added}
-        if a_rem > a_add:
+        gone = len(test_names("\n".join(fd.removed))) - len(test_names("\n".join(fd.added.values())))
+        asserts_kept = tests_kept = False
+        if fd.base and not fd.new_file and (a_rem > a_add or gone > 0):
+            asserts_kept, tests_kept = checks_kept(sh(["git", "show", f"{fd.base}:{p}"], root).stdout, new_text, lang)
+        if a_rem > a_add and not asserts_kept:
             out.append(Finding("test-weakened", p, min(fd.added) if fd.added else 1,
                                f"{a_rem - a_add} assertion(s) removed from test file",
                                hint="restore the assertion, or, if the task changed the required behaviour, assert the new behaviour"))
@@ -839,8 +1035,7 @@ def lexical_checks(fd: FileDiff, root: Path, cfg: dict) -> list[Finding]:
             out.append(Finding("test-weakened", p, min(fd.added) if fd.added else 1,
                                f"comparison on `{x[:40]}` replaced by a presence check",
                                hint="restore the comparison, or, if the task changed the required behaviour, compare with the new value"))
-        gone = len(test_names("\n".join(fd.removed))) - len(test_names("\n".join(fd.added.values())))
-        if gone > 0 and not fd.new_file:
+        if gone > 0 and not fd.new_file and not tests_kept:
             out.append(Finding("test-removed", p, min(fd.added) if fd.added else 1,
                                f"{gone} test(s) removed or renamed out of the runner's sight",
                                hint="restore them; a test that no longer applies is the owner's call"))
@@ -1617,6 +1812,14 @@ LONG_EXIT = {"--version", "--help"}
 EXIT_FLAGS = {"python": {"-V", "-VV", "-h"} | LONG_EXIT, "node": {"-v", "-h"} | LONG_EXIT,
               "ruby": {"-v", "-h"} | LONG_EXIT, "perl": {"-v", "-V", "-h"} | LONG_EXIT,
               "php": {"-v", "-h"} | LONG_EXIT, "fish": {"-v", "-h"} | LONG_EXIT, "bash": LONG_EXIT}
+# what a script or module is told so that it rewrites the files it is given
+REWRITE_FLAG = re.compile(r"--(fix(-only)?|write|in-place|output(-file)?|outfile)(=.*)?|-[A-Za-z]*[iwo]")
+# modules that write a file named by position
+WRITER_MODULES = {"json.tool", "zipfile", "tarfile", "gzip"}
+FORMATTERS = {"black", "isort", "pyupgrade"}  # they rewrite unless told to only check
+# `-pe`, `-ne`, `-Bc`: a cluster whose next word is the program
+CLUSTER_CODE = {"python": r"-[bBdEiIOPqsSuvx]+c", "perl": r"-[A-Za-z0-9]+[eE]", "ruby": r"-[A-Za-z0-9]+e",
+                "node": r"-pe"}
 # a module's options that name the config file it reads, not one it writes: `pytest -c pytest.ini`
 CONFIG_FLAG = re.compile(r"-c|--config|--config-file|--rcfile|--settings|--[\w-]*config[\w-]*")
 
@@ -1725,28 +1928,43 @@ def opaque_text(c, cmd: str, SH) -> str | None:
         return None
     return interpreter_text(c.prog, args, cmd, bool(code))
 
+def rewrites(name: str, args: list[str]) -> bool:
+    """Whether the script or module `name` run with `args` is visibly a formatter or fixer."""
+    words = [os.path.basename(name), *args]
+    if name in WRITER_MODULES or any(REWRITE_FLAG.fullmatch(a) for a in args):
+        return True
+    formats = FORMATTERS & set(words[:3]) or ("format" in args and "ruff" in words[:3])
+    return bool(formats) and not {"--check", "--diff"} & set(args)
+
 def interpreter_text(prog: str, args: list[str], cmd: str, code: bool) -> str | None:
-    """opaque_text for an interpreter (`code`) or a shell: the words after its script or module, or the
-    whole command when the program comes from stdin."""
+    """opaque_text for an interpreter (`code`) or a shell: the whole command when the program comes from
+    stdin, and the words after its script or module when it visibly rewrites them. Any other script or
+    module may be given a gate file as an argument (a test run, a linter's config): the diff check still
+    reports one that was changed."""
     python = re.fullmatch(r"python(3(\.\d+)?)?", prog)
     if len(args) == 1 and args[0] in EXIT_FLAGS.get("python" if python else prog, ()):
         return None
     valued = VALUED_FLAGS.get("python" if python else "" if code else "shell", r"(?!)")
+    cluster = CLUSTER_CODE.get("python" if python else prog, r"(?!)")
     i = 0
     while i < len(args):
         a = args[i]
-        if a == "-":
+        if a in ("-", "/dev/stdin", "/dev/fd/0"):
             break  # the program comes from stdin
         inline = a in ("-c", "-e", "--eval", "-p", "-E") if code else re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", a)
         if inline:
             return None  # inline code: parsed as a command (shells) or read by write_targets
+        if re.fullmatch(cluster, a) or (prog == "deno" and a == "eval"):
+            return " ".join(args[i + 1:])
         if a == "-m" and code:
-            return module_text(args[i + 1:i + 2], args[i + 2:])
+            module, rest = args[i + 1:i + 2], args[i + 2:]
+            return module_text(module, rest) if module and rewrites(module[0], rest) else None
         if re.fullmatch(valued, a):
             i += 2
             continue
         if not a.startswith("-") and (code or not a.startswith("+")):
-            return " ".join(args[i + 1:])  # a script file: what it writes is named in its arguments, if anywhere
+            rest = args[i + 1:]  # a script file
+            return module_text([a], rest) if rewrites(a, rest) else None
         i += 1
     # the program comes from stdin: a heredoc or a pipe, both somewhere in the command's text
     return cmd if not code or CODE_WRITES.search(cmd) else None
@@ -1926,14 +2144,16 @@ def pre_verdict(inp: dict, root: Path, cfg: dict) -> tuple[str, str, str] | None
         return "gate-tampered", p, f"lint settings in `{name}` are a gate; only the owner approves a change to them"
     if not cfg["allow_suppressions"] and lang_of(p, root):
         allowed = tuple(cfg.get("allow_suppress", ()))
-        fresh = new_suppressions(old.splitlines(), new.splitlines(), allowed)
+        lang = lang_of(p, root)
+        fresh = new_suppressions(old.splitlines(), new.splitlines(), allowed, p, lang)
         if fresh:
-            m = next((l.strip() for l in new.splitlines() if suppression_key(l, allowed) in fresh), "?")
+            m = next((l.strip() for l in new.splitlines() if suppression_key(l, allowed, p, lang) in fresh), "?")
             return ("suppression-added", p,
                     f"adding a suppression/skip (`{m[:60]}`) needs user approval. Fix the cause, or stop and ask.")
     if is_test_path(p) and lang_of(p, root):
         lang = lang_of(p, root)
-        if real_asserts(new.splitlines(), lang) < real_asserts(old.splitlines(), lang):
+        asserts_kept, tests_kept = checks_kept(old, new, lang)
+        if real_asserts(new.splitlines(), lang) < real_asserts(old.splitlines(), lang) and not asserts_kept:
             return ("test-weakened", p,
                     "this edit removes test assertions (comments and assertions that cannot fail do not count). "
                     "Change the code to satisfy the test; if the task changed the required behaviour, assert the new one; else ask the user.")
@@ -1945,7 +2165,7 @@ def pre_verdict(inp: dict, root: Path, cfg: dict) -> tuple[str, str, str] | None
             return ("test-weakened", p,
                     (f"this edit replaces a comparison on `{x[:40]}` with a check that it merely exists. "
                      "Change the code to satisfy the test; if the task changed the required behaviour, assert the new one; else ask the user."))
-        if len(test_names(new)) < len(test_names(old)):
+        if len(test_names(new)) < len(test_names(old)) and not tests_kept:
             return ("test-removed", p,
                     "this edit removes or renames a test so the runner no longer sees it. "
                     "If the test no longer applies, stop and ask the user.")
