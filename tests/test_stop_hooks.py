@@ -183,9 +183,15 @@ def test_no_tree_state(repo: Path) -> None:
             logged = last_log(nonslop_config.state_dir({}, repo), "done-check")
             check(f"done-check runs no gate for an unchanged plain session on {branch}",
                   code == 0 and logged.get("reason") == "plain session: unchanged", (code, logged))
+            code = slop_stop.check(payload, False, config, root, [])
+            logged = last_log(nonslop_config.state_dir({}, repo), "slop-stop")
+            check(f"slop-stop runs no check for an unchanged plain session on {branch}",
+                  code == 0 and logged.get("reason") == "plain session: unchanged", (code, logged))
+            marker = nonslop_config.session_file(config, root, session, ".coord")
+            marker.write_text("", encoding="utf-8")
             calls.clear()
             code = slop_stop.check(payload, False, config, root, [])
-            check(f"slop-stop skips the main session on {branch} without calling tree_state",
+            check(f"slop-stop skips a coordinator on {branch} without calling tree_state",
                   code == 0 and calls == [], (code, calls))
         finally:
             nonslop_config.tree_state = real

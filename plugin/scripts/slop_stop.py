@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
-"""Run slopstop's Stop check, but only on slice branches.
+"""Run slopstop's Stop check on slice branches, and a narrower check on a plain session.
 
 slopstop's own Stop hook checks every session. A coordinator sits on the
 default branch in a checkout full of untracked notes, where a full check is
 slow and reports files nobody is shipping. This wrapper passes the hook
-through unchanged when the branch starts with [done].branch_prefix and is
-silent otherwise.
+through unchanged when the branch starts with [done].branch_prefix.
+
+A main session that is on no slice and no coordinator (done_check.plain_session)
+is judged only on the files it changed itself since its start: those of commits
+it made and of files whose content differs from what was uncommitted then.
+Blocking findings there keep it working once per set; `gate-tampered` does not
+count, since the user can approve a gate edit in such a session. Every other
+session is let through in silence.
 
 A builder that reports through the SubagentHandback tool has delivered its
 report before SubagentStop fires, so the check also runs as a PreToolUse hook
@@ -19,7 +25,11 @@ appends them to the report. The SubagentStop after a checked hand-back does not 
 one after an unchecked, delivered hand-back logs a block as `undelivered` and exits 0.
 """
 
+import contextlib
 import json
+import os
+import re
+import signal
 import subprocess
 import sys
 import time
@@ -27,11 +37,17 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import slices  # noqa: E402
-from done_check import handback_tree, not_the_main_sessions_slice  # noqa: E402
+from done_check import PLAIN, handback_tree, not_the_main_sessions_slice, plain_session  # noqa: E402
 from log_event import append  # noqa: E402
-from nonslop_config import (BUILDER, HANDBACK_DENIALS, default_branch, git_out, handback_checked,  # noqa: E402
-                            handback_denials, handback_report, last_handback, load_config, note_handback,
-                            read_hook_input, read_json, start_dir, unchanged_since_start)
+from nonslop_config import (BUILDER, HANDBACK_DENIALS, default_branch, dirty_files, file_mark, git_out,  # noqa: E402
+                            handback_checked, handback_denials, handback_report, last_handback, load_config,
+                            note_handback, read_hook_input, read_json, session_file, start_dir, tree_state,
+                            unchanged_since_start, worktree_root, write_json)
+
+PLAIN_LIMIT_S = 60  # a plain session stops after every turn, so its one check must stay short
+PLAIN_SHOWN = 8
+# How git words a HEAD reflog entry for a commit made in this checkout, not one a pull or merge moved onto.
+MADE_HERE = re.compile(r"^(commit\b|cherry-pick:|revert:|am:)|\((pick|reword|squash|fixup|continue)\)")
 
 
 def main() -> int:
@@ -82,14 +98,22 @@ def check(hook_input: dict, on_handback: bool, config: dict, root: Path, release
     # builder's worktree is named by its report. State below stays keyed by the session's cwd.
     message = hand_back_message(hook_input, on_handback)
     work = handback_tree(cwd, message, agent, session)[0] if agent else cwd
-    branch = subprocess.run(
+    head = subprocess.run(
         ["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=work, capture_output=True, text=True, check=False
-    ).stdout.strip()
+    )
+    branch = head.stdout.strip()
     # Cheap checks before unchanged_since_start, which fingerprints the whole tree.
-    if not branch.startswith(prefix):
-        log("skip", reason="not a slice branch", branch=branch)
-        return 0
-    if not agent and (reason := not_the_main_sessions_slice(config, cwd, branch)):
+    reason = ("not a slice branch" if not branch.startswith(prefix)
+              else "" if agent else not_the_main_sessions_slice(config, cwd, branch))
+    if reason:
+        if not agent and not on_handback:
+            try:
+                if plain_session(config, root, cwd, branch if head.returncode == 0 else "", session):
+                    return plain_slop(config, root, cwd, hook_input, log)
+            except OSError as error:  # an unusable scratch holds no start record to judge from
+                print(f"nonslop slop-stop: nothing was checked, the scratch directory cannot be used: {error}",
+                      file=sys.stderr)
+                return 0
         log("skip", reason=reason, branch=branch)
         return 0
     if unchanged_since_start(config, root, work, session):
@@ -138,6 +162,156 @@ def check(hook_input: dict, on_handback: bool, config: dict, root: Path, release
     log("block" if result.returncode == 2 else "pass", branch=branch, code=result.returncode)
     note_release(config, work, branch)
     return result.returncode
+
+
+def session_changes(top: Path, start: dict) -> tuple[str, set[str]]:
+    """The diff base and the files the session changed since `start` (nonslop_config's `.start` record).
+
+    After a branch switch or a rebase the start's HEAD is no ancestor, and only uncommitted work counts."""
+    code, head = git_out(["rev-parse", "-q", "--verify", "HEAD"], top)
+    head = head if code == 0 else ""
+    began = start["head"]
+    ancestor = not began or (head != "" and git_out(["merge-base", "--is-ancestor", began, head], top)[0] == 0)
+    base = began if ancestor else head
+    if not base:  # no commit to compare with: everything is new
+        base = git_out(["hash-object", "-t", "tree", os.devnull], top)[1]
+    changed = set(dirty_files(top) or {})
+    if ancestor and head and head != began:
+        changed |= committed_files(top, f"{began}..{head}" if began else head, start["since"])
+    before = start["files"]
+    return base, {name for name in changed if name not in before or before[name] != file_mark(top / name)}
+
+
+def committed_files(top: Path, span: str, since: int) -> set[str]:
+    """Files of the commits in `span` the session is to answer for: made since its start, not on the remote
+    default branch, and either on no remote or made in this checkout, so what a pull brought in is not its."""
+    default = f"origin/{default_branch(top)}"
+    known = git_out(["rev-parse", "-q", "--verify", default], top)[0] == 0
+    listed = git_out(["log", "--no-merges", "--format=%H %ct", span, *([f"^{default}"] if known else [])], top)[1]
+    recent = [sha for sha, when in (line.split() for line in listed.splitlines()) if int(when) >= since]
+    if not recent:
+        return set()
+    unpushed = set(git_out(["rev-list", span, "--not", "--remotes"], top)[1].split())
+    moves = git_out(["log", "-g", "-n", "500", "--format=%H%x09%gs", "HEAD"], top)[1]
+    made = {sha for sha, _, what in (line.partition("\t") for line in moves.splitlines()) if MADE_HERE.search(what)}
+    judged = [sha for sha in recent if sha in unpushed or sha in made]
+    if not judged:
+        return set()
+    result = subprocess.run(["git", "diff-tree", "--stdin", "-r", "--root", "--no-renames", "--no-commit-id",
+                             "--name-only", "-z"], cwd=top, input="".join(f"{sha}\n" for sha in judged).encode(),
+                            capture_output=True, timeout=20, check=False)
+    return {os.fsdecode(name) for name in result.stdout.split(b"\0") if name}
+
+
+def slop_findings(top: Path, base: str) -> list[dict] | str:
+    """slopstop's findings against `base`, or why there are none to go by: "limit" or a crash line."""
+    # -I: the tree being judged must not get to stand in for a module of the check
+    process = subprocess.Popen([sys.executable, "-I", str(slices.SLOP), "check", "--base", base, "--json"], cwd=top,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                               errors="replace", start_new_session=True)
+    try:
+        out, err = process.communicate(timeout=PLAIN_LIMIT_S)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(OSError):  # the group, so a linter it started does not run on
+            if hasattr(os, "killpg"):
+                os.killpg(process.pid, signal.SIGKILL)
+            else:
+                process.kill()
+        process.communicate()
+        return "limit"
+    try:
+        found = json.loads(out) if process.returncode in (0, 1) else None
+    except ValueError:
+        found = None
+    if isinstance(found, list) and all(isinstance(item, dict) for item in found):
+        return found
+    return f"exit {process.returncode}: " + (err.strip().splitlines() or ["no output"])[-1][:300]
+
+
+def plain_slop(config: dict, root: Path, cwd: Path, hook_input: dict, log) -> int:
+    """The slop check of a plain session: only findings in files it changed, and one block per set of them."""
+    session = hook_input["session_id"]
+    start = read_json(session_file(config, root, session, ".start"))
+    top = worktree_root(cwd)
+    if str(hook_input.get("last_assistant_message") or "").lstrip().startswith("BLOCKED"):
+        log("skip", reason=f"{PLAIN}: BLOCKED")
+        return 0
+    if top is None or start.get("top") != str(top):
+        log("skip", reason=f"{PLAIN}: no start data")
+        return 0
+    record = session_file(config, root, session, ".plain-slop")
+    state = read_json(record)
+
+    def keep(message: str = "") -> bool:
+        """Write `state`, then say `message`. False when it cannot be remembered."""
+        kept = True
+        try:
+            write_json(record, state)
+        except OSError as error:
+            kept = False
+            message = message and f"{message} (could not record that this was said: {error})"
+        if message:
+            print(json.dumps({"systemMessage": f"nonslop: {message}"}))
+        return kept
+
+    def left(lines: list[str]) -> str:
+        more = f" (+{len(lines) - PLAIN_SHOWN} more)" if len(lines) > PLAIN_SHOWN else ""
+        return "slop findings left in files this session changed: " + "; ".join(lines[:PLAIN_SHOWN]) + more
+
+    # the start record was taken in the session's folder, which a later `cd` into the project leaves
+    reverted = unchanged_since_start(config, root, root, session) or unchanged_since_start(config, root, cwd, session)
+    if reverted or state.get("stalled") or state.get("tree") == tree_state(root):
+        log("skip", reason=f"{PLAIN}: {'over the time limit before' if state.get('stalled') else 'unchanged'}")
+        if untold := state.pop("untold", []):
+            # what a block named is still there, and the agent stops without a change
+            state["told"] = state.get("blocked", [])
+            keep("" if reverted else left(untold))
+        return 0
+    base, changed = session_changes(top, start)
+    found = slop_findings(top, base) if changed else []
+    state["tree"] = tree_state(root)
+    state.pop("untold", None)
+    if found == "limit":
+        state["stalled"] = True
+        log("released", reason=f"{PLAIN}: time limit")
+        keep(f"the slop check did not end in {PLAIN_LIMIT_S} s: not blocking, and not run again in this session.")
+        return 0
+    if isinstance(found, str):
+        log("released", reason=f"{PLAIN}: slopstop crashed")
+        told, state["crashed"] = state.get("crashed"), True
+        keep("" if told else f"slopstop crashed, so this session's changes were not slop-checked ({found}).")
+        return 0
+    found = [f for f in found
+             if f.get("sev") == "block" and f.get("rule") != "gate-tampered" and f.get("file") in changed]
+    if not found:
+        log("pass", reason=PLAIN)
+        keep()
+        return 0
+    # without the line number, which moves with every edit above it
+    marks = {json.dumps([f.get("rule"), f.get("file"), f.get("msg")]) for f in found}
+    lines = [f"{f.get('file')}:{f.get('line')} [{f.get('rule')}] {f.get('msg')}" for f in found]
+    blocked = set(state.get("blocked", []))
+    if marks - blocked and not hook_input.get("stop_hook_active"):
+        state.update(blocked=sorted(blocked | marks), untold=lines)
+        if not keep():  # a block that cannot be remembered would repeat: let go instead
+            return 0
+        log("block", reason=PLAIN, findings=len(found))
+        print(f"nonslop slop-stop: {len(found)} blocking slop finding(s) in files this session changed:",
+              file=sys.stderr)
+        for finding, line in zip(found, lines, strict=True):
+            print(f"  {line}" + (f"  -> {finding['hint']}" if finding.get("hint") else ""), file=sys.stderr)
+        if older := sorted({f["file"] for f in found if f["file"] in start["files"]}):
+            print(f"Uncommitted before this session and judged whole, so a finding there may be older than it: "
+                  f"{', '.join(older)}", file=sys.stderr)
+        print("Fix them before you finish; do not suppress them, skip tests or edit lint config. If the user asked "
+              "for what is reported (a test deleted, a dependency added), do not undo it: tell the user what the "
+              "check reports, then stop. Do the same for a finding you can show is wrong.", file=sys.stderr)
+        return 2
+    log("released", reason=PLAIN, findings=len(found))
+    told = set(state.get("told", []))
+    state["told"] = sorted(told | marks)
+    keep(left(lines) if marks - told else "")
+    return 0
 
 
 # slopstop's Stop hook takes no base and finds the default branch's itself, so a slice with another base

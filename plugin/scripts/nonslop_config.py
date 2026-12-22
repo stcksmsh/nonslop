@@ -306,7 +306,8 @@ def tree_state(cwd: Path) -> str:
 
 def session_file(config: dict, root: Path, session_id: str, suffix: str) -> Path:
     """A per-session file in scratch: `.txt` the start record, `.late` the cloud rules marker,
-    `.context` the context estimate (see context_budget.py), `.plain` what done-check's plain check last judged."""
+    `.context` the context estimate (see context_budget.py), `.plain` what done-check's plain check last judged,
+    `.start` what was uncommitted at the start and `.plain-slop` what slop-stop's plain check last judged."""
     return scratch_dir(config, root) / "sessions" / f"{re.sub(r'[^A-Za-z0-9_-]', '_', session_id)}{suffix}"
 
 
@@ -317,6 +318,41 @@ def _start_file(config: dict, root: Path, session_id: str) -> Path:
 def remote_session() -> bool:
     """A Claude Code cloud session: no transcript on disk, and SessionStart context never reaches the model."""
     return os.environ.get("CLAUDE_CODE_REMOTE") == "true"
+
+
+def file_mark(path: Path) -> list[int] | None:
+    """Size and mtime, which tell a later look whether the file changed; None when there is no file."""
+    try:
+        stat = path.lstat()
+    except OSError:
+        return None
+    return [stat.st_size, stat.st_mtime_ns]
+
+
+def dirty_files(top: Path) -> dict[str, list[int] | None] | None:
+    """Every modified or untracked file of the checkout at `top` with its file_mark, or None if git cannot say."""
+    try:
+        result = subprocess.run(["git", "--no-optional-locks", "status", "--porcelain", "-z", "--no-renames",
+                                 "--untracked-files=all"], cwd=top, capture_output=True, check=False,
+                                timeout=_git_timeout(20))
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    names = [os.fsdecode(entry[3:]) for entry in result.stdout.split(b"\0") if entry]
+    return {name: file_mark(top / name) for name in names}
+
+
+def _record_start_files(config: dict, root: Path, cwd: Path, session_id: str) -> None:
+    """HEAD and the uncommitted files at the start, so slop-stop can tell a plain session's own changes."""
+    since = int(time.time())
+    top = worktree_root(cwd)
+    files = dirty_files(top) if top else None
+    if files is None:
+        return
+    code, head = git_out(["rev-parse", "-q", "--verify", "HEAD"], top)
+    write_json(session_file(config, root, session_id, ".start"),
+               {"top": str(top), "head": head if code == 0 else "", "since": since, "files": files})
 
 
 def record_session_start(config: dict, root: Path, cwd: Path, session_id: str) -> None:
@@ -334,6 +370,7 @@ def record_session_start(config: dict, root: Path, cwd: Path, session_id: str) -
             state = ""
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(state, encoding="utf-8")
+        _record_start_files(config, root, cwd, session_id)
     except OSError:  # an unwritable scratch dir: the session goes on without a start record
         return
 

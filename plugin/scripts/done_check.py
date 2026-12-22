@@ -8,9 +8,10 @@ So a coordinator sitting on the default branch is never blocked. A Stop without
 agent_id (the main session) is also skipped as a slice in a linked worktree and on a
 branch no slice record names, such as a cloud session's own `claude/...` branch.
 
-A plain session gets a smaller check instead ([done].plain, default true): a main
+A plain session gets smaller checks instead ([done].plain, default true; slop_stop.py runs
+the slop one): a main
 session on a branch no slice record names, which is not a coordinator, started in the
-checkout it stops in and changed it, has the [done].run gates run, and nothing else.
+checkout it stops in and changed it, has the [done].run gates run, and no other check here.
 They share PLAIN_BUDGET_S, a gate that does not end in it never blocks and is not
 started again, one set of failing gates blocks once per session and never while
 stop_hook_active is set. It writes no slice record.
@@ -303,10 +304,10 @@ def not_the_main_sessions_slice(config: dict, cwd: Path, branch: str) -> str:
 
 
 def plain_session(config: dict, root: Path, cwd: Path, branch: str, session: str) -> bool:
-    """Whether this main-session Stop, which is no slice's, gets the plain check. A mistyped [commands] or
-    [done].run means no: it must not become a new way to crash or trap a session that had no check before."""
-    done = config.get("done", {})
-    if not done.get("plain", True) or not done.get("run") or config_error(config):
+    """Whether this main-session Stop, which is no slice's, gets the plain checks: the gates here and the slop
+    check in slop_stop.py. A mistyped [commands] or [done] means no: they must not become a new way to crash or
+    trap a session that had no check before."""
+    if config_error(config) or config.get("done", {}).get("plain", True) is not True:
         return False
     if branch and slices.load(config, cwd, branch):
         return False
@@ -684,7 +685,7 @@ def check(hook_input: dict, report: str | None, let_go: list[str] | None = None)
         try:
             reason = ("not a slice branch" if code != 0 or not branch.startswith(prefix)
                       else not_the_main_sessions_slice(config, cwd, branch))
-            plain = (bool(reason) and report is None
+            plain = (bool(reason) and report is None and bool(done.get("run"))
                      and plain_session(config, root, cwd, branch if code == 0 else "", session))
         except OSError as error:  # an unusable scratch holds no slice record and no start record
             print(f"nonslop done-check: nothing was checked, the scratch directory cannot be used: {error}",
