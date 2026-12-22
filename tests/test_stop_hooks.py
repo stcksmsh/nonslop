@@ -198,7 +198,56 @@ def test_no_tree_state(repo: Path) -> None:
     git(repo, "checkout", "-q", "main")
 
 
+def branchy(score: int) -> str:
+    """A function of cyclomatic complexity `score`."""
+    # one `or` chain, not a row of ifs, which the clone check would report as copies of each other
+    return "def one(x=0):\n    return " + " or ".join(f"x == {i}" for i in range(score)) + "\n"
+
+
+def slop_stop_output(cwd: Path, agent: str, active: bool) -> tuple[int, str, str]:
+    payload = {"cwd": str(cwd), "session_id": agent, "hook_event_name": "SubagentStop", "agent_id": agent,
+               "stop_hook_active": active, "last_assistant_message": "DONE 1 abc"}
+    result = subprocess.run([sys.executable, str(PLUGIN / "scripts" / "slop_stop.py")], input=json.dumps(payload),
+                            capture_output=True, text=True, check=False)
+    return result.returncode, result.stdout, result.stderr
+
+
+def test_function_growth(work: Path) -> None:
+    """A slice session stops once on a function grown far, and `slice verify` does not fail on it."""
+    work = work / "growth"
+    work.mkdir()
+    repo = make_repo(work)
+    cli = str(PLUGIN / "cli" / "nonslop")
+    # `gated`: an approved gate change beside it must not swallow the one block
+    for name, gates in (("grow", []), ("gated", ["ruff.toml"])):
+        branch = f"claude/{name}"
+        tree = repo / ".claude" / "worktrees" / name
+        git(repo, "worktree", "add", "-q", "-b", branch, str(tree), "origin/main")
+        files = ["app.py", *gates]
+        slices.touch({}, tree, branch, status="open", scope_in=files, gate_files=gates)
+        (tree / "app.py").write_text(branchy(30), encoding="utf-8")
+        for gate in gates:
+            (tree / gate).write_text("line-length = 100\n", encoding="utf-8")
+        git(tree, "add", *files)
+        git(tree, "commit", "-qm", "Add a function", "-m", "The test needs one far too complex.")
+        git(tree, "push", "-q", "-u", "origin", branch)
+
+        code, out, err = slop_stop_output(tree, name, active=False)
+        check(f"a slice session ({name}) blocks on a far too complex function",
+              code == 2 and "[function-growth]" in err and "new with complexity 30" in err, (code, out, err))
+        code, out, err = slop_stop_output(tree, name, active=True)
+        check(f"and then lets go with a note ({name})",
+              code == 0 and ("owner-approved" if gates else "new with complexity 30") in out, (code, out, err))
+        code, out, err = slop_stop_output(tree, name, active=False)
+        check(f"and does not block on it again ({name})", code == 0 and err == "", (code, out, err))
+
+        result = subprocess.run([sys.executable, cli, "slice", "verify", branch], cwd=repo, capture_output=True,
+                                text=True, check=False)
+        check(f"slice verify does not fail on it ({name})", result.returncode == 0, (result.stdout, result.stderr))
+
+
 def run_tests(work: Path) -> None:
+    test_function_growth(work)
     repo = make_repo(work)
     state = nonslop_config.state_dir({}, repo)
     test_session_branch(repo, state)

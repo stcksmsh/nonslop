@@ -10,7 +10,8 @@ A main session that is on no slice and no coordinator (done_check.plain_session)
 is judged only on the files it changed itself since its start: those of commits
 it made and of files whose content differs from what was uncommitted then.
 Blocking findings there keep it working once per set; `gate-tampered` does not
-count, since the user can approve a gate edit in such a session. Every other
+count, since the user can approve a gate edit in such a session. `function-growth`
+is only a warning, but counts too, once per function. Every other
 session is let through in silence.
 
 A builder that reports through the SubagentHandback tool has delivered its
@@ -137,7 +138,9 @@ def check(hook_input: dict, on_handback: bool, config: dict, root: Path, release
             print(json.dumps({"systemMessage": f"{crash}. This change was not slop-checked; check it by hand."}))
             return 0
         result = subprocess.CompletedProcess(result.args, 2, result.stdout, f"{crash}\n{result.stderr[-1500:]}")
-    if result.returncode == 2 and (notes := approved_gates_only(config, work, branch)):
+    # A function-growth warning in the block is one not yet shown, which the approved gates must not swallow.
+    if (result.returncode == 2 and "[function-growth]" not in result.stderr
+            and (notes := approved_gates_only(config, work, branch))):
         log("pass", branch=branch, code=0, reason="owner-approved gate change")
         print(json.dumps({"systemMessage": "nonslop: " + "; ".join(notes)}))
         note_release(config, work, branch)
@@ -260,6 +263,15 @@ def slop_findings(top: Path, base: str) -> list[dict] | str:
     return f"exit {process.returncode}: " + (err.strip().splitlines() or ["no output"])[-1][:300]
 
 
+def plain_mark(finding: dict) -> str:
+    """What makes a finding the same one at the next stop: not line numbers, the finding's own or one in its
+    message, which move with every edit above them."""
+    rule, message = finding.get("rule"), str(finding.get("msg"))
+    # function-growth blocks once per function, whose name opens the message, not once per pair of numbers
+    what = message.split("`")[:2] if rule == "function-growth" else re.sub(r":\d+\b", ":N", message)
+    return json.dumps([rule, finding.get("file"), what])
+
+
 def plain_slop(config: dict, root: Path, cwd: Path, hook_input: dict, log) -> int:
     """The slop check of a plain session: only findings in files it changed, and one block per set of them."""
     session = hook_input["session_id"]
@@ -316,10 +328,9 @@ def plain_slop(config: dict, root: Path, cwd: Path, hook_input: dict, log) -> in
         told, state["crashed"] = state.get("crashed"), True
         keep("" if told else f"slopstop crashed, so this session's changes were not slop-checked ({found}).")
         return 0
-    found = [f for f in found
-             if f.get("sev") == "block" and f.get("rule") != "gate-tampered" and f.get("file") in changed]
-    # without line numbers, the finding's own or one in its message, which move with every edit above them
-    marks = {json.dumps([f.get("rule"), f.get("file"), re.sub(r":\d+\b", ":N", str(f.get("msg")))]) for f in found}
+    found = [f for f in found if f.get("file") in changed and f.get("rule") != "gate-tampered"
+             and (f.get("sev") == "block" or f.get("rule") == "function-growth")]
+    marks = {plain_mark(f) for f in found}
     # a finding that is gone is forgotten, so the same one written again blocks again
     for key in ("blocked", "told"):
         state[key] = sorted(marks & set(state.get(key, [])))
@@ -334,7 +345,7 @@ def plain_slop(config: dict, root: Path, cwd: Path, hook_input: dict, log) -> in
         if not keep():  # a block that cannot be remembered would repeat: let go instead
             return 0
         log("block", reason=PLAIN, findings=len(found))
-        print(f"nonslop slop-stop: {len(found)} blocking slop finding(s) in files this session changed:",
+        print(f"nonslop slop-stop: {len(found)} slop finding(s) to act on in files this session changed:",
               file=sys.stderr)
         for finding, line in zip(found, lines, strict=True):
             print(f"  {line}" + (f"  -> {finding['hint']}" if finding.get("hint") else ""), file=sys.stderr)
@@ -344,6 +355,9 @@ def plain_slop(config: dict, root: Path, cwd: Path, hook_input: dict, log) -> in
         print("Fix them before you finish; do not suppress them, skip tests or edit lint config. If the user asked "
               "for what is reported (a test deleted, a dependency added), do not undo it: tell the user what the "
               "check reports, then stop. Do the same for a finding you can show is wrong.", file=sys.stderr)
+        if any(f.get("rule") == "function-growth" for f in found):
+            print("function-growth is a heuristic: if a function is right to be that long, say why and finish; it "
+                  "does not block again.", file=sys.stderr)
         return 2
     log("released", reason=PLAIN, findings=len(found))
     told = set(state.get("told", []))

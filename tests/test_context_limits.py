@@ -12,6 +12,8 @@ CASES = [
     ("plugin/agents/reviewer.md", "`+N minor findings not listed`"),
     ("plugin/rules/core.md", "Read files over ~300 lines with offset/limit or grep"),
     ("plugin/rules/core.md", "read the tail or the failing part"),
+    ("plugin/rules/core.md", "do not grow an existing function around it"),
+    ("plugin/rules/core.md", "go through the task's requirements and examples one by one"),
     ("plugin/skills/coordinator/SKILL.md", "spawn a fresh builder with the findings and the branch name instead of resuming it"),
     ("plugin/skills/coordinator/SKILL.md", "Edit it with Edit, not by rewriting it through a script"),
     ("plugin/skills/coordinator/SKILL.md", "send the findings to the same builder, unless its context is long"),
