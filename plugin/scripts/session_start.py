@@ -83,8 +83,9 @@ RESUME_LINE = ("You are the coordinator. Continue where you were: run the coordi
 COORDINATOR_INVOKED = re.compile(r"<command-name>/?nonslop:coordinator</command-name>")
 # The same command as a UserPromptSubmit hook sees it: the prompt text as typed.
 COORDINATOR_PROMPT = re.compile(r"\s*/nonslop:coordinator\b")
-# Below Claude Code's inline cap for hook output (unknown, under 10.7 KB); above it only a preview lands.
-MAX_BYTES = 8000
+# Claude Code caps hook stdout at 10,000 characters; above it only a preview lands
+# (code.claude.com/docs/en/hooks).
+MAX_BYTES = 9000
 GIT_TIMEOUT_S = 2
 # All git calls of one hook run end by then: the hooks have ten seconds, and Python's start takes some.
 GIT_BUDGET_S = 6

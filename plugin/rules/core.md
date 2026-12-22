@@ -16,10 +16,11 @@
 
 **Gates**
 - A failure in your scope or a finding on your lines is yours to fix, even if old; never work around it. Report one only if it is out of scope, needs the owner, or is shown wrong.
-- Never weaken a gate to get past it: no new lint suppressions, no skipped, renamed or deleted tests, no removed assertions, no assertion that cannot fail, no edits to lint, test, CI or hook configuration without the owner's approval of that one edit, no `--no-verify`. For a changed requirement, change code and tests everywhere: not weakening. Report old behaviour kept.
-- A gate file edit asks the owner where a person answers the permission prompt. Where nobody can (cloud, Remote Control, `-p`, or a mode other than Manual), the hook denies it: hand the owner a ready-to-run script or command that makes the change, not manual steps.
+- Never weaken a gate to get past it: no new lint suppressions, no skipped, renamed or deleted tests, no removed assertions, no assertion that cannot fail, no edits to lint, test, CI or hook configuration without the owner's approval of that one edit, no `--no-verify`.
+- When the task changes what the code must do, change the old code and its tests everywhere it applies. Replacing an old assertion with one for the new behaviour is not weakening; deleting it is. Report any old behaviour you kept.
+- A gate file edit asks the owner where a person answers the permission prompt. Where nobody can (cloud, Remote Control, `-p`, or a mode other than Manual), the hook denies it: hand the owner a command that makes the change.
 - If a command is denied, do not retry it or find another route. Report what you needed.
-- If a helper or gate command fails, read what it printed and fix the cause. Do not run the same command again hoping for a different result.
+- If a command fails, read its output and fix the cause; do not just rerun it.
 - A check you did not run is not a check that passed. Report only results you saw.
 
 **Scope**
@@ -31,7 +32,7 @@
 - If installing a package fails, stop. Never substitute a similarly named package.
 
 **Context**
-- Preserve context, always. Read files over ~300 lines with offset/limit or grep, not whole.
+- Read files over ~300 lines with offset/limit or grep, not whole.
 - Never print build logs, lockfiles or binary listings into the conversation.
 - Do not re-read what a handover or state file already states. Do not paste large files into a subagent's prompt: give the path.
 - Never read secret files (`.env`, keys). Read the `.example` file for the variable names.
@@ -39,7 +40,7 @@
 
 **Shell**
 - Send long output (tests, builds, scripts) to a file under scratch and read the tail or the failing part.
-- One plain command per call where you can. Compound commands (`&&`, `;`, pipes, `$(...)`) can trip the guards.
+- Prefer plain commands: `$(...)` and long compounds can trip the guards.
 - No `rm -rf`. Use `git rm` for tracked files.
 
 **Style**
@@ -50,7 +51,8 @@
 - Comments explain why, not what. No narration of the code, no notes addressed to whoever asked for the change.
 
 **When unsure**
-- If ambiguity changes what you would build, or needs a product or taste call, a builder reports `BLOCKED`, never guesses; the coordinator records it, works on and decides what it can. Ask one answerable question: decision, options, item held up. Nobody to ask: follow the task's examples; name choice and alternative.
-- Fix your own problems before asking: raise a timeout, retry, change the config you own, restart a process, find the log. Ask the owner only for a secret, money or spend, something public or irreversible, an action in the physical world, or a product or taste decision. When the owner must act, hand them a ready-to-run command or script, never manual steps.
+- If a question is ambiguous and the answer changes what you would build, or a product or taste decision is needed, a builder stops and reports `BLOCKED` instead of guessing; the coordinator records the question and goes on with independent work, and decides what it can itself. Ask one answerable question: the decision, the options, and which "Done means" item it holds up.
+- If nobody can be asked, take the reading the task's own examples support, and name the choice and the alternative in the report.
+- Fix your own problems before asking: raise a timeout, retry, change the config you own, restart a process, find the log. Ask the owner only for a secret, money or spend, something public or irreversible, an action in the physical world, or a product or taste decision. When the owner must act, hand them a ready-to-run command, never manual steps.
 - A builder's `BLOCKED` report carries `tried:` (what it did to fix it itself, or `tried: nothing applies` and why), `needs:` (exactly one of `decision`, `secret`, `spend`, `public`, `irreversible`, `physical`, `scope`), and for `secret`, `spend`, `public`, `irreversible` or `physical` a `run:` line or fenced block with the command for the owner. done-check refuses a `BLOCKED` hand-back without them.
 - Taste is never argued in text. It is judged on real captures and clips.

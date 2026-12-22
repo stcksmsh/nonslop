@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import test_hooks as t
@@ -366,6 +367,16 @@ def quoted_heredocs_next_to_a_removal(bash) -> None:
             ("python3 -", f"rm -f a && python3 - <<'E'{body}E"), ("python", f"rm -f a; python <<'E'{body}E"),
             ("plain lines around it",
              f"rm -f .claude/tmp.py; mkdir -p d\ncat > d/e.py <<'EOF'{body}EOF\nls d\ngit status"),
+            ("`||` and redirects", f"rm -f a 2>/dev/null || true; ls > d/l 2>> d/e; cat > x.py <<'E'{body}E"),
+            # the first lines of two commands an agent ran, each with a small body
+            ("edit script after `2>/dev/null`",
+             "cat > .claude/tmp.py 2>/dev/null; rm -f .claude/tmp.py; mkdir -p .claude/tmp/main && "
+             f"cat > .claude/tmp/main/edit.py <<'EOF'{body}EOF\n.venv/bin/python .claude/tmp/main/edit.py && "
+             "git diff --stat && .venv/bin/python -m unittest discover -s tests 2>&1 | tail -15"),
+            ("edit script after `|| true`",
+             "cat > .claude/tmp_edit.py 2>/dev/null || true; mkdir -p .claude/tmp/main && rm -f .claude/tmp_edit.py"
+             f"\ncat > .claude/tmp/main/edit.py <<'EOF'{body}EOF\n.venv/bin/python .claude/tmp/main/edit.py && "
+             ".venv/bin/python -m unittest discover -s tests 2>&1 | tail -40; git status --short"),
             ("two in a row", f"rm -f a\ncat > x <<'A'{body}A\ncat > y <<'B'{body}B"),
             ("a line continuation inside the body", f"{write}<<'E'\necho $(b) \\\n  c\nE")]:
         out = bash(command)
@@ -394,7 +405,11 @@ def quoted_heredocs_next_to_a_removal(bash) -> None:
             ("cat into /proc", f"rm -f a; cat > //proc/self/fd/1 <<'E'{body}E"),
             ("cat with no file", f"rm -f a; cat <<'E'{body}E"),
             ("something after the operator", f"rm -f a; cat > x <<'E'; true{body}E"),
-            ("a quote before it", f"rm -f a; echo 'b'\ncat > x <<'E'{body}E")]:
+            ("a quote before it", f"rm -f a; echo 'b'\ncat > x <<'E'{body}E"),
+            *((f"`{redirect}` before it", f"rm -f a {redirect}; cat > x <<'E'{body}E")
+              for redirect in ["< y", ">& 2", "2>&1", "&> y", ">| y", "> >(sh)", "> /dev/stdout", "2>> /proc/1/fd/1"]),
+            ("a pipe before it", f"rm -f a | tee y; cat > x <<'E'{body}E"),
+            ("a background job before it", f"rm -f a & cat > x <<'E'{body}E")]:
         out = bash(command)
         check(f"guard still denies an rm beside a heredoc: {name}", '"deny"' in out, out)
     run = "\n$(date)\nE"
@@ -410,6 +425,12 @@ def quoted_heredocs_next_to_a_removal(bash) -> None:
             "echo `\ncat > x <<'E'\n`; echo $(date)\nE"]:
         out = bash(f"rm -f a; {command}")
         check(f"guard searches the body in `{command}`", '"deny"' in out, out)
+    # about 20 KB that almost match, which a backtracking pattern would not finish
+    for name, line in [("redirects", "a >b " * 4000), ("separators", "a || " * 4000), ("one word", ">" + "a" * 20000)]:
+        start = time.monotonic()
+        bash(f"rm -f a; {line} (\ncat > x <<'E'\nhi\nE")
+        took = time.monotonic() - start
+        check(f"guard reads a long plain line quickly ({name})", took < 10, took)
 
 
 def expanded_without_project_links(repo: Path, outside: Path) -> None:

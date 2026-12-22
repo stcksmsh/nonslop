@@ -754,13 +754,23 @@ def heredocs(command: str, deadline: float) -> list[tuple[str, bool]]:
 
 # the one shape whose heredoc body the guard need not search: plain commands, then `cat` into a file or
 # `python3`, with a quoted delimiter and nothing after it on the line
-PLAIN = r"[A-Za-z0-9_./=,:@%+ \t-]"
-PLAIN_LINE = re.compile(rf"(?:{PLAIN}|;|&&)*")
-QUOTED_OP = r"<<-?[ \t]*(?:'[A-Za-z0-9_]+'|\"[A-Za-z0-9_]+\")"
 FILE = r"[A-Za-z0-9_./=,:@%+-]+"
+# a plain character or an output redirect to a literal path; possessive, so a long line cannot backtrack
+PLAIN = rf"(?:[A-Za-z0-9_./=,:@%+ \t-]|>>?[ \t]*+{FILE})"
+SEPARATOR = r"(?:;|&&|\|\|)"
+PLAIN_LINE = re.compile(rf"(?:{PLAIN}|{SEPARATOR})*+")
+REDIRECT = re.compile(rf">>?[ \t]*({FILE})")
+QUOTED_OP = r"<<-?[ \t]*(?:'[A-Za-z0-9_]+'|\"[A-Za-z0-9_]+\")"
 DATA_HEREDOC = re.compile(
-    rf"(?:{PLAIN}*(?:;|&&))*[ \t]*(?:cat[ \t]*>>?[ \t]*(?P<a>{FILE})[ \t]*{QUOTED_OP}"
-    rf"|cat[ \t]*{QUOTED_OP}[ \t]*>>?[ \t]*(?P<b>{FILE})|python3?(?:[ \t]+-)?[ \t]*{QUOTED_OP})[ \t]*")
+    rf"(?:{PLAIN}*+{SEPARATOR})*+[ \t]*+(?:cat[ \t]*>>?[ \t]*{FILE}[ \t]*{QUOTED_OP}"
+    rf"|cat[ \t]*{QUOTED_OP}[ \t]*>>?[ \t]*{FILE}|python3?(?:[ \t]+-)?[ \t]*{QUOTED_OP})[ \t]*")
+
+
+def writes_stream(line: str) -> bool:
+    """Whether an output redirect in the plain `line` may be a terminal or pipe: under /dev/ or /proc/,
+    except /dev/null."""
+    return any(target != "/dev/null" and re.match(r"(\.\./|/)*(dev|proc)/", os.path.normpath(target))
+               for target in REDIRECT.findall(line))
 
 
 def expandable(text: str, deadline: float) -> str:
@@ -774,8 +784,9 @@ def expandable(text: str, deadline: float) -> str:
         if time.monotonic() > deadline:
             raise OutOfTime
         line = lines[i]
-        match = DATA_HEREDOC.fullmatch(line)
-        if match and not re.match(r"(\.\./|/)*(dev|proc)/", os.path.normpath(match["a"] or match["b"] or ".")):
+        if writes_stream(line):
+            break
+        if DATA_HEREDOC.fullmatch(line):
             dash, word = re.search(r"<<(-?)[ \t]*.(\w+)", line).groups()
             end = next((j for j in range(i + 1, len(lines))
                         if (lines[j].lstrip("\t") if dash else lines[j]) == word), None)

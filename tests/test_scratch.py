@@ -41,7 +41,7 @@ def subagent_start(work: Path) -> None:
     scratch = repo / ".claude" / "tmp" / "a1b2c3"
     check("SubagentStart makes the agent's scratch directory", scratch.is_dir(), out.stderr)
     check("SubagentStart names the scratch path in the context", f"`{scratch}`" in context, context[-800:])
-    check("the scratch section is inside the 8000-byte hook budget", len(context.encode()) <= 8000, len(context.encode()))
+    check("the scratch section is inside the 9000-byte hook budget", len(context.encode()) <= 9000, len(context.encode()))
     check("the injected rules say scratch holds only what can be deleted without loss",
           "deleted at any time without loss" in context and "must survive goes in the repo or the state file" in context,
           context[:3000])

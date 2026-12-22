@@ -202,7 +202,7 @@ def test_compact_budget(work: Path, repo: Path) -> None:
         state.write_text(text, encoding="utf-8")
         out = start(repo, typed)
         size = len(out.encode())
-        check(f"compact output with {name}: at most 8000 bytes", size <= 8000, size)
+        check(f"compact output with {name}: at most 9000 bytes", size <= 9000, size)
         check(f"compact output with {name}: resume line, whole slice list and pointer kept",
               out.startswith(RESUME) and "- claude/widget: open" in out and "- claude/dirty" in out
               and out.rstrip().endswith(POINTER), out[-400:])
@@ -232,8 +232,8 @@ def test_compact_merge_policy(work: Path, repo: Path) -> None:
     filler = "- filler line that keeps the Next section over the compact budget.\n" * 300
     state.write_text(STATE.replace("## Next\n", "## Next\n" + filler, 1), encoding="utf-8")
     out = start(repo, typed)
-    check("compact, state over budget: policy line kept, output within 8000 bytes",
-          ask in out and "[truncated:" in out and len(out.encode()) <= 8000, len(out.encode()))
+    check("compact, state over budget: policy line kept, output within 9000 bytes",
+          ask in out and "[truncated:" in out and len(out.encode()) <= 9000, len(out.encode()))
     state.write_text(STATE, encoding="utf-8")
     config.write_text(original, encoding="utf-8")
 
