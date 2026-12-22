@@ -18,7 +18,8 @@ import sys
 import time
 from pathlib import Path
 
-from nonslop_config import ConfigError, attribution_lines, git_out, read_json, state_dir, write_json
+from nonslop_config import (ConfigError, attribution_lines, default_branch, git_out, read_json, state_dir,
+                            write_json)
 
 REQUIRED_SECTIONS = ("task", "branch", "scope", "done means")
 OPEN = ("open", "blocked", "released")
@@ -46,6 +47,12 @@ def touch(config: dict, cwd: Path, branch: str, **fields: object) -> dict:
     record.update(fields)
     save(config, cwd, record)
     return record
+
+
+def base_of(record: dict, cwd: Path) -> str:
+    """The branch a slice is compared with: the brief's `from origin/<base>`, else the default branch.
+    It never says where the slice's rules are read from: that stays the default branch."""
+    return record.get("base") or default_branch(cwd)
 
 
 def record_files(config: dict, cwd: Path) -> list[tuple[Path, dict]]:
@@ -95,6 +102,7 @@ def parse_brief(text: str, prefix: str, root: Path | None = None) -> tuple[dict,
     branch = (re.split(r"[,\s]", found.get("branch", "").replace("`", "").strip(), maxsplit=1) or [""])[0]
     if branch and not branch.startswith(prefix):
         problems.append(f"branch `{branch}` does not start with `{prefix}`, so it would not be checked as a slice")
+    named = re.search(r"\bfrom\s+origin/([^\s,;()]+)", found.get("branch", "").replace("`", ""))
     scope_in: list[str] = []
     scope_out: list[str] = []
     words: dict[str, list[str]] = {"In:": [], "Gate files:": []}
@@ -126,7 +134,8 @@ def parse_brief(text: str, prefix: str, root: Path | None = None) -> tuple[dict,
             where = "`## Gate files`" if kind == "Gate files:" else f"`## Scope` `{kind}`"
             problems.append(f"{where} holds words that are not paths: {', '.join(bad)}; put prose elsewhere in the "
                             "brief (a path that does not exist yet needs `/` or an extension, e.g. `./LICENSE`)")
-    fields = {"title": title, "branch": branch, "scope_in": scope_in, "scope_out": scope_out, "done": done,
+    fields = {"title": title, "branch": branch, "base": named[1].rstrip(".:") if named else "",
+              "scope_in": scope_in, "scope_out": scope_out, "done": done,
               "gate_files": gate_files}
     return fields, problems
 

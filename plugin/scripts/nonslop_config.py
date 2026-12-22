@@ -589,8 +589,9 @@ def branch_pulls_path(base: str, owner: str, branch: str) -> str:
 
 
 def pull_from_rest(found: object) -> dict | None:
-    """number, headRefName, headRefOid, state (OPEN, CLOSED or MERGED), title and body of a REST pull request,
-    or a REST list of a branch's pull requests (its open one first, else the newest). None when the shape is off."""
+    """number, headRefName, headRefOid, baseRefName ("" when the answer names none), state (OPEN, CLOSED or
+    MERGED), title and body of a REST pull request, or a REST list of a branch's pull requests (its open one
+    first, else the newest). None when the shape is off."""
     if isinstance(found, list):
         pulls = [p for p in found if isinstance(p, dict)]
         found = next((p for p in pulls if p.get("state") == "open"), pulls[0] if pulls else None)
@@ -600,6 +601,8 @@ def pull_from_rest(found: object) -> dict | None:
         head, number = found["head"], int(found["number"])
         info = {"number": number, "headRefName": head["ref"], "headRefOid": head["sha"],
                 "state": "MERGED" if found.get("merged_at") else str(found["state"]).upper(),
+                "baseRefName": ref if isinstance(into := found.get("base"), dict)
+                               and isinstance(ref := into.get("ref"), str) else "",
                 **{key: text if isinstance(text := found.get(key), str) else "" for key in ("title", "body")}}
     except (KeyError, TypeError, ValueError):
         return None

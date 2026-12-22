@@ -100,7 +100,7 @@ def check(hook_input: dict, on_handback: bool, config: dict, root: Path, release
         slop_input = {**hook_input, "stop_hook_active": handback_denials(config, cwd, agent, ("slop-stop",)) > 0}
     if work != cwd:
         slop_input = {**slop_input, "cwd": str(work)}
-    result = subprocess.run([sys.executable, str(slices.SLOP), "hook", "stop"], input=json.dumps(slop_input), text=True,
+    result = subprocess.run(slop_command(config, work, branch), input=json.dumps(slop_input), text=True,
                             capture_output=True, check=False)
     if result.returncode not in (0, 2):  # a crash ran no checks, so it must not read as a pass
         crash = f"nonslop: slopstop crashed (exit {result.returncode}): " + \
@@ -140,6 +140,21 @@ def check(hook_input: dict, on_handback: bool, config: dict, root: Path, release
     return result.returncode
 
 
+# slopstop's Stop hook takes no base and finds the default branch's itself, so a slice with another base
+# hands it one here; its retries, release and hit log stay slopstop's own.
+ON_BASE = ("import sys; sys.path.insert(0, sys.argv[1]); import slop; base = sys.argv[2]; "
+           "slop.resolve_base = lambda root, cfg: base; sys.exit(slop.main(['hook', 'stop']))")
+
+
+def slop_command(config: dict, cwd: Path, branch: str) -> list[str]:
+    against = slices.base_of(slices.load(config, cwd, branch), cwd)
+    if against == default_branch(cwd):
+        return [sys.executable, str(slices.SLOP), "hook", "stop"]
+    code, base = git_out(["merge-base", f"origin/{against}", "HEAD"], cwd)
+    # An unreadable base is passed on by name: slopstop then fails and blocks, rather than checking nothing.
+    return [sys.executable, "-c", ON_BASE, str(slices.SLOP.parent), base if code == 0 else f"origin/{against}"]
+
+
 def hand_back_message(hook_input: dict, on_handback: bool) -> str:
     """The builder's report, as done-check reads it: the SubagentHandback call's, else the last message."""
     report = handback_report(hook_input)
@@ -154,7 +169,7 @@ def approved_gates_only(config: dict, cwd: Path, branch: str) -> list[str]:
     if not record.get("gate_files"):
         return []
     default = default_branch(cwd)
-    base = git_out(["merge-base", f"origin/{default}", "HEAD"], cwd)[1]
+    base = git_out(["merge-base", f"origin/{slices.base_of(record, cwd)}", "HEAD"], cwd)[1]
     notes: list[str] = []
     # The default branch's config judges, as in `slice verify`: the branch's own could approve itself.
     # A default branch not wired yet has none, and slopstop refuses a ref without one.

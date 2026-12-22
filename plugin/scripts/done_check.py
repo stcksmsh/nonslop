@@ -112,9 +112,9 @@ def check_pushed(cwd: Path) -> str | None:
     return f"{out} commit(s) not pushed" if out != "0" else None
 
 
-def upstream_branch(cwd: Path) -> str:
-    """The remote branch HEAD's branch tracks, or "" when it tracks none, a local branch, or the default branch
-    (a branch created off origin/<default> and pushed without -u still tracks it)."""
+def upstream_branch(cwd: Path, base: str = "") -> str:
+    """The remote branch HEAD's branch tracks, or "" when it tracks none, a local branch, the default branch or
+    the slice's `base` (a branch created off origin/<base> and pushed without -u still tracks it)."""
     code, upstream = run(["git", "rev-parse", "--abbrev-ref", "@{upstream}"], cwd)
     if code != 0:
         return ""
@@ -122,17 +122,17 @@ def upstream_branch(cwd: Path) -> str:
     if not remotes:
         return ""
     pushed = upstream[len(max(remotes, key=len)) + 1:]
-    return "" if pushed == default_branch(cwd) else pushed
+    return "" if pushed in (default_branch(cwd), base) else pushed
 
 
-def check_pr(cwd: Path, branch: str) -> tuple[str | None, bool]:
+def check_pr(cwd: Path, branch: str, base: str = "") -> tuple[str | None, bool]:
     """(problem, merged): `merged` when the PR is merged and HEAD holds nothing it did not carry."""
     if shutil.which("gh") is None:
         return "gh not installed, cannot verify the pull request", False
     # Named by the branch pushed to, then the local name, so a worktree on another local branch still finds
     # the slice's PR. Over REST, as the merge guard does: cloud sessions refuse the GraphQL that `gh pr view` uses.
     names = [branch]
-    if (pushed := upstream_branch(cwd)) and pushed != branch:
+    if (pushed := upstream_branch(cwd, base)) and pushed != branch:
         names.insert(0, pushed)
     for name in names:
         code, out = run(["gh", "api", branch_pulls_path("repos/{owner}/{repo}", "{owner}", name)], cwd)
@@ -173,9 +173,9 @@ def check_free_space(cwd: Path, done: dict) -> str | None:
     return None
 
 
-def changed_files(cwd: Path) -> list[str]:
-    """Paths this branch changes relative to where it left the default branch."""
-    code, base = git_out(["merge-base", f"origin/{default_branch(cwd)}", "HEAD"], cwd)
+def changed_files(cwd: Path, against: str = "") -> list[str]:
+    """Paths this branch changes relative to where it left its base (`against`; the default branch if none)."""
+    code, base = git_out(["merge-base", f"origin/{against or default_branch(cwd)}", "HEAD"], cwd)
     if code != 0:
         return []
     # core.quotePath=false: git would list é.py as "\303\251.py", outside any scope
@@ -185,7 +185,11 @@ def changed_files(cwd: Path) -> list[str]:
 
 def check_scope(config: dict, cwd: Path, branch: str) -> str | None:
     record = slices.load(config, cwd, branch)
-    stray = slices.outside_scope(record, changed_files(cwd)) if record else []
+    against = record.get("base", "")
+    if against and git_out(["rev-parse", "--verify", "-q", f"origin/{against}"], cwd)[0] != 0:
+        return (f"the slice's base `origin/{against}` is not in this clone, so its scope cannot be checked: "
+                f"`git fetch origin {against}`")
+    stray = slices.outside_scope(record, changed_files(cwd, against)) if record else []
     if not stray:
         return None
     shown = ", ".join(stray[:8]) + (f" (+{len(stray) - 8} more)" if len(stray) > 8 else "")
@@ -224,7 +228,7 @@ def collect_failures(config: dict, cwd: Path, log_dir: Path, branch: str, mapped
     if problem := check_scope(config, cwd, branch):
         failures.append(problem)
     require = done.get("require", DEFAULT_REQUIRE)
-    pr_problem, merged = check_pr(cwd, branch) if "pr" in require else (None, False)
+    pr_problem, merged = check_pr(cwd, branch, slices.load(config, cwd, branch).get("base", "")) if "pr" in require else (None, False)
     # A merged PR's branch is usually deleted on merge, so a finished slice has no upstream left.
     checks = {"clean_tree": lambda: check_clean_tree(cwd),
               "pushed": lambda: None if mapped or merged else check_pushed(cwd),

@@ -2122,21 +2122,24 @@ class Guard:
             return ("could not tell which repository this merge acts on (a -R/--repo value or an API path that is not "
                     "OWNER/REPO, or a pull request URL that disagrees with -R), so its readiness is unknown. "
                     "Name the repository one way (-R OWNER/REPO) and retry.")
+        alone = all(other is command or not other.argv or (other.prog in READ_FILTERS | {"cd"} and not other.writes)
+                    for other in self.simples)
         if repo and repo.lower() != self.session_repo():
             config, note = self.other_merge_config(repo)
             if (bad := next((key for key in ("merge", "done") if not isinstance(config.get(key, {}), dict)), None)):
                 return (f"{repo}'s .nonslop.toml sets `{bad}` to something other than a [{bad}] table, so its merge "
                         f"settings cannot be read. Fix that file in {repo} and retry.")
             merge, done = config.get("merge", {}), config.get("done", {})
-            return self.unready_reason(pr, merge, repo, done, note, config, self.merge_pin(command))
+            return self.unready_reason(pr, merge, repo, done, note, config, self.merge_pin(command), alone)
         merge = self.config.get("merge", {})
         if merge.get("guard", True) is False:
             self.merges[(pr, "")] = {"repo": "", "pr": pr, "head": "", "passed": [], "note": "[merge] guard = false"}
             return None
-        return self.unready_reason(pr, merge, pin=self.merge_pin(command))
+        return self.unready_reason(pr, merge, pin=self.merge_pin(command), alone=alone)
 
     def unready_reason(self, pr: str, merge: dict, repo: str = "", done: dict | None = None, note: str = "",
-                       config: dict | None = None, pin: tuple[str | None, str] = (None, "")) -> str | None:
+                       config: dict | None = None, pin: tuple[str | None, str] = (None, ""),
+                       alone: bool = False) -> str | None:
         if repo and merge.get("guard", True) is False:
             self.merges[(pr, "")] = {"repo": repo, "pr": pr, "head": "", "passed": [], "note": f"[merge] guard = false in {repo}"}
             return None
@@ -2173,8 +2176,8 @@ class Guard:
         if repo and (note or problems):
             problems.insert(0, note or f"{repo} is another repository: its slice records were looked for there, not loaded here "
                                        f"(judged by {repo}'s .nonslop.toml)")
-        if problem := self.behind_problem(head, base):
-            problems.append(problem)
+        verified = (record or {}).get("verify") or {}
+        problems += self.base_problems(info, base, verified if "verify" in need else {}, alone)
         if "ci" in need and (problem := self.ci_problem(head, merge, base)):
             problems.append(problem)
         if not problems:
@@ -2292,20 +2295,37 @@ class Guard:
                 return items
         return None
 
-    def behind_problem(self, head: str, base: str) -> str | None:
-        """Verify ran against the default branch as it was: a head that lacks its current tip is not proven."""
+    def base_problems(self, info: dict, base: str, verified: dict, alone: bool) -> list[str]:
+        """Why this head is not proven against the branch the pull request merges into, as GitHub gives it:
+        it lacks that branch's current head, or `verified` (the slice's verify, {} when none is required)
+        compared it with another branch."""
+        into, head = info.get("baseRefName"), info["headRefOid"]
+        if not into:
+            return ["GitHub's answer names no base branch for this pull request, so what it merges into is unknown"]
         repo = self.api(base)
         default = repo.get("default_branch") if isinstance(repo, dict) else None
         default = default if isinstance(default, str) else ""
-        compare = self.api(f"{base}/compare/{urllib.parse.quote(default, safe='')}...{head}") if default else None
+        named = "the default branch" if into == default else f"`{into}`, the pull request's base,"
+        compare = self.api(f"{base}/compare/{urllib.parse.quote(into)}...{head}") if default else None
         behind = compare.get("behind_by") if isinstance(compare, dict) else None
         if not isinstance(behind, int):
-            return ("could not compare this head with the default branch over the GitHub REST API, so it is not "
-                    "proven to contain the default branch's head")
+            return [f"could not compare this head with {named} over the GitHub REST API, so it is not "
+                    "proven to contain that branch's head"]
+        problems = []
         if behind > 0:
-            return (f"this head is {behind} commit(s) behind {default}: have the builder merge origin/{default} "
-                    "into the branch and push, then re-run `slice verify` at the new head")
-        return None
+            problems.append(f"this head is {behind} commit(s) behind {into}: have the builder merge origin/{into} "
+                            "into the branch and push, then re-run `slice verify` at the new head")
+        # a verify recorded before records named a base compared with the default branch
+        if verified and (against := verified.get("base") or default) != into:
+            problems.append(f"verified against `{against}`, but this pull request targets `{into}`: run `slice verify` "
+                            f"again, after naming the intended base in the brief (`from origin/{into}`) and re-running "
+                            "`slice new <brief> --force`")
+        # The base is not pinned as the head is: another part of the command could retarget the pull request
+        # into the default branch between this check and the merge.
+        if into != default and not alone:
+            problems.append(f"a merge into `{into}` must be a command of its own, so nothing in it can change the "
+                            "pull request's base after this check")
+        return problems
 
     def ci_problem(self, head: str, merge: dict, base: str) -> str | None:
         """Every check run and commit status on the head: none failing or pending, and at least one that
