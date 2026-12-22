@@ -651,6 +651,119 @@ DUP_BASE = D("""\
     """)
 
 
+# near-duplicate tokenizer: (name, suffix, source, expected tokens joined by spaces)
+TOKEN_CASES = [
+    *((f"rust: {s} is not a string", ".rs", s, want) for s, want in (
+        ("&'a T", "& ' I I"), ("&'static str", "& ' static I"), ("Foo<'_>", "I < ' I >"),
+        ("'outer: loop", "' I : loop"), ("<'a, 'b>", "< ' I , ' I >"))),
+    *((f"rust: {s} is a literal", ".rs", s, "S") for s in ("'a'", r"'\n'", r"'\''", "'\"'", r"'\u{1F600}'")),
+    ("rust: b'x' is a literal", ".rs", "b'x'", "I S"),
+    ("rust: an unmatched quote stays on its line", ".rs", "'(\n)'", "' ( ) '"),
+    ("rust: apostrophes in comments around a lifetime", ".rs", "// it's\n&'a T // it's\nx", "& ' I I I"),
+    *((f"{x}: a character literal does not span lines", x, "'(\n)'", "' ( ) '")
+      for x in (".c", ".cpp", ".java", ".kt", ".go")),
+    *((f"{x}: a quoted string is one token", x, r"'two \'words\''", "S") for x in (".py", ".js", ".ts", ".lua")),
+    ("js: a quoted string inside template code", ".js", "`a ${'b c'} d`", "` I $ { S } I `"),
+    ("py: a triple-quoted docstring over several lines", ".py", "\'\'\'\ntwo words\n\'\'\'", "S S S"),
+    ("py: apostrophes in a docstring stay in it", ".py", "\'\'\'\nit's # x\n\'\'\'\n(\n)\n'x'", "S S S ( ) S"),
+    ("py: a double-quoted docstring", ".py", '''"""\ntwo words\n"""''', "S S S"),
+    ("py: quotes in a double-quoted docstring stay in it", ".py", '''"""\nit's "x # y\n"""\n(\n)''', "S S S ( )"),
+    ("py: a prefixed docstring with an escaped triple quote", ".py", r'''rb"""a \""" b""" x''', "I S S S I"),
+    ("js: a regex holding three quotes is no docstring", ".js", "a = /'''/\nf()\nb = /'''/",
+     "I = / S ' / I ( ) I = / S ' /"),
+    *((f"rust: {s} is one string", ".rs", s + "; y('a')", "S ; I ( S )") for s in (
+        '''r#"it's "x""#''', '''br##"a "# b\n// c"##''', r'''r"C:\\"''')),
+]
+
+# Two impls that share only short signatures around `name`, whose bodies differ unless given the same one.
+NODE = D("""\
+    impl Node for {0} {{
+        fn kind(&self) -> Kind {{ Kind::Audio }}
+        fn inputs(&self) -> usize {{ 2 }}
+        fn outputs(&self) -> usize {{ 1 }}
+        fn name(&self) -> &'static str {{
+    {1}
+        }}
+        // the node's reset
+        fn reset(&mut self) {{ self.clear(); }}
+        fn latency(&self) -> usize {{ 0 }}
+        fn tail(&self) -> usize {{ 0 }}
+    }}
+    """)
+BODY_A = """\
+        if self.wet > 0.5 {
+            return "wet";
+        }
+        for tap in &self.taps {
+            if tap.muted { continue; }
+        }
+        while self.busy() {
+            break;
+        }
+        "delay" """
+BODY_B = """\
+        match self.mode {
+            Mode::Low if self.q > 1.0 => "res",
+            Mode::Low => "low",
+            Mode::High => {
+                let mut label = "high";
+                loop {
+                    if label.len() > 3 { return label; }
+                    label = "higher";
+                }
+            }
+        }"""
+
+
+# `total` follows a docstring whose quotes must not turn it into string content.
+TOTAL = D("""\
+    def total(rows, limit):
+        out = 0
+        for row in rows:
+            if row.skip:
+                continue
+            for cell in row.cells:
+                if cell > limit:
+                    out += limit
+                elif cell:
+                    out += cell
+        return out
+    """)
+QUOTE_IN_DOCSTRING = '''def show():
+    """
+    >>> print("It's " + green('OK'))
+    """
+# it's colored
+
+'''
+
+
+def tokenizer_checks(check) -> None:
+    import semantic  # noqa: PLC0415
+
+    for name, suffix, src, want in TOKEN_CASES:
+        got = " ".join(t for t, _ in semantic.tokenize(src, suffix))
+        check(name, got == want, f"got={got}")
+    toks = semantic.tokenize("fn info(&self) -> &'static M { a() }\nfn b() { c(1) }\n// it's here\n", ".rs")
+    got = " ".join(t for t, n in toks if n == 2)
+    check("rust: code after a lifetime keeps its own tokens", got == "fn I ( ) { I ( N ) }", f"got={got}")
+    for name, body, dup in (("shared signatures alone are no duplicate", BODY_B, False),
+                            ("a duplicate behind a lifetime is found", BODY_A, True)):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "a.rs").write_text(NODE.format("Delay", BODY_A))
+            (root / "b.rs").write_text(NODE.format("Filter", body))
+            added = {"b.rs": set(range(1, 40))}
+            got = semantic.clone_checks(root, added, ["a.rs", "b.rs"], {}, root / "cache")
+        check(f"rust: {name}", bool(got) == dup, f"got={got}")
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "a.py").write_text(QUOTE_IN_DOCSTRING + TOTAL + '\n\ndef name():\n    return "x"\n')
+        (root / "b.py").write_text("import os\n\n" + TOTAL)
+        got = semantic.clone_checks(root, {"b.py": set(range(1, 20))}, ["a.py", "b.py"], {}, root / "cache")
+    check("py: a duplicate after a docstring with quotes in it is found", bool(got), f"got={got}")
+
+
 def git(root, *a):
     subprocess.run(["git", *a], cwd=root, check=True, capture_output=True)
 
@@ -740,6 +853,13 @@ def main(kit: Path) -> int:
             else:
                 fails += 1
                 print(f"FAIL jscpd: duplicate not detected, got={sorted(got)}")
+
+        def check_token(name, cond, detail=""):
+            nonlocal passes, fails
+            passes, fails = passes + bool(cond), fails + (not cond)
+            print(f"ok   clones: {name}" if cond else f"FAIL clones: {name} {detail}")
+
+        tokenizer_checks(check_token)
 
         # ---------------- hook behaviour
         def run_hook(ev, payload, optin=True):

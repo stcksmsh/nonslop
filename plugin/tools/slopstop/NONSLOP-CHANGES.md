@@ -413,3 +413,10 @@ evaluate (`os.environ`, `True`), one with no or an empty reason, and a decorator
 are still new skips. Most errors of this check are denies: a developer on Windows gets a
 deny for that win32 skip, and a skip on a third-party module is always denied. It can also wrongly allow, when the hook's `python3` and the interpreter the project's tests run under differ: a standard-library module (`tkinter`, `sqlite3`, `_curses` on a minimal build) that the hook's interpreter has but the project's lacks, or a `sys.version_info` condition that differs between the two, is allowed although the skip fires where the project's tests run. A file that shadows `sys` or `platform` is not detected. Selftest cases "a platform skipif with a reason is not a
 new skip" and "test gaming: skipif on a CI variable is a new skip".
+
+## 2026-12-22: Rust lifetimes are not strings in the clone check
+
+`semantic.py`: `tokenize` and `fingerprints` take the file suffix. For `.rs` (`RS_TOK`) a quote is a literal
+only around one character or escape, and a raw string (`r#"..."#`) is one string; elsewhere a single-quoted
+literal ends on its own line. For `.py` (`PY_TOK`) both kinds of triple-quoted string are matched whole. The fingerprint cache is `clones-v3.json`. `selftest.py`: `TOKEN_CASES`
+and `tokenizer_checks`.
