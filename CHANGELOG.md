@@ -9,6 +9,12 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.112
+
+The `near-duplicate-code` check no longer reads the quote of a Rust lifetime or loop label as the start of a string. That swallowed everything up to the next apostrophe in the file, so files sharing only trait boilerplate were reported as duplicates and real duplicates in the swallowed stretch were missed. In other languages a single-quoted literal now ends on its own line; Python triple-quoted docstrings tokenize as before. The clone fingerprint cache is now `clones-v3.json`, so fingerprints from the old tokenizer are not reused.
+
+Upgrade: nothing.
+
 ## 0.2.111
 
 A session without the coordinator now gets a finish check: when a main session on no slice has changed the project and stops, the `[done].run` gates run, 120 s for all of them, and a failing set keeps the agent working once per session. A gate that does not end in time, or cannot be run, never blocks and is not started again in that session.

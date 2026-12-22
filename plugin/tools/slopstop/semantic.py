@@ -420,22 +420,30 @@ KEYWORDS = set("""fn let if else for while match return loop break continue use 
 static as in def class import from try except with elif and or not is None True False yield await async where type
 unsafe move ref crate super Some Ok Err None""".split())
 CONTROL = {"if", "else", "for", "while", "match", "return", "loop", "break", "continue", "elif", "except", "try"}
-TOK = re.compile(r"//[^\n]*|#[^\n]*|/\*.*?\*/|\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|[A-Za-z_]\w*|\d[\w.]*|\S", re.S)
+_TOK = r"//[^\n]*|#[^\n]*|/\*.*?\*/|\"(?:\\.|[^\"\\])*\"|%s|[A-Za-z_]\w*|\d[\w.]*|\S"
+# A single-quoted literal ends on its own line, or a stray quote swallows the code up to the next one.
+# A Python triple-quoted docstring is the exception and is matched whole.
+TOK = re.compile(_TOK % r"\'\'\'(?:\\.|[^\\])*?\'\'\'|'(?:\\.|[^'\\\n])*'", re.S)
+# In Rust a quote also starts a lifetime or loop label, so only one character or escape is a literal.
+RS_TOK = re.compile(_TOK % r"'(?:\\(?:u\{\w*\}|x\w\w|[^\n])|[^'\\\n])'", re.S)
 WIN = 40
 SAMPLE = 3  # keep windows whose hash % SAMPLE == 0 (winnowing-lite)
 CLONE_EXT = {".rs", ".py", ".kt", ".java", ".c", ".h", ".cc", ".cpp", ".hpp", ".ts", ".tsx", ".js", ".go", ".lua"}
 
 
-def tokenize(text: str):
+def tokenize(text: str, suffix: str = ""):
     """[(norm_token, line_no)] with comments removed, identifiers/numbers/strings normalised."""
     out = []
     line = 1
     pos = 0
-    for m in TOK.finditer(text):
+    for m in (RS_TOK if suffix == ".rs" else TOK).finditer(text):
         line += text.count("\n", pos, m.start())
         pos = m.start()
         t = m.group(0)
         if t.startswith("//") or (t.startswith("#") and not t.startswith("#[") and not t.startswith("#!")) or t.startswith("/*"):
+            continue
+        if t.startswith("'''"):  # three tokens, as for a double-quoted docstring
+            out += [("S", line), ("S", line), ("S", line + t.count("\n"))]
             continue
         if t[0] in "\"'" and len(t) > 1:
             t = "S"
@@ -452,9 +460,9 @@ def _hash(toks: list[str]) -> int:
     return int.from_bytes(hashlib.blake2b(" ".join(toks).encode(), digest_size=6).digest(), "big")
 
 
-def fingerprints(text: str):
+def fingerprints(text: str, suffix: str = ""):
     """[(hash, start_line, end_line, control_keywords_in_window)] selected windows."""
-    toks = tokenize(text)
+    toks = tokenize(text, suffix)
     out = []
     names = [t for t, _ in toks]
     for i in range(0, len(toks) - WIN + 1):
@@ -470,7 +478,7 @@ def clone_checks(root: Path, added_by_file: dict[str, set[int]], tracked: list[s
     """Find added blocks that match code elsewhere in the repo after renaming identifiers."""
     min_lines = cfg.get("clone_min_lines", 8)
     cache_dir.mkdir(parents=True, exist_ok=True)
-    cf = cache_dir / "clones-v2.json"
+    cf = cache_dir / "clones-v3.json"  # entries are keyed by file only: rename when the tokenizer changes
     try:
         cache = json.loads(cf.read_text())
     except (OSError, json.JSONDecodeError):
@@ -489,7 +497,7 @@ def clone_checks(root: Path, added_by_file: dict[str, set[int]], tracked: list[s
         ent = cache.get(rp)
         if not ent or ent[0] != key:
             try:
-                fp = fingerprints(pth.read_text(errors="replace"))
+                fp = fingerprints(pth.read_text(errors="replace"), pth.suffix)
             except OSError:
                 continue
             ent = [key, fp]
