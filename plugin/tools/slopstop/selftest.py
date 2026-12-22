@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import unittest.mock
 from pathlib import Path
 
 try:
@@ -655,7 +656,16 @@ def growth_checks(check, slop) -> None:
         ("a new function of 26", {"a.py": (None, branchy("f", 26))}, {("a.py", "f")}),
         ("a new function of exactly 25", {"a.py": (None, branchy("f", 25))}, set()),
         ("moved to another file", {"a.py": (branchy("f", 30), None), "b.py": (None, branchy("f", 30))}, set()),
-        ("moved and edited", {"a.py": (branchy("f", 30), ""), "b.py": (None, branchy("f", 31))}, set()),
+        ("git mv with no edit", {"a.py": (branchy("main", 72), None), "b.py": (None, branchy("main", 72))}, set()),
+        ("git mv and edited", {"a.py": (branchy("f", 30), None), "b.py": (None, branchy("f", 31))}, set()),
+        ("git mv and grown", {"a.py": (branchy("f", 20), None), "b.py": (None, branchy("f", 30))}, {("b.py", "f")}),
+        ("moved out of an excluded path",
+         {"eval/a.py": (branchy("f", 30), None), "src/a.py": (None, branchy("f", 30))}, set()),
+        ("the same name in an unrelated file",
+         {"a.py": (branchy("main", 40), None), "b.py": (None, branchy("main", 45).replace("x", "value"))},
+         {("b.py", "main")}),
+        ("a getter grown beside a larger setter",
+         {"a.py": (branchy("v", 1) + branchy("v", 20), branchy("v", 18) + branchy("v", 20))}, {("a.py", "v")}),
         ("renamed with its body kept", {"a.py": (branchy("f", 30), branchy("g", 30))}, set()),
         ("the same name in two classes", {"a.py": (classes + branchy("run", 2, "    "),
                                                    classes + branchy("run", 20, "    "))}, {("a.py", "B.run")}),
@@ -672,6 +682,14 @@ def growth_checks(check, slop) -> None:
     def reported(root: Path, cfg: dict) -> set:
         found = slop.run_checks(root, slop.collect_diff(root, "base", "HEAD"), cfg, fast=False)
         return {(f.file, f.msg.split("`")[1]) for f in found if f.rule == "function-growth"}
+
+    for error in (MemoryError, RecursionError):
+        with unittest.mock.patch.object(slop.ast, "parse", side_effect=error):
+            try:
+                got = slop.functions("def f():\n    pass\n")
+            except error:
+                got = error
+        check(f"function-growth: {error.__name__} from the parser is unparsable", got is None, str(got))
 
     with tempfile.TemporaryDirectory() as td:
         for n, (name, files, want) in enumerate(cases):
@@ -690,7 +708,9 @@ def growth_checks(check, slop) -> None:
                 if not side:
                     git(root, "add", "-A")
                     git(root, "commit", "-qm", "base", "--allow-empty")
-            got = reported(root, slop.load_config(root))
+            if name.startswith("git mv"):  # git pairs a rename only once the new path is in the index
+                git(root, "add", "-A")
+            got = reported(root, {**slop.load_config(root), "exclude": ["eval/**", "vendor/**"]})
             check(f"function-growth: {name}", got == want, str(got))
             if n == 0:
                 off = reported(root, {**slop.load_config(root), "disable": ["function-growth"]})

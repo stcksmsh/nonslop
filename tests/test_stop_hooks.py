@@ -204,9 +204,12 @@ def branchy(score: int) -> str:
     return "def one(x=0):\n    return " + " or ".join(f"x == {i}" for i in range(score)) + "\n"
 
 
-def slop_stop_output(cwd: Path, agent: str, active: bool) -> tuple[int, str, str]:
+def slop_stop_output(cwd: Path, agent: str, active: bool, handback: bool = False) -> tuple[int, str, str]:
     payload = {"cwd": str(cwd), "session_id": agent, "hook_event_name": "SubagentStop", "agent_id": agent,
                "stop_hook_active": active, "last_assistant_message": "DONE 1 abc"}
+    if handback:
+        payload.update(hook_event_name="PreToolUse", tool_name="SubagentHandback", tool_use_id="call-1",
+                       agent_type="nonslop:builder", tool_input={"message": "DONE 1 abc"})
     result = subprocess.run([sys.executable, str(PLUGIN / "scripts" / "slop_stop.py")], input=json.dumps(payload),
                             capture_output=True, text=True, check=False)
     return result.returncode, result.stdout, result.stderr
@@ -219,7 +222,7 @@ def test_function_growth(work: Path) -> None:
     repo = make_repo(work)
     cli = str(PLUGIN / "cli" / "nonslop")
     # `gated`: an approved gate change beside it must not swallow the one block
-    for name, gates in (("grow", []), ("gated", ["ruff.toml"])):
+    for name, gates in (("grow", []), ("gated", ["ruff.toml"]), ("back", []), ("gated-back", ["ruff.toml"])):
         branch = f"claude/{name}"
         tree = repo / ".claude" / "worktrees" / name
         git(repo, "worktree", "add", "-q", "-b", branch, str(tree), "origin/main")
@@ -232,9 +235,18 @@ def test_function_growth(work: Path) -> None:
         git(tree, "commit", "-qm", "Add a function", "-m", "The test needs one far too complex.")
         git(tree, "push", "-q", "-u", "origin", branch)
 
+        if name.endswith("back"):
+            code, out, err = slop_stop_output(tree, name, active=False, handback=True)
+            check(f"a warning alone does not deny a hand-back ({name})",
+                  code == 0 and "[function-growth]" in out and "gate-tampered" not in out, (code, out, err))
+            denials = nonslop_config.handback_denials({}, tree, name)
+            check(f"and spends no denial ({name})", denials == 0, denials)
+            continue
+
         code, out, err = slop_stop_output(tree, name, active=False)
         check(f"a slice session ({name}) blocks on a far too complex function",
               code == 2 and "[function-growth]" in err and "new with complexity 30" in err, (code, out, err))
+        check(f"and shows nothing to revert ({name})", "revert" not in err and "gate-tampered" not in err, err)
         code, out, err = slop_stop_output(tree, name, active=True)
         check(f"and then lets go with a note ({name})",
               code == 0 and ("owner-approved" if gates else "new with complexity 30") in out, (code, out, err))

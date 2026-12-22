@@ -983,16 +983,16 @@ def functions(source: str) -> list[tuple] | None:
                 if isinstance(node, _DEFS):
                     found.append((inner[:-1], node, complexity(node), "".join(map(ast.dump, node.body))))
                 todo.append((inner, node))
-        return found
-    except (SyntaxError, ValueError, RecursionError):
+        return sorted(found, key=lambda f: f[1].lineno)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
         return None
 
-def both_sides(root: Path, p: str, d: FileDiff) -> tuple[list, list] | None:
+def both_sides(root: Path, p: str, d: FileDiff, old: str | None) -> tuple[list, list] | None:
     """The functions of one Python file before and after its diff, or None when there is nothing to compare:
-    no base, another language, or a side that cannot be read or parsed."""
+    no base, another language, or a side that cannot be read or parsed. `old` is the path git says it had."""
     if not d.base or lang_of(p, root) != "python":
         return None
-    shown = None if d.new_file else sh(["git", "show", f"{d.base}:{p}"], root)
+    shown = None if d.new_file and not old else sh(["git", "show", f"{d.base}:{old or p}"], root)
     if shown and shown.returncode != 0:
         return None
     try:
@@ -1002,31 +1002,52 @@ def both_sides(root: Path, p: str, d: FileDiff) -> tuple[list, list] | None:
     before, after = functions(shown.stdout if shown else ""), functions(now)
     return None if before is None or after is None else (before, after)
 
-def growth_findings(root: Path, diffs: dict[str, FileDiff]) -> list[Finding]:
-    """Functions the diff made far more complex, or added far too complex. A function that left its place
-    is looked for under its body, then its name, so a moved or renamed one is not taken for new."""
+def renamed_from(root: Path, diffs: dict[str, FileDiff]) -> dict[str, str]:
+    """{new path: old path} of the files git takes for renamed. The diff itself is read with --no-renames."""
+    base = next((d.base for d in diffs.values() if d.base), None)
+    if not base:
+        return {}
+    r = sh(["git", "-c", "core.quotePath=false", "diff", "--no-ext-diff", "--name-status", "-M",
+            "--diff-filter=R", base], root)
+    return {row[2]: row[1] for line in r.stdout.splitlines() if len(row := line.split("\t")) == 3}
+
+def changed_functions(before: list, after: list) -> list[tuple]:
+    """The functions of `after` that differ, each with the score of the one it replaces, None when the file
+    had none of that name. Of same-named ones (getter and setter, overloads) an unchanged one keeps its
+    own, and the rest pair in order of appearance."""
+    left: dict[str, list] = {}
+    for name, _, score, body in before:
+        left.setdefault(name, []).append((score, body))
+    changed = []
+    for name, node, score, body in after:
+        if (score, body) in left.get(name, []):
+            left[name].remove((score, body))
+        else:
+            changed.append((name, node, score, body))
+    return [(name, node, score, body, left[name].pop(0)[0] if left.get(name) else None)
+            for name, node, score, body in changed]
+
+def growth_findings(root: Path, diffs: dict[str, FileDiff], cfg: dict) -> list[Finding]:
+    """Functions the diff made far more complex, or added far too complex. Names are compared within a file
+    or a git rename of it; across files only an unchanged body counts, so `diffs` includes excluded paths:
+    a function moved out of one is not new."""
+    renames = renamed_from(root, diffs)
     files = []
-    moved_names: dict[str, int] = {}
     moved_bodies: dict[str, int] = {}
     for p, d in diffs.items():
-        if (sides := both_sides(root, p, d)) is None:
+        if (sides := both_sides(root, p, d, renames.get(p))) is None:
             continue
         before, after = sides
-        was: dict[str, int] = {}
-        names = {name for name, *_ in after}
         kept = {(name, body) for name, _, _, body in after}
         for name, _, score, body in before:
-            was[name] = max(score, was.get(name, 0))
-            if name not in names:
-                moved_names[name] = max(score, moved_names.get(name, 0))
             if (name, body) not in kept:
                 moved_bodies[body] = max(score, moved_bodies.get(body, 0))
-        if not is_test_path(p):
-            files.append((p, was, after))
+        if not is_test_path(p) and not excluded(p, cfg):
+            files.append((p, changed_functions(before, after)))
     out = []
-    for p, was, after in files:
-        for name, node, score, body in after:
-            old = was.get(name, moved_bodies.get(body, moved_names.get(name)))
+    for p, changed in files:
+        for name, node, score, body, same_name in changed:
+            old = moved_bodies.get(body) if same_name is None else same_name
             if old is None and score > NEW_OVER:
                 msg = f"`{name}` is new with complexity {score}, over {NEW_OVER}"
             elif old is not None and score - old >= GROWN_BY and score > GROWN_OVER:
@@ -1457,14 +1478,14 @@ def semantic_findings(root: Path, diffs: dict[str, FileDiff], live: list[str], c
 
 
 def run_checks(root: Path, diffs: dict[str, FileDiff], cfg: dict, fast: bool) -> list[Finding]:
-    diffs = {p: d for p, d in diffs.items() if not excluded(p, cfg)}
+    everything, diffs = diffs, {p: d for p, d in diffs.items() if not excluded(p, cfg)}
     findings: list[Finding] = []
     for d in diffs.values():
         findings += lexical_checks(d, root, cfg)
     live = [p for p, d in diffs.items() if not d.deleted and d.added and (root / p).is_file()]
     findings += semantic_findings(root, diffs, live, cfg, fast)
     if not fast:  # a diff of one edited file cannot tell a moved function from a new one
-        findings += growth_findings(root, diffs)
+        findings += growth_findings(root, everything, cfg)
     for adapter in FAST + ([] if fast else SLOW):
         try:
             findings += adapter(root, live, cfg)
