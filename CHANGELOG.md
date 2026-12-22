@@ -11,7 +11,7 @@ From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:"
 
 ## 0.2.115
 
-Two hooks no longer refuse harmless commands. A literal `rm` next to a heredoc with a quoted delimiter passes although the body holds a backtick or `$(` and the project holds a symlink: the shell expands nothing there. A shell or interpreter whose only argument is a version or help flag (`bash --version`) no longer counts as one that reads its program from stdin. The rules now say that a changed requirement changes the old code and its tests, and how to settle a choice the task leaves open when nobody can be asked; the `test-weakened` messages agree.
+Two hooks no longer refuse harmless commands. A literal `rm` beside a heredoc with a quoted delimiter that goes to `cat > file` or `python3` passes although the body holds a backtick or `$(` and the project holds a symlink, when only plain commands come before it. `python3`, `node`, `ruby`, `perl`, `php`, `fish` or `bash` with a version or help flag as its only argument no longer counts as one that reads its program from stdin. The rules now say that a changed requirement changes the old code and its tests, and how to settle a choice the task leaves open when nobody can be asked; the `test-weakened` messages agree.
 
 Upgrade: nothing.
 

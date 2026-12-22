@@ -723,11 +723,9 @@ def heredoc_operator(prefix: str) -> bool:
     raise OutOfTime
 
 
-def heredocs(command: str, deadline: float, literal: list | None = None) -> list[tuple[str, bool]]:
+def heredocs(command: str, deadline: float) -> list[tuple[str, bool]]:
     """(body, quoted delimiter) of each heredoc in `command`. A body whose delimiter cannot be told,
-    or that the command parser would end elsewhere, runs to the end: reading too much only adds checks.
-    `literal` collects the (start, end) of each body the shell takes as written: a quoted delimiter and
-    a found end line."""
+    or that the command parser would end elsewhere, runs to the end: reading too much only adds checks."""
     lines, out, i, offset = command.split("\n"), [], 0, 0
     while i < len(lines):
         line, start = lines[i], offset
@@ -743,29 +741,54 @@ def heredocs(command: str, deadline: float, literal: list | None = None) -> list
             parsed = re.fullmatch(r"(['\"]?)([^\s'\"<>|;&()]+)\1", word)
             if parsed is None or parsed[2].lstrip("\\") != delimiter:
                 delimiter = None
-            body, begin = [], offset
+            body = []
             while i < len(lines) and (lines[i].lstrip("\t") if dash else lines[i]) != delimiter:
                 body.append(lines[i])
                 offset += len(lines[i]) + 1
                 i += 1
-            quoted = delimiter is not None and word != delimiter
-            if literal is not None and quoted and i < len(lines):
-                literal.append((begin, offset))
             offset += len(lines[i]) + 1 if i < len(lines) else 0
             i += 1
-            out.append(("\n".join(body), quoted))
+            out.append(("\n".join(body), delimiter is not None and word != delimiter))
     return out
 
 
+# the one shape whose heredoc body the guard need not search: plain commands, then `cat` into a file or
+# `python3`, with a quoted delimiter and nothing after it on the line
+PLAIN = r"[A-Za-z0-9_./=,:@%+ \t-]"
+PLAIN_LINE = re.compile(rf"(?:{PLAIN}|;|&&)*")
+QUOTED_OP = r"<<-?[ \t]*(?:'[A-Za-z0-9_]+'|\"[A-Za-z0-9_]+\")"
+FILE = r"[A-Za-z0-9_./=,:@%+-]+"
+DATA_HEREDOC = re.compile(
+    rf"(?:{PLAIN}*(?:;|&&))*[ \t]*(?:cat[ \t]*>>?[ \t]*(?P<a>{FILE})[ \t]*{QUOTED_OP}"
+    rf"|cat[ \t]*{QUOTED_OP}[ \t]*>>?[ \t]*(?P<b>{FILE})|python3?(?:[ \t]+-)?[ \t]*{QUOTED_OP})[ \t]*")
+
+
 def expandable(text: str, deadline: float) -> str:
-    """`text` without the heredoc bodies in which the shell expands nothing. All of it where the
-    bodies' bounds are in doubt: a line continuation outside them can move where one starts or ends."""
-    spans: list[tuple[int, int]] = []
-    heredocs(text, deadline, spans)
-    rest = text
-    for begin, end in reversed(spans):
-        rest = rest[:begin] + rest[end:]
-    return text if "\\\n" in rest else rest
+    """`text` without the bodies the shell surely takes as written, which go to a file or to Python.
+    Only plain lines and earlier such heredocs may come before one, so no quote, bracket or other
+    heredoc can change where it starts; from the first other line on, everything is kept. A file
+    written so may be run later in the command: no new gap, as such a command without the outer
+    removal passes too."""
+    lines, kept, i = text.split("\n"), [], 0
+    while i < len(lines):
+        if time.monotonic() > deadline:
+            raise OutOfTime
+        line = lines[i]
+        match = DATA_HEREDOC.fullmatch(line)
+        if match and not re.match(r"(\.\./|/)*(dev|proc)/", os.path.normpath(match["a"] or match["b"] or ".")):
+            dash, word = re.search(r"<<(-?)[ \t]*.(\w+)", line).groups()
+            end = next((j for j in range(i + 1, len(lines))
+                        if (lines[j].lstrip("\t") if dash else lines[j]) == word), None)
+            if end is None:
+                break
+            kept += [line, word]
+            i = end + 1
+        elif PLAIN_LINE.fullmatch(line):
+            kept.append(line)
+            i += 1
+        else:
+            break
+    return "\n".join(kept + lines[i:])
 
 
 def substitutions(body: str, deadline: float) -> list[str]:

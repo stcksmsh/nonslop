@@ -1498,10 +1498,12 @@ PATCH1_VALUED = {"-i", "--input", "-B", "-D", "-d", "-F", "-g", "-o", "-p", "-r"
 PATCH_MAX = 1 << 20  # bytes of a patch file read; the paths it changes are in its headers
 # options whose value is the next word, not a script, per interpreter (perl's and ruby's -W/-X take none)
 VALUED_FLAGS = {"python": r"-[A-Za-z]*[WX]", "shell": r"[-+][A-Za-z]*[oO]|--rcfile|--init-file"}
-# flags that, as the only argument, make the program print and exit without reading stdin, besides
-# `--version` and `--help`. Not `bash -v` or `sh -V`: options that still run what is piped in.
-EXIT_FLAGS = {"python": {"-V", "-VV", "-h"}, "node": {"-v", "-h"}, "ruby": {"-v", "-h"}, "php": {"-v", "-h"},
-              "perl": {"-v", "-V", "-h"}, "fish": {"-v", "-h"}}
+# flags that, as the only argument, make the program print and exit without reading stdin: each was run
+# with a program piped to it. Not `bash -v`, an option that still runs what is piped in.
+LONG_EXIT = {"--version", "--help"}
+EXIT_FLAGS = {"python": {"-V", "-VV", "-h"} | LONG_EXIT, "node": {"-v", "-h"} | LONG_EXIT,
+              "ruby": {"-v", "-h"} | LONG_EXIT, "perl": {"-v", "-V", "-h"} | LONG_EXIT,
+              "php": {"-v", "-h"} | LONG_EXIT, "fish": {"-v", "-h"} | LONG_EXIT, "bash": LONG_EXIT}
 # a module's options that name the config file it reads, not one it writes: `pytest -c pytest.ini`
 CONFIG_FLAG = re.compile(r"-c|--config|--config-file|--rcfile|--settings|--[\w-]*config[\w-]*")
 
@@ -1614,7 +1616,7 @@ def interpreter_text(prog: str, args: list[str], cmd: str, code: bool) -> str | 
     """opaque_text for an interpreter (`code`) or a shell: the words after its script or module, or the
     whole command when the program comes from stdin."""
     python = re.fullmatch(r"python(3(\.\d+)?)?", prog)
-    if len(args) == 1 and args[0] in {"--version", "--help"} | EXIT_FLAGS.get("python" if python else prog, set()):
+    if len(args) == 1 and args[0] in EXIT_FLAGS.get("python" if python else prog, ()):
         return None
     valued = VALUED_FLAGS.get("python" if python else "" if code else "shell", r"(?!)")
     i = 0

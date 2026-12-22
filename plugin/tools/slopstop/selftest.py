@@ -978,13 +978,14 @@ def main(kit: Path) -> int:
             check(f"pre denies `{command}`", '"deny"' in pre_bash(command), pre_bash(command))
         for command in [
             "cat .claude/settings.json; bash --version | head -1", "cat .claude/settings.json; bash --help",
-            "cat .claude/settings.json; sh --version", "cat .claude/settings.json; zsh --help",
+            "cat .claude/settings.json; ruby --version", "cat .claude/settings.json; php --help",
             "cat .claude/settings.json; fish -v", "grep -n os.remove .claude/settings.json; python3 -V",
             "grep -n os.remove .claude/settings.json; python -h", "grep -n os.remove .claude/settings.json; node -v",
             "grep -n os.remove .claude/settings.json; perl -v", "grep -n os.remove .claude/settings.json; ruby -h",
         ]:
             check(f"pre allows `{command}`", '"deny"' not in pre_bash(command), pre_bash(command))
-        for flags in ["bash", "bash -v", "bash -s", "bash -i", "bash -h", "bash --norc", "bash --version -s", "sh -V"]:
+        for flags in ["bash", "bash -v", "bash -s", "bash -i", "bash -h", "bash --norc", "bash --version -s", "sh -V",
+                      "sh --version", "dash --help", "zsh --help", "zsh --version", "ksh --version"]:
             command = f"cat .claude/settings.json; {flags}"
             check(f"pre denies `{command}`", '"deny"' in pre_bash(command), pre_bash(command))
         for command, deny in [("cat src.patch | git apply\ncat > notes.txt <<'EOF'\nx\nEOF", True),

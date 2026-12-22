@@ -360,9 +360,13 @@ def quoted_heredocs_next_to_a_removal(bash) -> None:
     write = "rm -f .claude/tmp.py; cat > x.py "
     body = "\nprint('`a` $(b) <(c)')\n"
     for name, command in [
-            ("'E'", f"{write}<<'E'{body}E"), ("\\E", f"{write}<<\\E{body}E"), ('"E"', f'{write}<<"E"{body}E'),
+            ("'E'", f"{write}<<'E'{body}E"), ('"E"', f'{write}<<"E"{body}E'),
             ("-'E' with tabs", f"{write}<<-'E'\n\techo `a` $(b)\n\tE"),
-            ("two quoted", f"rm -f a; cat <<'A' <<'B'{body}A{body}B"),
+            ("append, redirect last", f"rm -f a; cat <<'E' >> x.py{body}E"),
+            ("python3 -", f"rm -f a && python3 - <<'E'{body}E"), ("python", f"rm -f a; python <<'E'{body}E"),
+            ("plain lines around it",
+             f"rm -f .claude/tmp.py; mkdir -p d\ncat > d/e.py <<'EOF'{body}EOF\nls d\ngit status"),
+            ("two in a row", f"rm -f a\ncat > x <<'A'{body}A\ncat > y <<'B'{body}B"),
             ("a line continuation inside the body", f"{write}<<'E'\necho $(b) \\\n  c\nE")]:
         out = bash(command)
         check(f"guard allows a literal rm beside a quoted heredoc ({name})", '"deny"' not in out, out)
@@ -382,9 +386,30 @@ def quoted_heredocs_next_to_a_removal(bash) -> None:
             ("`<<` in quotes", "echo '<<E'\nrm -f a; echo $(date)\nE"),
             ("`<<` in a comment", "true # <<'E'\nrm -f a; echo $(date)\nE"),
             ("a line continuation that hides a body's end",
-             "cat <<A\nx \\\nA\n<<'B'\n$(date)\nB\nA\nrm -f a")]:
+             "cat <<A\nx \\\nA\n<<'B'\n$(date)\nB\nA\nrm -f a"),
+            ("a backslash delimiter", f"{write}<<\\E{body}E"),
+            ("two on one line", f"rm -f a; cat <<'A' <<'B'{body}A{body}B"),
+            ("cat into /dev/stdout", f"rm -f a; cat > /dev/stdout <<'E'{body}E"),
+            ("cat into dev/ reached by dots", f"rm -f a; cat > ../../dev/stdout <<'E'{body}E"),
+            ("cat into /proc", f"rm -f a; cat > //proc/self/fd/1 <<'E'{body}E"),
+            ("cat with no file", f"rm -f a; cat <<'E'{body}E"),
+            ("something after the operator", f"rm -f a; cat > x <<'E'; true{body}E"),
+            ("a quote before it", f"rm -f a; echo 'b'\ncat > x <<'E'{body}E")]:
         out = bash(command)
         check(f"guard still denies an rm beside a heredoc: {name}", '"deny"' in out, out)
+    run = "\n$(date)\nE"
+    for command in [
+            *(f"{word} bash <<'E'{run}" for word in ["if true; then", "while true; do", "{", "!", "coproc"]),
+            f"while read -r l; do eval \"$l\"; done <<'E'{run}", f"cat <<'E' | $SHELL{run}", f"\"$BASH\" <<'E'{run}",
+            f"su -c sh <<'E'{run}", f"ssh h <<'E'{run}", f"source /proc/self/fd/0 <<'E'{run}",
+            f"f() {{ bash; }}; f <<'E'{run}", "exec <<'E'\n$(date)\nE\nbash",
+            "cat <<'E'; echo \"\n$(date)\nE\n\"\nE", "cat <<'E'; echo ${x:-\n$(date)\nE\n}\nE",
+            "cat <<'E'; echo $((1+\n$(date)\nE\n))\nE",
+            f"((x=1<<\"E\")){run}", f"echo $((1<<'E')){run}", f"for ((i=0;i<<\\E;i++)){run}",
+            f"[[ a =~ (<<'E') ]]{run}", "echo $'a\\'b <<\"E\" '\necho $(date)\nE",
+            "echo `\ncat > x <<'E'\n`; echo $(date)\nE"]:
+        out = bash(f"rm -f a; {command}")
+        check(f"guard searches the body in `{command}`", '"deny"' in out, out)
 
 
 def expanded_without_project_links(repo: Path, outside: Path) -> None:

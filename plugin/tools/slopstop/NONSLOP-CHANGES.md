@@ -423,7 +423,7 @@ and `tokenizer_checks`.
 
 ## 2026-12-22: version and help flags, and changed requirements
 
-`slop.py`: `interpreter_text` returns nothing for a shell or interpreter whose only argument is a version
-or help flag (`--version`, `--help` and `EXIT_FLAGS`): it exits without reading a program. The
+`slop.py`: `interpreter_text` returns nothing for python, node, ruby, perl, php, fish or bash whose only
+argument is one of its `EXIT_FLAGS`, a version or help flag: it exits without reading a program. The
 `test-weakened` hints and deny reasons allow asserting the new behaviour where the task changed it; what
 is blocked is unchanged. `selftest.py`: cases for both.
