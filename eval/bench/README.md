@@ -36,10 +36,10 @@ they print nothing when `SessionStart` already ran. `--setup` fails if no
 hook can deny or block.
 
 - **Against `nonslop`** it shows what the other hooks add here: the PreToolUse
-  guards, the per-edit warnings, and the context budget and compaction hooks. The
-  finish checks differ too, but only for subagents: they never block the main
-  session (see below), while a `nonslop:builder` that the `nonslop` arm spawns can
-  be blocked at its hand-back or stop, and `rules-only` has no such hook.
+  guards, the per-edit warnings, the context budget and compaction hooks, and the
+  finish checks: in `nonslop` the slop check can block the main session when it
+  stops (see below) and a `nonslop:builder` at its hand-back or stop. `rules-only`
+  has no such hook.
 - **Against `plain`** it shows the whole setup without those hooks, not the rules
   text alone: the git repository and work branch, `nonslop init`'s files, the
   plugin's skills, agents and CLI come with it. `init` writes permission deny rules
@@ -60,7 +60,7 @@ The commits are in `pins.json`. Nothing from these repositories is copied here.
 | [problems](https://github.com/gabeorlanski/scb-problems) | `9cd9ca3a` | Apache-2.0 (its README badge says MIT) |
 | [ponytail](https://github.com/DietrichGebert/ponytail) | `c0184881` | MIT |
 | [caveman](https://github.com/JuliusBrussee/caveman) | `c5fea1e0` | Apache-2.0 |
-| nonslop | `d15560d` (0.2.108), or `--nonslop-ref` | this repository |
+| nonslop | `d7b0407` (0.2.114), or `--nonslop-ref` | this repository |
 | Claude Code | 2.1.354 | |
 
 Each problem's `config.yaml` holds a canary string. Never add problem files,
@@ -228,12 +228,12 @@ Also seen on stub runs through the runner:
 ## What this does not measure
 
 - nonslop's coordinator, reviewer, pull request and CI workflow.
-- nonslop's finish checks. No coordinator writes a slice record, so neither
-  `done-check` nor the slop check at Stop judges the main session. Active in the
-  `nonslop` arm: the session-start rules, the PreToolUse guards and the advisory
-  per-edit warnings. No finish check blocks the main session; one can block a
-  `nonslop:builder` subagent. `pr` is also removed from
-  `[done].require`, since there is no pull request host.
+- nonslop's slice checks. No coordinator writes a slice record, so the main session
+  gets the plain-session checks instead: the slop check at Stop judges the files it
+  changed and can block it once per set of findings. The project gates do not run:
+  `[done].run` stays empty, as `nonslop init` writes it. Also active in the `nonslop`
+  arm: the session-start rules, the PreToolUse guards and the advisory per-edit
+  warnings. `pr` is removed from `[done].require`, since there is no pull request host.
 - Languages other than Python.
 - Anything a person does between sessions.
 - Isolation between setups: every container holds all three plugins, the

@@ -91,12 +91,14 @@ def rules_only(config):
 
     session_start.py also runs after tools and prompts, to repeat the rules where
     SessionStart did not reach. Those entries go too: the arm runs no tool hook.
+    So does --resume, which only records where the session started for the slop check.
     """
     kept = {}
     for event in ("SessionStart", "SubagentStart"):
         entries = []
         for entry in config["hooks"].get(event, []):
-            hooks = [h for h in entry["hooks"] if "/scripts/session_start.py" in h.get("command", "")]
+            hooks = [h for h in entry["hooks"] if "/scripts/session_start.py" in h.get("command", "")
+                     and "--resume" not in h["command"]]
             if hooks:
                 entries.append({**entry, "hooks": hooks})
         if entries:
