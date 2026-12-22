@@ -185,6 +185,7 @@ Wired in [hooks/hooks.json](../../plugin/hooks/hooks.json). A session that start
 | Hook | Runs | Effect |
 |---|---|---|
 | `SessionStart` (startup, clear, compact) | `scripts/session_start.py` | Rules, project commands, project rules and merge policy, the state file (with a freshness warning) and the open slice records go into the new context. On startup and clear, a "Disk:" line when finished slices still have worktrees. After a compaction in a coordinator session: a line telling it to resume, the open slices built from disk, and the state file's working sections |
+| `SessionStart` (resume) | `scripts/session_start.py --resume` | Takes anew what the [plain session](#plain-sessions) slop check compares with: HEAD and the uncommitted files. Prints nothing |
 | `PreCompact` (auto, manual) | `scripts/pre_compact.py` | Tells the compaction summary what to keep (your latest instructions and undecided answers, unacted review findings and builder reports, what is being waited on, the step in progress) and what the start hook restores from disk. Never blocks |
 | `SubagentStart` (builder, reviewer) | `scripts/session_start.py --subagent` | The same rules and project commands go into the subagent's context, with the path of its own [scratch directory](#scratch-directories), which it makes |
 | `PreToolUse` (edits, Bash) | `tools/slopstop/slop.py hook pre` | **Denies** an edit to a gate file or slopstop's own state, a new suppression or skipped test, removing or disabling a test or assertion, and bypassing git hooks (`--no-verify`) |
@@ -202,7 +203,7 @@ A hook that denies says what it matched and what to do instead. If a denying hoo
 
 ### Finish checks
 
-The slice checks run only on branches that start with `[done].branch_prefix` (default `claude/`), and only once the session has changed something (HEAD, tracked or untracked files since it started), so a coordinator on the default branch is never blocked. A session without the coordinator gets the [plain session](#plain-sessions) check instead.
+The slice checks run only on branches that start with `[done].branch_prefix` (default `claude/`), and only once the session has changed something (HEAD, tracked or untracked files since it started), so a coordinator on the default branch is never blocked. A session without the coordinator gets the [plain session](#plain-sessions) checks instead.
 
 1. `slop_stop.py`: the full slop check on the branch. Only blocking findings keep the agent working; advisories are logged, not shown.
 2. `done_check.py`: changes stay inside the slice's `Scope In`; then each item of `[done].require` (default `clean_tree`, `pushed`, `pr`); then, only when those pass, the `[done].run` gates; then `[done].min_free_gb` free disk. When all pass and `[done].auto_clean` is set, it runs `[commands].clean`. A builder that ends off its slice branch fails.
@@ -213,7 +214,9 @@ A report that starts with `BLOCKED` is a question, not a claim of done: it is le
 
 #### Plain sessions
 
-`done_check.py` also checks a session that is on no slice, on by default (`[done] plain = false` turns it off). It applies to a `Stop` of the main session, on any branch or a detached HEAD, when no slice record names the branch, the session is not a coordinator, and it has changed the tree since it started. A session started in a linked worktree counts there; one that moved into a worktree does not. A cloud session on its own `claude/...` branch counts. A last message that starts with `BLOCKED` lets it stop.
+`done_check.py` and `slop_stop.py` also check a session that is on no slice, on by default (`[done] plain = false` turns both off). They apply to a `Stop` of the main session, on any branch or a detached HEAD, when no slice record names the branch, the session is not a coordinator, and it has changed the tree since it started. A session started in a linked worktree counts there; one that moved into a worktree does not. A cloud session on its own `claude/...` branch counts. A last message that starts with `BLOCKED` lets it stop.
+
+`done_check.py` runs the gates:
 
 - It runs the `[done].run` gates and nothing else: no `require`, scope, `min_free_gb` or `auto_clean`, and it writes no slice record. With no `run` there is nothing to do. Unlike a slice check it runs every gate, not only up to the first failure.
 - A plain session stops after every turn, so all gates of one stop share 120 seconds. A gate that does not end in that time or in its own `gate_timeout_s`, or cannot be run (a missing executable, heavy build or not, an empty command, a `gate_timeout_s` that is not a number above 0, an unusable `[done.expect]`), never blocks: you are told once why, and it is not started again in that session. A gate with an invalid `[done.expect]` pattern still blocks when it exits non-zero. A gate the time did not reach is tried at a later stop.
@@ -222,6 +225,17 @@ A report that starts with `BLOCKED` is a question, not a claim of done: it is le
 - One set of failing gates blocks once per session, and never while Claude Code reports `stop_hook_active`. The block names each gate, its command and its log, and tells the agent to fix it if its change caused it or the fix is part of the task, else to say which gate fails and why. When a failing session is let go, a message names the failing gates.
 
 Its state is per session (`<scratch>/nonslop/sessions/<session>.plain`), and its decisions go to the `done-check` log with a reason that starts with `plain session`.
+
+`slop_stop.py` runs the slop checks (`slop.py check --base`), with or without `[done].run`, over what the session itself changed:
+
+- At the session start, HEAD and the size and mtime of every modified or untracked file are recorded (`<session>.start`), and recorded anew when the session is resumed, so work done in between is not its own. With no such record (a session recorded by an older version, no git) nothing is checked.
+- Judged are only files whose content differs from that start: files of commits made since, and files modified or untracked now with another size or mtime. Uncommitted work from before the start that is left untouched is never blamed, also when the session commits it. A file that was already uncommitted and is changed again is judged whole, and the block says a finding there may be older than the session.
+- A commit counts when it was made since the start, is not on the remote default branch, and is on no remote or was made in this checkout (by its HEAD reflog), so what `git pull` brought in, also from a URL or a path, is not blamed. A file that other commits since the start changed too is judged whole, and the block says a finding there may be older. Merge commits are not looked at. The diff base is the start's HEAD; after a branch switch or a rebase that leaves it behind, the present HEAD, so only uncommitted work is judged.
+- Only blocking findings count, and `gate-tampered` does not: PreToolUse already denies or asks about a gate file, and you may have approved it.
+- One set of findings blocks once; findings not seen before, or gone and written again, block once more. Never while `stop_hook_active` is set. When the session is let go with findings left, a message names them once. The block tells the agent not to undo something you asked for (a deleted test, a new dependency) but to tell you.
+- Nothing runs on the tree of the start or of the last judged stop. A check has 60 seconds; over that it never blocks and is not run again in the session. A slopstop that crashes never blocks; you are told once.
+
+Its state is `<session>.plain-slop`, and its decisions go to the `slop-stop` log with a reason that starts with `plain session`.
 
 ## Scratch directories
 

@@ -41,9 +41,10 @@ require = ["clean_tree", "pushed", "pr"]
 # `slice verify` ([verify] run) and CI; here they would run a third time.
 run = []
 gate_timeout_s = 1800
-# A session without the coordinator is checked too: when a main session that is on no slice has
-# changed the project and stops, the `run` gates (nothing else) run, 120 s for all of them, and a
-# failing set keeps it working once. false turns this off.
+# A session without the coordinator is checked too, when a main session that is on no slice has
+# changed the project and stops: the `run` gates run (120 s for all of them), and the slop checks
+# judge the files the session itself changed (60 s). A failing set of either keeps it working once.
+# false turns both off.
 # plain = false
 # Run [commands].clean automatically once a slice passes.
 auto_clean = false

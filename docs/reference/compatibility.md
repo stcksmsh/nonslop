@@ -101,7 +101,7 @@ Every table and key the code reads. This is the reference; [docs/workflow.md, Co
 | `[done]` | `auto_clean` | `false` | Run `[commands] clean` once a slice passes | stable |
 | `[done]` | `min_free_gb` | `0` (off) | Refuse to finish below this much free disk | stable |
 | `[done]` | `stop_retries` | `2` | Times the same failures may come back before the agent is let go as `released` | stable |
-| `[done]` | `plain` | `true` | A main session on no slice that changed the project runs the `run` gates when it stops, 120 s for all of them; a failing set blocks once per session. `false` turns it off; not a boolean is a config error ([workflow.md](workflow.md#plain-sessions)) | stable |
+| `[done]` | `plain` | `true` | A main session on no slice that changed the project runs the `run` gates when it stops, 120 s for all of them, and the slop check over the files it changed, 60 s; a failing set of gates blocks once per session, a set of findings once. `false` turns both off; not a boolean is a config error ([workflow.md](workflow.md#plain-sessions)) | stable |
 | `[done.expect]` | `<name>` | none | A pattern gate `<name>`'s output must contain, so a gate that ran nothing fails | stable |
 | `[verify]` | `run` | `[]` (then `[done].run`) | Gates `nonslop gates` and `slice verify` run | stable |
 | `[merge]` | `guard` | `true` | Check a slice is verified, reviewed and green before the coordinator's `gh pr merge` | stable |
@@ -169,6 +169,7 @@ The hooks come from the plugin itself, [hooks/hooks.json](../../plugin/hooks/hoo
 | Event | Matcher | Runs | Status |
 |---|---|---|---|
 | `SessionStart` | `startup\|clear\|compact` | `scripts/session_start.py` | stable |
+| `SessionStart` | `resume` | `scripts/session_start.py --resume` | stable |
 | `PreCompact` | `auto\|manual` | `scripts/pre_compact.py` | stable |
 | `SubagentStart` | `^nonslop:(builder\|reviewer)$` | `scripts/session_start.py --subagent` | stable |
 | `PreToolUse` | `Edit\|Write\|MultiEdit\|NotebookEdit\|Bash` | `tools/slopstop/slop.py hook pre` | stable |

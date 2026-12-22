@@ -9,6 +9,12 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.114
+
+A plain session (a main session on no slice that is no coordinator) now gets the slop check when it stops, on by default. It judges only what the session itself changed since its start: files of commits it made that are not on the remote default branch, and files whose content differs from what was uncommitted then. A blocking finding keeps it working once per set, and again if it is fixed and then written again; `gate-tampered` and advisories do not count. It never runs on an unchanged tree, lets go after 60 s or when slopstop crashes, and says so. A resumed session records its start anew (a new `SessionStart` hook for `resume`), so work done in between is not blamed on it. A session that started before the update is not checked until it is resumed, and slice sessions, builders and coordinators behave as before.
+
+Upgrade: nothing. `[done] plain = false` turns both plain checks off.
+
 ## 0.2.113
 
 A slice whose pull request targets another branch than the default one is compared with that branch. The brief's `## Branch` line `claude/<slice>, from origin/<base>` is now kept in the slice record, and `slice new` refuses a base that is not on origin. `slice verify`, the stop checks and `status` use it for the contains-the-base, scope, commit, docs and slop checks; the merge guard compares with the target GitHub gives for the pull request, refuses when verify ran against another branch or GitHub names no target, and wants a merge into a non-default branch as a command of its own. Gates, `[merge]` and slop settings are still read from the default branch. Pull requests to the default branch behave as before. The builder branches from, diffs against and merges that base, and opens its pull request into it; the reviewer diffs against it.
