@@ -666,6 +666,8 @@ def growth_checks(check, slop) -> None:
          {("b.py", "main")}),
         ("a getter grown beside a larger setter",
          {"a.py": (branchy("v", 1) + branchy("v", 20), branchy("v", 18) + branchy("v", 20))}, {("a.py", "v")}),
+        ("moved unchanged over a smaller function of the same name",
+         {"a.py": (branchy("main", 40), None), "b.py": (branchy("main", 2), branchy("main", 40))}, set()),
         ("renamed with its body kept", {"a.py": (branchy("f", 30), branchy("g", 30))}, set()),
         ("the same name in two classes", {"a.py": (classes + branchy("run", 2, "    "),
                                                    classes + branchy("run", 20, "    "))}, {("a.py", "B.run")}),

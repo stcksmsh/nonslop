@@ -258,7 +258,30 @@ def test_handback_unwired_main(work: Path) -> None:
           and "no .nonslop.toml at" not in result.stdout + result.stderr, (result.returncode, result.stdout, result.stderr))
 
 
+def test_verify_notes_function_growth(work: Path) -> None:
+    repo = make_repo(work)
+    config = slice_cli.load_config(repo)[0]
+    grown = "def one(x=0):\n    return " + " or ".join(f"x == {i}" for i in range(30)) + "\n"
+    note = "note: function-growth: src/big.py:1 `one` is new with complexity 30"
+    for slug, gate_files in (("big", ""), ("biggated", ".nonslop.toml")):
+        cli(repo, "slice", "new", str(brief(repo, slug, "src/big.py .nonslop.toml", gate_files=gate_files)), "--force")
+        tree = worktree(repo, slug)
+        if gate_files:
+            commit(tree, ".nonslop.toml", CONFIG + "# approved\n", push=False)
+        commit(tree, "src/big.py", grown)
+        result = cli(repo, "slice", "verify", f"claude/{slug}")
+        check(f"slice verify notes a far too complex function and passes ({slug})",
+              result.returncode == 0 and note in result.stdout, (result.stdout, result.stderr))
+        commit(tree, "stray.txt", "out of scope\n")
+        result = cli(repo, "slice", "verify", f"claude/{slug}")
+        check(f"and notes it when verify fails for another reason ({slug})",
+              result.returncode == 1 and note in result.stdout, (result.stdout, result.stderr))
+    check("the note is in the slice record",
+          any("function-growth" in line for line in slices.load(config, repo, "claude/big")["verify"]["notes"]))
+
+
 def body(work: Path) -> None:
+    test_verify_notes_function_growth(work / "growth")
     test_redispatch_keeps_reviews(work / "redispatch")
     test_review_cap(work / "cap")
     test_verify_waits_on_gate(work / "gate")

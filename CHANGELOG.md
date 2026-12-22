@@ -11,7 +11,7 @@ From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:"
 
 ## 0.2.116
 
-A new slop check, `function-growth`, catches a new feature written inside an existing function: in Python, a function that grew in cyclomatic complexity by 10 or more to over 15, or a new one over 25. It is an advisory, so `slice verify` does not fail on it, but the Stop hook of a slice or plain session stops the agent once per function and then lets go. `[slop] disable = ["function-growth"]` turns it off. Two new rules: a new feature gets its own function or module, and before finishing, the task's requirements and examples are checked one by one.
+A new slop check, `function-growth`, catches a new feature written inside an existing function: in Python, a function that grew in cyclomatic complexity by 10 or more to over 15, or a new one over 25. It is an advisory: `slice verify` prints it as a `note:` line and does not fail on it, and the Stop hook of a slice or plain session stops the agent once per function and then lets go. A builder's `SubagentHandback` is not denied for it. `[slop] disable = ["function-growth"]` turns it off. Two new rules: a new feature gets its own function or module, and before finishing, the task's requirements and examples are checked one by one.
 
 Upgrade: nothing.
 

@@ -432,7 +432,7 @@ is blocked is unchanged. `selftest.py`: cases for both.
 
 `slop.py`: `growth_findings` reports (warn) a Python function whose cyclomatic complexity, counted over
 `ast`, grew by 10 or more to over 15, or a new one over 25. Names are compared within a file or a git
-rename of it, across files only unchanged bodies, so a moved or renamed function is not new. Not run by
+rename of it, across files only unchanged bodies, so a moved or renamed function is not new, and an unchanged body wins over a same-named function. Not run by
 `--fast`. The Stop hook (`growth_state`, `stop_verdict`) blocks on each such function once per
 session although it is only a warning, then says so in a `systemMessage`. `selftest.py`: a seeded case
 and `growth_checks`.

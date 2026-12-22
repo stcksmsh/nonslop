@@ -1047,7 +1047,7 @@ def growth_findings(root: Path, diffs: dict[str, FileDiff], cfg: dict) -> list[F
     out = []
     for p, changed in files:
         for name, node, score, body, same_name in changed:
-            old = moved_bodies.get(body) if same_name is None else same_name
+            old = moved_bodies.get(body, same_name)  # moved over one of the same name: the body says which it is
             if old is None and score > NEW_OVER:
                 msg = f"`{name}` is new with complexity {score}, over {NEW_OVER}"
             elif old is not None and score - old >= GROWN_BY and score > GROWN_OVER:

@@ -17,6 +17,7 @@ nonslop_config = importlib.import_module("nonslop_config")
 slices = importlib.import_module("slices")
 done_check = importlib.import_module("done_check")
 slop_stop = importlib.import_module("slop_stop")
+verify = importlib.import_module("test_verify_trust").nonslop  # past the host's machine gate
 
 CONFIG = """\
 [commands]
@@ -204,14 +205,28 @@ def branchy(score: int) -> str:
     return "def one(x=0):\n    return " + " or ".join(f"x == {i}" for i in range(score)) + "\n"
 
 
-def slop_stop_output(cwd: Path, agent: str, active: bool, handback: bool = False) -> tuple[int, str, str]:
+# slop_stop.py with a line on slopstop's stderr ahead of its block, as a failing tool prints one
+NOISY = """import sys
+sys.path.insert(0, sys.argv[1])
+import slop_stop
+real = slop_stop.slop_command
+slop_stop.slop_command = lambda *a: [sys.executable, "-c", "import subprocess, sys\\n"
+    "print('slop: clone check failed: x', file=sys.stderr, flush=True)\\nsys.exit(subprocess.call(%r))" % real(*a)]
+sys.exit(slop_stop.main())
+"""
+
+
+def slop_stop_output(cwd: Path, agent: str, active: bool, call: str = "", noisy: bool = False) -> tuple[int, str, str]:
+    """`call` makes it the PreToolUse check of that SubagentHandback, else the SubagentStop."""
     payload = {"cwd": str(cwd), "session_id": agent, "hook_event_name": "SubagentStop", "agent_id": agent,
                "stop_hook_active": active, "last_assistant_message": "DONE 1 abc"}
-    if handback:
-        payload.update(hook_event_name="PreToolUse", tool_name="SubagentHandback", tool_use_id="call-1",
+    if call:
+        payload.update(hook_event_name="PreToolUse", tool_name="SubagentHandback", tool_use_id=call,
                        agent_type="nonslop:builder", tool_input={"message": "DONE 1 abc"})
-    result = subprocess.run([sys.executable, str(PLUGIN / "scripts" / "slop_stop.py")], input=json.dumps(payload),
-                            capture_output=True, text=True, check=False)
+    scripts = PLUGIN / "scripts"
+    command = ["-c", NOISY, str(scripts)] if noisy else [str(scripts / "slop_stop.py")]
+    result = subprocess.run([sys.executable, *command], input=json.dumps(payload), capture_output=True, text=True,
+                            check=False)
     return result.returncode, result.stdout, result.stderr
 
 
@@ -220,27 +235,41 @@ def test_function_growth(work: Path) -> None:
     work = work / "growth"
     work.mkdir()
     repo = make_repo(work)
-    cli = str(PLUGIN / "cli" / "nonslop")
     # `gated`: an approved gate change beside it must not swallow the one block
-    for name, gates in (("grow", []), ("gated", ["ruff.toml"]), ("back", []), ("gated-back", ["ruff.toml"])):
+    cases = (("grow", [], []), ("gated", ["ruff.toml"], ["ruff.toml"]), ("back", [], []),
+             ("gated-back", ["ruff.toml"], ["ruff.toml"]), ("noisy-back", [], []), ("blocked-back", ["ruff.toml"], []))
+    for name, changed, gates in cases:
         branch = f"claude/{name}"
         tree = repo / ".claude" / "worktrees" / name
         git(repo, "worktree", "add", "-q", "-b", branch, str(tree), "origin/main")
-        files = ["app.py", *gates]
+        files = ["app.py", *changed]
         slices.touch({}, tree, branch, status="open", scope_in=files, gate_files=gates)
         (tree / "app.py").write_text(branchy(30), encoding="utf-8")
-        for gate in gates:
+        for gate in changed:
             (tree / gate).write_text("line-length = 100\n", encoding="utf-8")
         git(tree, "add", *files)
         git(tree, "commit", "-qm", "Add a function", "-m", "The test needs one far too complex.")
         git(tree, "push", "-q", "-u", "origin", branch)
 
+        if name == "blocked-back":
+            code, out, err = slop_stop_output(tree, name, active=False, call="call-1")
+            denials = nonslop_config.handback_denials({}, tree, name)
+            check("a blocker beside the warning still denies the hand-back",
+                  code == 2 and "[gate-tampered]" in err and denials == 1, (code, out, err, denials))
+            continue
         if name.endswith("back"):
-            code, out, err = slop_stop_output(tree, name, active=False, handback=True)
-            check(f"a warning alone does not deny a hand-back ({name})",
-                  code == 0 and "[function-growth]" in out and "gate-tampered" not in out, (code, out, err))
+            state = nonslop_config._handback_file({}, tree, "slop-stop", name)
+            for call in ("call-1", "call-2"):
+                code, out, err = slop_stop_output(tree, name, active=False, call=call, noisy=name == "noisy-back")
+                released = nonslop_config.read_json(state).get("last", {}).get("released")
+                check(f"a warning alone passes a hand-back with nothing released ({name}, {call})",
+                      code == 0 and released == "" and "function-growth" not in err and "report" not in out,
+                      (code, out, err, released))
             denials = nonslop_config.handback_denials({}, tree, name)
             check(f"and spends no denial ({name})", denials == 0, denials)
+            check(f"an approved gate change keeps its note ({name})",
+                  not gates or "owner-approved gate change: ruff.toml" in
+                  slop_stop_output(tree, name, active=False, call="call-3")[1])
             continue
 
         code, out, err = slop_stop_output(tree, name, active=False)
@@ -253,8 +282,7 @@ def test_function_growth(work: Path) -> None:
         code, out, err = slop_stop_output(tree, name, active=False)
         check(f"and does not block on it again ({name})", code == 0 and err == "", (code, out, err))
 
-        result = subprocess.run([sys.executable, cli, "slice", "verify", branch], cwd=repo, capture_output=True,
-                                text=True, check=False)
+        result = verify(repo, "slice", "verify", branch)
         check(f"slice verify does not fail on it ({name})", result.returncode == 0, (result.stdout, result.stderr))
 
 

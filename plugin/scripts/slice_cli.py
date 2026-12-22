@@ -292,17 +292,7 @@ def cmd_verify(args: list[str]) -> int:
             else:
                 if check_docs:
                     failures.extend(docs_check.docs_failures(main, base, head, index, f"origin/{default}"))
-            if record.get("gate_files"):
-                failures.extend(slices.slop_failures_with_approved_gates(tree, base, slop_args, record, notes))
-            else:
-                try:
-                    result = subprocess.run([sys.executable, str(slices.SLOP), "check", "--base", base, *slop_args],
-                                            cwd=tree, capture_output=True, text=True, timeout=slices.SLOP_TIMEOUT_S, check=False)
-                except subprocess.TimeoutExpired:
-                    failures.append(f"slop checks: timed out after {slices.SLOP_TIMEOUT_S} s")
-                else:
-                    if result.returncode != 0:
-                        failures.append("slop checks: " + (result.stdout.strip() or result.stderr.strip())[:1500])
+            failures.extend(slices.slop_failures(tree, base, slop_args, record, notes))
         log_dir = state_dir(config, main) / "verify"
         error = config_error(tree_config)
         gates = [] if error else tree_config.get("verify", {}).get("run") or tree_config.get("done", {}).get("run", [])

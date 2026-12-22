@@ -166,10 +166,10 @@ def approved_gate(path: str, record: dict) -> bool:
 SLOP_TIMEOUT_S = 900  # the slop checks verify runs; a hung one must fail the verify, not hold it forever
 
 
-def slop_failures_with_approved_gates(tree: Path, base: str, slop_args: list[str], record: dict,
-                                      notes: list[str]) -> list[str]:
+def slop_failures(tree: Path, base: str, slop_args: list[str], record: dict, notes: list[str]) -> list[str]:
     """The slop checks, with `gate-tampered` passed on the paths the brief's `## Gate files` lists.
-    Each one passed becomes a note, so an approved gate change is never silent."""
+    Each one passed becomes a note, so an approved gate change is never silent, and so does each
+    function-growth warning, which fails nothing."""
     try:
         result = subprocess.run([sys.executable, str(SLOP), "check", "--base", base, "--json", *slop_args], cwd=tree,
                                 capture_output=True, text=True, timeout=SLOP_TIMEOUT_S, check=False)
@@ -183,12 +183,16 @@ def slop_failures_with_approved_gates(tree: Path, base: str, slop_args: list[str
         return ["slop checks: " + (result.stdout.strip() or result.stderr.strip() or "no output")[:1500]]
     blocking = []
     for finding in findings:
+        where = f"{finding.get('file')}:{finding.get('line')} {finding.get('msg')}"
         if finding.get("sev") != "block":
+            if finding.get("rule") == "function-growth":
+                notes.append(f"function-growth: {where}")
             continue
         if finding.get("rule") == "gate-tampered" and approved_gate(finding.get("file", ""), record):
             notes.append(f"owner-approved gate change: {finding['file']}")
             continue
-        blocking.append(f"[{finding.get('rule')}] {finding.get('file')}:{finding.get('line')} {finding.get('msg')}")
+        blocking.append(f"{finding.get('file')}:{finding.get('line')}  [{finding.get('rule')}] {finding.get('msg')}"  # as slop prints it
+                        + (f"  -> {finding['hint']}" if finding.get("hint") else ""))
     return [f"slop checks: {line}" for line in blocking]
 
 
