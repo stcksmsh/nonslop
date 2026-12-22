@@ -173,7 +173,7 @@ def test_time_limit(work: Path) -> None:
     try:
         code, out = judge()
         check("a gate over the time limit never blocks, and the user is told",
-              code == 0 and "`test` not run to the end" in out, (code, out))
+              code == 0 and "gate 'test' cut off" in out and "deadline of 1 s" in out, (code, out))
         edit(path)
         code, out = judge()
         check("and it is not started again in the session",
@@ -187,7 +187,7 @@ def test_could_not_start(work: Path) -> None:
     start(path, "s")
     edit(path)
     code, out, _ = stop(path, "s")
-    check("a gate that cannot start never blocks", code == 0 and "not run to the end" in out, (code, out))
+    check("a gate that cannot start never blocks", code == 0 and "could not be run" in out, (code, out))
 
 
 def test_opt_out_and_nothing_to_do(work: Path) -> None:
@@ -235,7 +235,92 @@ def test_worktrees(work: Path) -> None:
     check("a session started in a linked worktree is judged", code == 2, (code, err))
 
 
+def changed(work: Path, name: str, config: str = CONFIG, gate: str = FAILING) -> Path:
+    path = repo(work, name, config, gate)
+    start(path, "s")
+    edit(path)
+    return path
+
+
+def test_missing_heavy_executable(work: Path) -> None:
+    path = changed(work, "heavy", CONFIG.replace("python3 check.py", "/nonexistent/cargo test"))
+    code, out, err = stop(path, "s")
+    check("a heavy build with no executable is told, not blocking",
+          code == 0 and "could not be run" in out and "/nonexistent/cargo" in out, (code, out, err))
+
+
+def test_reverted_and_same_tree(work: Path) -> None:
+    path = changed(work, "revert")
+    stop(path, "s")
+    (path / "note.txt").unlink()
+    code, out, _ = stop(path, "s", active=True)
+    check("after a revert to the start state nothing is said", code == 0 and out == "", (code, out))
+    edit(path)
+    code, out, _ = stop(path, "s")
+    check("and the failure is forgotten on the next stop", "last run" not in out, (code, out))
+    path = changed(work, "same-tree")
+    stop(path, "s")
+    code, out, _ = stop(path, "s", active=True)
+    check("on the same tree it does not claim the gate fails now",
+          code == 0 and "failed when last run" in out and "still" not in out, (code, out))
+
+
+def test_unjudgeable_values(work: Path) -> None:
+    passing = "print('ok')\n"
+    for name, config, gate, says in (
+            ("expect-number", CONFIG + "[done.expect]\ntest = 5\n", passing, "[done.expect].test must be"),
+            ("expect-table", CONFIG.replace('run = ["test"]', 'run = ["test"]\nexpect = "ok"'), passing,
+             "[done.expect] must be a table"),
+            ("blank", CONFIG.replace("python3 check.py", " "), passing, "[commands].test is empty"),
+            ("quote", CONFIG.replace('"python3 check.py"', "'''python3 \"x'''"), passing, "No closing quotation"),
+            ("zero", CONFIG.replace('run = ["test"]', 'run = ["test"]\ngate_timeout_s = 0'), passing,
+             "gate_timeout_s must be a number above 0"),
+            ("string", CONFIG.replace('run = ["test"]', 'run = ["test"]\ngate_timeout_s = "9"'), passing,
+             "gate_timeout_s must be a number above 0"),
+            ("pattern", CONFIG + '[done.expect]\ntest = "("\n', passing, "is not a valid pattern"),
+            ("repeat-count", CONFIG + '[done.expect]\ntest = "a{99999999999}"\n', passing, "repetition number"),
+            ("expires", CONFIG.replace('run = ["test"]', 'run = ["test"]\ngate_timeout_s = 1'), SLOW,
+             "timed out after 1 s")):
+        path = changed(work, name, config, gate)
+        code, out, err = stop(path, "s")
+        check(f"{name}: no block, no traceback, and the user is told why",
+              code == 0 and says in out and "not run to the end" not in out and "Traceback" not in err, (code, out, err))
+        edit(path)
+        code, out, err = stop(path, "s")
+        check(f"{name}: told only once", code == 0 and out == "" and err == "", (code, out, err))
+    path = changed(work, "float", CONFIG.replace('run = ["test"]', 'run = ["test"]\ngate_timeout_s = 600.0'))
+    check("a fractional gate_timeout_s keeps the check on", stop(path, "s")[0] == 2)
+    path = changed(work, "bad-pattern-fails", CONFIG + '[done.expect]\ntest = "("\n')
+    check("a failing gate with an invalid pattern still blocks", stop(path, "s")[0] == 2)
+
+
+def test_started_in_subfolder(work: Path) -> None:
+    path = repo(work, "sub-start")
+    (path / "sub").mkdir()
+    edit(path)
+    config, root = nonslop_config.load_config(path)
+    nonslop_config.record_session_start(config, root, path / "sub", "s")
+    code, _, err = stop(path, "s")
+    check("a session started in a subfolder that changed nothing is not blocked", code == 0, (code, err))
+
+
+def test_unusable_scratch(work: Path) -> None:
+    for branch in ("main", "claude/x"):
+        path = repo(work, f"scratch-{len(branch)}")
+        if branch != "main":
+            git(path, "checkout", "-q", "-b", branch)
+        (path / "scratch").write_text("", encoding="utf-8")
+        code, _, err = stop(path, "s")
+        check(f"a scratch that is a file gives no traceback on {branch}", code == 0 and "Traceback" not in err,
+              (code, err))
+
+
 def run_tests(work: Path) -> None:
+    test_missing_heavy_executable(work)
+    test_reverted_and_same_tree(work)
+    test_unjudgeable_values(work)
+    test_started_in_subfolder(work)
+    test_unusable_scratch(work)
     test_blocks_once_then_passes(work)
     test_coordinator(work)
     test_unchanged(work)

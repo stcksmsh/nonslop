@@ -74,7 +74,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import slices  # noqa: E402
-from gates import config_error, run_gate, run_gates  # noqa: E402
+from gates import DEADLINE_S, cannot_run, config_error, run_gate, run_gates  # noqa: E402
 from log_event import OWNERS, append, worktree_branches, worktree_stamp  # noqa: E402
 from nonslop_config import (BUILDER, HANDBACK_DENIALS, ConfigError, branch_pulls_path, default_branch, git_out,  # noqa: E402
                             handback_checked, handback_denials, handback_report, last_handback, load_checked_config,
@@ -299,11 +299,10 @@ def not_the_main_sessions_slice(config: dict, cwd: Path, branch: str) -> str:
 
 
 def plain_session(config: dict, root: Path, cwd: Path, branch: str, session: str) -> bool:
-    """Whether this main-session Stop, which is no slice's, gets the plain check. A mistyped gate setting
-    means no: it must not become a new way to crash or trap a session that had no check before."""
+    """Whether this main-session Stop, which is no slice's, gets the plain check. A mistyped [commands] or
+    [done].run means no: it must not become a new way to crash or trap a session that had no check before."""
     done = config.get("done", {})
-    if (not done.get("plain", True) or not done.get("run") or config_error(config)
-            or not isinstance(done.get("expect", {}), dict) or not isinstance(done.get("gate_timeout_s", 1800), int)):
+    if not done.get("plain", True) or not done.get("run") or config_error(config):
         return False
     if branch and slices.load(config, cwd, branch):
         return False
@@ -317,19 +316,20 @@ def plain_session(config: dict, root: Path, cwd: Path, branch: str, session: str
     return not started_here(config, main / root.resolve().relative_to(top), session)
 
 
-def plain_let_go(record: Path, state: dict) -> int:
-    """Lets a plain session stop, telling the user once what was left failing or not run."""
+def plain_let_go(record: Path, state: dict, ran: bool = False, forgot: bool = False) -> int:
+    """Lets a plain session stop, telling the user once what was left failing or not run. `ran`: the gates ran
+    at this stop. `forgot`: a failure was dropped from `state`, which must be written even with nothing to say."""
     lines = []
     if failing := state.pop("failing", []):
-        lines.append(f"{named_gates(failing)} still failing.")
-    if stalled := state.pop("tell", []):
-        lines.append(f"{named_gates(stalled)} not run to the end (the {PLAIN_BUDGET_S} s limit, or it could not "
-                     "start): not blocking, and not run again in this session.")
-    if lines:
+        lines.append(f"{named_gates(failing)} still failing." if ran else
+                     f"{named_gates(failing)} failed when last run on this tree, and was not run again.")
+    lines += [f"{problem}: not blocking, and not run again in this session." for problem in state.pop("tell", [])]
+    if lines or forgot:
         try:
             write_json(record, state)
         except OSError as error:
             lines.append(f"(could not record that this was said: {error})")
+    if lines:
         print(json.dumps({"systemMessage": "nonslop: " + " ".join(lines)}))
     return 0
 
@@ -340,40 +340,44 @@ def plain_stop(config: dict, root: Path, cwd: Path, hook_input: dict, log) -> in
     record = session_file(config, root, session, ".plain")
     state = read_json(record)
     # the start record was taken in the session's folder, which a later `cd` into the project leaves
-    if (unchanged_since_start(config, root, root, session) or unchanged_since_start(config, root, cwd, session)
-            or state.get("tree") == tree_state(root)):
+    reverted = unchanged_since_start(config, root, root, session) or unchanged_since_start(config, root, cwd, session)
+    if reverted or state.get("tree") == tree_state(root):
         log("skip", reason=f"{PLAIN}: unchanged")
-        return plain_let_go(record, state)
+        # back at the start state, what failed belonged to changes that are gone
+        forgot = reverted and bool(state.pop("failing", None))
+        return plain_let_go(record, state, forgot=forgot)
     done = config["done"]
     deadline = time.monotonic() + PLAIN_BUDGET_S
     log_dir = scratch_dir(config, root)
     stalled_before = state.get("stalled", [])
     failed: dict[str, str] = {}
-    stalled: list[str] = []
+    stalled: dict[str, str] = {}
+    timeout, expects = done.get("gate_timeout_s", 1800), done.get("expect", {})
     for name in done["run"]:
         if name in stalled_before:
             continue
         command = config.get("commands", {}).get(name)
-        problem = (run_gate(name, command, root, log_dir, done.get("gate_timeout_s", 1800),
-                            done.get("expect", {}).get(name), deadline, re.sub(r"[^A-Za-z0-9_-]", "_", session))
-                   if command else f"gate '{name}' could not start: [commands].{name} is empty")
+        problem = cannot_run(name, command, root, timeout, expects) or run_gate(
+            name, command, root, log_dir, timeout, expects.get(name), deadline, re.sub(r"[^A-Za-z0-9_-]", "_", session))
         if problem and GATE_FAILED.match(problem):
             failed[name] = problem
         elif problem and not problem.startswith(f"gate '{name}' not run:"):  # one never reached gets its turn later
-            stalled.append(name)
+            # run_gate words a cut-off by the slice check's shared deadline, not by this shorter one
+            stalled[name] = problem.replace(f"deadline of {DEADLINE_S} s", f"deadline of {PLAIN_BUDGET_S} s")
     blocked = state.get("blocked", [])
     block = bool(failed) and not hook_input.get("stop_hook_active") and sorted(failed) not in blocked
     state = {"tree": tree_state(root), "blocked": blocked + ([sorted(failed)] if block else []),
-             "stalled": stalled_before + stalled, "failing": list(failed), "tell": state.get("tell", []) + stalled}
+             "stalled": stalled_before + list(stalled), "failing": list(failed),
+             "tell": state.get("tell", []) + list(stalled.values())}
     try:
         write_json(record, state)
     except OSError as error:  # a block that cannot be remembered would repeat: let go instead
         print(f"nonslop done-check: cannot write {record}: {error}", file=sys.stderr)
         block = False
     log("fail" if block else "released" if failed else "pass", reason=PLAIN, failures=[*failed.values()],
-        stalled=stalled)
+        stalled=list(stalled))
     if not block:
-        return plain_let_go(record, state)
+        return plain_let_go(record, state, ran=True)
     print("nonslop done-check: a project gate fails:", file=sys.stderr)
     for problem in failed.values():
         print(f"  - {problem}", file=sys.stderr)
@@ -673,10 +677,17 @@ def check(hook_input: dict, report: str | None, let_go: list[str] | None = None)
     code, branch = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd)
     # Cheap checks before unchanged_since_start, which fingerprints the whole tree.
     if not agent:
-        reason = ("not a slice branch" if code != 0 or not branch.startswith(prefix)
-                  else not_the_main_sessions_slice(config, cwd, branch))
+        try:
+            reason = ("not a slice branch" if code != 0 or not branch.startswith(prefix)
+                      else not_the_main_sessions_slice(config, cwd, branch))
+            plain = (bool(reason) and report is None
+                     and plain_session(config, root, cwd, branch if code == 0 else "", session))
+        except OSError as error:  # an unusable scratch holds no slice record and no start record
+            print(f"nonslop done-check: nothing was checked, the scratch directory cannot be used: {error}",
+                  file=sys.stderr)
+            return 0
         if reason:
-            if report is None and plain_session(config, root, cwd, branch if code == 0 else "", session):
+            if plain:
                 return plain_stop(config, root, cwd, hook_input, log)
             log("skip", reason=reason, branch=branch)
             return 0

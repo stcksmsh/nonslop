@@ -285,17 +285,19 @@ def scratch_dir(config: dict, root: Path) -> Path:
 
 
 def tree_state(cwd: Path) -> str:
-    """Fingerprint of HEAD, uncommitted changes and untracked files (by size and mtime).
+    """Fingerprint of HEAD, uncommitted changes and untracked files (by size and mtime), the same from any
+    directory of the checkout.
 
     Raises subprocess.TimeoutExpired once the git deadline passes (see git_deadline)."""
     digest = hashlib.sha256()
     for args in (["git", "rev-parse", "HEAD"], ["git", "diff", "HEAD", "--binary"]):
         digest.update(subprocess.run(args, cwd=cwd, capture_output=True, check=False, timeout=_git_timeout(None)).stdout)
+    top = worktree_root(cwd) or cwd  # ls-files lists only what is below where it runs
     untracked = subprocess.run(["git", "ls-files", "--others", "--exclude-standard", "-z"],
-                               cwd=cwd, capture_output=True, check=False, timeout=_git_timeout(None)).stdout
+                               cwd=top, capture_output=True, check=False, timeout=_git_timeout(None)).stdout
     for name in sorted(filter(None, untracked.split(b"\0"))):
         try:
-            stat = (cwd / os.fsdecode(name)).stat()
+            stat = (top / os.fsdecode(name)).stat()
         except OSError:
             continue
         digest.update(name + f"\0{stat.st_size}\0{stat.st_mtime_ns}\0".encode())

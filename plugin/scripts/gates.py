@@ -24,6 +24,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -162,6 +163,33 @@ def run_gate(name: str, command: str, cwd: Path, log_dir: Path, timeout: int, ex
                     f"nothing\n{_report(log)}\n      full log: {log}")
     _remember(cache, key)
     return None
+
+
+def cannot_run(name: str, command: str | None, cwd: Path, timeout: object, expects: object) -> str | None:
+    """Why run_gate could not judge this gate, or None. For a caller that must tell that apart from a failure:
+    `heavy` reports a missing executable as an ordinary exit 127, after the wait for memory, and a wrongly typed
+    value raises. `expects` is the [done.expect] table."""
+    why = ""
+    pattern = expects.get(name) if isinstance(expects, dict) else None
+    try:
+        argv = shlex.split(command or "")
+        if not argv:
+            why = f"[commands].{name} is empty"
+        elif not (isinstance(timeout, (int, float)) and timeout > 0):
+            why = f"[done].gate_timeout_s must be a number above 0, not {timeout!r}"
+        elif not isinstance(expects, dict):
+            why = "[done.expect] must be a table"
+        elif pattern and not isinstance(pattern, str):
+            why = f"[done.expect].{name} must be a pattern string, not {pattern!r}"
+        elif not shutil.which(str(cwd / argv[0]) if os.sep in argv[0] else argv[0]):
+            why = f"`{argv[0]}` is not an executable that can be found"
+        elif pattern:
+            re.compile(pattern)
+    except re.error:
+        pass  # run_gate says so after the gate has run, so a failing exit still counts
+    except (ValueError, OverflowError, RecursionError) as error:
+        why = f"`{command}`: {error}"
+    return f"gate '{name}' could not be run: {why}" if why else None
 
 
 def config_error(config: dict) -> str | None:
