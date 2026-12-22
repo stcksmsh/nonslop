@@ -11,7 +11,7 @@ From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:"
 
 ## 0.2.114
 
-A plain session (a main session on no slice that is no coordinator) now gets the slop check when it stops, on by default. It judges only what the session itself changed since its start: files of commits it made that are not on the remote default branch, and files whose content differs from what was uncommitted then. A blocking finding keeps it working once per set; `gate-tampered` and advisories do not count. It never runs on an unchanged tree, lets go after 60 s or when slopstop crashes, and says so. Sessions that started before the update are not checked, and slice sessions, builders and coordinators behave as before.
+A plain session (a main session on no slice that is no coordinator) now gets the slop check when it stops, on by default. It judges only what the session itself changed since its start: files of commits it made that are not on the remote default branch, and files whose content differs from what was uncommitted then. A blocking finding keeps it working once per set, and again if it is fixed and then written again; `gate-tampered` and advisories do not count. It never runs on an unchanged tree, lets go after 60 s or when slopstop crashes, and says so. A resumed session records its start anew (a new `SessionStart` hook for `resume`), so work done in between is not blamed on it. A session that started before the update is not checked until it is resumed, and slice sessions, builders and coordinators behave as before.
 
 Upgrade: nothing. `[done] plain = false` turns both plain checks off.
 

@@ -26,6 +26,7 @@ one after an unchecked, delivered hand-back logs a block as `undelivered` and ex
 """
 
 import contextlib
+import itertools
 import json
 import os
 import re
@@ -164,8 +165,9 @@ def check(hook_input: dict, on_handback: bool, config: dict, root: Path, release
     return result.returncode
 
 
-def session_changes(top: Path, start: dict) -> tuple[str, set[str]]:
-    """The diff base and the files the session changed since `start` (nonslop_config's `.start` record).
+def session_changes(top: Path, start: dict) -> tuple[str, set[str], set[str]]:
+    """The diff base, the files the session changed since `start` (nonslop_config's `.start` record) and the
+    files that also changed in commits since then that are not its own.
 
     After a branch switch or a rebase the start's HEAD is no ancestor, and only uncommitted work counts."""
     code, head = git_out(["rev-parse", "-q", "--verify", "HEAD"], top)
@@ -176,31 +178,61 @@ def session_changes(top: Path, start: dict) -> tuple[str, set[str]]:
     if not base:  # no commit to compare with: everything is new
         base = git_out(["hash-object", "-t", "tree", os.devnull], top)[1]
     changed = set(dirty_files(top) or {})
+    others: set[str] = set()
     if ancestor and head and head != began:
-        changed |= committed_files(top, f"{began}..{head}" if began else head, start["since"])
+        mine, others = committed_files(top, f"{began}..{head}" if began else head, start["since"])
+        changed |= mine
     before = start["files"]
-    return base, {name for name in changed if name not in before or before[name] != file_mark(top / name)}
+    return base, {name for name in changed if name not in before or before[name] != file_mark(top / name)}, others
 
 
-def committed_files(top: Path, span: str, since: int) -> set[str]:
-    """Files of the commits in `span` the session is to answer for: made since its start, not on the remote
-    default branch, and either on no remote or made in this checkout, so what a pull brought in is not its."""
+def committed_files(top: Path, span: str, since: int) -> tuple[set[str], set[str]]:
+    """Files of the commits in `span`: those the session is to answer for, and those of the other commits.
+
+    Its own were made since its start, are not on the remote default branch, and are either on no remote or
+    made in this checkout, so what a pull brought in is not its."""
     default = f"origin/{default_branch(top)}"
     known = git_out(["rev-parse", "-q", "--verify", default], top)[0] == 0
-    listed = git_out(["log", "--no-merges", "--format=%H %ct", span, *([f"^{default}"] if known else [])], top)[1]
-    recent = [sha for sha, when in (line.split() for line in listed.splitlines()) if int(when) >= since]
-    if not recent:
-        return set()
-    unpushed = set(git_out(["rev-list", span, "--not", "--remotes"], top)[1].split())
-    moves = git_out(["log", "-g", "-n", "500", "--format=%H%x09%gs", "HEAD"], top)[1]
-    made = {sha for sha, _, what in (line.partition("\t") for line in moves.splitlines()) if MADE_HERE.search(what)}
-    judged = [sha for sha in recent if sha in unpushed or sha in made]
-    if not judged:
+    # log.showSignature would put the signature's text between the lines read here
+    listed = git_out(["log", "--no-merges", "--no-show-signature", "--format=%H %ct", span,
+                      *([f"^{default}"] if known else [])], top)[1]
+    recent = [words[0] for line in listed.splitlines()
+              if len(words := line.split()) == 2 and words[1].isdigit() and int(words[1]) >= since]
+    judged: set[str] = set()
+    if recent:
+        unpushed = set(git_out(["rev-list", span, "--not", "--remotes"], top)[1].split())
+        log = git_out(["log", "-g", "-n", "500", "--no-show-signature", "--date=unix", "--format=%H%x09%gd%x09%gs",
+                       "HEAD"], top)[1]
+        moves = [parts for line in log.splitlines() if len(parts := line.split("\t", 2)) == 3]
+        made = {sha for sha, _, what in moves if MADE_HERE.search(what)}
+        # a pull from a URL or a path leaves what it brought on no remote ref
+        for (new, when, what), (old, _, _) in itertools.pairwise(moves):
+            if what.startswith("pull") and not MADE_HERE.search(what) and int(re.sub(r"\D", "", when) or 0) >= since:
+                unpushed -= set(git_out(["rev-list", f"{old}..{new}"], top)[1].split())
+        judged = {sha for sha in recent if sha in unpushed or sha in made}
+    rest = set(git_out(["rev-list", "--no-merges", span], top)[1].split()) - judged
+    return commit_files(top, judged), commit_files(top, rest)
+
+
+def commit_files(top: Path, shas: set[str]) -> set[str]:
+    if not shas:
         return set()
     result = subprocess.run(["git", "diff-tree", "--stdin", "-r", "--root", "--no-renames", "--no-commit-id",
-                             "--name-only", "-z"], cwd=top, input="".join(f"{sha}\n" for sha in judged).encode(),
+                             "--name-only", "-z"], cwd=top, input="".join(f"{sha}\n" for sha in shas).encode(),
                             capture_output=True, timeout=20, check=False)
     return {os.fsdecode(name) for name in result.stdout.split(b"\0") if name}
+
+
+def plain_git_env() -> dict[str, str]:
+    """The environment with git config that keeps `a/` and `b/` in diffs, which slopstop reads the names by."""
+    env = dict(os.environ)
+    given = env.get("GIT_CONFIG_COUNT", "")
+    count = int(given) if given.isdigit() else 0
+    for key in ("diff.mnemonicPrefix", "diff.noprefix"):
+        env[f"GIT_CONFIG_KEY_{count}"], env[f"GIT_CONFIG_VALUE_{count}"] = key, "false"
+        count += 1
+    env["GIT_CONFIG_COUNT"] = str(count)
+    return env
 
 
 def slop_findings(top: Path, base: str) -> list[dict] | str:
@@ -208,7 +240,7 @@ def slop_findings(top: Path, base: str) -> list[dict] | str:
     # -I: the tree being judged must not get to stand in for a module of the check
     process = subprocess.Popen([sys.executable, "-I", str(slices.SLOP), "check", "--base", base, "--json"], cwd=top,
                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                               errors="replace", start_new_session=True)
+                               errors="replace", start_new_session=True, env=plain_git_env())
     try:
         out, err = process.communicate(timeout=PLAIN_LIMIT_S)
     except subprocess.TimeoutExpired:
@@ -236,7 +268,8 @@ def plain_slop(config: dict, root: Path, cwd: Path, hook_input: dict, log) -> in
     if str(hook_input.get("last_assistant_message") or "").lstrip().startswith("BLOCKED"):
         log("skip", reason=f"{PLAIN}: BLOCKED")
         return 0
-    if top is None or start.get("top") != str(top):
+    if (top is None or start.get("top") != str(top) or not isinstance(start.get("head"), str)
+            or not isinstance(start.get("files"), dict) or type(start.get("since")) is not int):
         log("skip", reason=f"{PLAIN}: no start data")
         return 0
     record = session_file(config, root, session, ".plain-slop")
@@ -260,16 +293,18 @@ def plain_slop(config: dict, root: Path, cwd: Path, hook_input: dict, log) -> in
 
     # the start record was taken in the session's folder, which a later `cd` into the project leaves
     reverted = unchanged_since_start(config, root, root, session) or unchanged_since_start(config, root, cwd, session)
-    if reverted or state.get("stalled") or state.get("tree") == tree_state(root):
+    # taken before the check, so a file written while it runs is judged at the next stop
+    tree = "" if reverted or state.get("stalled") else tree_state(root)
+    if reverted or state.get("stalled") or state.get("tree") == tree:
         log("skip", reason=f"{PLAIN}: {'over the time limit before' if state.get('stalled') else 'unchanged'}")
         if untold := state.pop("untold", []):
             # what a block named is still there, and the agent stops without a change
             state["told"] = state.get("blocked", [])
             keep("" if reverted else left(untold))
         return 0
-    base, changed = session_changes(top, start)
+    base, changed, others = session_changes(top, start)
     found = slop_findings(top, base) if changed else []
-    state["tree"] = tree_state(root)
+    state["tree"] = tree
     state.pop("untold", None)
     if found == "limit":
         state["stalled"] = True
@@ -283,12 +318,15 @@ def plain_slop(config: dict, root: Path, cwd: Path, hook_input: dict, log) -> in
         return 0
     found = [f for f in found
              if f.get("sev") == "block" and f.get("rule") != "gate-tampered" and f.get("file") in changed]
+    # without line numbers, the finding's own or one in its message, which move with every edit above them
+    marks = {json.dumps([f.get("rule"), f.get("file"), re.sub(r":\d+\b", ":N", str(f.get("msg")))]) for f in found}
+    # a finding that is gone is forgotten, so the same one written again blocks again
+    for key in ("blocked", "told"):
+        state[key] = sorted(marks & set(state.get(key, [])))
     if not found:
         log("pass", reason=PLAIN)
         keep()
         return 0
-    # without the line number, which moves with every edit above it
-    marks = {json.dumps([f.get("rule"), f.get("file"), f.get("msg")]) for f in found}
     lines = [f"{f.get('file')}:{f.get('line')} [{f.get('rule')}] {f.get('msg')}" for f in found]
     blocked = set(state.get("blocked", []))
     if marks - blocked and not hook_input.get("stop_hook_active"):
@@ -300,9 +338,9 @@ def plain_slop(config: dict, root: Path, cwd: Path, hook_input: dict, log) -> in
               file=sys.stderr)
         for finding, line in zip(found, lines, strict=True):
             print(f"  {line}" + (f"  -> {finding['hint']}" if finding.get("hint") else ""), file=sys.stderr)
-        if older := sorted({f["file"] for f in found if f["file"] in start["files"]}):
-            print(f"Uncommitted before this session and judged whole, so a finding there may be older than it: "
-                  f"{', '.join(older)}", file=sys.stderr)
+        if older := sorted({f["file"] for f in found if f["file"] in start["files"] or f["file"] in others}):
+            print("Also changed before this session or by commits that are not its own, and judged whole, so a "
+                  f"finding there may be older than it: {', '.join(older)}", file=sys.stderr)
         print("Fix them before you finish; do not suppress them, skip tests or edit lint config. If the user asked "
               "for what is reported (a test deleted, a dependency added), do not undo it: tell the user what the "
               "check reports, then stop. Do the same for a finding you can show is wrong.", file=sys.stderr)

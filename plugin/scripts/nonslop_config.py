@@ -3,6 +3,7 @@
 # annotations stay unevaluated, so an older Python loads this far and the hooks can say it is too old
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import importlib
 import json
@@ -351,8 +352,18 @@ def _record_start_files(config: dict, root: Path, cwd: Path, session_id: str) ->
     if files is None:
         return
     code, head = git_out(["rev-parse", "-q", "--verify", "HEAD"], top)
+    if code != 0 and git_out(["rev-parse", "--git-dir"], top)[0] != 0:  # out of time, not "no commit yet"
+        return
     write_json(session_file(config, root, session_id, ".start"),
                {"top": str(top), "head": head if code == 0 else "", "since": since, "files": files})
+
+
+def record_session_resume(config: dict, root: Path, cwd: Path, session_id: str) -> None:
+    """Take the start data anew, so what changed between the sessions is not blamed on the resumed one.
+    The old data goes first: when new data cannot be taken, there is no plain slop check."""
+    with contextlib.suppress(OSError):  # an unwritable scratch dir: a hook of a resume says nothing
+        session_file(config, root, session_id, ".start").unlink(missing_ok=True)
+        _record_start_files(config, root, cwd, session_id)
 
 
 def record_session_start(config: dict, root: Path, cwd: Path, session_id: str) -> None:

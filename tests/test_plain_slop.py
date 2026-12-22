@@ -85,8 +85,8 @@ def cloned(work: Path, name: str) -> tuple[Path, Path]:
     return path, other
 
 
-def hook(script: str, payload: dict) -> tuple[int, str, str]:
-    result = subprocess.run([sys.executable, str(PLUGIN / "scripts" / script)], input=json.dumps(payload),
+def hook(script: str, payload: dict, *args: str) -> tuple[int, str, str]:
+    result = subprocess.run([sys.executable, str(PLUGIN / "scripts" / script), *args], input=json.dumps(payload),
                             capture_output=True, text=True, check=False, env=ENV)
     return result.returncode, result.stdout, result.stderr
 
@@ -345,6 +345,168 @@ def test_shadowing_module(work: Path) -> None:
           (code, err))
 
 
+SIGNER = """#!/usr/bin/env python3
+import sys
+if "--verify" in sys.argv:
+    print("[GNUPG:] GOODSIG 0 t")
+    print("gpg: Signature made today", file=sys.stderr)
+else:
+    sys.stdin.read()
+    print("[GNUPG:] SIG_CREATED ", file=sys.stderr)
+    print("-----BEGIN PGP SIGNATURE-----\\nx\\n-----END PGP SIGNATURE-----")
+"""
+LONG = """def total(items):
+    result = 0
+    for item in items:
+        price = item["price"]
+        count = item["count"]
+        if count > 0:
+            result += price * count
+        else:
+            result -= price
+    if result < 0:
+        result = 0
+    return round(result, 2)
+"""
+COPY = LONG.replace("total", "amount").replace("item", "row").replace("result", "acc")
+
+
+def resume(path: Path, session: str = "s", **extra: str) -> tuple[int, str, str]:
+    return hook("session_start.py", {"cwd": str(path), "session_id": session, "hook_event_name": "SessionStart",
+                                     "source": "resume", **extra}, "--resume")
+
+
+def test_resume(work: Path) -> None:
+    hooks = json.loads((PLUGIN / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]["SessionStart"]
+    check("hooks.json runs --resume on a resumed session",
+          any(g["matcher"] == "resume" and g["hooks"][0]["command"].endswith("session_start.py --resume")
+              for g in hooks), hooks)
+    path = repo(work, "resume")
+    start(path)
+    stop(path)
+    write(path, "app.py", BAD)
+    record = path / "scratch" / "nonslop" / "sessions"
+    tree = (record / "s.txt").read_bytes()
+    old = (record / "s.start").read_bytes()
+    result = resume(path, agent_id="a1")
+    check("a subagent's resume leaves the parent's data", quiet(result) and (record / "s.start").read_bytes() == old,
+          result)
+    result = resume(path)
+    check("a resume prints nothing and leaves the tree record", result == (0, "", "")
+          and (record / "s.txt").read_bytes() == tree and (record / "s.start").read_bytes() != old, result)
+    write(path, "other.py", CLEAN)
+    result = stop(path)
+    check("work done between the sessions is not blamed", quiet(result), result)
+    (path / ".git" / "index").write_bytes(b"not an index")
+    result = resume(path)
+    check("a resume that cannot take the data removes the old", result[0] == 0 and not (record / "s.start").exists(),
+          result)
+
+
+def test_fixed_and_written_again(work: Path) -> None:
+    path = repo(work, "again")
+    start(path)
+    write(path, "app.py", BAD)
+    first = stop(path)[0]
+    write(path, "app.py", CLEAN + "\n\nTWO = 2\n")
+    second = stop(path, active=True)[0]
+    write(path, "app.py", BAD)
+    third = stop(path)[0]
+    check("a finding fixed and then written again blocks again", (first, second, third) == (2, 0, 2),
+          (first, second, third))
+
+
+def test_clone_line_moves(work: Path) -> None:
+    path = repo(work, "clone")
+    commit(path, "app.py", LONG)
+    start(path)
+    write(path, "copy.py", COPY)
+    code, _, err = stop(path)
+    check("a copied function blocks", code == 2 and "copy.py" in err and "app.py:" in err, (code, err))
+    write(path, "app.py", "ONE = 1\n\n\n" + LONG)
+    code, out, err = stop(path)
+    check("and does not block again when the original moves", code == 0, (code, out, err))
+
+
+def test_git_config(work: Path) -> None:
+    for key in ("diff.mnemonicPrefix", "diff.noprefix"):
+        path = repo(work, key)
+        git(path, "config", key, "true")
+        start(path)
+        write(path, "app.py", BAD)
+        code, _, err = stop(path)
+        check(f"a finding in a tracked file blocks with {key}", code == 2 and "app.py:4" in err, (code, err))
+    path = repo(work, "signed")
+    signer = work / "signer.py"
+    signer.write_text(SIGNER, encoding="utf-8")
+    signer.chmod(0o755)
+    for key, value in (("gpg.program", str(signer)), ("log.showSignature", "true")):
+        git(path, "config", key, value)
+    start(path)
+    write(path, "app.py", BAD)
+    git(path, "commit", "-qS", "-am", "Signed")
+    code, _, err = stop(path)
+    check("a signed commit with log.showSignature is judged", code == 2 and "Traceback" not in err, (code, err))
+
+
+def test_broken_record(work: Path) -> None:
+    path = repo(work, "broken-record")
+    start(path)
+    write(path, "app.py", BAD)
+    record = path / "scratch" / "nonslop" / "sessions" / "s.start"
+    good = json.loads(record.read_text(encoding="utf-8"))
+    for data in ({"top": good["top"]}, {**good, "since": "now"}):
+        record.write_text(json.dumps(data), encoding="utf-8")
+        result = stop(path)
+        check(f"a start record with {sorted(data)} and since={data.get('since')!r} is no start data", quiet(result),
+              result)
+
+
+def test_written_during_the_check(work: Path) -> None:
+    path = repo(work, "during")
+    start(path)
+    write(path, "note.py", CLEAN)
+    real, calls = slop_stop.slop_findings, []
+
+    def slow(*args: object) -> list:
+        calls.append(args)
+        write(path, "late.py", f"LATE = {len(calls)}\n")
+        return []
+
+    slop_stop.slop_findings = slow
+    try:
+        in_process(path)
+        in_process(path)
+        check("a file written while the check runs is judged at the next stop", len(calls) == 2, calls)
+    finally:
+        slop_stop.slop_findings = real
+
+
+def test_older_commits(work: Path) -> None:
+    path = repo(work, "older")
+    git(path, "checkout", "-q", "-b", "feature")
+    write(path, "app.py", BAD)
+    subprocess.run(["git", "commit", "-qam", "Old work"], cwd=path, check=True,
+                   env={**ENV, "GIT_COMMITTER_DATE": "2020-01-01T00:00:00Z"})
+    git(path, "checkout", "-q", "main")
+    start(path)
+    git(path, "checkout", "-q", "feature")
+    write(path, "app.py", BAD + "\nTWO = 2\n")
+    code, _, err = stop(path)
+    check("a finding from commits that are not the session's gets the note",
+          code == 2 and "older than it: app.py" in err, (code, err))
+
+
+def test_pull_by_path(work: Path) -> None:
+    path, other = cloned(work, "by-path")
+    start(path)
+    commit(other, "theirs.py", BAD)
+    git(other, "push", "-q")
+    git(path, "pull", "-q", "--ff-only", str(work / "by-path.git"), "main")
+    result = stop(path)
+    check("commits pulled from a path are not blamed", quiet(result), result)
+
+
 def test_odd_places(work: Path) -> None:
     path = work / "empty"
     path.mkdir()
@@ -385,6 +547,14 @@ def run_tests(work: Path) -> None:
     test_crash_and_limit(work)
     test_shadowing_module(work)
     test_odd_places(work)
+    test_resume(work)
+    test_fixed_and_written_again(work)
+    test_clone_line_moves(work)
+    test_git_config(work)
+    test_broken_record(work)
+    test_written_during_the_check(work)
+    test_older_commits(work)
+    test_pull_by_path(work)
 
 
 def main() -> int:

@@ -169,6 +169,7 @@ The hooks come from the plugin itself, [hooks/hooks.json](../../plugin/hooks/hoo
 | Event | Matcher | Runs | Status |
 |---|---|---|---|
 | `SessionStart` | `startup\|clear\|compact` | `scripts/session_start.py` | stable |
+| `SessionStart` | `resume` | `scripts/session_start.py --resume` | stable |
 | `PreCompact` | `auto\|manual` | `scripts/pre_compact.py` | stable |
 | `SubagentStart` | `^nonslop:(builder\|reviewer)$` | `scripts/session_start.py --subagent` | stable |
 | `PreToolUse` | `Edit\|Write\|MultiEdit\|NotebookEdit\|Bash` | `tools/slopstop/slop.py hook pre` | stable |

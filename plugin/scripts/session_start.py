@@ -12,6 +12,8 @@
   session_start.py --subagent   SubagentStart hook: the same rules as additionalContext JSON, so
                                 builders and reviewers start with them. No state file: a subagent
                                 gets its task from its prompt.
+  session_start.py --resume     SessionStart hook on resume: takes anew what slop-stop compares a plain
+                                session's changes with. Prints nothing.
   session_start.py --print      Plain text for a human (`nonslop rules`).
   session_start.py --subagent-stop
                                 SubagentStop hook: marks the agent's scratch directory finished, for
@@ -38,6 +40,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from nonslop_config import (  # noqa: E402
     TOO_OLD,
+    ConfigError,
     default_branch,
     find_config,
     git_deadline,
@@ -45,6 +48,7 @@ from nonslop_config import (  # noqa: E402
     load_checked_config,
     main_root,
     read_hook_input,
+    record_session_resume,
     record_session_start,
     remote_session,
     session_file,
@@ -541,11 +545,25 @@ def late_start(config: dict, root: Path, hook_input: dict) -> int:
     return 0
 
 
+def resume(hook_input: dict) -> int:
+    """Only the start data of the plain slop check: nothing is printed and no other record changes."""
+    session_id = hook_input.get("session_id")
+    if not session_id or hook_input.get("agent_id"):  # a subagent carries its parent's session id
+        return 0
+    git_deadline(GIT_BUDGET_S)
+    with contextlib.suppress(ConfigError):  # the other hooks report a broken config
+        if loaded := load_checked_config(start_dir(hook_input)):
+            record_session_resume(*loaded, start_dir(hook_input), session_id)
+    return 0
+
+
 def main() -> int:
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
     hook_input = {} if mode == "--print" else read_hook_input()
     if mode == "--late" and (not hook_input.get("session_id") or hook_input.get("agent_id")):
         return 0  # before any config read: this runs on every tool call
+    if mode == "--resume":
+        return resume(hook_input)
     if mode != "--print":
         git_deadline(GIT_BUDGET_S)
     if mode not in ("--print", "--subagent", "--late"):
