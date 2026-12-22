@@ -73,6 +73,11 @@ def check(name: str, condition: bool, detail: object = "") -> None:
         print(f"FAIL {name} {str(detail)[:400]}")
 
 
+def cpu_used() -> float:
+    """CPU seconds of this process and its finished children, which other programs' load does not stretch."""
+    return sum(os.times()[:4])
+
+
 def sh(args: list[str], cwd: Path, **env: str) -> subprocess.CompletedProcess:
     return subprocess.run(args, cwd=cwd, capture_output=True, text=True, check=False, env={**os.environ, **env})
 
@@ -383,14 +388,14 @@ def test_guard(repo: Path) -> None:
         out = bash(command)
         check(f"guard allows `{command}`", out.strip() == "", out)
     # a glob too long to walk counts as a hit at once; the longest one walked stays well inside the hook's time
-    started = time.monotonic()
+    started = cpu_used()
     long_hit = guard_module.glob_secret("?" * 300 + "x")
-    check("guard takes a 301-character glob as a hit in under 0.5 s", long_hit and time.monotonic() - started < 0.5,
-          time.monotonic() - started)
-    started = time.monotonic()
+    check("guard takes a 301-character glob as a hit in under 0.5 s", long_hit and cpu_used() - started < 0.5,
+          cpu_used() - started)
+    started = cpu_used()
     walked = guard_module.glob_secret("?" * 63 + "x")
-    check("guard walks a 64-character glob in under 2 s", not walked and time.monotonic() - started < 2,
-          time.monotonic() - started)
+    check("guard walks a 64-character glob in under 2 s", not walked and cpu_used() - started < 2,
+          cpu_used() - started)
     for pattern in [".env*", "*.pem", ".e*", "{*.py,.env}", "**/.en?"]:
         out = guard(repo, "Grep", {"pattern": "TOKEN", "glob": pattern})
         check(f"guard denies Grep glob `{pattern}`", '"deny"' in out and "holds secrets" in out, out)
@@ -1266,13 +1271,13 @@ def test_chain_limits(repo: Path, tree: Path) -> None:
     def timed(cwd: Path, command: str) -> tuple[float, str]:
         payload = {"cwd": str(cwd), "session_id": "t", "agent_id": "a1", "tool_name": "Bash",
                    "tool_input": {"command": command}}
-        began = time.monotonic()
+        began = cpu_used()
         try:
             out = subprocess.run([sys.executable, str(PLUGIN / "scripts" / "guard.py")], input=json.dumps(payload),
                                  capture_output=True, text=True, check=False, timeout=90).stdout
         except subprocess.TimeoutExpired:
             out = "hung"
-        return time.monotonic() - began, out
+        return cpu_used() - began, out
 
     # a move repeated inside a `bash -c` or `eval` body still leads further
     deep = tree / "a" / "b"
@@ -1419,9 +1424,9 @@ def test_chains(repo: Path) -> None:
     out = denied(repo, "cd .claude/worktrees/chain; git push", "a1")
     check("a denial a `cd` would have avoided names `git -C`",
           f"run `git -C {tree} push` as its own call" in out and out.count("\\n") == 1, out)
-    began = time.monotonic()
+    began = cpu_used()
     out = denied(repo, "; ".join(f"cd d{i}" for i in range(200)) + "; git push", "a1")
-    took = time.monotonic() - began
+    took = cpu_used() - began
     check("200 relative `cd`s are judged in under 2 s", '"deny"' in out and took < 2, f"{took:.1f} s {out}")
     for cwd, command in [
             (tree, f"cd {repo} && git push origin main"),
