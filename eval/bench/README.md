@@ -30,8 +30,8 @@ It tells whether a `nonslop` result comes from the written rules or from the hoo
 that enforce them. `--setup` copies the exported plugin, from the same commit, and
 cuts its `hooks/hooks.json` down to the `session_start.py` entries of `SessionStart`
 and `SubagentStart`. Every other hook goes, new kinds included, and so do the
-`session_start.py` entries that run after tools and prompts or at `SubagentStop`:
-they print nothing when `SessionStart` already ran. `--setup` fails if no
+`session_start.py` entries that run after tools and prompts, at `SubagentStop` or on
+a resumed session: they print nothing when `SessionStart` already ran. `--setup` fails if no
 `SessionStart` entry is left. The workspace is prepared as for `nonslop`, and no
 hook can deny or block.
 
