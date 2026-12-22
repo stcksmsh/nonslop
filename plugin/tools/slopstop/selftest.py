@@ -666,6 +666,13 @@ TOKEN_CASES = [
     ("js: a quoted string inside template code", ".js", "`a ${'b c'} d`", "` I $ { S } I `"),
     ("py: a triple-quoted docstring over several lines", ".py", "\'\'\'\ntwo words\n\'\'\'", "S S S"),
     ("py: apostrophes in a docstring stay in it", ".py", "\'\'\'\nit's # x\n\'\'\'\n(\n)\n'x'", "S S S ( ) S"),
+    ("py: a double-quoted docstring", ".py", '''"""\ntwo words\n"""''', "S S S"),
+    ("py: quotes in a double-quoted docstring stay in it", ".py", '''"""\nit's "x # y\n"""\n(\n)''', "S S S ( )"),
+    ("py: a prefixed docstring with an escaped triple quote", ".py", r'''rb"""a \""" b""" x''', "I S S S I"),
+    ("js: a regex holding three quotes is no docstring", ".js", "a = /'''/\nf()\nb = /'''/",
+     "I = / S ' / I ( ) I = / S ' /"),
+    *((f"rust: {s} is one string", ".rs", s + "; y('a')", "S ; I ( S )") for s in (
+        '''r#"it's "x""#''', '''br##"a "# b\n// c"##''', r'''r"C:\\"''')),
 ]
 
 # Two impls that share only short signatures around `name`, whose bodies differ unless given the same one.
@@ -708,6 +715,29 @@ BODY_B = """\
         }"""
 
 
+# `total` follows a docstring whose quotes must not turn it into string content.
+TOTAL = D("""\
+    def total(rows, limit):
+        out = 0
+        for row in rows:
+            if row.skip:
+                continue
+            for cell in row.cells:
+                if cell > limit:
+                    out += limit
+                elif cell:
+                    out += cell
+        return out
+    """)
+QUOTE_IN_DOCSTRING = '''def show():
+    """
+    >>> print("It's " + green('OK'))
+    """
+# it's colored
+
+'''
+
+
 def tokenizer_checks(check) -> None:
     import semantic  # noqa: PLC0415
 
@@ -726,6 +756,12 @@ def tokenizer_checks(check) -> None:
             added = {"b.rs": set(range(1, 40))}
             got = semantic.clone_checks(root, added, ["a.rs", "b.rs"], {}, root / "cache")
         check(f"rust: {name}", bool(got) == dup, f"got={got}")
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "a.py").write_text(QUOTE_IN_DOCSTRING + TOTAL + '\n\ndef name():\n    return "x"\n')
+        (root / "b.py").write_text("import os\n\n" + TOTAL)
+        got = semantic.clone_checks(root, {"b.py": set(range(1, 20))}, ["a.py", "b.py"], {}, root / "cache")
+    check("py: a duplicate after a docstring with quotes in it is found", bool(got), f"got={got}")
 
 
 def git(root, *a):

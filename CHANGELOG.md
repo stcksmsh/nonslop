@@ -11,7 +11,7 @@ From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:"
 
 ## 0.2.112
 
-The `near-duplicate-code` check no longer reads the quote of a Rust lifetime or loop label as the start of a string. That swallowed everything up to the next apostrophe in the file, so files sharing only trait boilerplate were reported as duplicates and real duplicates in the swallowed stretch were missed. In other languages a single-quoted literal now ends on its own line; Python triple-quoted docstrings tokenize as before. The clone fingerprint cache is now `clones-v3.json`, so fingerprints from the old tokenizer are not reused.
+The `near-duplicate-code` check no longer reads the quote of a Rust lifetime or loop label as the start of a string. That swallowed everything up to the next apostrophe in the file, so files sharing only trait boilerplate were reported as duplicates and real duplicates in the swallowed stretch were missed. In other languages a single-quoted literal now ends on its own line. A Python triple-quoted string is now read as one string, so a quote inside a docstring no longer hides the code after it; a docstring without quotes in it tokenizes as before. A Rust raw string is read as one string. The clone fingerprint cache is now `clones-v3.json`, so fingerprints from the old tokenizer are not reused.
 
 Upgrade: nothing.
 

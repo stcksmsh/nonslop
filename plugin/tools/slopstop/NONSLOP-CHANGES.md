@@ -417,6 +417,6 @@ new skip" and "test gaming: skipif on a CI variable is a new skip".
 ## 2026-12-22: Rust lifetimes are not strings in the clone check
 
 `semantic.py`: `tokenize` and `fingerprints` take the file suffix. For `.rs` (`RS_TOK`) a quote is a literal
-only around one character or escape; elsewhere a single-quoted literal ends on its own line, and a Python
-`'''` docstring is matched whole. The fingerprint cache is `clones-v3.json`. `selftest.py`: `TOKEN_CASES`
+only around one character or escape, and a raw string (`r#"..."#`) is one string; elsewhere a single-quoted
+literal ends on its own line. For `.py` (`PY_TOK`) both kinds of triple-quoted string are matched whole. The fingerprint cache is `clones-v3.json`. `selftest.py`: `TOKEN_CASES`
 and `tokenizer_checks`.

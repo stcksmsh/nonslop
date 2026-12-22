@@ -420,12 +420,16 @@ KEYWORDS = set("""fn let if else for while match return loop break continue use 
 static as in def class import from try except with elif and or not is None True False yield await async where type
 unsafe move ref crate super Some Ok Err None""".split())
 CONTROL = {"if", "else", "for", "while", "match", "return", "loop", "break", "continue", "elif", "except", "try"}
-_TOK = r"//[^\n]*|#[^\n]*|/\*.*?\*/|\"(?:\\.|[^\"\\])*\"|%s|[A-Za-z_]\w*|\d[\w.]*|\S"
+_TOK = r"//[^\n]*|#[^\n]*|/\*.*?\*/|%s|\"(?:\\.|[^\"\\])*\"|[A-Za-z_]\w*|\d[\w.]*|\S"
 # A single-quoted literal ends on its own line, or a stray quote swallows the code up to the next one.
-# A Python triple-quoted docstring is the exception and is matched whole.
-TOK = re.compile(_TOK % r"\'\'\'(?:\\.|[^\\])*?\'\'\'|'(?:\\.|[^'\\\n])*'", re.S)
+_QUOTED = r"'(?:\\.|[^'\\\n])*'"
+TOK = re.compile(_TOK % _QUOTED, re.S)
+# A Python triple-quoted string is matched whole: split at its third quote, a quote inside it inverts the rest.
+PY_TOK = re.compile(_TOK % (r"\"\"\"(?:\\.|[^\\])*?\"\"\"|\'\'\'(?:\\.|[^\\])*?\'\'\'|" + _QUOTED), re.S)
 # In Rust a quote also starts a lifetime or loop label, so only one character or escape is a literal.
-RS_TOK = re.compile(_TOK % r"'(?:\\(?:u\{\w*\}|x\w\w|[^\n])|[^'\\\n])'", re.S)
+# A raw string has no escapes and may hold quotes and `#`.
+RS_TOK = re.compile(_TOK % r"[bc]?r(?P<h>#*)\".*?\"(?P=h)|'(?:\\(?:u\{\w*\}|x\w\w|[^\n])|[^'\\\n])'", re.S)
+TOKS = {".py": PY_TOK, ".rs": RS_TOK}
 WIN = 40
 SAMPLE = 3  # keep windows whose hash % SAMPLE == 0 (winnowing-lite)
 CLONE_EXT = {".rs", ".py", ".kt", ".java", ".c", ".h", ".cc", ".cpp", ".hpp", ".ts", ".tsx", ".js", ".go", ".lua"}
@@ -436,16 +440,16 @@ def tokenize(text: str, suffix: str = ""):
     out = []
     line = 1
     pos = 0
-    for m in (RS_TOK if suffix == ".rs" else TOK).finditer(text):
+    for m in TOKS.get(suffix, TOK).finditer(text):
         line += text.count("\n", pos, m.start())
         pos = m.start()
         t = m.group(0)
         if t.startswith("//") or (t.startswith("#") and not t.startswith("#[") and not t.startswith("#!")) or t.startswith("/*"):
             continue
-        if t.startswith("'''"):  # three tokens, as for a double-quoted docstring
+        if t.startswith(('"""', "'''")):  # three tokens: what a docstring without quotes in it has always given
             out += [("S", line), ("S", line), ("S", line + t.count("\n"))]
             continue
-        if t[0] in "\"'" and len(t) > 1:
+        if len(t) > 1 and (t[0] in "\"'" or (t[0] != "#" and t.endswith(('"', "#")))):  # the latter: raw strings
             t = "S"
         elif t[0].isdigit():
             t = "N"
