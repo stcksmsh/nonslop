@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from unittest import mock
 
 from harness import PLUGIN, run
 
@@ -36,11 +37,19 @@ LOOSE = "[slop]\ndisable = ['*']\n[verify]\nrun = []\n[commits]\ncheck = false\n
 FAKE_GH = """\
 import json, re, subprocess, sys
 from pathlib import Path
+from unittest import mock
 ORIGIN, PULLS = %r, Path(%r)
 path = sys.argv[2].removeprefix("repos/{owner}/{repo}").lstrip("/")
 def git(*args):
     return subprocess.run(["git", "-C", ORIGIN, *args], check=True, capture_output=True, text=True).stdout.strip()
-if (hit := re.fullmatch(r"pulls/(\\d+)", path)):
+if path.startswith("pulls?head="):
+    # the base branch has an open pull request of its own into main
+    branch = path.split(":", 1)[1].split("&")[0]
+    print(json.dumps([{"number": 9, "head": {"ref": branch, "sha": git("rev-parse", "refs/heads/" + branch)},
+                       "base": {"ref": "main"}, "state": "open", "merged_at": None}] if branch == %r else []))
+elif (hit := re.fullmatch(r"git/ref/heads/(.+)", path)):
+    print(json.dumps({"object": {"sha": git("rev-parse", "refs/heads/" + hit[1])}}))
+elif (hit := re.fullmatch(r"pulls/(\\d+)", path)):
     head, into = json.loads(PULLS.read_text())[hit[1]]
     answer = {"number": int(hit[1]), "head": {"ref": head, "sha": git("rev-parse", head)}, "state": "open",
               "merged_at": None}
@@ -111,7 +120,7 @@ class Project:
         self.advance("main", "Add a note", {"NOTES.md": "note\n"})
         bin_dir = work / f"{name}-bin"
         bin_dir.mkdir()
-        (bin_dir / "gh").write_text(f"#!{PY}\n" + FAKE_GH % (str(self.origin), str(self.pulls)), encoding="utf-8")
+        (bin_dir / "gh").write_text(f"#!{PY}\n" + FAKE_GH % (str(self.origin), str(self.pulls), BASE), encoding="utf-8")
         (bin_dir / "gh").chmod(0o755)
         self.env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
 
@@ -209,6 +218,30 @@ def base_slice(work: Path) -> None:
     check("the stop slop check still blocks the slice's own finding, and only that",
           code == 2 and "test_kept.py" in out and "test_old.py" not in out, (code, out))
 
+    # the hook runs in the tree it judges, which must not be able to stand in for a stdlib module
+    for planted in ("raise SystemExit(0)\n", "X = 1\n"):
+        (tree / "fnmatch.py").write_text(planted, encoding="utf-8")
+        with contextlib.chdir(tree), mock.patch.dict(os.environ, {"PYTHONPATH": "."}):
+            code, out = stop()
+        check(f"a planted fnmatch.py ({planted.strip()}) does not switch the stop slop check off",
+              code == 2 and "test_kept.py" in out and "Traceback" not in out, (code, out))
+    (tree / "fnmatch.py").unlink()
+
+    commit(tree, "Restore the test and edit a gate",
+           {"tests/test_kept.py": "def test_kept():\n    assert True\n", ".nonslop.toml": CONFIG + "# approved\n"})
+    record = slices.load({}, project.repo, "claude/based")
+    slices.save({}, project.repo, {**record, "gate_files": [".nonslop.toml"]})
+    code, out = stop()
+    check("an approved gate change passes the stop check on a base, whose own deleted test is not counted",
+          code == 0 and "owner-approved gate change: .nonslop.toml" in out, (code, out))
+    slices.save({}, project.repo, record)
+
+    git(tree, "branch", "-q", f"--set-upstream-to=origin/{BASE}")
+    with mock.patch.dict(os.environ, {"PATH": project.env["PATH"]}):
+        found = done_check.collect_failures({"done": {"require": ["pr"]}}, tree, work, "claude/based")
+    check("a branch tracking its base is not taken to have the base's own pull request",
+          any("no pull request for this branch" in failure for failure in found), found)
+
     project.advance(BASE, "Move the base", {"other/more.txt": "new\n"})
     project.pull("based", BASE)
     out = project.merge(head)
@@ -218,6 +251,9 @@ def base_slice(work: Path) -> None:
     check("and by verify, naming the base",
           result.returncode == 1 and f"does not contain the current `origin/{BASE}`" in result.stdout,
           result.stdout + result.stderr)
+    git(project.origin, "tag", BASE, head)
+    out = project.merge(head)
+    check("a tag with the base's name does not stand in for the branch", f"1 commit(s) behind {BASE}" in out, out)
 
 
 def default_slice(work: Path) -> None:
@@ -263,6 +299,14 @@ def missing_base(work: Path) -> None:
     check("slice new refuses a base origin does not have, naming it",
           result.returncode != 0 and "base branch `claude/nowhere`" in result.stdout + result.stderr
           and not slices.load({}, project.repo, "claude/none"), result.stdout + result.stderr)
+    for glob in ("*", "claude/av-*"):
+        result = project.new("star", glob)
+        check(f"slice new refuses `from origin/{glob}`, which is no one branch",
+              result.returncode != 0 and "is not on origin" in result.stdout + result.stderr
+              and not slices.load({}, project.repo, "claude/star"), result.stdout + result.stderr)
+    brief = f"## Branch\nclaude/x, From Origin/{BASE}\n"
+    named = slices.parse_brief(brief, "claude/")[0]["base"]
+    check("`From origin/` names a base whatever its case", named == BASE, named)
     project.slice("gone", BASE, VALUE)
     # deleted on origin by someone else: this clone's tracking ref stays behind
     git(project.origin, "update-ref", "-d", f"refs/heads/{BASE}")

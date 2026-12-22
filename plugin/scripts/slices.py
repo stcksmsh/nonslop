@@ -102,7 +102,7 @@ def parse_brief(text: str, prefix: str, root: Path | None = None) -> tuple[dict,
     branch = (re.split(r"[,\s]", found.get("branch", "").replace("`", "").strip(), maxsplit=1) or [""])[0]
     if branch and not branch.startswith(prefix):
         problems.append(f"branch `{branch}` does not start with `{prefix}`, so it would not be checked as a slice")
-    named = re.search(r"\bfrom\s+origin/([^\s,;()]+)", found.get("branch", "").replace("`", ""))
+    named = re.search(r"\bfrom\s+origin/([^\s,;()]+)", found.get("branch", "").replace("`", ""), re.I)
     scope_in: list[str] = []
     scope_out: list[str] = []
     words: dict[str, list[str]] = {"In:": [], "Gate files:": []}

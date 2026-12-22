@@ -2306,7 +2306,13 @@ class Guard:
         default = repo.get("default_branch") if isinstance(repo, dict) else None
         default = default if isinstance(default, str) else ""
         named = "the default branch" if into == default else f"`{into}`, the pull request's base,"
-        compare = self.api(f"{base}/compare/{urllib.parse.quote(into)}...{head}") if default else None
+        target = urllib.parse.quote(into)
+        if default and into != default:
+            # compare by the branch's commit: a bare name could be read as a tag of the same name
+            ref = self.api(f"{base}/git/ref/heads/{target}")
+            found = ref.get("object") if isinstance(ref, dict) else None
+            target = str(found.get("sha") or "") if isinstance(found, dict) else ""
+        compare = self.api(f"{base}/compare/{target}...{head}") if default and target else None
         behind = compare.get("behind_by") if isinstance(compare, dict) else None
         if not isinstance(behind, int):
             return [f"could not compare this head with {named} over the GitHub REST API, so it is not "

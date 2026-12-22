@@ -152,7 +152,8 @@ def slop_command(config: dict, cwd: Path, branch: str) -> list[str]:
         return [sys.executable, str(slices.SLOP), "hook", "stop"]
     code, base = git_out(["merge-base", f"origin/{against}", "HEAD"], cwd)
     # An unreadable base is passed on by name: slopstop then fails and blocks, rather than checking nothing.
-    return [sys.executable, "-c", ON_BASE, str(slices.SLOP.parent), base if code == 0 else f"origin/{against}"]
+    # -I: `-c` would otherwise import from the hook's cwd, which is the tree being judged, ahead of the stdlib.
+    return [sys.executable, "-I", "-c", ON_BASE, str(slices.SLOP.parent), base if code == 0 else f"origin/{against}"]
 
 
 def hand_back_message(hook_input: dict, on_handback: bool) -> str:

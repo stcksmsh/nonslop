@@ -68,8 +68,9 @@ def remote_head(root: Path, branch: str, fetch: bool = True, local: bool = True)
 
 def fetch_base(root: Path, base: str) -> bool:
     """Bring `origin/<base>` up to date. False when origin has no such branch (or cannot be read), so a
-    tracking ref left from before it was deleted is not compared with."""
-    return git_out(["fetch", "--quiet", "origin", f"+refs/heads/{base}:refs/remotes/origin/{base}"],
+    tracking ref left from before it was deleted is not compared with. A name that is not one branch name
+    (`*` would fetch every branch) is False too."""
+    return git_out(["check-ref-format", f"refs/heads/{base}"], root)[0] == 0 and git_out(["fetch", "--quiet", "origin", f"+refs/heads/{base}:refs/remotes/origin/{base}"],
                    root, timeout=120)[0] == 0
 
 
