@@ -420,3 +420,10 @@ new skip" and "test gaming: skipif on a CI variable is a new skip".
 only around one character or escape, and a raw string (`r#"..."#`) is one string; elsewhere a single-quoted
 literal ends on its own line. For `.py` (`PY_TOK`) both kinds of triple-quoted string are matched whole. The fingerprint cache is `clones-v3.json`. `selftest.py`: `TOKEN_CASES`
 and `tokenizer_checks`.
+
+## 2026-12-22: version and help flags, and changed requirements
+
+`slop.py`: `interpreter_text` returns nothing for a shell or interpreter whose only argument is a version
+or help flag (`--version`, `--help` and `EXIT_FLAGS`): it exits without reading a program. The
+`test-weakened` hints and deny reasons allow asserting the new behaviour where the task changed it; what
+is blocked is unchanged. `selftest.py`: cases for both.

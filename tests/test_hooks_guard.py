@@ -344,6 +344,7 @@ def test_scratch_and_symlinks(repo: Path) -> None:
                     "cd src && rm -rf x"]:
         out = bash(command)
         check(f"guard allows `{command}`", "symlink" not in out, out)
+    quoted_heredocs_next_to_a_removal(bash)
     (repo / "d" / "lnk2").unlink()
     (repo / "d").rmdir()
     (repo / "lnk").unlink()
@@ -351,6 +352,39 @@ def test_scratch_and_symlinks(repo: Path) -> None:
     expanded_without_project_links(repo, outside)
     (repo.parent / "plink").unlink()
     (repo / ".claude" / "tmp" / "x").unlink()
+
+
+def quoted_heredocs_next_to_a_removal(bash) -> None:
+    """The shell expands nothing in a heredoc body with a quoted delimiter, so a backtick or `$(` there
+    does not make a literal `rm` beside it one the guard cannot read. Run while the project holds links."""
+    write = "rm -f .claude/tmp.py; cat > x.py "
+    body = "\nprint('`a` $(b) <(c)')\n"
+    for name, command in [
+            ("'E'", f"{write}<<'E'{body}E"), ("\\E", f"{write}<<\\E{body}E"), ('"E"', f'{write}<<"E"{body}E'),
+            ("-'E' with tabs", f"{write}<<-'E'\n\techo `a` $(b)\n\tE"),
+            ("two quoted", f"rm -f a; cat <<'A' <<'B'{body}A{body}B"),
+            ("a line continuation inside the body", f"{write}<<'E'\necho $(b) \\\n  c\nE")]:
+        out = bash(command)
+        check(f"guard allows a literal rm beside a quoted heredoc ({name})", '"deny"' not in out, out)
+    for name, command in [
+            ("a substitution outside the body", f"rm -f a $(echo b); cat <<'E'{body}E"),
+            ("a backtick outside the body", f"echo `date`; rm -f a; cat <<'E'{body}E"),
+            ("a substitution after the body", f"cat <<'E'\nhi\nE\nrm -f a; echo $(date)"),
+            ("an unquoted body", f"{write}<<E{body}E"),
+            ("an unquoted body after a quoted one", f"rm -f a; cat <<'A'\nhi\nA\ncat <<B{body}B"),
+            ("an unquoted body before a quoted one", f"rm -f a; cat <<A <<'B'{body}A\nhi\nB"),
+            ("no end line", f"{write}<<'E'{body}"),
+            ("a delimiter that cannot be read", f'{write}<<"$E"{body}$E'),
+            ("a body bash runs", "bash <<'E'\nrm -f $(x)\nE"),
+            ("a body piped to sh", "cat <<'E' | sh\nrm -f $(x)\nE"),
+            ("a variable beside it", f"rm -f $x; cat <<'E'{body}E"),
+            ("a glob beside it", f"rm -f l*/keep; cat <<'E'{body}E"),
+            ("`<<` in quotes", "echo '<<E'\nrm -f a; echo $(date)\nE"),
+            ("`<<` in a comment", "true # <<'E'\nrm -f a; echo $(date)\nE"),
+            ("a line continuation that hides a body's end",
+             "cat <<A\nx \\\nA\n<<'B'\n$(date)\nB\nA\nrm -f a")]:
+        out = bash(command)
+        check(f"guard still denies an rm beside a heredoc: {name}", '"deny"' in out, out)
 
 
 def expanded_without_project_links(repo: Path, outside: Path) -> None:

@@ -723,9 +723,11 @@ def heredoc_operator(prefix: str) -> bool:
     raise OutOfTime
 
 
-def heredocs(command: str, deadline: float) -> list[tuple[str, bool]]:
+def heredocs(command: str, deadline: float, literal: list | None = None) -> list[tuple[str, bool]]:
     """(body, quoted delimiter) of each heredoc in `command`. A body whose delimiter cannot be told,
-    or that the command parser would end elsewhere, runs to the end: reading too much only adds checks."""
+    or that the command parser would end elsewhere, runs to the end: reading too much only adds checks.
+    `literal` collects the (start, end) of each body the shell takes as written: a quoted delimiter and
+    a found end line."""
     lines, out, i, offset = command.split("\n"), [], 0, 0
     while i < len(lines):
         line, start = lines[i], offset
@@ -741,15 +743,29 @@ def heredocs(command: str, deadline: float) -> list[tuple[str, bool]]:
             parsed = re.fullmatch(r"(['\"]?)([^\s'\"<>|;&()]+)\1", word)
             if parsed is None or parsed[2].lstrip("\\") != delimiter:
                 delimiter = None
-            body = []
+            body, begin = [], offset
             while i < len(lines) and (lines[i].lstrip("\t") if dash else lines[i]) != delimiter:
                 body.append(lines[i])
                 offset += len(lines[i]) + 1
                 i += 1
+            quoted = delimiter is not None and word != delimiter
+            if literal is not None and quoted and i < len(lines):
+                literal.append((begin, offset))
             offset += len(lines[i]) + 1 if i < len(lines) else 0
             i += 1
-            out.append(("\n".join(body), delimiter is not None and word != delimiter))
+            out.append(("\n".join(body), quoted))
     return out
+
+
+def expandable(text: str, deadline: float) -> str:
+    """`text` without the heredoc bodies in which the shell expands nothing. All of it where the
+    bodies' bounds are in doubt: a line continuation outside them can move where one starts or ends."""
+    spans: list[tuple[int, int]] = []
+    heredocs(text, deadline, spans)
+    rest = text
+    for begin, end in reversed(spans):
+        rest = rest[:begin] + rest[end:]
+    return text if "\\\n" in rest else rest
 
 
 def substitutions(body: str, deadline: float) -> list[str]:
@@ -1432,6 +1448,7 @@ class Guard:
         self.literal: frozenset = frozenset()  # quoted glob words in a Bash command (quoted_globs)
         self.fed: dict = {}                    # commands xargs runs in it (xargs_fed)
         self.texts: list[str] = []             # its text and the scripts it runs
+        self.expandable: list[str] = []        # `texts` as far as the shell expands them
         self.unknown = False                   # a `cd` in it went where this hook cannot tell (change_dir)
         self.tail = ""                         # the literal path walked below that cd (Place.tail)
         self.piped: Counter | None = None      # the words of each command in it that reads a pipe (piped_argvs)
@@ -1597,7 +1614,7 @@ class Guard:
         return bool(NOT_LITERAL.search(path) or path.startswith("~") or self.substituted())
 
     def substituted(self) -> bool:
-        return any(re.search(r"\$\(|`|[<>]\(", text) for text in self.texts)
+        return any(re.search(r"\$\(|`|[<>]\(", text) for text in self.expandable)
 
     def reaches_claude(self, raw: str) -> bool:
         """Whether the shell's expansion of `raw` may reach `.claude/`, whose scratch and worktrees the
@@ -2495,6 +2512,7 @@ class Guard:
             for script in scripts:
                 xargs_fed(script, self.deadline, fed)
             self.fed, self.texts = fed, [command, *scripts]
+            self.expandable = [expandable(text, self.deadline) for text in self.texts]
             # a simple with no words at all is the parser's, from text around a substitution
             text_only = not fed and all(s.prog in TEXT_ONLY or not any(s.argv) for s in everything)
             # a body read only as text runs nothing; a line continuation could move where a body starts

@@ -21,6 +21,7 @@
 - If a command is denied, do not retry it or find another route. Report what you needed.
 - If a helper or gate command fails, read what it printed and fix the cause. Do not run the same command again hoping for a different result.
 - A check you did not run is not a check that passed. Report only results you saw.
+- When the task changes what the code must do, change the old code and its tests everywhere the new requirement applies; replacing an assertion on the old behaviour with one on the new is not weakening. Never keep the old behaviour beside the new without saying so in the report.
 
 **Scope**
 - A slice is its numbered "Done means" items and its `Scope In` paths, nothing more. No drive-by refactors, no bonus fixes.
@@ -54,3 +55,4 @@
 - Fix your own problems before asking: raise a timeout, retry, change the config you own, restart a process, find the log. Ask the owner only for a secret, money or spend, something public or irreversible, an action in the physical world, or a product or taste decision. When the owner must act, hand them a ready-to-run command or script, never manual steps.
 - A builder's `BLOCKED` report carries `tried:` (what it did to fix it itself, or `tried: nothing applies` and why), `needs:` (exactly one of `decision`, `secret`, `spend`, `public`, `irreversible`, `physical`, `scope`), and for `secret`, `spend`, `public`, `irreversible` or `physical` a `run:` line or fenced block with the command for the owner. done-check refuses a `BLOCKED` hand-back without them.
 - Taste is never argued in text. It is judged on real captures and clips.
+- Where the task leaves a choice open and nobody can be asked, take the reading its own examples support, and name the choice and the alternative in the report.
