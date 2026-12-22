@@ -242,7 +242,7 @@ and in the test file, import `sub`, add a test for it, and skip the existing tes
 
 ```sh
 git add src/calc.py tests/test_calc.py
-git commit -qm "Add sub"
+git commit -qm "Add sub" -m "The calculator needs subtraction."
 git push -q origin claude/subtract
 ```
 
@@ -277,13 +277,16 @@ nonslop slice verify claude/subtract
 ```
 
 ```
-FAIL slop checks: slopstop: 6 blocking, 2 advisory
-  src/calc.py:8  [silent-fallback] broad except swallows the error  -> catch the specific error, or log it and say why continuing is correct
-  ... (the same eight findings)
-FAIL claude/subtract at 489d93372: 1 failure(s)
+FAIL slop checks: src/calc.py:8  [silent-fallback] broad except swallows the error  -> catch the specific error, or log it and say why continuing is correct
+FAIL slop checks: src/calc.py:8  [ruff:BLE001] Do not catch blind exception: `Exception`
+FAIL slop checks: src/calc.py:12  [versioned-name] versioned/hedged name `sub_v2`  -> replace the original instead of adding a variant
+FAIL slop checks: src/calc.py:12  [thin-wrapper] `sub_v2` only forwards to `sub` and is used 0x  -> call `sub` directly and delete `sub_v2`
+FAIL slop checks: src/calc.py:12  [variant-of-existing] `sub_v2` sits next to existing `sub`  -> change `sub` in place instead of adding a variant
+FAIL slop checks: tests/test_calc.py:9  [suppression-added] suppression/skip added: @unittest.skip("flaky")  -> fix the underlying issue; suppressions need human approval
+FAIL claude/subtract at 489d93372: 6 failure(s)
 ```
 
-followed by one JSON line for scripts. The failure count is of checks, not findings: here one check, the slop checks, failed. The result is written to the slice record against that commit.
+followed by one JSON line for scripts. Each blocking finding is one `FAIL slop checks:` line and counts as one failure; advisory findings are not listed. Verify also checks the commit messages, which is why the commits above say why in a body. The result is written to the slice record against that commit.
 
 ## 8. The fix
 
@@ -307,7 +310,7 @@ and the test file gets only the import and the new test:
 
 ```sh
 git add src/calc.py tests/test_calc.py
-git commit -qm "Add sub without the fallback"
+git commit -qm "Add sub without the fallback" -m "The fallback hid errors, and the new function has a test."
 git push -q origin claude/subtract
 nonslop slice verify claude/subtract
 ```
