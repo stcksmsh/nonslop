@@ -180,8 +180,9 @@ def test_no_tree_state(repo: Path) -> None:
         try:
             calls.clear()
             code = done_check.check(payload, None)
-            check(f"done-check skips the main session on {branch} without calling tree_state",
-                  code == 0 and calls == [], (code, calls))
+            logged = last_log(nonslop_config.state_dir({}, repo), "done-check")
+            check(f"done-check runs no gate for an unchanged plain session on {branch}",
+                  code == 0 and logged.get("reason") == "plain session: unchanged", (code, logged))
             calls.clear()
             code = slop_stop.check(payload, False, config, root, [])
             check(f"slop-stop skips the main session on {branch} without calling tree_state",
