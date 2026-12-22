@@ -589,7 +589,7 @@ def presence_swap_texts(old: str, new: str, lang: str | None) -> str | None:
 
 _JUMPS = (ast.Return, ast.Raise, ast.Break, ast.Continue)
 # statements whose bodies may not run, or not once each
-_COMPOUND = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.Try, ast.TryStar, ast.Match, ast.ClassDef,
+_COMPOUND = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.Try, getattr(ast, "TryStar", ast.Try), ast.Match, ast.ClassDef,
              ast.FunctionDef, ast.AsyncFunctionDef)
 _MUTATORS = {"clear", "pop", "popitem", "remove", "discard"}
 _SWALLOWERS = {"raises", "suppress", "assertRaises", "assertRaisesRegex"}
