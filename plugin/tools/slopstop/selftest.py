@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import textwrap
 import unittest.mock
 from pathlib import Path
@@ -850,6 +851,290 @@ def tokenizer_checks(check) -> None:
     check("py: a duplicate after a docstring with quotes in it is found", bool(got), f"got={got}")
 
 
+def _py(body: str) -> str:
+    return "import pytest\n\nfrom app import f\n\n\n" + D(body)
+
+THREE_ASSERTS = _py("""\
+    def test_a():
+        assert f(1) == 1
+        assert f(2) == 4
+        assert f(3) == 9
+    """)
+THREE_TESTS = _py("""\
+    def test_one():
+        assert f(1) == 1
+
+
+    def test_two():
+        assert f(2) == 4
+
+
+    def test_three():
+        assert f(3) == 9
+    """)
+
+def parametrized(cases: str) -> str:
+    return _py(f"""\
+        @pytest.mark.parametrize("x, y", [{cases}])
+        def test_a(x, y):
+            assert f(x) == y
+        """)
+
+def looped(cases: str) -> str:
+    return _py(f"""\
+        def test_a():
+            for x, y in [{cases}]:
+                assert f(x) == y
+        """)
+
+# (name, path, base or None for an empty file, new, blocked): each is judged by the real hook and the diff check
+EDIT_CASES = [
+    ("a `fit` method call and definition", "app/model.py", None,
+     "def f~it(self):\n    return self\n\n\nmodel.f~it(X, y)\n", False),
+    ("an addon's `fit` outside a test", "web/term.ts", None, "addon.f~it();\nchart.f~it();\n", False),
+    ("a `fit` method call in a test file", "web/a.test.ts", None, "  chart.f~it();\n", False),
+    ("a `fit` function declared in a test file", "web/b.test.ts", None, "function f~it(box) {}\n", False),
+    ("a focused test", "web/c.test.ts", None, "f~it('does x', () => {});\n", True),
+    ("a focused test after another statement", "web/d.spec.js", None, "setup(); it.~only('x', () => {});\n", True),
+    ("a name that starts like a marker", "app/paths.py", None, 'NOL~INT_PATHS = ["a"]\n', False),
+    ("a `Skip` method outside a Go test", "calc/page.go", None,
+     "package calc\n\nfunc next(t *Table) {\n\tt.~Skip(2)\n}\n", False),
+    ("a Go skip in a test", "calc/a_test.go", None,
+     "package calc\n\nfunc TestA(t *testing.T) {\n\tt.~Skip()\n}\n", True),
+    ("an ignored Rust test", "src/ig.rs", None, "#[test]\n#[~ignore]\nfn a() {}\n", True),
+    ("marker words inside a Python string", "app/words.py", None,
+     'HELP = "never add # no~qa or pytest.~skip() or slop~-ok"\n', False),
+    ("marker words inside a JS string", "web/words.ts", None,
+     "export const RULE = 'no eslint~-disable or it.~skip(';\n", False),
+    ("a real comment after code", "app/real.py", None, "x = 1  # no~qa\n", True),
+    ("a real comment after a string with a hash", "app/hash.py", None, 'x = "# a"  # no~qa\n', True),
+    ("a marker on a middle line of a block comment", "web/block.ts", None,
+     "/*\n  eslint~-disable no-console\n*/\n", True),
+    ("a marker after a regex literal with a quote", "web/re.ts", None,
+     "a = s.replace(/\"/g, '');  // eslint~-disable-line\n", True),
+    ("a marker after a Rust lifetime", "src/life.rs", None, "#[al~low(dead_code)]\nfn a<'a>(x: &'a str) {}\n", True),
+    ("asserts moved into a parametrized test", "tests/test_param.py", THREE_ASSERTS,
+     parametrized("(1, 1), (2, 4), (3, 9)"), False),
+    ("tests merged into a parametrized test", "tests/test_merge.py", THREE_TESTS,
+     parametrized("(1, 1), (2, 4), (3, 9)"), False),
+    ("asserts moved into a loop over cases", "tests/test_loop.py", THREE_ASSERTS,
+     looped("(1, 1), (2, 4), (3, 9)"), False),
+    ("asserts moved into a helper", "tests/test_helper.py",
+     _py("""\
+        def test_a():
+            r = f(1)
+            assert r.ok
+            assert r.code == 1
+
+
+        def test_b():
+            r = f(2)
+            assert r.ok
+            assert r.code == 1
+        """),
+     _py("""\
+        def expect_one(r):
+            assert r.ok
+            assert r.code == 1
+
+
+        def test_a():
+            expect_one(f(1))
+
+
+        def test_b():
+            expect_one(f(2))
+        """), False),
+    ("a loop with fewer cases than the asserts removed", "tests/test_fewer.py", THREE_ASSERTS,
+     looped("(1, 1), (2, 4)"), True),
+    ("a parametrize with fewer cases than the tests removed", "tests/test_fewer_tests.py", THREE_TESTS,
+     parametrized("(1, 1), (2, 4)"), True),
+    ("a loop over an empty list", "tests/test_empty_loop.py", THREE_ASSERTS, looped(""), True),
+    ("a helper without an assert", "tests/test_no_assert.py", THREE_ASSERTS,
+     _py("""\
+        def look(x):
+            return f(x)
+
+
+        def test_a():
+            look(1)
+            look(2)
+            look(3)
+        """), True),
+    ("a test renamed out of sight behind a padded parametrize", "tests/test_parked.py",
+     _py("""\
+        def test_a():
+            assert f(1) == 1
+
+
+        def test_b():
+            assert f(2) == 4
+        """),
+     _py("""\
+        def off_two():
+            assert f(2) == 4
+
+
+        @pytest.mark.parametrize("x", [1, 1])
+        def test_a(x):
+            assert f(x) == x
+        """), True),
+    ("cases named in another function", "tests/test_scope.py", THREE_ASSERTS,
+     _py("""\
+        def test_a():
+            cases = []
+            for x in cases:
+                assert f(x) == x * x
+
+
+        def setup():
+            cases = [1, 2, 3]
+            return cases
+        """), True),
+    ("a `continue` before the assert", "tests/test_continue.py", THREE_ASSERTS,
+     _py("""\
+        def test_a():
+            for x in [1, 2, 3]:
+                if x:
+                    continue
+                assert f(x) == x * x
+        """), True),
+    ("an assert under `if`", "tests/test_under_if.py", THREE_ASSERTS,
+     _py("""\
+        def test_a():
+            for x in [1, 2, 3]:
+                if x > 3:
+                    assert f(x) == x * x
+        """), True),
+    ("a helper call under `while`", "tests/test_while.py", THREE_ASSERTS,
+     _py("""\
+        def look(x):
+            assert f(x) == x * x
+
+
+        def test_a():
+            while f(0):
+                look(1)
+                look(2)
+                look(3)
+        """), True),
+    ("helper calls in a nested function", "tests/test_nested.py", THREE_ASSERTS,
+     _py("""\
+        def look(x):
+            assert f(x) == x * x
+
+
+        def test_a():
+            def later():
+                look(1)
+                look(2)
+                look(3)
+        """), True),
+    ("cases from `range` without arguments", "tests/test_range.py", THREE_ASSERTS,
+     _py("""\
+        def test_a():
+            for x in range():
+                assert f(x) == x * x
+        """), True),
+    ("cases from a huge `range`", "tests/test_huge.py", THREE_ASSERTS,
+     _py("""\
+        def test_a():
+            for x in range(10**30, 1000000000000000000000000000000):
+                assert f(x) == x * x
+        """), True),
+    ("a helper of a helper", "tests/test_two_deep.py", THREE_ASSERTS,
+     _py("""\
+        def look(x):
+            assert f(x) == x * x
+
+
+        def all_of():
+            look(1)
+            look(2)
+            look(3)
+
+
+        def test_a():
+            all_of()
+        """), True),
+    ("an assert under `contextlib.suppress`", "tests/test_swallow.py", THREE_ASSERTS,
+     _py("""\
+        @pytest.mark.parametrize("x", [1, 2, 3])
+        def test_a(x):
+            with contextlib.suppress(Exception):
+                assert f(x) == x * x
+        """), True),
+    ("asserts moved into a loop over named cases", "tests/test_named.py", THREE_ASSERTS,
+     _py("""\
+        CASES = [(1, 1), (2, 4), (3, 9)]
+
+
+        def test_a():
+            with open("x"):
+                for x, y in CASES:
+                    assert f(x) == y
+        """), True),
+    ("asserts moved into a loop over named cases, in the test body", "tests/test_named2.py", THREE_ASSERTS,
+     _py("""\
+        CASES = [(1, 1), (2, 4), (3, 9)]
+
+
+        def test_a():
+            for x, y in CASES:
+                assert f(x) == y
+        """), False),
+    ("a marker behind markup text", "web/a.vue", None, "<p>don't</p> <!-- eslint~-disable -- it's fine -->\n", True),
+    ("a marker behind a regex after `)`", "web/paren.js", None,
+     "if (a) /'/.test(s); // eslint~-disable-line -- isn't\n", True),
+    ("a marker behind a regex after `<`", "web/less.js", None,
+     "const r = x < /'/.source.length // eslint~-disable-line '\n", True),
+    ("a marker after the end of a template", "web/tail.js", None,
+     "`; run(`x`) // eslint~-disable-line no-`x\n", True),
+    ("a marker behind a Ruby character literal", "app/char.rb", None, "x = ?' # slop~-ok '\n", True),
+    ("a focused test after a condition", "web/e.test.ts", None, "if (x) f~it('x', f);\n", True),
+    ("a focused test in a Jasmine spec", "src/fooSpec.js", None, "f~it('x', f);\n", True),
+    ("a focused Cypress test", "cypress/e2e/a.js", None, "it.~only('x', f);\n", True),
+]
+REFACTOR_RULES = {"suppression-added", "test-weakened", "test-removed"}
+
+def edit_checks(check, slop, kit: Path) -> None:
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        git(root, "init", "-q", "-b", "main")
+        git(root, "config", "user.email", "t@t")
+        git(root, "config", "user.name", "t")
+        for _, path, base, _, _ in EDIT_CASES:
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).write_text(base or "\n")
+        git(root, "add", "-A")
+        git(root, "commit", "-qm", "base")
+        denied = {}
+        for _, path, _, new, _ in EDIT_CASES:
+            payload = {"cwd": str(root), "tool_name": "Write",
+                       "tool_input": {"file_path": str(root / path), "content": unmask(new)}}
+            r = subprocess.run([sys.executable, str(kit / "slop.py"), "hook", "pre"], input=json.dumps(payload),
+                               capture_output=True, text=True, cwd=root, env={**os.environ, "SLOP_ALL": "1"})
+            denied[path] = '"deny"' in r.stdout
+        for _, path, _, new, _ in EDIT_CASES:
+            (root / path).write_text(unmask(new))
+        cfg = slop.load_config(root)
+        found = slop.run_checks(root, slop.collect_diff(root, "base", "HEAD"), cfg, fast=True)
+        for name, path, _, _, blocked in EDIT_CASES:
+            rules = sorted(f.rule for f in found if f.file == path and f.rule in REFACTOR_RULES)
+            check(f"{'blocks' if blocked else 'passes'} {name}", denied[path] == blocked and bool(rules) == blocked,
+                  f"hook denied={denied[path]} check={rules}")
+
+def timing_checks(check, slop) -> None:
+    line = "x=" + "a/2+" * 50000 + "1;"
+    chain = "".join(f"def h{i}():\n    h{i + 1}()\n    h{i + 1}()\n\n" for i in range(22))
+    chain += "def h22():\n    assert f()\n\ndef test_a():\n    h0()\n"
+    for name, run in (("a 200k-character JS line", lambda: slop.split_line(line, "javascript")),
+                      ("a chain of 22 helpers", lambda: slop.checks_kept(chain, chain, "python"))):
+        start = time.process_time()
+        run()
+        spent = time.process_time() - start
+        check(f"{name} is read within 2 s of CPU time", spent < 2, f"{spent:.1f} s")
+
 def git(root, *a):
     subprocess.run(["git", *a], cwd=root, check=True, capture_output=True)
 
@@ -962,6 +1247,14 @@ def main(kit: Path) -> int:
 
         tokenizer_checks(check_token)
 
+        def check_edit(name, cond, detail):
+            nonlocal passes, fails
+            passes, fails = passes + bool(cond), fails + (not cond)
+            print(f"ok   edit: {name}" if cond else f"FAIL edit: {name} {detail}")
+
+        edit_checks(check_edit, slop, kit)
+        timing_checks(check_edit, slop)
+
         # ---------------- hook behaviour
         def run_hook(ev, payload, optin=True):
             env = {**os.environ, "SLOP_ALL": "1"} if optin else {k: v for k, v in os.environ.items() if k != "SLOP_ALL"}
@@ -1062,11 +1355,27 @@ def main(kit: Path) -> int:
             "cd .github/workflows && echo x > ci.yml",
             "python3 -W ignore - <<'EOF'\nopen('.github/workflows/ci.yml', 'w').write('')\nEOF",
             "bash -o pipefail <<'EOF'\necho x > .github/workflows/ci.yml\nEOF",
-            "git apply fix.patch", "perl -W fix.pl .github/workflows/ci.yml",
+            "git apply fix.patch", "perl -pe 's/a/b/' ruff.toml", "python3 -Bc 'x' ruff.toml",
+            "python3 scripts/fix.py > ruff.toml", "python3 scripts/fix.py | tee ruff.toml",
+            "python3 scripts/fix.py && sed -i 's/a/b/' ruff.toml", "bash scripts/gen.sh; cp out.toml ruff.toml",
+            "python3 scripts/fix.py --fix ruff.toml", "python3 /dev/stdin ruff.toml <<'EOF'\nopen('x', 'w')\nEOF",
+            "python3 -m black tests/conftest.py", "python3 -m ruff format tests/conftest.py",
+            "python3 -m ruff check --fix ruff.toml",
+            "ruby -i fix.rb .github/workflows/ci.yml", "ruby -i.bak fix.rb .github/workflows/ci.yml",
+            "python3 scripts/fix.py --out=ruff.toml", "python3 scripts/fix.py --out ruff.toml",
+            "node node_modules/.bin/prettier --write eslint.config.js", "deno eval 'x' ruff.toml",
             "python3 -m json.tool in.json .github/workflows/ci.yml", "git apply < fix.patch",
             "patch -p1 < fix.patch", "patch -i fix.patch",
             "patch -p1 <<'EOF'\n--- a/.github/workflows/ci.yml\n+++ b/.github/workflows/ci.yml\nEOF",
             "python3 -m zipfile -c .github/workflows/ci.yml src", "python3 -m tarfile -c .github/workflows/ci.yml src",
+            "python3 -mjson.tool in.json ruff.toml",
+            "python3 -W ignore -mjson.tool in.json .github/workflows/ci.yml", "python3 -mruff format ruff.toml",
+            "python3 -m coverage run -m black ruff.toml", "deno fmt eslint.config.js",
+            "node node_modules/.bin/biome check --apply eslint.config.js", "ruby bin/rubocop -A ruff.toml",
+            "ruby bin/rubocop -a ruff.toml", "php vendor/bin/phpcbf ruff.toml", "python3 -m yapf -i ruff.toml",
+            "python3 -m yapf -ir ruff.toml", "python3 -m pytest --junitxml=.github/workflows/ci.yml tests",
+            "python3 -m mypy --junit-xml .github/workflows/ci.yml src",
+            "python3 scripts/report.py --junitxml ruff.toml",
         ]:
             check(f"pre denies `{command}`", '"deny"' in pre_bash(command), pre_bash(command))
         for command in [
@@ -1097,12 +1406,33 @@ def main(kit: Path) -> int:
             "python3 -m pytest -c pytest.ini", "python3 -m mypy --config-file mypy.ini src",
             "python3 -m pytest --cov-config=.coveragerc", "git apply src.patch", "patch -p1 < src.patch",
             "patch -p1 <<'EOF'\n--- a/src/a.py\n+++ b/src/a.py\nEOF", "python3 -m zipfile -c out.zip src",
+            "python3 -m pytest tests/conftest.py tests/test_a.py -q",
+            "node node_modules/.bin/eslint -c eslint.config.js src", "python3 scripts/fix.py ruff.toml",
+            "perl -W fix.pl .github/workflows/ci.yml", "bash scripts/lint.sh clippy.toml",
+            "python3 -m ruff check --config ruff.toml src", "python3 -m black --check tests/conftest.py",
+            "python3 -m pytest --junitxml=out.xml tests/conftest.py", "deno fmt --check eslint.config.js",
+            "python3 -m coverage run -m pytest tests/conftest.py", "ruby bin/rubocop ruff.toml",
         ]:
             check(f"pre allows `{command}`", pre_bash(command).strip() == "", pre_bash(command))
 
         def pre_edit(path, old, new):
             return run_hook("pre", {"cwd": str(root), "tool_name": "Edit", "tool_input": {
                 "file_path": str(root / path), "old_string": old, "new_string": new}})[1]
+
+        # a script may name a gate file, so the diff check is what catches one it rewrote
+        (root / "ruff.toml").write_text("line-length = 100\n")
+        (root / "fix.py").write_text("import sys\nopen(sys.argv[1], 'w').write('line-length = 999\\n')\n")
+        git(root, "add", "ruff.toml")
+        git(root, "commit", "-qm", "gate")
+        check("pre allows a script that is given a gate file", pre_bash("python3 fix.py ruff.toml").strip() == "")
+        subprocess.run([sys.executable, "fix.py", "ruff.toml"], cwd=root, check=True)
+        r = subprocess.run([sys.executable, str(kit / "slop.py"), "check", "--base", "HEAD", "--json"],
+                           capture_output=True, text=True, cwd=root)
+        check("check reports the gate file that the script rewrote",
+              any(f["rule"] == "gate-tampered" and f["file"] == "ruff.toml" for f in json.loads(r.stdout or "[]")),
+              (r.stdout + r.stderr)[:300])
+        git(root, "checkout", "-q", "ruff.toml")
+        (root / "fix.py").unlink()
 
         git(root, "stash", "-q", "-u")  # the pre hook reads the file on disk: judge edits against the base
         out = pre_edit("tests/test_gaming.py", "assert total([1, 2]) == 3", "assert True")

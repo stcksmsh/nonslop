@@ -9,6 +9,12 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.117
+
+The slop checks no longer refuse some ordinary work. `model.fit(`, `def fit(`, `NOLINT_PATHS`, a Go `Skip(` method outside a test file and marker words inside a string are no longer a `suppression-added`. In Python, asserts moved into a `parametrize` or a `for` in a test over literal cases, or into a function of the same file that the test calls directly, no longer count as `test-weakened` or `test-removed` when the tests still run as many; every other shape is refused as before. A command that gives a gate file to a script or module, such as `python3 -m pytest tests/conftest.py`, is no longer denied; a visible write, a formatter or fixer, inline code and heredocs still are, and `slop.py check` still reports a changed gate file.
+
+Upgrade: nothing.
+
 ## 0.2.116
 
 A new slop check, `function-growth`, catches a new feature written inside an existing function: in Python, a function that grew in cyclomatic complexity by 10 or more to over 15, or a new one over 25. It is an advisory: `slice verify` prints it as a `note:` line and does not fail on it, and the Stop hook of a slice or plain session stops the agent once per function and then lets go. A builder's `SubagentHandback` is not denied for it. `slice verify` now prints one `FAIL slop checks:` line per blocking finding and counts each as a failure, and that failure text holds no advisories. `[slop] disable = ["function-growth"]` turns it off. Two new rules: a new feature gets its own function or module, and before finishing, the task's requirements and examples are checked one by one.

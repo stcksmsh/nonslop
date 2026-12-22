@@ -138,12 +138,13 @@ def test_shell_flags(repo: Path) -> None:
     for command in [f"python3 -W ignore - <<'EOF'\nopen('{CI}', 'w').write('')\nEOF",
                     f"python3 -X utf8 <<'EOF'\nopen('{CI}', 'w').write('')\nEOF",
                     f"bash -o pipefail <<'EOF'\necho x > {CI}\nEOF", f"bash +O extglob <<'EOF'\necho x > {CI}\nEOF",
-                    f"perl -W fix.pl {CI}", f"ruby -W fix.rb {CI}", f"python3 -m json.tool in.json {CI}",
+                    f"perl -i fix.pl {CI}", f"ruby -i fix.rb {CI}", f"python3 -m json.tool in.json {CI}",
                     "python3 -m zipfile -e x.zip .github/workflows", f"python3 -m zipfile -c {CI} src",
                     f"python3 -m tarfile -c {CI} src"]:
         verdict(f"`{command}`", slop_pre(repo, command), True)
     for command in ["python3 -m pytest -c pytest.ini", "python3 -m mypy --config-file mypy.ini src",
-                    "python3 -m pytest --cov-config=.coveragerc tests", "python3 -m zipfile -c out.zip src"]:
+                    "python3 -m pytest --cov-config=.coveragerc tests", "python3 -m zipfile -c out.zip src",
+                    f"perl -W fix.pl {CI}", f"ruby -W fix.rb {CI}"]:
         verdict(f"`{command}`", slop_pre(repo, command), False)
 
 
