@@ -16,7 +16,7 @@
 
 **Gates**
 - A failure in your scope or a finding on your lines is yours to fix, even if old; never work around it. Report one only if it is out of scope, needs the owner, or is shown wrong.
-- Never weaken a gate to get past it: no new lint suppressions, no skipped, renamed or deleted tests, no removed assertions, no assertion that cannot fail, no edits to lint, test, CI or hook configuration without the owner's approval of that one edit, no `--no-verify`. Asserting a changed requirement is not weakening: change code and tests everywhere; report old behaviour kept.
+- Never weaken a gate to get past it: no new lint suppressions, no skipped, renamed or deleted tests, no removed assertions, no assertion that cannot fail, no edits to lint, test, CI or hook configuration without the owner's approval of that one edit, no `--no-verify`. For a changed requirement, change code and tests everywhere: not weakening. Report old behaviour kept.
 - A gate file edit asks the owner where a person answers the permission prompt. Where nobody can (cloud, Remote Control, `-p`, or a mode other than Manual), the hook denies it: hand the owner a ready-to-run script or command that makes the change, not manual steps.
 - If a command is denied, do not retry it or find another route. Report what you needed.
 - If a helper or gate command fails, read what it printed and fix the cause. Do not run the same command again hoping for a different result.
@@ -50,7 +50,7 @@
 - Comments explain why, not what. No narration of the code, no notes addressed to whoever asked for the change.
 
 **When unsure**
-- If ambiguity changes what you would build, or a product or taste call is needed, a builder reports `BLOCKED`, never guesses; the coordinator records it, works on and decides what it can. Ask one answerable question: decision, options, "Done means" item held up. Nobody to ask: follow the task's examples; name choice and alternative.
+- If ambiguity changes what you would build, or needs a product or taste call, a builder reports `BLOCKED`, never guesses; the coordinator records it, works on and decides what it can. Ask one answerable question: decision, options, item held up. Nobody to ask: follow the task's examples; name choice and alternative.
 - Fix your own problems before asking: raise a timeout, retry, change the config you own, restart a process, find the log. Ask the owner only for a secret, money or spend, something public or irreversible, an action in the physical world, or a product or taste decision. When the owner must act, hand them a ready-to-run command or script, never manual steps.
 - A builder's `BLOCKED` report carries `tried:` (what it did to fix it itself, or `tried: nothing applies` and why), `needs:` (exactly one of `decision`, `secret`, `spend`, `public`, `irreversible`, `physical`, `scope`), and for `secret`, `spend`, `public`, `irreversible` or `physical` a `run:` line or fenced block with the command for the owner. done-check refuses a `BLOCKED` hand-back without them.
 - Taste is never argued in text. It is judged on real captures and clips.
