@@ -5,8 +5,15 @@ Deterministic, no model. Active only when:
   - the project has a .nonslop.toml, and
   - the current branch starts with [done].branch_prefix (default "claude/").
 So a coordinator sitting on the default branch is never blocked. A Stop without
-agent_id (the main session) is also skipped in a linked worktree and on a branch
-no slice record names, such as a cloud session's own `claude/...` branch.
+agent_id (the main session) is also skipped as a slice in a linked worktree and on a
+branch no slice record names, such as a cloud session's own `claude/...` branch.
+
+A plain session gets a smaller check instead ([done].plain, default true): a main
+session on a branch no slice record names, which is not a coordinator, started in the
+checkout it stops in and changed it, has the [done].run gates run, and nothing else.
+They share PLAIN_BUDGET_S, a gate that does not end in it never blocks and is not
+started again, one set of failing gates blocks once per session and never while
+stop_hook_active is set. It writes no slice record.
 
 Order: cheap git checks first, then the project's gates ([done].run), then
 free disk. When everything passes and [done].auto_clean is set, the hook runs
@@ -67,14 +74,17 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import slices  # noqa: E402
-from gates import run_gates  # noqa: E402
+from gates import DEADLINE_S, cannot_run, config_error, run_gate, run_gates  # noqa: E402
 from log_event import OWNERS, append, worktree_branches, worktree_stamp  # noqa: E402
 from nonslop_config import (BUILDER, HANDBACK_DENIALS, ConfigError, branch_pulls_path, default_branch, git_out,  # noqa: E402
                             handback_checked, handback_denials, handback_report, last_handback, load_checked_config,
                             load_config, main_root, note_handback, pull_from_rest, read_hook_input, read_json, released_by, scratch_dir, self_fix,
-                            start_dir, state_dir, unchanged_since_start, with_findings, worktree_root, write_json)
+                            session_file, start_dir, started_here, state_dir, tree_state, unchanged_since_start, with_findings,
+                            worktree_root, write_json)
 
 DEFAULT_REQUIRE = ["clean_tree", "pushed", "pr"]
+PLAIN_BUDGET_S = 120  # all the gates of one plain stop: it comes after every turn, so it must stay short
+PLAIN = "plain session"  # the log reason that separates these decisions from a slice's
 
 
 def run(args: list[str], cwd: Path, timeout: int = 30) -> tuple[int, str]:
@@ -286,6 +296,94 @@ def not_the_main_sessions_slice(config: dict, cwd: Path, branch: str) -> str:
     if not slices.load(config, cwd, branch):
         return "no slice record for this branch"
     return ""
+
+
+def plain_session(config: dict, root: Path, cwd: Path, branch: str, session: str) -> bool:
+    """Whether this main-session Stop, which is no slice's, gets the plain check. A mistyped [commands] or
+    [done].run means no: it must not become a new way to crash or trap a session that had no check before."""
+    done = config.get("done", {})
+    if not done.get("plain", True) or not done.get("run") or config_error(config):
+        return False
+    if branch and slices.load(config, cwd, branch):
+        return False
+    top, main = worktree_root(cwd), main_root(cwd)
+    if not (top and main and started_here(config, root, session)) or session_file(config, root, session, ".coord").exists():
+        return False
+    top, main = top.resolve(), main.resolve()
+    if top == main or not (main / ".git").is_dir():
+        return True
+    # A linked worktree counts when the session started in it, not when it moved there from the main checkout.
+    return not started_here(config, main / root.resolve().relative_to(top), session)
+
+
+def plain_let_go(record: Path, state: dict, ran: bool = False, forgot: bool = False) -> int:
+    """Lets a plain session stop, telling the user once what was left failing or not run. `ran`: the gates ran
+    at this stop. `forgot`: a failure was dropped from `state`, which must be written even with nothing to say."""
+    lines = []
+    if failing := state.pop("failing", []):
+        lines.append(f"{named_gates(failing)} still failing." if ran else
+                     f"{named_gates(failing)} failed when last run on this tree, and was not run again.")
+    lines += [f"{problem}: not blocking, and not run again in this session." for problem in state.pop("tell", [])]
+    if lines or forgot:
+        try:
+            write_json(record, state)
+        except OSError as error:
+            lines.append(f"(could not record that this was said: {error})")
+    if lines:
+        print(json.dumps({"systemMessage": "nonslop: " + " ".join(lines)}))
+    return 0
+
+
+def plain_stop(config: dict, root: Path, cwd: Path, hook_input: dict, log) -> int:
+    """The finish check of a plain session: only the [done].run gates, run in the project directory."""
+    session = hook_input["session_id"]
+    record = session_file(config, root, session, ".plain")
+    state = read_json(record)
+    # the start record was taken in the session's folder, which a later `cd` into the project leaves
+    reverted = unchanged_since_start(config, root, root, session) or unchanged_since_start(config, root, cwd, session)
+    if reverted or state.get("tree") == tree_state(root):
+        log("skip", reason=f"{PLAIN}: unchanged")
+        # back at the start state, what failed belonged to changes that are gone
+        forgot = reverted and bool(state.pop("failing", None))
+        return plain_let_go(record, state, forgot=forgot)
+    done = config["done"]
+    deadline = time.monotonic() + PLAIN_BUDGET_S
+    log_dir = scratch_dir(config, root)
+    stalled_before = state.get("stalled", [])
+    failed: dict[str, str] = {}
+    stalled: dict[str, str] = {}
+    timeout, expects = done.get("gate_timeout_s", 1800), done.get("expect", {})
+    for name in done["run"]:
+        if name in stalled_before:
+            continue
+        command = config.get("commands", {}).get(name)
+        problem = cannot_run(name, command, root, timeout, expects) or run_gate(
+            name, command, root, log_dir, timeout, expects.get(name), deadline, re.sub(r"[^A-Za-z0-9_-]", "_", session))
+        if problem and GATE_FAILED.match(problem):
+            failed[name] = problem
+        elif problem and not problem.startswith(f"gate '{name}' not run:"):  # one never reached gets its turn later
+            # run_gate words a cut-off by the slice check's shared deadline, not by this shorter one
+            stalled[name] = problem.replace(f"deadline of {DEADLINE_S} s", f"deadline of {PLAIN_BUDGET_S} s")
+    blocked = state.get("blocked", [])
+    block = bool(failed) and not hook_input.get("stop_hook_active") and sorted(failed) not in blocked
+    state = {"tree": tree_state(root), "blocked": blocked + ([sorted(failed)] if block else []),
+             "stalled": stalled_before + list(stalled), "failing": list(failed),
+             "tell": state.get("tell", []) + list(stalled.values())}
+    try:
+        write_json(record, state)
+    except OSError as error:  # a block that cannot be remembered would repeat: let go instead
+        print(f"nonslop done-check: cannot write {record}: {error}", file=sys.stderr)
+        block = False
+    log("fail" if block else "released" if failed else "pass", reason=PLAIN, failures=[*failed.values()],
+        stalled=list(stalled))
+    if not block:
+        return plain_let_go(record, state, ran=True)
+    print("nonslop done-check: a project gate fails:", file=sys.stderr)
+    for problem in failed.values():
+        print(f"  - {problem}", file=sys.stderr)
+    print("Fix it if your change caused it or the fix is part of the task; otherwise tell the user which gate "
+          "fails and why, then stop.", file=sys.stderr)
+    return 2
 
 
 def note_blocked(config: dict, cwd: Path, agent: str) -> None:
@@ -579,10 +677,18 @@ def check(hook_input: dict, report: str | None, let_go: list[str] | None = None)
     code, branch = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd)
     # Cheap checks before unchanged_since_start, which fingerprints the whole tree.
     if not agent:
-        if code != 0 or not branch.startswith(prefix):
-            log("skip", reason="not a slice branch", branch=branch)
+        try:
+            reason = ("not a slice branch" if code != 0 or not branch.startswith(prefix)
+                      else not_the_main_sessions_slice(config, cwd, branch))
+            plain = (bool(reason) and report is None
+                     and plain_session(config, root, cwd, branch if code == 0 else "", session))
+        except OSError as error:  # an unusable scratch holds no slice record and no start record
+            print(f"nonslop done-check: nothing was checked, the scratch directory cannot be used: {error}",
+                  file=sys.stderr)
             return 0
-        if reason := not_the_main_sessions_slice(config, cwd, branch):
+        if reason:
+            if plain:
+                return plain_stop(config, root, cwd, hook_input, log)
             log("skip", reason=reason, branch=branch)
             return 0
     if unchanged_since_start(config, root, cwd, session):

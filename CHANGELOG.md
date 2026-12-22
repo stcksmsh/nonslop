@@ -9,6 +9,14 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.111
+
+A session without the coordinator now gets a finish check: when a main session on no slice has changed the project and stops, the `[done].run` gates run, 120 s for all of them, and a failing set keeps the agent working once per session. A gate that does not end in time, or cannot be run, never blocks and is not started again in that session.
+
+The tree fingerprint behind the "unchanged session" skips now covers the untracked files of the whole checkout from any directory in it, not only those below that directory.
+
+Upgrade: nothing. A project that lists gates in `[done].run` now has them run in plain sessions too; `[done] plain = false` turns that off.
+
 ## 0.2.110
 
 The Bash guard denies hand-written CI waits and names the replacement: `gh pr checks --watch`, a foreground `gh run watch`, a loop (or `watch`) that sleeps between CI reads, and a foreground `sleep` over 5 seconds beside a CI read or on its own. Waiting for a local server or file, a single CI read, a `for` loop that reads each item once, background sleeps and `nonslop ci <pr>` stay allowed.

@@ -155,6 +155,7 @@ TABLE_KEYS: dict[str, dict[str, tuple[str, Callable[[object], bool]]]] = {
              "min_free_gb": ("a number", lambda v: _whole_number(v) or isinstance(v, float)),
              "require": ("a list of check names", _strings),
              "auto_clean": ("true or false", lambda v: isinstance(v, bool)),
+             "plain": ("true or false", lambda v: isinstance(v, bool)),
              "stop_retries": ("a whole number", _whole_number)},
     "rules": {"notes": ("a list of strings", _strings)},
     "state": {"file": ("a path string", lambda v: isinstance(v, str))},
@@ -284,17 +285,19 @@ def scratch_dir(config: dict, root: Path) -> Path:
 
 
 def tree_state(cwd: Path) -> str:
-    """Fingerprint of HEAD, uncommitted changes and untracked files (by size and mtime).
+    """Fingerprint of HEAD, uncommitted changes and untracked files (by size and mtime), the same from any
+    directory of the checkout.
 
     Raises subprocess.TimeoutExpired once the git deadline passes (see git_deadline)."""
     digest = hashlib.sha256()
     for args in (["git", "rev-parse", "HEAD"], ["git", "diff", "HEAD", "--binary"]):
         digest.update(subprocess.run(args, cwd=cwd, capture_output=True, check=False, timeout=_git_timeout(None)).stdout)
+    top = worktree_root(cwd) or cwd  # ls-files lists only what is below where it runs
     untracked = subprocess.run(["git", "ls-files", "--others", "--exclude-standard", "-z"],
-                               cwd=cwd, capture_output=True, check=False, timeout=_git_timeout(None)).stdout
+                               cwd=top, capture_output=True, check=False, timeout=_git_timeout(None)).stdout
     for name in sorted(filter(None, untracked.split(b"\0"))):
         try:
-            stat = (cwd / os.fsdecode(name)).stat()
+            stat = (top / os.fsdecode(name)).stat()
         except OSError:
             continue
         digest.update(name + f"\0{stat.st_size}\0{stat.st_mtime_ns}\0".encode())
@@ -303,7 +306,7 @@ def tree_state(cwd: Path) -> str:
 
 def session_file(config: dict, root: Path, session_id: str, suffix: str) -> Path:
     """A per-session file in scratch: `.txt` the start record, `.late` the cloud rules marker,
-    `.context` the context estimate (see context_budget.py)."""
+    `.context` the context estimate (see context_budget.py), `.plain` what done-check's plain check last judged."""
     return scratch_dir(config, root) / "sessions" / f"{re.sub(r'[^A-Za-z0-9_-]', '_', session_id)}{suffix}"
 
 
