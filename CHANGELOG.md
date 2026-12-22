@@ -11,7 +11,7 @@ From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:"
 
 ## 0.2.117
 
-The slop checks no longer refuse some ordinary work. `model.fit(`, `def fit(`, `NOLINT_PATHS`, a Go `Skip(` method outside a test file and marker words inside a string are no longer a `suppression-added`. In Python, asserts moved into a `parametrize`, a loop over cases or a function of the same file no longer count as `test-weakened` or `test-removed` when the tests still run as many. A command that gives a gate file to a script or module, such as `python3 -m pytest tests/conftest.py`, is no longer denied; a visible write, a formatter or fixer, inline code and heredocs still are, and `slop.py check` still reports a changed gate file.
+The slop checks no longer refuse some ordinary work. `model.fit(`, `def fit(`, `NOLINT_PATHS`, a Go `Skip(` method outside a test file and marker words inside a string are no longer a `suppression-added`. In Python, asserts moved into a `parametrize` or a `for` in a test over literal cases, or into a function of the same file that the test calls directly, no longer count as `test-weakened` or `test-removed` when the tests still run as many; every other shape is refused as before. A command that gives a gate file to a script or module, such as `python3 -m pytest tests/conftest.py`, is no longer denied; a visible write, a formatter or fixer, inline code and heredocs still are, and `slop.py check` still reports a changed gate file.
 
 Upgrade: nothing.
 

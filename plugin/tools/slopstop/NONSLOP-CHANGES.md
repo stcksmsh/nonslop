@@ -443,12 +443,17 @@ and `growth_checks`.
 
 - `split_line` separates a line's code from its comment. `CODE_MARK` is matched in the code and
   `COMMENT_MARK` in the comment; a line it cannot split counts as both. `[xf](it|describe|context)(` and
-  `it.only(` count only as a statement of a JS/TS test file, `t.Skip(` only in a Go test file.
-- `checks_kept`: in Python, fewer asserts or tests pass when the loops over visible cases, `parametrize`
-  and calls to asserting functions of the file run at least as many.
+  `it.only(` count only as a statement of a JS/TS test file (`*Spec.js` and `cypress/` included), `t.Skip(` only
+  in a Go test file. A quote that may be markup text, the tail of a template or Ruby's `?'` makes the line
+  unsplittable.
+- `checks_kept`: in Python, fewer asserts or tests pass when the tests run at least as many. Counted: a
+  `parametrize`, or a `for` directly in a test, over a literal or a name assigned one once; asserts that
+  always run; one level of helper of the file. Any other assert counts once, and adding one is refused.
 - `interpreter_text`: the arguments of a script or module are read for gate names only when it is visibly
   a formatter or fixer (`rewrites`) or the program is inline or on stdin.
-  `ruby -i` before the script (`RUBY_IN_PLACE`) and a script's `--out` count as such a visible write.
+  `ruby -i` before the script (`RUBY_IN_PLACE`), a script's `--out`, `deno fmt`, `biome --apply`,
+  `rubocop -a`/`-A`, `phpcbf`, `yapf -i`, a module run by `coverage run -m` and `--junitxml` count as such a
+  visible write; `-m` may be attached to its module.
 
 `selftest.py`: `EDIT_CASES` (each through the real hook and the diff check) and command cases. `perl -W
 fix.pl <gate file>` moved from the refused to the allowed commands: it runs a script file.

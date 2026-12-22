@@ -404,7 +404,7 @@ BARE_MARK = re.compile(r"^\s*(?:" + BARE_WORDS + r")(?!_|\s*=)")
 # of a JS/TS test file, or in a Go test file.
 FOCUS = re.compile(r"[xf](it|describe|context)\(|it\.only\(")
 JS_LANGS = {"javascript", "typescript", "tsx"}
-JS_TEST = re.compile(r"\.(test|spec|cy)\.[cm]?[jt]sx?$")
+JS_TEST = re.compile(r"(\.(test|spec|cy)|Spec)\.[cm]?[jt]sx?$|(^|/)cypress/.*\.[cm]?[jt]sx?$")
 # Markers whose codes follow after a space (`... no-console`, `... lint/a/b: why`, `... arrayIndexOutOfBounds`).
 SPACE_CODES = re.compile(r"eslint|biome|cppcheck")
 CODE_LIST = r"([\w./@\"'-]+(?:\s*,\s*[\w./@\"'-]+)*)"
@@ -587,86 +587,216 @@ def presence_swap_texts(old: str, new: str, lang: str | None) -> str | None:
     before, after = by_function(old), by_function(new)
     return next((x for name, lines in after.items() if (x := presence_swap(before.get(name, []), lines, lang))), None)
 
-def _case_count(expr, names: dict) -> int | None:
-    """How many cases a loop or `parametrize` over `expr` runs, when the file shows it."""
-    if isinstance(expr, ast.Name):
-        expr = names.get(expr.id, expr)
-    if isinstance(expr, (ast.List, ast.Tuple, ast.Set)):
-        return len(expr.elts)
-    if isinstance(expr, ast.Dict):
-        return len(expr.keys)
-    if isinstance(expr, ast.Call):
-        if isinstance(expr.func, ast.Attribute) and expr.func.attr in ("items", "keys", "values"):
-            return _case_count(expr.func.value, names)
-        if _dotted(expr.func) == "range" and all(isinstance(a, ast.Constant) and type(a.value) is int
-                                                 for a in expr.args):
-            return len(range(*(a.value for a in expr.args)))
-    return None
+_JUMPS = (ast.Return, ast.Raise, ast.Break, ast.Continue)
+# statements whose bodies may not run, or not once each
+_COMPOUND = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.Try, ast.TryStar, ast.Match, ast.ClassDef,
+             ast.FunctionDef, ast.AsyncFunctionDef)
+_MUTATORS = {"clear", "pop", "popitem", "remove", "discard"}
+_SWALLOWERS = {"raises", "suppress", "assertRaises", "assertRaisesRegex"}
+
+def _bindings(scope) -> Counter:
+    """How often each name is bound in `scope` itself, not inside the functions and classes it defines."""
+    out: Counter = Counter()
+    todo = list(ast.iter_child_nodes(scope))
+    while todo:
+        n = todo.pop()
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            out[n.name] += 1
+            continue
+        if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load):
+            out[n.id] += 1
+        elif isinstance(n, ast.arg):
+            out[n.arg] += 1
+        elif isinstance(n, ast.alias):
+            out[(n.asname or n.name).split(".")[0]] += 1
+        elif isinstance(n, ast.ExceptHandler) and n.name:
+            out[n.name] += 1
+        todo += ast.iter_child_nodes(n)
+    return out
+
+def _mutated(tree) -> set[str]:
+    """Names whose value the file may change without binding them again."""
+    out: set[str] = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Global):
+            out.update(n.names)
+        elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in _MUTATORS:
+            out.add(_dotted(n.func.value))
+        elif isinstance(n, ast.Subscript) and not isinstance(n.ctx, ast.Load):
+            out.add(_dotted(n.value))
+    return out
+
+def _assigned(body) -> dict:
+    """name -> value of the plain assignments that are statements of `body`."""
+    out = {}
+    for n in body:
+        if isinstance(n, (ast.Assign, ast.AnnAssign)):
+            targets = n.targets if isinstance(n, ast.Assign) else [n.target]
+            if len(targets) == 1 and isinstance(targets[0], ast.Name):
+                out[targets[0].id] = n.value
+    return out
+
+def _headers(stmt):
+    """The expressions of a statement itself, without the statements under it."""
+    for child in ast.iter_child_nodes(stmt):
+        if isinstance(child, (ast.stmt, ast.excepthandler, ast.match_case)):
+            continue
+        yield from [child] if hasattr(child, "lineno") else (c for c in ast.iter_child_nodes(child)
+                                                            if hasattr(c, "lineno"))
+
+def _jumps(stmt, kinds=_JUMPS) -> bool:
+    defines = isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+    return not defines and any(isinstance(n, kinds) for n in ast.walk(stmt))
+
+def _yields(func) -> bool:
+    return any(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in ast.walk(func))
+
+def _parametrizes(node) -> list:
+    return [d for d in node.decorator_list
+            if isinstance(d, ast.Call) and (_dotted(d.func) or "").endswith(".parametrize")]
 
 class _Checks:
-    """The assertions the tests of a Python file run: one in a loop or a `parametrize` over N visible cases
-    runs N times, and one in a function of the file runs at each call."""
+    """The assertions a Python test file runs, for a few plain shapes only: a statement of a test, of a `for`
+    in it over literal cases, or of a helper of the file that such a statement calls. Every other assertion
+    counts once, where it is written, and `outside` holds it so that a change cannot add one."""
 
     def __init__(self, text: str):
-        self.text = text
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        self.lines = [line.encode() for line in text.split("\n")]
         tree = ast.parse(text)
         defs = (ast.FunctionDef, ast.AsyncFunctionDef)
-        funcs = [n for top in tree.body for n in (top.body if isinstance(top, ast.ClassDef) else [top])
-                 if isinstance(n, defs)]
-        tests = [f for f in funcs if f.name.startswith("test")]
-        self.helpers = {f.name: f for f in funcs if not f.name.startswith("test")}
-        self.names = {t.id: n.value for n in ast.walk(tree) if isinstance(n, (ast.Assign, ast.AnnAssign))
-                      for t in (n.targets if isinstance(n, ast.Assign) else [n.target]) if isinstance(t, ast.Name)}
-        self.called: set[str] = set()
+        top = {n.name: n for n in tree.body if isinstance(n, (*defs, ast.ClassDef))}
+        self.module, self.literals, self.mutated = _bindings(tree), _assigned(tree.body), _mutated(tree)
+        self.functions = {name: n for name, n in top.items() if isinstance(n, defs)}
+        self.credited: set[int] = set()
+        self.helped: dict[int, int] = {}
         self.ran = self.cases = 0
-        for f in tests:
-            params = 1
-            for d in f.decorator_list:
-                if isinstance(d, ast.Call) and (_dotted(d.func) or "").endswith(".parametrize"):
-                    values = d.args[1] if len(d.args) > 1 else next(
-                        (k.value for k in d.keywords if k.arg == "argvalues"), None)
-                    k = _case_count(values, self.names)
-                    params *= 1 if k is None else k
-            self.ran += params * sum(self.runs(n, frozenset()) for n in f.body)
-            loops = [_case_count(n.iter, self.names) for n in ast.walk(f) if isinstance(n, (ast.For, ast.AsyncFor))
-                     and self.plain(n)]
-            self.cases += params * max([1, *(k for k in loops if k)])
-        self.outside = real_asserts(text.splitlines(), "python") - sum(self.plain(f) for f in tests)
+        self.run_tests(tree, top)
+        self.outside: Counter = Counter()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.stmt) and id(node) not in self.credited and (n := self.own(node)):
+                self.outside[type(node).__name__ + "".join(map(ast.dump, _headers(node)))] += n
+        self.total = self.ran + sum(self.outside.values())
 
-    def plain(self, node) -> int:
-        segment = ast.get_source_segment(self.text, node)
-        return real_asserts(segment.splitlines(), "python") if segment else 0
+    def run_tests(self, tree, top: dict) -> None:
+        """Count the tests among the module's definitions, or raise ValueError where a mark hides their runs."""
+        defs = (ast.FunctionDef, ast.AsyncFunctionDef)
+        if any(isinstance(n, ast.Name) and n.id == "pytestmark" for n in ast.walk(tree)):
+            raise ValueError("a module-wide mark may parametrize")
+        for node in top.values():
+            if isinstance(node, ast.ClassDef):
+                if _parametrizes(node):
+                    raise ValueError("a parametrized class")
+                if node.name.startswith("Test") or node.bases:
+                    methods = {n.name: n for n in node.body if isinstance(n, defs)}
+                    for f in methods.values():
+                        if f.name.startswith("test"):
+                            self.test(f, methods)
+            elif node.name.startswith("test"):
+                self.test(node, {})
 
-    def runs(self, node, seen: frozenset) -> int:
-        if isinstance(node, ast.If) and isinstance(node.test, ast.Constant) and not node.test.value:
-            return sum(self.runs(n, seen) for n in node.orelse)
-        if isinstance(node, (ast.For, ast.AsyncFor)):
-            k = _case_count(node.iter, self.names)
-            return ((1 if k is None else k) * sum(self.runs(n, seen) for n in node.body)
-                    + sum(self.runs(n, seen) for n in node.orelse))
-        kids = list(ast.iter_child_nodes(node))
-        nested = (ast.stmt, ast.excepthandler, ast.match_case)
-        if any(isinstance(k, nested) for k in kids):
-            return sum(self.runs(k, seen) if isinstance(k, nested) else self.leaf(k, seen) for k in kids)
-        return self.leaf(node, seen)
+    def segment(self, node) -> list[str]:
+        # ast.get_source_segment splits the whole file at every call
+        part = self.lines[node.lineno - 1:node.end_lineno]
+        part[-1] = part[-1][:node.end_col_offset]
+        part[0] = part[0][node.col_offset:]
+        return [line.decode() for line in part]
 
-    def leaf(self, node, seen: frozenset) -> int:
-        n = self.plain(node)
-        for call in ast.walk(node):
-            if not isinstance(call, ast.Call):
-                continue
-            name = (_dotted(call.func) or "").removeprefix("self.")
-            if name in self.helpers and name not in seen:
-                inner = sum(self.runs(s, seen | {name}) for s in self.helpers[name].body)
-                if inner:
-                    self.called.add(name)
-                    # a call whose name reads as an assertion is already counted once
-                    n += max(inner - len(ASSERT.findall(name + "(")), 0)
+    def own(self, stmt) -> int:
+        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant):
+            return 0  # a docstring that talks about asserting
+        # a statement with others under it counts for its header alone
+        nodes = _headers(stmt) if isinstance(stmt, (*_COMPOUND, ast.With, ast.AsyncWith)) else [stmt]
+        return sum(real_asserts(self.segment(n), "python") for n in nodes)
+
+    def count(self, expr, local: dict, bound: Counter) -> int | None:
+        """The cases of a literal written in place, or of a name assigned one exactly once."""
+        if isinstance(expr, ast.Name):
+            if expr.id in self.mutated:
+                return None
+            if bound[expr.id]:
+                expr = local.get(expr.id) if bound[expr.id] == 1 else None
+            else:
+                expr = self.literals.get(expr.id) if self.module[expr.id] == 1 else None
+        if not isinstance(expr, (ast.List, ast.Tuple, ast.Set, ast.Dict)):
+            return None
+        items = expr.keys if isinstance(expr, ast.Dict) else expr.elts
+        if any(x is None or isinstance(x, ast.Starred) for x in items):
+            return None
+        return len(set(map(ast.dump, items))) if isinstance(expr, (ast.Set, ast.Dict)) else len(items)
+
+    def test(self, f, methods: dict) -> None:
+        self.bound = _bindings(f)
+        if _yields(f):
+            return
+        params = 1
+        for d in _parametrizes(f):
+            values = d.args[1] if len(d.args) > 1 else next(
+                (k.value for k in d.keywords if k.arg == "argvalues"), None)
+            k = self.count(values, {}, Counter())
+            if k is None:
+                return
+            params *= k
+        ran, most = 0, 1
+        for i, stmt in enumerate(f.body):
+            if isinstance(stmt, (ast.For, ast.AsyncFor)):
+                k = self.count(stmt.iter, _assigned(f.body[:i]), self.bound)
+                if k is not None and not _jumps(stmt, (ast.Return, ast.Raise, ast.Break)):
+                    inner = self.flow(stmt.body, methods)
+                    ran += self.credit(stmt, methods) + k * inner
+                    most = max(most, k if inner else 1)
+                if _jumps(stmt, (ast.Return, ast.Raise)):
+                    break
+            else:
+                ran += self.flow([stmt], methods)
+                if _jumps(stmt):
+                    break
+        self.ran += params * ran
+        self.cases += params * most
+
+    def flow(self, body, methods: dict | None) -> int:
+        """The assertions of the statements of `body` that always run, once each."""
+        n = 0
+        for stmt in body:
+            if isinstance(stmt, (ast.With, ast.AsyncWith)):
+                n += self.credit(stmt, methods)
+                names = [_dotted(getattr(i.context_expr, "func", i.context_expr)) or "" for i in stmt.items]
+                if not _SWALLOWERS & {x.rsplit(".", 1)[-1] for x in names}:
+                    n += self.flow(stmt.body, methods)
+            elif not isinstance(stmt, _COMPOUND):
+                n += self.credit(stmt, methods)
+            if _jumps(stmt):
+                break
         return n
 
-    def total(self, called: set[str]) -> int:
-        """`called` helpers count at their calls only, not also where they are defined."""
-        return self.ran + self.outside - sum(self.plain(self.helpers[h]) for h in called if h in self.helpers)
+    def credit(self, stmt, methods: dict | None) -> int:
+        """One run of `stmt`: its own assertions, or those of the helper it calls. `methods` is None in a
+        helper, whose calls are not followed."""
+        self.credited.add(id(stmt))
+        n = self.own(stmt)
+        helper = None if methods is None else self.helper(stmt, methods)
+        if helper is None:
+            return n
+        if id(helper) not in self.helped:
+            self.helped[id(helper)] = self.flow(helper.body, None)
+        # a call whose name reads as an assertion is not counted a second time
+        return max(n, self.helped[id(helper)])
+
+    def helper(self, stmt, methods: dict):
+        """The function of this file that the statement `stmt` calls directly."""
+        value = stmt.value if isinstance(stmt, (ast.Expr, ast.Assign, ast.AnnAssign, ast.Return)) else None
+        awaited = isinstance(value, ast.Await)
+        call = value.value if awaited else value
+        if not isinstance(call, ast.Call):
+            return None
+        name = _dotted(call.func) or ""
+        if name.startswith("self."):
+            f = methods.get(name[5:])
+        else:
+            f = self.functions.get(name) if not self.bound[name] and self.module[name] == 1 else None
+        if f is None or f.name.startswith("test") or f.decorator_list or _yields(f):
+            return None
+        return f if isinstance(f, ast.AsyncFunctionDef) == awaited else None
 
 def checks_kept(old: str, new: str, lang: str | None) -> tuple[bool, bool]:
     """(assertions, tests): whether a refactor that writes fewer of them visibly still runs as many."""
@@ -674,9 +804,10 @@ def checks_kept(old: str, new: str, lang: str | None) -> tuple[bool, bool]:
         return False, False
     try:
         before, after = _Checks(old), _Checks(new)
-        kept = after.total(after.called) >= before.total(after.called)
-    except (SyntaxError, ValueError, RecursionError):
+    except (SyntaxError, ValueError, TypeError, AttributeError, IndexError, KeyError, OverflowError,
+            RecursionError, MemoryError):
         return False, False
+    kept = before.total > 0 and after.total >= before.total and not after.outside - before.outside
     return kept, kept and after.cases >= before.cases
 
 class _NotEnv(Exception):
@@ -815,7 +946,9 @@ def env_skip_runs_here(line: str) -> bool:
 CHAR_QUOTE_LANGS = {"rust", "c", "cpp", "java", "go", "kotlin", "csharp", "swift", "wgsl", "glsl"}
 CHAR_LITERAL = re.compile(r"'(?:\\.[^']*|[^\\'])'")
 REGEX_LANGS = JS_LANGS | {"astro", "svelte", "vue", "ruby"}
-REGEX_AHEAD = re.compile(r"(?:^|[(,=:\[!&|?{};+\-*%>~^]|\breturn|\btypeof)\s*$")
+REGEX_AHEAD = re.compile(r"(?:^|[()<,=:\[!&|?{};+\-*%>~^]|\breturn|\btypeof)$")
+# where text between tags may hold a quote that opens no string
+MARKUP_LANGS = {"javascript", "tsx", "astro", "svelte", "vue"}
 
 def _comment_openers(lang: str | None) -> list[tuple[str, str | None]]:
     """(opening, closing) of each comment form; no closing means the comment runs to the end of the line."""
@@ -856,6 +989,16 @@ def _comment_end(line: str, i: int, openers: list, lang: str | None) -> int | No
     found = line.find(opener[1], i + len(opener[0])) if opener[1] else -1
     return found + len(opener[1]) if found >= 0 else len(line)
 
+def _stray_quote(line: str, span: tuple[int, int, int], i: int, lang: str | None) -> bool:
+    """Whether the quote at `i` may open no string: an apostrophe in markup text, the end of a template that
+    began on an earlier line, Ruby's `?'`."""
+    first, last, end = span
+    if lang == "ruby":
+        return line[i - 1:i] == "?"
+    if lang in JS_LANGS | MARKUP_LANGS and re.match(r"[\w$]", line[end:end + 1]):
+        return True
+    return lang in MARKUP_LANGS and (line[i - 1:i].isalnum() or re.search(r"</|<!--|\{/\*", line[first:last]))
+
 def split_line(line: str, lang: str | None) -> tuple[str, str]:
     """(code, comment): `line` twice, same length, with string contents and everything that is not code, or not
     comment, blanked. Both are the whole line when one line alone does not say which is which: an open string,
@@ -866,7 +1009,7 @@ def split_line(line: str, lang: str | None) -> tuple[str, str]:
         return unsure
     openers = _comment_openers(lang)
     code, comment = list(line), [" "] * len(line)
-    i = 0
+    i, last_code = 0, -1
     while i < len(line):
         c = line[i]
         end = _comment_end(line, i, openers, lang)
@@ -875,26 +1018,30 @@ def split_line(line: str, lang: str | None) -> tuple[str, str]:
             code[i:end] = " " * (end - i)
             i = end
             continue
-        if blocks and line.startswith("*/", i):
-            return unsure
         if c == "\\" and lang in HASH_COMMENT:
             i += 2
+            last_code = min(i, len(line)) - 1
             continue
         if c == "'" and lang in CHAR_QUOTE_LANGS:
             m = CHAR_LITERAL.match(line, i)
             if m:
                 code[i + 1:m.end() - 1] = " " * (m.end() - i - 2)
             i = m.end() if m else i + 1
+            last_code = i - 1
             continue
         if c in "\"'`" or (lang == "lua" and line.startswith("[[", i)):
             span = _string_span(line, i, lang)
-            if not span:
+            if not span or _stray_quote(line, span, i, lang):
                 return unsure
             first, last, i = span
             code[first:last] = " " * (last - first)
+            last_code = i - 1
             continue
-        if c == "/" and lang in REGEX_LANGS and REGEX_AHEAD.search("".join(code[:i])):
+        # only the end of the code so far decides; joining all of it at each `/` takes quadratic time
+        if (blocks and line.startswith("*/", i)) or (c == "/" and lang in REGEX_LANGS and REGEX_AHEAD.search(
+                "".join(code[max(0, last_code - 7):last_code + 1]))):
             return unsure
+        last_code = last_code if c.isspace() else i
         i += 1
     return "".join(code), "".join(comment)
 
@@ -909,7 +1056,7 @@ def marks(line: str, path: str, lang: str | None) -> list[re.Match]:
         if FOCUS.match(code, m.start()):
             before = code[:m.start()].rstrip()
             if not (lang in JS_LANGS and (is_test_path(path) or JS_TEST.search(path))
-                    and (not before or before[-1] in ";{}")):
+                    and (not before or before[-1] in ";{})" or before.endswith(("*/", "else")))):
                 continue
         if m.group(0).startswith("t.Skip") and not (lang == "go" and is_test_path(path)):
             continue
@@ -1836,7 +1983,11 @@ EXIT_FLAGS = {"python": {"-V", "-VV", "-h"} | LONG_EXIT, "node": {"-v", "-h"} | 
 REWRITE_FLAG = re.compile(r"--(fix(-only)?|write|in-place|out(put(-file)?|file)?)(=.*)?|-[A-Za-z]*[iwo]")
 # modules that write a file named by position
 WRITER_MODULES = {"json.tool", "zipfile", "tarfile", "gzip"}
-FORMATTERS = {"black", "isort", "pyupgrade"}  # they rewrite unless told to only check
+FORMATTERS = {"black", "isort", "pyupgrade", "phpcbf"}  # they rewrite unless told to only check
+# the options of one tool that make it rewrite
+TOOL_WRITES = {"biome": r"--apply(-unsafe)?", "rubocop": r"-[A-Za-z]*[aA][A-Za-z]*|--auto-?correct(-all)?",
+               "yapf": r"-[A-Za-z]*i[A-Za-z]*"}
+REPORT_FLAGS = {"--junitxml", "--junit-xml"}  # their value is a file that gets written
 # `-pe`, `-ne`, `-Bc`: a cluster whose next word is the program
 CLUSTER_CODE = {"python": r"-[bBdEiIOPqsSuvx]+c", "perl": r"-[A-Za-z0-9]+[eE]", "ruby": r"-[A-Za-z0-9]+e",
                 "node": r"-pe"}
@@ -1953,10 +2104,27 @@ def opaque_text(c, cmd: str, SH) -> str | None:
 def rewrites(name: str, args: list[str]) -> bool:
     """Whether the script or module `name` run with `args` is visibly a formatter or fixer."""
     words = [os.path.basename(name), *args]
-    if name in WRITER_MODULES or any(REWRITE_FLAG.fullmatch(a) for a in args):
+    writes = TOOL_WRITES.get(words[0])
+    if name in WRITER_MODULES or any(REWRITE_FLAG.fullmatch(a) or (writes and re.fullmatch(writes, a)) for a in args):
         return True
     formats = FORMATTERS & set(words[:3]) or ("format" in args and "ruff" in words[:3])
     return bool(formats) and not {"--check", "--diff"} & set(args)
+
+def program_word(prog: str, args: list[str], i: int, code: bool) -> tuple[bool, str | None]:
+    """(whether `args[i]` says what program runs, and what that program visibly writes)."""
+    a = args[i]
+    python = re.fullmatch(r"python(3(\.\d+)?)?", prog)
+    if a in ("-c", "-e", "--eval", "-p", "-E") if code else re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", a):
+        return True, None  # inline code: parsed as a command (shells) or read by write_targets
+    cluster = CLUSTER_CODE.get("python" if python else prog, r"(?!)")
+    if re.fullmatch(cluster, a) or (prog == "deno" and a == "eval") or (prog == "ruby" and RUBY_IN_PLACE.fullmatch(a)):
+        return True, " ".join(args[i + 1:])
+    if prog == "deno" and a == "fmt":
+        return True, None if "--check" in args else " ".join(args[i + 1:])
+    if code and (m := re.fullmatch(r"-[bBdEiIOPqsSuvx]*m(.*)" if python else r"-m()", a)):
+        module, rest = (m[1], args[i + 1:]) if m[1] else ("".join(args[i + 1:i + 2]), args[i + 2:])
+        return True, script_text(module, rest) if module else None
+    return False, None
 
 def interpreter_text(prog: str, args: list[str], cmd: str, code: bool) -> str | None:
     """opaque_text for an interpreter (`code`) or a shell: the whole command when the program comes from
@@ -1967,35 +2135,41 @@ def interpreter_text(prog: str, args: list[str], cmd: str, code: bool) -> str | 
     if len(args) == 1 and args[0] in EXIT_FLAGS.get("python" if python else prog, ()):
         return None
     valued = VALUED_FLAGS.get("python" if python else "" if code else "shell", r"(?!)")
-    cluster = CLUSTER_CODE.get("python" if python else prog, r"(?!)")
     i = 0
     while i < len(args):
         a = args[i]
         if a in ("-", "/dev/stdin", "/dev/fd/0"):
             break  # the program comes from stdin
-        inline = a in ("-c", "-e", "--eval", "-p", "-E") if code else re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", a)
-        if inline:
-            return None  # inline code: parsed as a command (shells) or read by write_targets
-        if re.fullmatch(cluster, a) or (prog == "deno" and a == "eval") or (prog == "ruby" and RUBY_IN_PLACE.fullmatch(a)):
-            return " ".join(args[i + 1:])
-        if a == "-m" and code:
-            module, rest = args[i + 1:i + 2], args[i + 2:]
-            return module_text(module, rest) if module and rewrites(module[0], rest) else None
+        found, text = program_word(prog, args, i, code)
+        if found:
+            return text
         if re.fullmatch(valued, a):
             i += 2
             continue
         if not a.startswith("-") and (code or not a.startswith("+")):
-            rest = args[i + 1:]  # a script file
-            return module_text([a], rest) if rewrites(a, rest) else None
+            return script_text(a, args[i + 1:])  # a script file
         i += 1
     # the program comes from stdin: a heredoc or a pipe, both somewhere in the command's text
     return cmd if not code or CODE_WRITES.search(cmd) else None
 
-def module_text(module: list[str], args: list[str]) -> str:
+def script_text(name: str, args: list[str]) -> str | None:
+    """What the script or module `name` visibly writes: all its arguments when it rewrites files, else the
+    report files it is told to write."""
+    if os.path.basename(name) == "coverage" and "run" in args:  # it runs the module after its `-m`
+        for i, a in enumerate(args):
+            if a.startswith("-m") and (rest := [a[2:], *args[i + 1:]] if a[2:] else args[i + 1:]):
+                return script_text(rest[0], rest[1:])
+    if rewrites(name, args):
+        return module_text(name, args)
+    reports = [value if eq else " ".join(args[i + 1:i + 2])
+               for i, (flag, eq, value) in enumerate(a.partition("=") for a in args) if flag in REPORT_FLAGS]
+    return " ".join(reports) or None
+
+def module_text(module: str, args: list[str]) -> str:
     """A module's arguments, without the config file it is told to read (`pytest -c pytest.ini`,
     `--cov-config=.coveragerc`): the rest may name what it writes. zipfile's and tarfile's `-c` is
     create, its value the archive written."""
-    if module in (["zipfile"], ["tarfile"]):
+    if module in ("zipfile", "tarfile"):
         return " ".join(args)
     out, i = [], 0
     while i < len(args):

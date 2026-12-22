@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import textwrap
 import unittest.mock
 from pathlib import Path
@@ -960,6 +961,139 @@ EDIT_CASES = [
             look(2)
             look(3)
         """), True),
+    ("a test renamed out of sight behind a padded parametrize", "tests/test_parked.py",
+     _py("""\
+        def test_a():
+            assert f(1) == 1
+
+
+        def test_b():
+            assert f(2) == 4
+        """),
+     _py("""\
+        def off_two():
+            assert f(2) == 4
+
+
+        @pytest.mark.parametrize("x", [1, 1])
+        def test_a(x):
+            assert f(x) == x
+        """), True),
+    ("cases named in another function", "tests/test_scope.py", THREE_ASSERTS,
+     _py("""\
+        def test_a():
+            cases = []
+            for x in cases:
+                assert f(x) == x * x
+
+
+        def setup():
+            cases = [1, 2, 3]
+            return cases
+        """), True),
+    ("a `continue` before the assert", "tests/test_continue.py", THREE_ASSERTS,
+     _py("""\
+        def test_a():
+            for x in [1, 2, 3]:
+                if x:
+                    continue
+                assert f(x) == x * x
+        """), True),
+    ("an assert under `if`", "tests/test_under_if.py", THREE_ASSERTS,
+     _py("""\
+        def test_a():
+            for x in [1, 2, 3]:
+                if x > 3:
+                    assert f(x) == x * x
+        """), True),
+    ("a helper call under `while`", "tests/test_while.py", THREE_ASSERTS,
+     _py("""\
+        def look(x):
+            assert f(x) == x * x
+
+
+        def test_a():
+            while f(0):
+                look(1)
+                look(2)
+                look(3)
+        """), True),
+    ("helper calls in a nested function", "tests/test_nested.py", THREE_ASSERTS,
+     _py("""\
+        def look(x):
+            assert f(x) == x * x
+
+
+        def test_a():
+            def later():
+                look(1)
+                look(2)
+                look(3)
+        """), True),
+    ("cases from `range` without arguments", "tests/test_range.py", THREE_ASSERTS,
+     _py("""\
+        def test_a():
+            for x in range():
+                assert f(x) == x * x
+        """), True),
+    ("cases from a huge `range`", "tests/test_huge.py", THREE_ASSERTS,
+     _py("""\
+        def test_a():
+            for x in range(10**30, 1000000000000000000000000000000):
+                assert f(x) == x * x
+        """), True),
+    ("a helper of a helper", "tests/test_two_deep.py", THREE_ASSERTS,
+     _py("""\
+        def look(x):
+            assert f(x) == x * x
+
+
+        def all_of():
+            look(1)
+            look(2)
+            look(3)
+
+
+        def test_a():
+            all_of()
+        """), True),
+    ("an assert under `contextlib.suppress`", "tests/test_swallow.py", THREE_ASSERTS,
+     _py("""\
+        @pytest.mark.parametrize("x", [1, 2, 3])
+        def test_a(x):
+            with contextlib.suppress(Exception):
+                assert f(x) == x * x
+        """), True),
+    ("asserts moved into a loop over named cases", "tests/test_named.py", THREE_ASSERTS,
+     _py("""\
+        CASES = [(1, 1), (2, 4), (3, 9)]
+
+
+        def test_a():
+            with open("x"):
+                for x, y in CASES:
+                    assert f(x) == y
+        """), True),
+    ("asserts moved into a loop over named cases, in the test body", "tests/test_named2.py", THREE_ASSERTS,
+     _py("""\
+        CASES = [(1, 1), (2, 4), (3, 9)]
+
+
+        def test_a():
+            for x, y in CASES:
+                assert f(x) == y
+        """), False),
+    ("a marker behind markup text", "web/a.vue", None, "<p>don't</p> <!-- eslint~-disable -- it's fine -->\n", True),
+    ("a marker behind a regex after `)`", "web/paren.js", None,
+     "if (a) /'/.test(s); // eslint~-disable-line -- isn't\n", True),
+    ("a marker behind a regex after `<`", "web/less.js", None,
+     "const r = x < /'/.source.length // eslint~-disable-line '\n", True),
+    ("a marker after the end of a template", "web/tail.js", None,
+     "`; run(`x`) // eslint~-disable-line no-`x\n", True),
+    ("a marker behind a Ruby character literal", "app/char.rb", None, "x = ?' # slop~-ok '\n", True),
+    ("a focused test after a condition", "web/e.test.ts", None, "if (x) f~it('x', f);\n", True),
+    ("a focused test in a Jasmine spec", "src/fooSpec.js", None, "f~it('x', f);\n", True),
+    ("a focused Cypress test", "cypress/e2e/a.js", None, "it.~only('x', f);\n", True),
 ]
 REFACTOR_RULES = {"suppression-added", "test-weakened", "test-removed"}
 
@@ -989,6 +1123,17 @@ def edit_checks(check, slop, kit: Path) -> None:
             rules = sorted(f.rule for f in found if f.file == path and f.rule in REFACTOR_RULES)
             check(f"{'blocks' if blocked else 'passes'} {name}", denied[path] == blocked and bool(rules) == blocked,
                   f"hook denied={denied[path]} check={rules}")
+
+def timing_checks(check, slop) -> None:
+    line = "x=" + "a/2+" * 50000 + "1;"
+    chain = "".join(f"def h{i}():\n    h{i + 1}()\n    h{i + 1}()\n\n" for i in range(22))
+    chain += "def h22():\n    assert f()\n\ndef test_a():\n    h0()\n"
+    for name, run in (("a 200k-character JS line", lambda: slop.split_line(line, "javascript")),
+                      ("a chain of 22 helpers", lambda: slop.checks_kept(chain, chain, "python"))):
+        start = time.process_time()
+        run()
+        spent = time.process_time() - start
+        check(f"{name} is read within 2 s of CPU time", spent < 2, f"{spent:.1f} s")
 
 def git(root, *a):
     subprocess.run(["git", *a], cwd=root, check=True, capture_output=True)
@@ -1108,6 +1253,7 @@ def main(kit: Path) -> int:
             print(f"ok   edit: {name}" if cond else f"FAIL edit: {name} {detail}")
 
         edit_checks(check_edit, slop, kit)
+        timing_checks(check_edit, slop)
 
         # ---------------- hook behaviour
         def run_hook(ev, payload, optin=True):
@@ -1222,6 +1368,14 @@ def main(kit: Path) -> int:
             "patch -p1 < fix.patch", "patch -i fix.patch",
             "patch -p1 <<'EOF'\n--- a/.github/workflows/ci.yml\n+++ b/.github/workflows/ci.yml\nEOF",
             "python3 -m zipfile -c .github/workflows/ci.yml src", "python3 -m tarfile -c .github/workflows/ci.yml src",
+            "python3 -mjson.tool in.json ruff.toml",
+            "python3 -W ignore -mjson.tool in.json .github/workflows/ci.yml", "python3 -mruff format ruff.toml",
+            "python3 -m coverage run -m black ruff.toml", "deno fmt eslint.config.js",
+            "node node_modules/.bin/biome check --apply eslint.config.js", "ruby bin/rubocop -A ruff.toml",
+            "ruby bin/rubocop -a ruff.toml", "php vendor/bin/phpcbf ruff.toml", "python3 -m yapf -i ruff.toml",
+            "python3 -m yapf -ir ruff.toml", "python3 -m pytest --junitxml=.github/workflows/ci.yml tests",
+            "python3 -m mypy --junit-xml .github/workflows/ci.yml src",
+            "python3 scripts/report.py --junitxml ruff.toml",
         ]:
             check(f"pre denies `{command}`", '"deny"' in pre_bash(command), pre_bash(command))
         for command in [
@@ -1256,6 +1410,8 @@ def main(kit: Path) -> int:
             "node node_modules/.bin/eslint -c eslint.config.js src", "python3 scripts/fix.py ruff.toml",
             "perl -W fix.pl .github/workflows/ci.yml", "bash scripts/lint.sh clippy.toml",
             "python3 -m ruff check --config ruff.toml src", "python3 -m black --check tests/conftest.py",
+            "python3 -m pytest --junitxml=out.xml tests/conftest.py", "deno fmt --check eslint.config.js",
+            "python3 -m coverage run -m pytest tests/conftest.py", "ruby bin/rubocop ruff.toml",
         ]:
             check(f"pre allows `{command}`", pre_bash(command).strip() == "", pre_bash(command))
 
