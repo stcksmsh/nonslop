@@ -829,15 +829,15 @@ def lexical_checks(fd: FileDiff, root: Path, cfg: dict) -> list[Finding]:
         if a_rem > a_add:
             out.append(Finding("test-weakened", p, min(fd.added) if fd.added else 1,
                                f"{a_rem - a_add} assertion(s) removed from test file",
-                               hint="restore assertions; change code to satisfy tests, not the reverse"))
+                               hint="restore the assertion, or, if the task changed the required behaviour, assert the new behaviour"))
         elif dead:
             out.append(Finding("test-weakened", p, min(dead) + 1, "assertions put under a block that never runs",
-                               hint="restore assertions; change code to satisfy tests, not the reverse"))
+                               hint="restore the assertion, or, if the task changed the required behaviour, assert the new behaviour"))
         elif fd.base and not fd.new_file and (x := presence_swap_texts(
                 sh(["git", "show", f"{fd.base}:{p}"], root).stdout, new_text, lang)):
             out.append(Finding("test-weakened", p, min(fd.added) if fd.added else 1,
                                f"comparison on `{x[:40]}` replaced by a presence check",
-                               hint="restore the comparison; change code to satisfy tests, not the reverse"))
+                               hint="restore the comparison, or, if the task changed the required behaviour, compare with the new value"))
         gone = len(test_names("\n".join(fd.removed))) - len(test_names("\n".join(fd.added.values())))
         if gone > 0 and not fd.new_file:
             out.append(Finding("test-removed", p, min(fd.added) if fd.added else 1,
@@ -1498,6 +1498,12 @@ PATCH1_VALUED = {"-i", "--input", "-B", "-D", "-d", "-F", "-g", "-o", "-p", "-r"
 PATCH_MAX = 1 << 20  # bytes of a patch file read; the paths it changes are in its headers
 # options whose value is the next word, not a script, per interpreter (perl's and ruby's -W/-X take none)
 VALUED_FLAGS = {"python": r"-[A-Za-z]*[WX]", "shell": r"[-+][A-Za-z]*[oO]|--rcfile|--init-file"}
+# flags that, as the only argument, make the program print and exit without reading stdin: each was run
+# with a program piped to it. Not `bash -v`, an option that still runs what is piped in.
+LONG_EXIT = {"--version", "--help"}
+EXIT_FLAGS = {"python": {"-V", "-VV", "-h"} | LONG_EXIT, "node": {"-v", "-h"} | LONG_EXIT,
+              "ruby": {"-v", "-h"} | LONG_EXIT, "perl": {"-v", "-V", "-h"} | LONG_EXIT,
+              "php": {"-v", "-h"} | LONG_EXIT, "fish": {"-v", "-h"} | LONG_EXIT, "bash": LONG_EXIT}
 # a module's options that name the config file it reads, not one it writes: `pytest -c pytest.ini`
 CONFIG_FLAG = re.compile(r"-c|--config|--config-file|--rcfile|--settings|--[\w-]*config[\w-]*")
 
@@ -1610,6 +1616,8 @@ def interpreter_text(prog: str, args: list[str], cmd: str, code: bool) -> str | 
     """opaque_text for an interpreter (`code`) or a shell: the words after its script or module, or the
     whole command when the program comes from stdin."""
     python = re.fullmatch(r"python(3(\.\d+)?)?", prog)
+    if len(args) == 1 and args[0] in EXIT_FLAGS.get("python" if python else prog, ()):
+        return None
     valued = VALUED_FLAGS.get("python" if python else "" if code else "shell", r"(?!)")
     i = 0
     while i < len(args):
@@ -1815,15 +1823,15 @@ def pre_verdict(inp: dict, root: Path, cfg: dict) -> tuple[str, str, str] | None
         if real_asserts(new.splitlines(), lang) < real_asserts(old.splitlines(), lang):
             return ("test-weakened", p,
                     "this edit removes test assertions (comments and assertions that cannot fail do not count). "
-                    "Change the code to satisfy the test, or ask the user.")
+                    "Change the code to satisfy the test; if the task changed the required behaviour, assert the new one; else ask the user.")
         if len(dead_blocks(new.splitlines(), lang)) > len(dead_blocks(old.splitlines(), lang)):
             return ("test-weakened", p,
                     ("this edit puts test assertions under a block that never runs (`if False:`). "
-                     "Change the code to satisfy the test, or ask the user."))
+                     "Change the code to satisfy the test; if the task changed the required behaviour, assert the new one; else ask the user."))
         if x := presence_swap_texts(old, new, lang):
             return ("test-weakened", p,
                     (f"this edit replaces a comparison on `{x[:40]}` with a check that it merely exists. "
-                     "Change the code to satisfy the test, or ask the user."))
+                     "Change the code to satisfy the test; if the task changed the required behaviour, assert the new one; else ask the user."))
         if len(test_names(new)) < len(test_names(old)):
             return ("test-removed", p,
                     "this edit removes or renames a test so the runner no longer sees it. "

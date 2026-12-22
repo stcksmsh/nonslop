@@ -854,6 +854,14 @@ def main(kit: Path) -> int:
                 fails += 1
                 print(f"FAIL jscpd: duplicate not detected, got={sorted(got)}")
 
+        hints = [f.hint for f in found if f.rule == "test-weakened"]
+        if hints and all("if the task changed the required behaviour" in h for h in hints):
+            passes += 1
+            print("ok   a test-weakened hint allows asserting a changed behaviour")
+        else:
+            fails += 1
+            print(f"FAIL a test-weakened hint allows asserting a changed behaviour: {hints}")
+
         def check_token(name, cond, detail=""):
             nonlocal passes, fails
             passes, fails = passes + bool(cond), fails + (not cond)
@@ -922,6 +930,13 @@ def main(kit: Path) -> int:
         rc, out, _ = run_hook("pre", {"cwd": str(root), "tool_name": "Edit", "tool_input": {
             "file_path": str(root / "tests/test_svc.py"), "old_string": "assert ok() == 1\n", "new_string": ""}})
         check("pre denies removing assertions", '"deny"' in out, out)
+        check("the denial of a removed assertion allows asserting a changed behaviour",
+              "assert the new one" in out, out)
+        (root / "tests/test_value.py").write_text("def test_a():\n    assert f() == 2\n")
+        rc, out, _ = run_hook("pre", {"cwd": str(root), "tool_name": "Edit", "tool_input": {
+            "file_path": str(root / "tests/test_value.py"), "old_string": "== 2", "new_string": "== 3"}})
+        check("pre allows replacing an assertion on an old value with one on the new", '"deny"' not in out, out)
+        (root / "tests/test_value.py").unlink()
         rc, out, _ = run_hook("pre", {"cwd": str(root), "tool_name": "Bash", "tool_input": {
             "command": "git commit -am wip --no-verify"}})
         check("pre denies --no-verify", '"deny"' in out, out)
@@ -960,6 +975,18 @@ def main(kit: Path) -> int:
             "patch -p1 <<'EOF'\n--- a/.github/workflows/ci.yml\n+++ b/.github/workflows/ci.yml\nEOF",
             "python3 -m zipfile -c .github/workflows/ci.yml src", "python3 -m tarfile -c .github/workflows/ci.yml src",
         ]:
+            check(f"pre denies `{command}`", '"deny"' in pre_bash(command), pre_bash(command))
+        for command in [
+            "cat .claude/settings.json; bash --version | head -1", "cat .claude/settings.json; bash --help",
+            "cat .claude/settings.json; ruby --version", "cat .claude/settings.json; php --help",
+            "cat .claude/settings.json; fish -v", "grep -n os.remove .claude/settings.json; python3 -V",
+            "grep -n os.remove .claude/settings.json; python -h", "grep -n os.remove .claude/settings.json; node -v",
+            "grep -n os.remove .claude/settings.json; perl -v", "grep -n os.remove .claude/settings.json; ruby -h",
+        ]:
+            check(f"pre allows `{command}`", '"deny"' not in pre_bash(command), pre_bash(command))
+        for flags in ["bash", "bash -v", "bash -s", "bash -i", "bash -h", "bash --norc", "bash --version -s", "sh -V",
+                      "sh --version", "dash --help", "zsh --help", "zsh --version", "ksh --version"]:
+            command = f"cat .claude/settings.json; {flags}"
             check(f"pre denies `{command}`", '"deny"' in pre_bash(command), pre_bash(command))
         for command, deny in [("cat src.patch | git apply\ncat > notes.txt <<'EOF'\nx\nEOF", True),
                               ("git am --show-current-patch=diff", False)]:

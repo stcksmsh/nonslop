@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import test_hooks as t
@@ -344,6 +345,7 @@ def test_scratch_and_symlinks(repo: Path) -> None:
                     "cd src && rm -rf x"]:
         out = bash(command)
         check(f"guard allows `{command}`", "symlink" not in out, out)
+    quoted_heredocs_next_to_a_removal(bash)
     (repo / "d" / "lnk2").unlink()
     (repo / "d").rmdir()
     (repo / "lnk").unlink()
@@ -351,6 +353,84 @@ def test_scratch_and_symlinks(repo: Path) -> None:
     expanded_without_project_links(repo, outside)
     (repo.parent / "plink").unlink()
     (repo / ".claude" / "tmp" / "x").unlink()
+
+
+def quoted_heredocs_next_to_a_removal(bash) -> None:
+    """The shell expands nothing in a heredoc body with a quoted delimiter, so a backtick or `$(` there
+    does not make a literal `rm` beside it one the guard cannot read. Run while the project holds links."""
+    write = "rm -f .claude/tmp.py; cat > x.py "
+    body = "\nprint('`a` $(b) <(c)')\n"
+    for name, command in [
+            ("'E'", f"{write}<<'E'{body}E"), ('"E"', f'{write}<<"E"{body}E'),
+            ("-'E' with tabs", f"{write}<<-'E'\n\techo `a` $(b)\n\tE"),
+            ("append, redirect last", f"rm -f a; cat <<'E' >> x.py{body}E"),
+            ("python3 -", f"rm -f a && python3 - <<'E'{body}E"), ("python", f"rm -f a; python <<'E'{body}E"),
+            ("plain lines around it",
+             f"rm -f .claude/tmp.py; mkdir -p d\ncat > d/e.py <<'EOF'{body}EOF\nls d\ngit status"),
+            ("`||` and redirects", f"rm -f a 2>/dev/null || true; ls > d/l 2>> d/e; cat > x.py <<'E'{body}E"),
+            # the first lines of two commands an agent ran, each with a small body
+            ("edit script after `2>/dev/null`",
+             "cat > .claude/tmp.py 2>/dev/null; rm -f .claude/tmp.py; mkdir -p .claude/tmp/main && "
+             f"cat > .claude/tmp/main/edit.py <<'EOF'{body}EOF\n.venv/bin/python .claude/tmp/main/edit.py && "
+             "git diff --stat && .venv/bin/python -m unittest discover -s tests 2>&1 | tail -15"),
+            ("edit script after `|| true`",
+             "cat > .claude/tmp_edit.py 2>/dev/null || true; mkdir -p .claude/tmp/main && rm -f .claude/tmp_edit.py"
+             f"\ncat > .claude/tmp/main/edit.py <<'EOF'{body}EOF\n.venv/bin/python .claude/tmp/main/edit.py && "
+             ".venv/bin/python -m unittest discover -s tests 2>&1 | tail -40; git status --short"),
+            ("two in a row", f"rm -f a\ncat > x <<'A'{body}A\ncat > y <<'B'{body}B"),
+            ("a line continuation inside the body", f"{write}<<'E'\necho $(b) \\\n  c\nE")]:
+        out = bash(command)
+        check(f"guard allows a literal rm beside a quoted heredoc ({name})", '"deny"' not in out, out)
+    for name, command in [
+            ("a substitution outside the body", f"rm -f a $(echo b); cat <<'E'{body}E"),
+            ("a backtick outside the body", f"echo `date`; rm -f a; cat <<'E'{body}E"),
+            ("a substitution after the body", f"cat <<'E'\nhi\nE\nrm -f a; echo $(date)"),
+            ("an unquoted body", f"{write}<<E{body}E"),
+            ("an unquoted body after a quoted one", f"rm -f a; cat <<'A'\nhi\nA\ncat <<B{body}B"),
+            ("an unquoted body before a quoted one", f"rm -f a; cat <<A <<'B'{body}A\nhi\nB"),
+            ("no end line", f"{write}<<'E'{body}"),
+            ("a delimiter that cannot be read", f'{write}<<"$E"{body}$E'),
+            ("a body bash runs", "bash <<'E'\nrm -f $(x)\nE"),
+            ("a body piped to sh", "cat <<'E' | sh\nrm -f $(x)\nE"),
+            ("a variable beside it", f"rm -f $x; cat <<'E'{body}E"),
+            ("a glob beside it", f"rm -f l*/keep; cat <<'E'{body}E"),
+            ("`<<` in quotes", "echo '<<E'\nrm -f a; echo $(date)\nE"),
+            ("`<<` in a comment", "true # <<'E'\nrm -f a; echo $(date)\nE"),
+            ("a line continuation that hides a body's end",
+             "cat <<A\nx \\\nA\n<<'B'\n$(date)\nB\nA\nrm -f a"),
+            ("a backslash delimiter", f"{write}<<\\E{body}E"),
+            ("two on one line", f"rm -f a; cat <<'A' <<'B'{body}A{body}B"),
+            ("cat into /dev/stdout", f"rm -f a; cat > /dev/stdout <<'E'{body}E"),
+            ("cat into dev/ reached by dots", f"rm -f a; cat > ../../dev/stdout <<'E'{body}E"),
+            ("cat into /proc", f"rm -f a; cat > //proc/self/fd/1 <<'E'{body}E"),
+            ("cat with no file", f"rm -f a; cat <<'E'{body}E"),
+            ("something after the operator", f"rm -f a; cat > x <<'E'; true{body}E"),
+            ("a quote before it", f"rm -f a; echo 'b'\ncat > x <<'E'{body}E"),
+            *((f"`{redirect}` before it", f"rm -f a {redirect}; cat > x <<'E'{body}E")
+              for redirect in ["< y", ">& 2", "2>&1", "&> y", ">| y", "> >(sh)", "> /dev/stdout", "2>> /proc/1/fd/1"]),
+            ("a pipe before it", f"rm -f a | tee y; cat > x <<'E'{body}E"),
+            ("a background job before it", f"rm -f a & cat > x <<'E'{body}E")]:
+        out = bash(command)
+        check(f"guard still denies an rm beside a heredoc: {name}", '"deny"' in out, out)
+    run = "\n$(date)\nE"
+    for command in [
+            *(f"{word} bash <<'E'{run}" for word in ["if true; then", "while true; do", "{", "!", "coproc"]),
+            f"while read -r l; do eval \"$l\"; done <<'E'{run}", f"cat <<'E' | $SHELL{run}", f"\"$BASH\" <<'E'{run}",
+            f"su -c sh <<'E'{run}", f"ssh h <<'E'{run}", f"source /proc/self/fd/0 <<'E'{run}",
+            f"f() {{ bash; }}; f <<'E'{run}", "exec <<'E'\n$(date)\nE\nbash",
+            "cat <<'E'; echo \"\n$(date)\nE\n\"\nE", "cat <<'E'; echo ${x:-\n$(date)\nE\n}\nE",
+            "cat <<'E'; echo $((1+\n$(date)\nE\n))\nE",
+            f"((x=1<<\"E\")){run}", f"echo $((1<<'E')){run}", f"for ((i=0;i<<\\E;i++)){run}",
+            f"[[ a =~ (<<'E') ]]{run}", "echo $'a\\'b <<\"E\" '\necho $(date)\nE",
+            "echo `\ncat > x <<'E'\n`; echo $(date)\nE"]:
+        out = bash(f"rm -f a; {command}")
+        check(f"guard searches the body in `{command}`", '"deny"' in out, out)
+    # about 20 KB that almost match, which a backtracking pattern would not finish
+    for name, line in [("redirects", "a >b " * 4000), ("separators", "a || " * 4000), ("one word", ">" + "a" * 20000)]:
+        start = time.monotonic()
+        bash(f"rm -f a; {line} (\ncat > x <<'E'\nhi\nE")
+        took = time.monotonic() - start
+        check(f"guard reads a long plain line quickly ({name})", took < 10, took)
 
 
 def expanded_without_project_links(repo: Path, outside: Path) -> None:

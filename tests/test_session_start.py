@@ -17,7 +17,7 @@ from harness import PLUGIN, run
 SCRIPT = PLUGIN / "scripts" / "session_start.py"
 CORE = (PLUGIN / "rules" / "core.md").read_text(encoding="utf-8")
 CONFIG = '[state]\nfile = "docs/STATE.md"\n\n[env]\nscratch = ".claude/tmp"\n'
-MAX_BYTES = 8000  # session_start.MAX_BYTES
+MAX_BYTES = 9000  # session_start.MAX_BYTES
 HOOK_TIMEOUT_S = 10  # hooks.json gives SessionStart and the --late hooks ten seconds
 results: list[bool] = []
 

@@ -752,6 +752,56 @@ def heredocs(command: str, deadline: float) -> list[tuple[str, bool]]:
     return out
 
 
+# the one shape whose heredoc body the guard need not search: plain commands, then `cat` into a file or
+# `python3`, with a quoted delimiter and nothing after it on the line
+FILE = r"[A-Za-z0-9_./=,:@%+-]+"
+# a plain character or an output redirect to a literal path; possessive, so a long line cannot backtrack
+PLAIN = rf"(?:[A-Za-z0-9_./=,:@%+ \t-]|>>?[ \t]*+{FILE})"
+SEPARATOR = r"(?:;|&&|\|\|)"
+PLAIN_LINE = re.compile(rf"(?:{PLAIN}|{SEPARATOR})*+")
+REDIRECT = re.compile(rf">>?[ \t]*({FILE})")
+QUOTED_OP = r"<<-?[ \t]*(?:'[A-Za-z0-9_]+'|\"[A-Za-z0-9_]+\")"
+DATA_HEREDOC = re.compile(
+    rf"(?:{PLAIN}*+{SEPARATOR})*+[ \t]*+(?:cat[ \t]*>>?[ \t]*{FILE}[ \t]*{QUOTED_OP}"
+    rf"|cat[ \t]*{QUOTED_OP}[ \t]*>>?[ \t]*{FILE}|python3?(?:[ \t]+-)?[ \t]*{QUOTED_OP})[ \t]*")
+
+
+def writes_stream(line: str) -> bool:
+    """Whether an output redirect in the plain `line` may be a terminal or pipe: under /dev/ or /proc/,
+    except /dev/null."""
+    return any(target != "/dev/null" and re.match(r"(\.\./|/)*(dev|proc)/", os.path.normpath(target))
+               for target in REDIRECT.findall(line))
+
+
+def expandable(text: str, deadline: float) -> str:
+    """`text` without the bodies the shell surely takes as written, which go to a file or to Python.
+    Only plain lines and earlier such heredocs may come before one, so no quote, bracket or other
+    heredoc can change where it starts; from the first other line on, everything is kept. A file
+    written so may be run later in the command: no new gap, as such a command without the outer
+    removal passes too."""
+    lines, kept, i = text.split("\n"), [], 0
+    while i < len(lines):
+        if time.monotonic() > deadline:
+            raise OutOfTime
+        line = lines[i]
+        if writes_stream(line):
+            break
+        if DATA_HEREDOC.fullmatch(line):
+            dash, word = re.search(r"<<(-?)[ \t]*.(\w+)", line).groups()
+            end = next((j for j in range(i + 1, len(lines))
+                        if (lines[j].lstrip("\t") if dash else lines[j]) == word), None)
+            if end is None:
+                break
+            kept += [line, word]
+            i = end + 1
+        elif PLAIN_LINE.fullmatch(line):
+            kept.append(line)
+            i += 1
+        else:
+            break
+    return "\n".join(kept + lines[i:])
+
+
 def substitutions(body: str, deadline: float) -> list[str]:
     """The `$(...)` and backtick commands the shell runs in an unquoted heredoc body. Quotes around
     them are text, so each one is read from where it starts; a backtick may open or close one."""
@@ -1432,6 +1482,7 @@ class Guard:
         self.literal: frozenset = frozenset()  # quoted glob words in a Bash command (quoted_globs)
         self.fed: dict = {}                    # commands xargs runs in it (xargs_fed)
         self.texts: list[str] = []             # its text and the scripts it runs
+        self.expandable: list[str] = []        # `texts` as far as the shell expands them
         self.unknown = False                   # a `cd` in it went where this hook cannot tell (change_dir)
         self.tail = ""                         # the literal path walked below that cd (Place.tail)
         self.piped: Counter | None = None      # the words of each command in it that reads a pipe (piped_argvs)
@@ -1597,7 +1648,7 @@ class Guard:
         return bool(NOT_LITERAL.search(path) or path.startswith("~") or self.substituted())
 
     def substituted(self) -> bool:
-        return any(re.search(r"\$\(|`|[<>]\(", text) for text in self.texts)
+        return any(re.search(r"\$\(|`|[<>]\(", text) for text in self.expandable)
 
     def reaches_claude(self, raw: str) -> bool:
         """Whether the shell's expansion of `raw` may reach `.claude/`, whose scratch and worktrees the
@@ -2495,6 +2546,7 @@ class Guard:
             for script in scripts:
                 xargs_fed(script, self.deadline, fed)
             self.fed, self.texts = fed, [command, *scripts]
+            self.expandable = [expandable(text, self.deadline) for text in self.texts]
             # a simple with no words at all is the parser's, from text around a substitution
             text_only = not fed and all(s.prog in TEXT_ONLY or not any(s.argv) for s in everything)
             # a body read only as text runs nothing; a line continuation could move where a body starts
