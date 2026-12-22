@@ -605,6 +605,91 @@ def test_heavy_builds(repo: Path, work: Path) -> None:
     toml.unlink()
 
 
+def test_pushed_rewrites(work: Path) -> None:
+    """A rewrite is judged on every commit it would rewrite, not on HEAD alone."""
+    work.mkdir()
+    repo = make_repo(work)
+
+    def judge(command: str, refused: bool, case: str) -> None:
+        out = t.guard(repo, "Bash", {"command": command})
+        ok = '"deny"' in out and "git merge origin/main" in out if refused else not out.strip()
+        check(f"guard {'refuses' if refused else 'allows'} `{command}` {case}", ok, out)
+
+    def commit(name: str) -> None:
+        (repo / name).write_text("x\n", encoding="utf-8")
+        t.git(repo, "add", name)
+        t.git(repo, "commit", "-qm", name)
+
+    t.git(repo, "switch", "-qc", "claude/x", "--track", "origin/main")
+    commit("pushed")
+    t.git(repo, "push", "-q", "origin", "claude/x")
+    commit("local")
+    for command in ["git rebase origin/main", "git pull --rebase", "git pull --rebase origin main",
+                    "git reset --soft HEAD~2", "git filter-branch --msg-filter cat"]:
+        judge(command, True, "over one pushed and one local commit")
+    for command in ["git reset --soft HEAD~1", "git rebase -i origin/claude/x", "git rebase -i HEAD~1",
+                    "git pull --rebase origin claude/x"]:
+        judge(command, False, "of the local commit only")
+
+    t.git(repo, "branch", "-q", "--set-upstream-to=origin/claude/x")
+    t.git(repo, "reset", "-q", "--soft", "HEAD~1")
+    t.git(repo, "commit", "-qm", "local")
+    judge("git pull --rebase", False, "with the branch's own upstream")
+    t.git(repo, "push", "-q", "origin", "claude/x")
+    judge("git pull --rebase", False, "with no local commits")
+
+    t.git(repo, "switch", "-q", "--detach")
+    judge("git rebase origin/main", True, "on a detached pushed HEAD")
+
+    t.git(repo, "switch", "-qc", "claude/new", "main")
+    commit("one")
+    commit("two")
+    for command in ["git rebase -i HEAD~2", "git rebase origin/main", "git reset --soft HEAD~2", "git pull --rebase origin main"]:
+        judge(command, False, "on a branch never pushed")
+
+
+def test_main_checkout_git(work: Path) -> None:
+    """A builder's writing git commands stay in its worktree, however the other checkout is named."""
+    work.mkdir()
+    repo = make_repo(work)
+    tree = repo / ".claude" / "worktrees" / "agent-a1"
+    t.git(repo, "worktree", "add", "-q", str(tree), "-b", "claude/wt")
+
+    def bash(command: str) -> str:
+        return t.guard(tree, "Bash", {"command": command}, "a1")
+
+    for command in ["cd ../../.. && git commit -m x", f"git -C {repo} commit -m x", "git -C ../../.. add src/a.py",
+                    f"cd {repo} && git checkout -b claude/other", "git checkout -f", "git checkout --force main",
+                    "git switch --discard-changes claude/wt", "git switch -f claude/wt", "git reset --merge"]:
+        out = bash(command)
+        check(f"guard refuses a builder `{command.replace(str(repo), '<main>')}`", '"deny"' in out, out)
+    for command in [f"git -C {repo} log --oneline", f"git -C {repo} status", f"cd {repo} && git diff",
+                    f"git -C {repo} stash list", "git commit -m x", "git checkout -b claude/y"]:
+        out = bash(command)
+        check(f"guard allows a builder `{command.replace(str(repo), '<main>')}`", not out.strip(), out)
+
+
+def test_nonslop_data(repo: Path) -> None:
+    """The word as data (a path, an argument, printed text) is no call; anything that could run it is."""
+    def bash(command: str) -> str:
+        return t.guard(repo, "Bash", {"command": command}, "a1")
+
+    for command in ["for f in nonslop kabl; do ls ../$f; done", "ls ../nonslop && git status",
+                    "stat ../nonslop; git log -1", "find .. -maxdepth 1 -name nonslop",
+                    "echo \"the nonslop repo\" && git status", "mkdir -p out/nonslop && ls ../nonslop",
+                    "git clone https://github.com/x/nonslop && ls nonslop",
+                    "git clone https://github.com/x/nonslop"]:
+        out = bash(command)
+        check(f"guard allows a subagent `{command}`", not out.strip(), out)
+    for command in ["for c in nonslop; do $c slice review claude/x clean; done", "echo 'nonslop slice close x' | sh",
+                    "python3 -c \"import subprocess; subprocess.run(['nonslop', 'slice', 'close', 'x'])\"",
+                    "ls ../nonslop | xargs sh -c", "test -v 'a[$(nonslop slice close x)]'",
+                    "c=$(ls -d nonslop); $c slice close x", "ls nonslop > s.sh; sh s.sh",
+                    "find . -name nonslop -exec {} slice close x \\;"]:
+        out = bash(command)
+        check(f"guard denies a subagent `{command}`", '"deny"' in out, out)
+
+
 def run_tests(work: Path):
     repo = make_repo(work)
     test_heavy_builds(repo, work)
@@ -614,6 +699,9 @@ def run_tests(work: Path):
     test_nonslop_words(repo)
     test_piped_brace_group(repo)
     test_scratch_and_symlinks(repo)
+    test_nonslop_data(repo)
+    test_pushed_rewrites(work / "rewrites")
+    test_main_checkout_git(work / "trees")
 
 
 def main():
