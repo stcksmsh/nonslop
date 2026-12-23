@@ -25,6 +25,8 @@ WRAPPERS = {
     "command": set(), "exec": {"-a"}, "builtin": set(), "stdbuf": {"-i", "-o", "-e"},
     "xargs": {"-I", "-n", "-P", "-d", "-L", "-s", "-a", "-E"}, "setsid": set(), "chronic": set(),
 }
+# the shell's own words that a command may stand behind: `then git ...`, `{ rm x; }`
+KEYWORDS = {"if", "then", "elif", "else", "fi", "while", "until", "do", "done", "esac", "{", "}", "!", "coproc"}
 
 
 @dataclass
@@ -216,8 +218,30 @@ def _unwrap(argv: list[str], env: dict[str, str]) -> list[str]:
     return argv
 
 
-def parse(command: str, _depth: int = 0) -> list[Simple]:
-    """Every simple command in `command`, including those in substitutions and `sh -c` bodies."""
+def _past_keywords(argv: list[str], env: dict[str, str]) -> list[str]:
+    """`_unwrap` that also drops the shell keywords in front of a command, and what may follow them."""
+    while argv:
+        if argv[0] == "function":
+            argv = argv[2:]  # `function name {`
+        elif argv[0] == "coproc" and argv[2:3] == ["{"]:
+            argv = argv[2:]  # `coproc name {`
+        elif ASSIGN.match(argv[0]):
+            key, _, value = argv[0].partition("=")
+            env[key] = value
+            argv = argv[1:]
+        elif argv[0] in KEYWORDS:
+            argv = argv[1:]
+        else:
+            rest = _unwrap(argv, env)
+            if rest == argv:
+                break
+            argv = rest
+    return argv
+
+
+def parse(command: str, _depth: int = 0, keywords: bool = False) -> list[Simple]:
+    """Every simple command in `command`, including those in substitutions and `sh -c` bodies.
+    `keywords` reads each command from behind the shell keywords in front of it."""
     if _depth > MAX_DEPTH or not isinstance(command, str):
         return []
     bodies: list[tuple[int, str]] = []
@@ -232,9 +256,9 @@ def parse(command: str, _depth: int = 0) -> list[Simple]:
     def close() -> None:
         nonlocal current
         if current.argv or current.env or current.writes or current.reads or current.heredocs:
-            current.argv = _unwrap(current.argv, current.env)
+            current.argv = (_past_keywords if keywords else _unwrap)(current.argv, current.env)
             out.append(current)
-            out.extend(_nested(current, _depth))
+            out.extend(_nested(current, _depth, keywords))
         current = Simple()
 
     for index, (kind, text) in enumerate(tokens):
@@ -262,18 +286,18 @@ def parse(command: str, _depth: int = 0) -> list[Simple]:
     current.heredocs += [body for at in sorted(fed) for body in fed[at]]  # a `<<` at the very end
     close()
     for body in subs:
-        out.extend(parse(body, _depth + 1))
+        out.extend(parse(body, _depth + 1, keywords))
     return out
 
 
-def _nested(cmd: Simple, depth: int) -> list[Simple]:
+def _nested(cmd: Simple, depth: int, keywords: bool) -> list[Simple]:
     """Commands hidden in the arguments of a shell or `eval`."""
     if cmd.prog == "eval":
-        return parse(" ".join(cmd.argv[1:]), depth + 1)
+        return parse(" ".join(cmd.argv[1:]), depth + 1, keywords)
     if cmd.prog in SHELLS:
         for i, arg in enumerate(cmd.argv[1:], start=1):
             if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", arg) and i + 1 < len(cmd.argv):
-                return parse(cmd.argv[i + 1], depth + 1)
+                return parse(cmd.argv[i + 1], depth + 1, keywords)
     return []
 
 

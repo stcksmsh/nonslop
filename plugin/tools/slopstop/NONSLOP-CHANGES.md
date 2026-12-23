@@ -457,3 +457,30 @@ and `growth_checks`.
 
 `selftest.py`: `EDIT_CASES` (each through the real hook and the diff check) and command cases. `perl -W
 fix.pl <gate file>` moved from the refused to the allowed commands: it runs a script file.
+
+## 2026-12-23: commands behind shell keywords, new gate files, reading `find`
+
+`slop.py` and `shellcmd.py`:
+
+- `shellcmd.parse(..., keywords=True)`, used by `bash_verdict`, reads each command from behind `if`,
+  `then`, `do`, `{`, `!`, `function name` and the other keywords, so `then git commit --no-verify` is
+  judged. The default is unchanged.
+- `new_gate_passes`: a protected file the base lacks may be added when it is a plain `conftest.py`
+  (`plain_conftest`), a test runner config in a new subdirectory, or a config below `docs/` or
+  `examples/`. The `PreToolUse` edit hook and the diff check share it; the check reports it as advisory.
+- `find_changes`: `find -exec` of a program that only reads is no longer treated as a write.
+
+`selftest.py`: `reach_checks`.
+
+## 2026-12-23: review fixes to the entry above
+
+`slop.py` and `shellcmd.py`:
+
+- `check --staged` judges a gate file by its staged content (`staged_text`), and refuses one the index
+  does not hold as a regular file.
+- A write through a variable is judged with every value the command assigns it (`spellings`), beside
+  the reading without keywords, so an assignment in a branch that may not run hides nothing. `cd`
+  directories are collected from both readings for the same reason.
+- `coproc name {` is read as a keyword form.
+
+`selftest.py`: `reach_checks` covers all three.
