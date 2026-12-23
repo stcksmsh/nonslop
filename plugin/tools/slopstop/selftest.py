@@ -1139,7 +1139,11 @@ def reach_checks(check, slop) -> None:
         for command, refused in (("if true; then git commit --no-verify -m x; fi", True),
                                  ("{ rm conftest.py; }", True), ("echo if git commit --no-verify", False),
                                  ("find . -name conftest.py -exec grep -l x {} +", False),
-                                 ("find . -name conftest.py -exec rm {} +", True)):
+                                 ("find . -name conftest.py -exec rm {} +", True),
+                                 ("coproc N { git push --no-verify; }", True),
+                                 ("f=ruff.toml; if false; then f=/tmp/x; fi; sed -i s/a/b/ $f", True),
+                                 ("cd .github; if false; then cd /tmp; fi; cd workflows; rm ci.yml", True),
+                                 ("f=/tmp/x; sed -i s/a/b/ $f", False)):
             hit = slop.bash_verdict(command, root, cfg)
             check(f"{'refuses' if refused else 'passes'} `{command}`", bool(hit) == refused, hit)
         cases = (("new/conftest.py", "import os\n", "warn"),
@@ -1158,6 +1162,13 @@ def reach_checks(check, slop) -> None:
         for path, _, sev in cases:
             got = [f.sev for f in found if f.file == path and f.rule == "gate-tampered"]
             check(f"check reports a new {path} as {sev}", got == [sev], got)
+        # `--staged` judges what will be committed, not the working tree
+        (root / "hook" / "conftest.py").write_text(cases[1][1])
+        git(root, "add", "hook/conftest.py")
+        (root / "hook" / "conftest.py").write_text("import os\n")
+        found = slop.run_checks(root, slop.collect_diff(root, "staged", None), cfg, fast=True)
+        got = [f.sev for f in found if f.file == "hook/conftest.py" and f.rule == "gate-tampered"]
+        check("check --staged refuses a staged conftest.py whose working copy is plain", got == ["block"], got)
 
 def timing_checks(check, slop) -> None:
     line = "x=" + "a/2+" * 50000 + "1;"

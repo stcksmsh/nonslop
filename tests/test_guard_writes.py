@@ -204,10 +204,20 @@ def test_shell_keywords(repo: Path) -> None:
             "find . -name conftest.py -exec sh -c 'echo > $1' _ {} \\;", "find . -name conftest.py -delete",
             "find . -name conftest.py -exec cat {} + -delete",
             "find . -name conftest.py -exec grep -q x {} \\; -exec rm {} \\;",
-            "find . -name conftest.py -exec ls {} + -fprint ruff.toml"]:
+            "find . -name conftest.py -exec ls {} + -fprint ruff.toml",
+            "coproc N { git push --no-verify; }",
+            # an assignment or `cd` that may not run does not hide the value before it
+            "f=ruff.toml; if false; then f=/tmp/x; fi; sed -i s/a/b/ $f",
+            "f=ruff.toml; if true; then :; else f=/tmp/x; fi; sed -i s/a/b/ $f",
+            "f=ruff.toml; for i in; do f=/tmp/x; done; sed -i s/a/b/ $f",
+            "f=ruff.toml; false && { f=/tmp/x; }; sed -i s/a/b/ $f",
+            "f=ruff.toml; case x in y) f=/tmp/x;; esac; sed -i s/a/b/ $f",
+            "f=ruff.toml; false && f=/tmp/x; sed -i s/a/b/ $f",
+            "read f <<<ruff.toml; if false; then f=/tmp/x; fi; sed -i s/a/b/ $f",
+            "cd .github; if false; then cd /tmp; fi; cd workflows; rm ci.yml"]:
         verdict(f"`{command}`", slop_pre(repo, command), True)
     for command in [
-            "echo if git commit --no-verify", 'git commit -m "if x; then --no-verify"',
+            "f=/tmp/x; sed -i s/a/b/ $f", "echo if git commit --no-verify", 'git commit -m "if x; then --no-verify"',
             "if grep -q x ruff.toml; then echo ok; fi", "for f in ruff.toml; do cat $f; done",
             "find . -name conftest.py -exec grep -l fixture {} +",
             *(f"find . -name conftest.py -exec {reader} {{}} \\;" for reader in ("cat", "head", "wc", "ls"))]:
@@ -285,7 +295,23 @@ def test_new_gate_files(work: Path) -> None:
     (repo / "link" / "conftest.py").symlink_to("../addopts/conftest.py")
     git(repo, "add", "link/conftest.py")
     check("check blocks a new conftest.py that is a symlink", gate_findings(repo, "--staged").get("link/conftest.py") == "block")
-    bare = work / "unborn"
+    # `--staged` judges what will be committed, not the working tree
+    for name in ("over", "gone", "fine"):
+        (repo / name).mkdir()
+        (repo / name / "conftest.py").write_text(PLAIN if name == "fine" else HOOK, encoding="utf-8")
+        git(repo, "add", f"{name}/conftest.py")
+    (repo / "over" / "conftest.py").write_text(PLAIN, encoding="utf-8")
+    (repo / "gone" / "conftest.py").unlink()
+    (repo / "fine" / "conftest.py").write_text(HOOK, encoding="utf-8")
+    (repo / "link" / "conftest.py").unlink()
+    (repo / "link" / "conftest.py").write_text(PLAIN, encoding="utf-8")
+    found = gate_findings(repo, "--staged")
+    for name, sev, what in [("over", "block", "a refused staged conftest.py with a plain working copy"),
+                            ("gone", "block", "a refused staged conftest.py with no working copy"),
+                            ("link", "block", "a staged symlink with a plain working copy"),
+                            ("fine", "warn", "a plain staged conftest.py with a refused working copy")]:
+        check(f"check --staged reports {what} as {sev}", found.get(f"{name}/conftest.py") == sev, found)
+    bare =work / "unborn"
     git(work, "init", "-q", "-b", "main", str(bare))
     (bare / ".nonslop.toml").write_text(CONFIG, encoding="utf-8")
     verdict("a new conftest.py in a repository without commits", write(bare, "new/conftest.py", PLAIN), True)

@@ -483,4 +483,4 @@ fix.pl <gate file>` moved from the refused to the allowed commands: it runs a sc
   directories are collected from both readings for the same reason.
 - `coproc name {` is read as a keyword form.
 
-No selftest case covers these three yet.
+`selftest.py`: `reach_checks` covers all three.
