@@ -3,6 +3,6 @@
   "problems": {"repo": "https://github.com/gabeorlanski/scb-problems", "commit": "9cd9ca3a51c3d3e2a99d2488a25baf73a2204451"},
   "ponytail": {"repo": "https://github.com/DietrichGebert/ponytail", "commit": "c01848810e995f356b91dfcf5d1d24fa8c5dda67"},
   "caveman": {"repo": "https://github.com/JuliusBrussee/caveman", "commit": "c5fea1e0b4f1a619f1c92f0ca5faa78d746bff97"},
-  "nonslop": {"ref": "d7b0407"},
+  "nonslop": {"ref": "716904c"},
   "claude_code": "2.1.354"
 }
