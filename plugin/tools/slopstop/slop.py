@@ -15,7 +15,9 @@ import ast
 import fnmatch
 import hashlib
 import importlib.util
+import itertools
 import json
+import math
 import os
 import platform
 import re
@@ -299,6 +301,7 @@ class FileDiff:
     deleted: bool = False
     new_file: bool = False
     base: str | None = None        # ref the diff is against (None = no base text)
+    staged: bool = False           # the diff is of the index, not the working tree
 
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
@@ -361,6 +364,7 @@ def collect_diff(root: Path, mode: str, base: str | None, only: list[str] | None
     base = "HEAD" if mode == "staged" else (base or "HEAD")
     for d in diffs.values():
         d.base = base
+        d.staged = mode == "staged"
     if mode != "staged":  # untracked files count as fully added
         r = sh(["git", "-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard",
                 *(["--", *only] if only else [])], root)
@@ -1123,14 +1127,25 @@ def comment_part(line: str, lang: str | None) -> str | None:
         return s
     return None
 
+def staged_text(root: Path, path: str) -> str | None:
+    """The staged content of `path`; None unless the index holds it as one regular file (not a link)."""
+    r = sh(["git", "--literal-pathspecs", "ls-files", "-s", "--", path], root)
+    if r.returncode != 0 or not r.stdout.startswith(("100644 ", "100755 ")):
+        return None
+    r = sh(["git", "cat-file", "blob", f":{path}"], root)
+    return r.stdout if r.returncode == 0 else None
+
 def gate_change(fd: FileDiff, root: Path, cfg: dict) -> Finding:
     """The finding for a protected file the diff adds or edits: advisory when new_gate_passes."""
-    try:
-        text = (root / fd.path).read_text(errors="replace")
-    except OSError:
-        text = None
+    if fd.staged:  # what will be committed, whatever the working tree holds now
+        text = staged_text(root, fd.path)
+    else:
+        try:
+            text = (root / fd.path).read_text(errors="replace")
+        except OSError:
+            text = None
     # a staged diff is against HEAD, which holds the files this branch already added
-    base = resolve_base(root, cfg) if fd.base == "HEAD" else fd.base
+    base = resolve_base(root, cfg) if fd.staged else fd.base
     line = min(fd.added) if fd.added else 1
     if text is not None and new_gate_passes(root, fd.path, text, base, cfg):
         return Finding("gate-tampered", fd.path, line, "new test setup or example config file", sev="warn",
@@ -2329,21 +2344,53 @@ def patch_reason(c, g, root: Path, cfg: dict, bases: list[Path],
             return t, f"the patch `{name}` changes the protected gate file `{t}`"
     return None
 
+def cd_bases(simples: list, start: Path) -> list[Path]:
+    """Every directory a `cd` may lead to; whether it ran first is not known, so each counts."""
+    bases = [start]
+    for c in simples:
+        if c.prog in ("cd", "pushd") and len(c.argv) > 1 and not c.argv[1].startswith("-"):
+            bases.append(Path(os.path.normpath(bases[-1] / os.path.expanduser(c.argv[1]))))
+    return bases
+
+def assigned_values(simples: list) -> dict[str, list[str]]:
+    """Every value each variable is assigned anywhere in the command."""
+    values: dict[str, dict[str, None]] = {}
+    for c in simples:
+        if not c.argv:
+            for k, v in c.env.items():
+                values.setdefault(k, {})[v] = None
+    return {k: list(v) for k, v in values.items()}
+
+# above this many combinations of values a word counts as unresolved
+MAX_SPELLINGS = 64
+
+def spellings(tok: str, last: dict[str, str], every: dict[str, list[str]]):
+    """What `tok` may expand to: with the last plain assignments, then with each value ever assigned."""
+    def expand(values: dict[str, str]) -> str:
+        return VARIABLE.sub(lambda m: values.get(m[1] or m[2], m[0]), tok)
+
+    yield expand(last)
+    names = [n for n in dict.fromkeys(m[1] or m[2] for m in VARIABLE.finditer(tok)) if n in every]
+    if math.prod(len(every[n]) for n in names) > MAX_SPELLINGS:
+        yield tok
+        return
+    for combination in itertools.product(*(every[n] for n in names)):
+        yield expand(dict(zip(names, combination, strict=True)))
+
 def bash_verdict(cmd: str, root: Path, cfg: dict, cwd: Path | None = None,
                  subagent: bool = False) -> tuple[str, str, str] | None:
     import shellcmd as SH
     simples = SH.parse(cmd, keywords=True)
-    # every directory a `cd` in the command may lead to; whether it ran first is not known, so each counts
-    bases = [cwd or root]
-    for c in simples:
-        if c.prog in ("cd", "pushd") and len(c.argv) > 1 and not c.argv[1].startswith("-"):
-            bases.append(Path(os.path.normpath(bases[-1] / os.path.expanduser(c.argv[1]))))
-    values = {k: v for c in simples if not c.argv for k, v in c.env.items()}  # `f=path; ... > $f`
+    # A command behind a keyword may not run. So the reading without keywords still counts, and the one
+    # with them only adds directories and values to it.
+    plain = SH.parse(cmd)
+    bases = list(dict.fromkeys(cd_bases(plain, cwd or root) + cd_bases(simples, cwd or root)))
+    last = {k: v for c in plain if not c.argv for k, v in c.env.items()}  # `f=path; ... > $f`
+    every = assigned_values(simples)
     for c in simples:
         if why := bypass_reason(c, SH):
             return "gate-bypass", "", f"{why}; bypassing git hooks/gates is not allowed, fix the findings instead"
-        for tok in write_targets(c, SH):
-            tok = VARIABLE.sub(lambda m: values.get(m[1] or m[2], m[0]), tok)
+        for tok in (word for target in write_targets(c, SH) for word in spellings(target, last, every)):
             if "$" in tok:
                 if t := named_gate(cmd, root, cfg, bases):
                     return "gate-tampered", t, (f"a write to `{tok}`, a variable this hook cannot resolve, in a command "

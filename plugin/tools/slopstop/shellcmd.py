@@ -223,6 +223,8 @@ def _past_keywords(argv: list[str], env: dict[str, str]) -> list[str]:
     while argv:
         if argv[0] == "function":
             argv = argv[2:]  # `function name {`
+        elif argv[0] == "coproc" and argv[2:3] == ["{"]:
+            argv = argv[2:]  # `coproc name {`
         elif ASSIGN.match(argv[0]):
             key, _, value = argv[0].partition("=")
             env[key] = value

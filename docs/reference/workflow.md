@@ -163,7 +163,7 @@ The full list is `PROTECTED_DEFAULT` in [tools/slopstop/slop.py](../../plugin/to
 
 Everything else stays refused, new or not: workflows, git hooks and their managers' files, `.claude/**`, nonslop's own files and anything in `[slop] protected`. `slop check` reports a file that passes as an advisory `gate-tampered` finding, which does not fail `slice verify`. When git cannot say whether the file is new (no commit yet), it is refused. A second edit of a file the branch added passes by the same rules. The `PreToolUse` hook compares with the default branch: in a slice based on another branch, a protected file that only that branch has can pass the hook as new, and `slice verify` still refuses it.
 
-In a `find`, `-exec` of `grep`, `egrep`, `fgrep`, `cat`, `head`, `tail`, `wc` or `ls` only reads and may name a gate file. A command behind a shell keyword (`then`, `do`, `{`, `!`, a `case` arm, a function body) is judged like any other.
+In a `find`, `-exec` of `grep`, `egrep`, `fgrep`, `cat`, `head`, `tail`, `wc` or `ls` only reads and may name a gate file. A command behind a shell keyword (`then`, `do`, `{`, `!`, a `case` arm, a function body) is judged like any other. A write through a variable is judged with every value the command assigns it.
 
 nonslop's own state, `<scratch>/nonslop/` (logs, slice records, retry counters), is not on that list: the guard denies edits and shell writes there as `path-guard` (see [Hooks](#hooks)).
 

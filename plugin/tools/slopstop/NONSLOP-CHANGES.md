@@ -471,3 +471,16 @@ fix.pl <gate file>` moved from the refused to the allowed commands: it runs a sc
 - `find_changes`: `find -exec` of a program that only reads is no longer treated as a write.
 
 `selftest.py`: `reach_checks`.
+
+## 2026-12-23: review fixes to the entry above
+
+`slop.py` and `shellcmd.py`:
+
+- `check --staged` judges a gate file by its staged content (`staged_text`), and refuses one the index
+  does not hold as a regular file.
+- A write through a variable is judged with every value the command assigns it (`spellings`), beside
+  the reading without keywords, so an assignment in a branch that may not run hides nothing. `cd`
+  directories are collected from both readings for the same reason.
+- `coproc name {` is read as a keyword form.
+
+No selftest case covers these three yet.
