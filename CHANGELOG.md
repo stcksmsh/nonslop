@@ -13,9 +13,15 @@ From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:"
 
 The secret-read guard judges files by what they are. `credentials*.json`, `client_secret*.json`, `secrets.yml`, `secrets.yaml`, `*.tfvars` and the files directly in `~/.ssh` (not `*.pub`, `known_hosts*`, `authorized_keys` or `config`) are now refused, and so are reads out of a git revision (`git show HEAD:.env`) and through a `for` loop over literal words.
 
-These are no longer refused: a `jq` `--arg` value or a filter such as `.foo.key`, a `.key` or `.pem` word in inline code that names no file, a `tee` target, the value of `--out` that does not exist yet, and a `.pem` or `.key` file that holds only certificates and public keys, read by Read, Grep or a Bash call that only reads.
+These are no longer refused: a `jq` `--arg` value or a filter such as `.foo.key`, a `.key` or `.pem` word in inline code that names no file, a `tee` target, the value of `--out` that does not exist yet, and a `.pem` or `.key` file that holds only certificates and public keys, read by Read, Grep or a Bash call that only reads. A name is passed over only where it is written or is code: beside a command that may read the same file (`sh -c 'cat "$1"; echo > .env' _ .env`) it is refused as before.
 
-Upgrade: nothing.
+A Stop block now asks the agent to give its full final report again, so the report is not replaced by a note about the finding. The finish check and `slice verify` fail and name the fix (`git remote set-head origin -a`) when the default branch cannot be found, instead of checking nothing. A gate stopped at its time limit, by Ctrl-C or by SIGTERM no longer leaves child processes running. A crash of the slop-stop hook no longer shows a traceback: the session stops with one line saying the check did not run. `slice verify` removes leftover worktrees of earlier heads as well as of the current one.
+
+Slop checks no longer block ordinary names such as `onUpdated` or `apiV1` when there is nothing they could be a variant of, test files moved with only imports and relative paths changed, `console.log` in node command-line and build scripts, `--- title ---` prints, mid-sentence "fixed version" and "updated version", digit placeholders like `XXX-XXX-XXXX`, TODOs that name an issue (now advisory), AWS's example key or `sk-` class names. `check` works in a repository without commits, and `++`/`--` lines no longer confuse the diff reader.
+
+`slice verify` runs `[verify].setup` in its fresh worktree before the gates. A shell operator, or a newline between commands, in a gate or setup command is a config error; a plain session refuses only that gate, says so once and still checks the rest. The `ok` line says when no gate ran and which slop tools were missing. A stopped gate gets 5 seconds to clean up, and a shallow clone is told to `git fetch --unshallow`.
+
+Upgrade: a command that `[done].run` or `[verify].run` names and that holds an unquoted `&&`, `|`, `;`, `<` or `>` must go into a script or `bash -c '...'`; commands were never run through a shell.
 
 ## 0.2.120
 
