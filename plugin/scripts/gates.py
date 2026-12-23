@@ -19,12 +19,14 @@ directly on CI (`CI` set: a runner has no machine.toml and too little memory for
 off Linux, where `heavy` reserves nothing.
 """
 
+import contextlib
 import hashlib
 import json
 import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -93,17 +95,36 @@ def wraps(argv: list[str]) -> bool:
 
 
 def stop_gate(proc: subprocess.Popen, wrapped: bool) -> None:
-    """Stops a gate that ran out of time. `heavy` passes SIGTERM on to the build and releases its reservation;
-    killing it outright would leave the build running without one."""
-    if wrapped:
-        proc.terminate()
-        try:
-            proc.wait(timeout=STOP_GRACE_S)
-            return
-        except subprocess.TimeoutExpired:
-            pass
-    proc.kill()
-    proc.wait()
+    """Stops a gate and every process it started (test workers), which share its process group. `heavy` first
+    gets SIGTERM, which it passes on to the build before it releases its reservation; killing it outright would
+    leave the reservation behind."""
+    try:
+        if wrapped:
+            proc.terminate()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=STOP_GRACE_S)
+    finally:  # also when a second Ctrl-C ends the grace period
+        with contextlib.suppress(OSError):  # the group is already gone
+            if hasattr(os, "killpg"):
+                os.killpg(proc.pid, signal.SIGKILL)
+            else:
+                proc.kill()
+        proc.wait()
+
+
+@contextlib.contextmanager
+def ending_signals():
+    """A gate in its own process group is not reached by what ends this process, so SIGTERM and SIGHUP raise
+    here and the gate is stopped on the way out. A handler or an ignore already set is left alone."""
+    names = (getattr(signal, name, None) for name in ("SIGTERM", "SIGHUP"))
+    taken = [number for number in names if number and signal.getsignal(number) == signal.SIG_DFL]
+    for number in taken:
+        signal.signal(number, lambda signum, _frame: sys.exit(128 + signum))
+    try:
+        yield
+    finally:
+        for number in taken:
+            signal.signal(number, signal.SIG_DFL)
 
 
 def waiting_line(log: Path) -> str | None:
@@ -135,11 +156,11 @@ def run_gate(name: str, command: str, cwd: Path, log_dir: Path, timeout: int, ex
         wrapped = wraps(argv)
         if wrapped:
             argv = [sys.executable, str(CLI), "heavy", "--", *argv]
-        with log.open("w", encoding="utf-8") as handle:
-            proc = subprocess.Popen(argv, cwd=cwd, stdout=handle, stderr=subprocess.STDOUT)
+        with log.open("w", encoding="utf-8") as handle, ending_signals():
+            proc = subprocess.Popen(argv, cwd=cwd, stdout=handle, stderr=subprocess.STDOUT, start_new_session=True)
             try:
                 code = proc.wait(timeout=left)
-            except subprocess.TimeoutExpired:
+            except BaseException:  # the time limit, Ctrl-C or a signal
                 stop_gate(proc, wrapped)
                 raise
     except subprocess.TimeoutExpired:
