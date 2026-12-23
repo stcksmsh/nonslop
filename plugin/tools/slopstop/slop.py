@@ -28,7 +28,7 @@ import tempfile
 import time
 import warnings
 from collections import Counter
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field, asdict, replace
 from pathlib import Path
 
 try:
@@ -96,12 +96,15 @@ def lang_of(path: str, root: Path | None = None) -> str | None:
                 break
     return LANG_BY_INTERP.get(re.sub(r"[\d.]+$", "", prog))
 
+# The file names a test runner collects.
+TEST_NAME = re.compile(r"test_.*\.py$|.*_test\.(py|go|rs)$|.*\.(test|spec)\.[jt]sx?$|.*Test\.(kt|java)$")
+
 def is_test_path(p: str) -> bool:
     p = p.replace("\\", "/")
     name = Path(p).name
     return bool(
         re.search(r"(^|/)(tests?|__tests__|spec|androidTest|testFixtures)/", p)
-        or re.match(r"test_.*\.py$|.*_test\.(py|go|rs)$|.*\.(test|spec)\.[jt]sx?$|.*Test\.(kt|java)$", name)
+        or TEST_NAME.match(name)
     )
 
 # --------------------------------------------------------------------------- config
@@ -310,15 +313,16 @@ def parse_diff(text: str) -> dict[str, FileDiff]:
     cur: FileDiff | None = None
     ln = 0
     old_path = None
+    in_hunk = False  # there, `--- x` and `+++ x` are a removed `-- x` and an added `++ x`
     for raw in text.splitlines():
         if raw.startswith("diff --git"):
-            cur, old_path = None, None
+            cur, old_path, in_hunk = None, None, False
             continue
         # git ends a header path that has a space with a tab
-        if raw.startswith("--- "):
+        if not in_hunk and raw.startswith("--- "):
             old_path = raw[4:].removesuffix("\t")
             continue
-        if raw.startswith("+++ "):
+        if not in_hunk and raw.startswith("+++ "):
             p = raw[4:].removesuffix("\t")
             if p == "/dev/null":
                 p = old_path[2:] if old_path and old_path.startswith("a/") else old_path
@@ -332,6 +336,7 @@ def parse_diff(text: str) -> dict[str, FileDiff]:
         m = HUNK.match(raw)
         if m:
             ln = int(m.group(1))
+            in_hunk = True
             continue
         if cur is None:
             continue
@@ -344,15 +349,25 @@ def parse_diff(text: str) -> dict[str, FileDiff]:
             ln += 1
     return files
 
+def unborn(root: Path) -> bool:
+    """A repository whose branch has no commit yet."""
+    return (sh(["git", "symbolic-ref", "-q", "HEAD"], root).returncode == 0
+            and sh(["git", "rev-parse", "--verify", "-q", "HEAD"], root).returncode != 0)
+
 def collect_diff(root: Path, mode: str, base: str | None, only: list[str] | None = None) -> dict[str, FileDiff]:
     """mode: base | staged | all"""
     if mode == "all":
-        r = sh(["git", "-c", "core.quotePath=false", "ls-files", "--cached", "--others", "--exclude-standard"], root)
+        r = sh(["git", "-c", "core.quotePath=false", "ls-files", "--cached", "--others", "--exclude-standard",
+                *(["--", *only] if only else [])], root)
         paths = r.stdout.splitlines() if r.returncode == 0 else [
             str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()]
         return {p: _whole_file(root, p) for p in paths if (root / p).is_file()}
     # --no-renames: a rename would hide that the old path is gone (a test moved to a non-test name)
     # core.quotePath=false: git would otherwise print `"\303\251.py"` for `é.py`
+    if (mode == "staged" or base in (None, "HEAD")) and unborn(root):  # no commit: every file is added
+        if mode != "staged":
+            return {p: replace(d, new_file=True) for p, d in collect_diff(root, "all", None, only).items()}
+        base = None
     args = ["git", "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "-U0", "--no-renames"]
     args += ["--cached"] if mode == "staged" else [base or "HEAD"]
     if only:
@@ -361,7 +376,7 @@ def collect_diff(root: Path, mode: str, base: str | None, only: list[str] | None
     if r.returncode != 0:  # an unknown base must not read as "no changes"
         sys.exit(f"slopstop: {' '.join(args)} failed: {(r.stderr.strip().splitlines() or ['no output'])[0]}")
     diffs = parse_diff(r.stdout)
-    base = "HEAD" if mode == "staged" else (base or "HEAD")
+    base = None if mode == "staged" and unborn(root) else "HEAD" if mode == "staged" else (base or "HEAD")
     for d in diffs.values():
         d.base = base
         d.staged = mode == "staged"
@@ -436,6 +451,7 @@ ASSERT_SWALLOW = re.compile(r"\bexcept\s+\(?[^:]*\b(AssertionError|BaseException
 TESTDEF = re.compile(
     r"^\s*(?:async\s+)?def\s+(test_\w+)|^\s*func\s+(Test\w+)\s*\(|\b(?:it|test)\(\s*([\"'`][^\"'`]+)"
     r"|^\s*(#\[(?:\w+::)?test\b)|^\s*(@Test\b)|^\s*(?:public\s+)?fun\s+(`[^`]+`|test\w+)\s*\(", re.M)
+MARKED_TEST = re.compile(r"(?:#\[(?:\w+::)?test\b|@Test\b)[^{;=]*?\b(\w+|`[^`]+`)\s*\(\s*\)")
 ASSERT = re.compile(
     r"\bassert(_eq|_ne|_matches)?!?\b|\bassert\w*\(|\bexpect\(|\bXCTAssert|\b(EXPECT|ASSERT)_[A-Z_]+\(|"
     r"\bt\.(Error|Fatal)f?\(|\brequire\.\w+\(|\bshould\w*\(|pytest\.raises|assertThat|\bcheck\(|\bverify\("
@@ -447,43 +463,62 @@ STUB = re.compile(
     r"throw\s+new\s+Error\(\s*['\"`][^'\"`]*not\s+implemented",
     re.I,
 )
-TODO_COMMENT = re.compile(r"\b(TODO|FIXME|XXX|HACK)\b")
+# `XXX-XXX-XXXX` is a placeholder for digits, not a marker
+TODO_COMMENT = re.compile(r"\b(?:TODO|FIXME|HACK)\b|(?<![-.(])\bXXX\b(?![-.]?X)")
+# a TODO that names its issue is tracked work: advisory
+TRACKED_TODO = re.compile(r"\b(?:TODO|FIXME)\b(?:\s*\(\s*(?:[\w./-]+)?#\d+\s*\)|.*https?://\S+/(?:issues?|browse)/[\w-]*\d)")
 CHAT = re.compile(  # strong: talks to the user / about the edit itself
     r"\bas (you )?(requested|asked|mentioned|discussed)\b|\bper (your|the user'?s?) request\b|"
     r"\bhere(?:'s| is) (the|an?) (updated|new|fixed|improved|corrected|complete)\b|"
     r"\bI(?:'ve| have) (added|updated|changed|fixed|modified|removed|refactored)\b|"
     r"\b(now|this) (uses|handles|supports) (the )?(new|updated|improved)\b|"
     r"\b(updated|changed|modified|refactored) (to|this to) (use|handle|support)\b|"
-    r"\b(in a real|for a real|in production you)\b|\bsimplified (version|implementation|example)\b|"
-    r"\.\.\.\s*(existing|rest of)\b|\b(improved|enhanced|updated|fixed|corrected) (version|implementation|logic)\b|"
-    r"\b(removed|replaced|deleted)\b.{0,24}\b(old|previous|original|legacy)\b.{0,12}\b(implementation|code|logic|approach|version)\b|"
+    r"\b(in a real|for a real|in production you)\b|\bsimplified (implementation|example)\b|"
+    r"^\W*(an? )?simplified version\b|\ba simplified version\b|\bsimplified version for\b|"
+    r"\.\.\.\s*(existing|rest of)\b|\b(improved|enhanced|corrected) (version|implementation|logic)\b|"
+    r"\b(updated|fixed) (implementation|logic)\b|"
+    r"\b(removed|replaced|deleted)\s+((all|some|of|the|this|that|our|an?)\s+){0,3}(old|previous|original|legacy)\b"
+    r".{0,12}\b(implementation|code|logic|approach|version)\b|"
     r"\bnow using\b|^\s*(added|changed|fixed|updated|refactored)\b\s+(to|for|so|the)\b",
     re.I,
 )
 HEDGE = re.compile(  # weak: also common in human comments -> advisory
-    r"\bfor now\b|\bshould work\b|\bplaceholder\b|\b(rest of|remaining) (the )?(code|implementation|logic)\b|"
+    r"\b(updated|fixed|simplified) version\b|\bfor now\b|\bshould work\b|\bplaceholder\b|"
+    r"\b(rest of|remaining) (the )?(code|implementation|logic)\b|"
     r"\byou (can|could|may|might want to) (add|replace|implement|extend|adjust)\b|\bfor simplicity\b",
     re.I,
 )
 EMOJI = re.compile("[\U0001F300-\U0001FAFF✅❌✨⚠✔✖\U0001F680]")
+# A line that defines the name appended to it; a mention in prose or a call is not a definition.
+DEFINES = (r"^\s*(?:(?:export|default|declare|pub(?:\([^)]*\))?|public|private|protected|internal|static|async"
+           r"|abstract|final|open|override|inline|unsafe|extern|const|data|sealed)\s+)*"
+           r"(?:fn|def|fun|function|func|class|struct|enum|trait|interface|type|const|static|let|val|var|object)\s+"
+           r"(?:mut\s+|\([^)]*\)\s*)?")
 DEF_NAME = re.compile(
     r"\b(fn|def|fun|function|func|class|struct|enum|trait|interface|type|const|static|let|val|var|object)\s+"
     r"(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)"
 )
 BAD_NAME = re.compile(
     # "backup" is not here: it is a domain noun far more often than a hedge (`delete_backup`, `TrayBackup`).
-    r"(_v\d+|[a-z]V\d+|_(old|fixed|updated|improved|enhanced|better|copy|tmp\d|temp\d|wip)"
-    r"|[a-z](Fixed|Updated|Improved|Enhanced|Better|Copy))$"
+    r"(_v\d+|(?<=[a-z])V\d+|_(old|fixed|updated|improved|enhanced|better|copy|tmp\d|temp\d|wip)"
+    r"|(?<=[a-z])(Fixed|Updated|Improved|Enhanced|Better|Copy))$"
     r"|^(enhanced|improved|better|updated|robust|advanced|optimized|refactored)_"
 )
 BAD_NAME_OK = re.compile(r"^$")  # (variants of an existing fn, e.g. `render_new` next to `render`, are caught in semantic.py)
+NODE_SHEBANG = re.compile(r"#!.*\bnode\b")
+# A command-line or build script prints with console.log; that is its output.
+CONSOLE = re.compile(r"console\.(log|debug)\(")
+BUILD_SCRIPT = re.compile(r"^(?!(.*/)?src/)(.*/)?((scripts|bin)/.*\.[cm]?[jt]s|build([.-][\w-]+)*\.[cm]?[jt]s)$")
 DEBUG = re.compile(
-    r"\bdbg!\s*\(|\bbreakpoint\(\)|pdb\.set_trace\(|\bdebugger;|console\.(log|debug)\(|"
-    r"print(ln!?)?\(\s*f?[\"'](DEBUG|debug:|>>>|---)|System\.out\.println\(\s*\"DEBUG|\bdump\(\$"
+    r"\bdbg!\s*\(|\bbreakpoint\(\)|pdb\.set_trace\(|\bdebugger;|" + CONSOLE.pattern + "|"
+    # a title closed by dashes (`--- report ---`) is output, a bare `---` marker is not
+    r"print(ln!?)?\(\s*f?([\"'])(DEBUG|debug:|>>>|---(?![^\"']*[^-\"'\s][^\"']*---\3\s*\)))|"
+    r"System\.out\.println\(\s*\"DEBUG|\bdump\(\$"
 )
 SECRET = re.compile(
-    r"AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|\bgh[pousr]_[A-Za-z0-9]{36}\b|"
-    r"\bsk-(ant-|proj-)?[A-Za-z0-9_-]{20,}|\bxox[abprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}"
+    # AWS publishes that one key as its example; every `sk-` key has a digit, a CSS class need not
+    r"AKIA(?!IOSFODNN7EXAMPLE)[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|\bgh[pousr]_[A-Za-z0-9]{36}\b|"
+    r"\bsk-(ant-|proj-)?(?=[A-Za-z_-]*\d)[A-Za-z0-9_-]{20,}|\bxox[abprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}"
 )
 
 def code_part(line: str, lang: str | None) -> str:
@@ -1135,15 +1170,80 @@ def staged_text(root: Path, path: str) -> str | None:
     r = sh(["git", "cat-file", "blob", f":{path}"], root)
     return r.stdout if r.returncode == 0 else None
 
+def current_text(fd: FileDiff, root: Path) -> str | None:
+    """What the diff leaves in the file: a staged diff is what will be committed, whatever the tree holds now."""
+    if fd.staged:
+        return staged_text(root, fd.path)
+    try:
+        return (root / fd.path).read_text(errors="replace")
+    except OSError:
+        return None
+
+def test_ids(text: str) -> Counter:
+    """The tests a file defines, counted. Where TESTDEF sees only a marker, the function's name is added."""
+    return Counter(test_names(text) + MARKED_TEST.findall(text))
+
+def holds_tests(old: str, new: str, lang: str) -> bool:
+    """`new` is `old`, or has every test of it and no fewer assertions."""
+    if old == new:
+        return True
+    ids = test_ids(old)
+    return bool(ids and not ids - test_ids(new)
+                and real_asserts(new.splitlines(), lang) >= real_asserts(old.splitlines(), lang)
+                and not presence_swap_texts(old, new, lang))
+
+def settle_moved_tests(diffs: dict[str, FileDiff], root: Path, cfg: dict) -> dict[str, FileDiff]:
+    """A deleted test file whose tests a new test file holds has moved: drop the deletion, and judge the
+    new file only on the lines the old one did not have."""
+    out = dict(diffs)
+    moved: set[str] = set()
+    for old_path, gone in diffs.items():
+        lang = lang_of(old_path)
+        if not (gone.deleted and gone.base and lang and is_test_path(old_path)) or is_protected(old_path, cfg):
+            continue
+        r = sh(["git", "show", f"{gone.base}:{old_path}"], root)
+        if r.returncode != 0:
+            continue
+        collected = TEST_NAME.match(Path(old_path).name)
+        # the same file name first, so that two identical files are not crossed
+        for p, d in sorted(diffs.items(), key=lambda x: Path(x[0]).name != Path(old_path).name):
+            if (p in moved or d.deleted or not d.new_file or lang_of(p) != lang or not is_test_path(p)
+                    or is_protected(p, cfg) or (collected and not TEST_NAME.match(Path(p).name))):
+                continue
+            new = current_text(d, root)
+            if new is None or not holds_tests(r.stdout, new, lang):
+                continue
+            moved.add(p)
+            had = Counter(r.stdout.splitlines())
+            added = {}
+            for n, t in d.added.items():
+                if had[t] > 0:
+                    had[t] -= 1
+                else:
+                    added[n] = t
+            out[p] = replace(d, added=added)
+            del out[old_path]
+            break
+    return out
+
+def judge_names(findings: list[Finding], root: Path, diffs: dict[str, FileDiff]) -> None:
+    """`onUpdated` or `apiV1` are ordinary names unless the thing they would be a variant of exists: in
+    the same file, or in the base version of a changed file."""
+    named = [f for f in findings if f.rule == "versioned-name"]
+    if not named:
+        return
+    before = [sh(["git", "show", f"{d.base}:{p}"], root).stdout
+              for p, d in diffs.items() if d.base and not d.new_file]
+    for f in named:
+        name = BAD_NAME.sub("", f.name)  # type: ignore[attr-defined]  # what it would be a variant of
+        rx = re.compile(DEFINES + re.escape(name) + r"\b", re.M)
+        texts = [current_text(diffs[f.file], root) or "", *before]
+        if not name or not any(rx.search(t) for t in texts):
+            f.sev, f.hint = "warn", "fine if nothing by the plain name exists; otherwise replace that one"
+
 def gate_change(fd: FileDiff, root: Path, cfg: dict) -> Finding:
     """The finding for a protected file the diff adds or edits: advisory when new_gate_passes."""
-    if fd.staged:  # what will be committed, whatever the working tree holds now
-        text = staged_text(root, fd.path)
-    else:
-        try:
-            text = (root / fd.path).read_text(errors="replace")
-        except OSError:
-            text = None
+    text = current_text(fd, root)
     # a staged diff is against HEAD, which holds the files this branch already added
     base = resolve_base(root, cfg) if fd.staged else fd.base
     line = min(fd.added) if fd.added else 1
@@ -1251,6 +1351,7 @@ def lexical_checks(fd: FileDiff, root: Path, cfg: dict) -> list[Finding]:
                                    sev="warn", hint="let the assertion fail; use the framework's raises/throws helper",
                                    text=t))
 
+    script = lang in JS_LANGS and bool(BUILD_SCRIPT.match(p) or NODE_SHEBANG.match(current_text(fd, root) or ""))
     for n, t in fd.added.items():
         if SECRET.search(t):
             out.append(Finding("secret", p, n, "possible secret/key in code", hint="move to env/config", text=t))
@@ -1266,6 +1367,7 @@ def lexical_checks(fd: FileDiff, root: Path, cfg: dict) -> list[Finding]:
         if c is not None:
             if TODO_COMMENT.search(c):
                 out.append(Finding("todo-added", p, n, f"TODO/FIXME added: {c.strip()[:60]}",
+                                   sev="warn" if TRACKED_TODO.search(c) else "block",
                                    hint="finish the work or report it to the user instead", text=t))
             if CHAT.search(c):
                 out.append(Finding("chat-residue", p, n, f"comment talks to the reader/history: {c.strip()[:60]}",
@@ -1284,7 +1386,8 @@ def lexical_checks(fd: FileDiff, root: Path, cfg: dict) -> list[Finding]:
             if BAD_NAME.search(name) and not BAD_NAME_OK.match(name):
                 out.append(Finding("versioned-name", p, n, f"versioned/hedged name `{name}`",
                                    hint="replace the original instead of adding a variant", text=t))
-        if not test and DEBUG.search(t):
+                out[-1].name = name  # type: ignore[attr-defined]
+        if not test and DEBUG.search(CONSOLE.sub("", t) if script else t):
             out.append(Finding("debug-leftover", p, n, f"debug leftover: {t.strip()[:60]}", text=t))
 
     if code_file and fd.added and not fd.new_file:
@@ -1934,9 +2037,11 @@ def semantic_findings(root: Path, diffs: dict[str, FileDiff], live: list[str], c
 
 def run_checks(root: Path, diffs: dict[str, FileDiff], cfg: dict, fast: bool) -> list[Finding]:
     everything, diffs = diffs, {p: d for p, d in diffs.items() if not excluded(p, cfg)}
+    diffs = settle_moved_tests(diffs, root, cfg)
     findings: list[Finding] = []
     for d in diffs.values():
         findings += lexical_checks(d, root, cfg)
+    judge_names(findings, root, diffs)
     live = [p for p, d in diffs.items() if not d.deleted and d.added and (root / p).is_file()]
     findings += semantic_findings(root, diffs, live, cfg, fast)
     if not fast:  # a diff of one edited file cannot tell a moved function from a new one

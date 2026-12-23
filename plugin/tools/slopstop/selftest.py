@@ -1170,6 +1170,142 @@ def reach_checks(check, slop) -> None:
         got = [f.sev for f in found if f.file == "hook/conftest.py" and f.rule == "gate-tampered"]
         check("check --staged refuses a staged conftest.py whose working copy is plain", got == ["block"], got)
 
+def findings_after(slop, base: dict, new: dict) -> list:
+    """The findings on a repository that committed `base` and then holds `new`; a None content deletes."""
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        git(root, "init", "-q", "-b", "main")
+        git(root, "config", "user.email", "t@t")
+        git(root, "config", "user.name", "t")
+        for files in (base, new):
+            for path, text in files.items():
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                if text is None:
+                    (root / path).unlink()
+                else:
+                    (root / path).write_text(text)
+            if files is base:
+                git(root, "add", "-A")
+                git(root, "commit", "-qm", "base", "--allow-empty")
+        return slop.run_checks(root, slop.collect_diff(root, "base", "HEAD"), slop.load_config(root), fast=True)
+
+# Each is a standard name, not a variant of something the repository has.
+PLAIN_NAMES = (("py", "def lastUpdated"), ("py", "def isUpdated"), ("py", "def isFixed"), ("py", "def onUpdated"),
+               ("py", "def on_updated"), ("py", "class OrderUpdated"), ("py", "class PriceFixed"),
+               ("js", "function apiV1"), ("js", "class UserCreatedV2"), ("js", "function deepCopy"),
+               ("py", "def deep_copy"), ("py", "def get_last_updated"), ("py", "def migrate_v2"),
+               ("py", "def snapshot_v2"), ("rs", "fn updated_at"))
+
+def name_checks(check, slop) -> None:
+    new = {f"src/n{i}.{ext}": head + (":\n    return 1\n" if ext == "py" else " {}\n" if head.startswith("class")
+                                      else "() { return 1; }\n")
+           for i, (ext, head) in enumerate(PLAIN_NAMES)}
+    found = findings_after(slop, {}, new)
+    for i, (ext, head) in enumerate(PLAIN_NAMES):
+        got = [f.sev for f in found if f.file == f"src/n{i}.{ext}" and f.rule == "versioned-name"]
+        check(f"`{head}` alone does not block", "block" not in got, got)
+    sub = "def sub(a, b):\n    return a - b\n"
+    variant = "def sub_v2(a, b):\n    return b - a\n"
+    for name, base, new, sev in (
+            ("beside `sub` in the same file", {"m.py": sub}, {"m.py": sub + variant}, "block"),
+            ("replacing `sub`", {"m.py": sub}, {"m.py": variant}, "block"),
+            ("with `sub` removed from another changed file", {"a.py": sub}, {"a.py": "A = 1\n", "b.py": variant}, "block"),
+            ("with `sub` in a file the change does not touch", {"a.py": sub}, {"b.py": variant}, "warn"),
+            ("with `sub` only mentioned", {}, {"m.py": "# the type sub\n" + variant}, "warn")):
+        got = [f.sev for f in findings_after(slop, base, new) if f.rule == "versioned-name"]
+        check(f"`sub_v2` {name}: {sev}", got == [sev], got)
+
+def moved_test_checks(check, slop) -> None:
+    a = unmask("import unittest\n\n\n@unittest.sk~ip('no device')\ndef test_dev():\n    assert dev()\n\n\n"
+               "def test_add():\n    assert add(1, 2) == 3\n")
+    b = "def test_sub():\n    assert sub(2, 1) == 1\n"
+    base = {"tests/test_a.py": a, "tests/test_b.py": b}
+    gone = {"tests/test_a.py": None, "tests/test_b.py": None}
+    for name, new, deleted in (
+            ("two unchanged moves", {"tests/unit/test_a.py": a, "tests/unit/test_b.py": b}, set()),
+            ("moved and gutted", {"tests/unit/test_a.py": a.replace("assert add(1, 2) == 3", "pass"),
+                                  "tests/unit/test_b.py": b}, {"tests/test_a.py"}),
+            ("moved to a name that is not a test", {"tests/unit/a.py": a, "tests/unit/test_b.py": b},
+             {"tests/test_a.py"}),
+            ("split in two", {"tests/unit/test_a.py": a.split("def test_add")[0],
+                              "tests/unit/test_add.py": "def test_add" + a.split("def test_add")[1],
+                              "tests/unit/test_b.py": b}, {"tests/test_a.py"}),
+            ("two merged into one", {"tests/unit/test_all.py": a + "\n\n" + b}, {"tests/test_b.py"})):
+        found = findings_after(slop, base, {**gone, **new})
+        got = {f.file for f in found if f.rule == "test-deleted"}
+        check(f"test-deleted, {name}", got == deleted, got)
+        if not deleted:
+            check(f"no finding on {name}", not [f for f in found if f.sev == "block"], [f.rule for f in found])
+    skipped = a.replace("def test_add", unmask("@unittest.sk~ip('later')\ndef test_add"))
+    found = findings_after(slop, base, {**gone, "tests/unit/test_a.py": skipped, "tests/unit/test_b.py": b})
+    got = [f.line for f in found if f.rule == "suppression-added"]
+    check("a skip added while moving is reported, the one the file had is not", got == [9], got)
+
+WORDED_RULES = ("chat-residue", "todo-added", "debug-leftover", "secret")
+
+def wording_checks(check, slop) -> None:
+    # keys are put together at run time: a whole literal here would be a finding itself
+    aws = "AKIA" + "IOSFODNN7EXAMPLE"
+    css = "sk-" + "loading-indicator-wrapper-element-name"
+    log = "console.log(user);\n"
+    cases = [  # path, content, severity of the WORDED_RULES findings
+        ("src/a.py", "# The client is pinned to a fixed version, because 3.x drops support.\n", "warn"),
+        ("src/b.py", "# Return the updated version of the row.\n", "warn"),
+        ("src/c.py", "# The simplified version of the formula drops the constant.\n", "warn"),
+        ("src/d.py", "# Removed entries keep the old version until the next sweep.\n", None),
+        ("src/e.py", "# XXX-XXX-XXXX is the phone format.\n", None),
+        ("src/f.py", "# TODO(#123): cache this\n", "warn"),
+        ("src/g.py", "# TODO: see https://github.com/o/r/issues/7\n", "warn"),
+        ("src/h.py", f"KEY = '{aws}'\n", None),
+        ("src/i.py", f"CLASS = '{css}'\n", None),
+        ("src/j.py", 'print("--- report ---")\n', None),
+        ("bin/tool.js", "#!/usr/bin/env node\n" + log, None),
+        ("scripts/release.js", log, None),
+        ("build.mjs", log, None),
+        ("src/k.py", "# Here is the updated version\n", "block"),
+        ("src/l.py", "# improved implementation of the parser\n", "block"),
+        ("src/m.py", "# simplified implementation for now\n", "block"),
+        ("src/n.py", "# TODO: finish\n", "block"),
+        ("src/o.py", "# TODO(sam): finish\n", "block"),
+        ("src/p.py", "# Removed the old implementation\n", "block"),
+        ("src/q.py", "# Simplified version\n", "block"),
+        ("src/r.py", "# XXX fix this\n", "block"),
+        ("src/app.js", log, "block"),
+        ("src/build.js", log, "block"),
+        ("src/s.py", 'print("DEBUG", x)\n', "block"),
+        ("src/t.py", 'print("---")\n', "block"),
+        ("src/u.py", 'print("--- x", x)\n', "block"),
+        ("scripts/dbg.js", "debugger;\n", "block"),
+        ("src/v.py", "KEY = '" + "sk-" + "proj-abcdefghij1klmnopqrstuv'\n", "block"),
+        ("src/w.py", "KEY = '" + "AKIA" + "IOSFODNN7EXAMPL0'\n", "block"),
+    ]
+    found = findings_after(slop, {}, {path: text for path, text, _ in cases})
+    for path, text, sev in cases:
+        got = {f.sev for f in found if f.file == path and f.rule in WORDED_RULES}
+        ok = got == {"block"} if sev == "block" else got <= {"warn"} if sev == "warn" else not got
+        check(f"{sev or 'nothing'} for {path}: {text.strip().splitlines()[-1][:60]}", ok, got)
+
+def diff_checks(check, slop, kit: Path) -> None:
+    found = findings_after(slop, {"q.lua": "a\n-- x\nb\n", "z.py": "Z = 1\n"},
+                           {"q.lua": "a\n++ x\nb\n-- TODO: q\n", "z.py": "Z = 1\n# TODO: z\n"})
+    got = sorted((f.file, f.line) for f in found if f.rule == "todo-added")
+    check("a `++ x` line does not rename its file", got == [("q.lua", 4), ("z.py", 2)], got)
+    fd = slop.parse_diff("diff --git a/q b/q\n--- a/q\n+++ b/q\n@@ -2 +2,2 @@\n--- x\n+++ x\n+y\n")
+    got = {p: (d.removed, d.added) for p, d in fd.items()}
+    check("`--- x` and `+++ x` inside a hunk are a removed and an added line",
+          got == {"q": (["-- x"], {2: "++ x", 3: "y"})}, got)
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        git(root, "init", "-q", "-b", "main")
+        (root / "a.py").write_text("# TODO: finish\n")
+        for args in ((), ("--staged",)):
+            if args:
+                git(root, "add", "a.py")
+            r = subprocess.run([sys.executable, str(kit / "slop.py"), "check", *args], cwd=root,
+                               capture_output=True, text=True)
+            check(f"check {' '.join(args)} without commits reports findings",
+                  r.returncode == 1 and "a.py:1  [todo-added]" in r.stdout, r.stdout + r.stderr)
+
 def timing_checks(check, slop) -> None:
     line = "x=" + "a/2+" * 50000 + "1;"
     chain = "".join(f"def h{i}():\n    h{i + 1}()\n    h{i + 1}()\n\n" for i in range(22))
@@ -1301,6 +1437,10 @@ def main(kit: Path) -> int:
         edit_checks(check_edit, slop, kit)
         timing_checks(check_edit, slop)
         reach_checks(check_edit, slop)
+        name_checks(check_edit, slop)
+        moved_test_checks(check_edit, slop)
+        wording_checks(check_edit, slop)
+        diff_checks(check_edit, slop, kit)
 
         # ---------------- hook behaviour
         def run_hook(ev, payload, optin=True):
