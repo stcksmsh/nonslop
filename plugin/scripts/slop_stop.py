@@ -59,11 +59,15 @@ FINDING = re.compile(r"^  \S.*?:\d+  \[[^\]]+\]( \(advisory\))? ")
 MADE_HERE = re.compile(r"^(commit\b|cherry-pick:|revert:|am:)|\((pick|reword|squash|fixup|continue)\)")
 
 
+# What a failing machine (no git, a full disk) or bad data raises here. Anything else keeps its traceback.
+FAILURES = (AttributeError, LookupError, OSError, RuntimeError, TypeError, ValueError, subprocess.SubprocessError)
+
+
 def main() -> int:
     """A failure of this hook lets the agent stop, and says in one line that nothing was checked."""
     try:
         return run_hook()
-    except Exception as error:
+    except FAILURES as error:
         why = " ".join(f"{type(error).__name__}: {error}".split())
         print(json.dumps({"systemMessage": f"nonslop: the slop check did not run: {why}"}))
         return 0
