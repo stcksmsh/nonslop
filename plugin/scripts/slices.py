@@ -16,6 +16,7 @@ import stat
 import subprocess
 import sys
 import time
+from glob import iglob
 from pathlib import Path
 
 from nonslop_config import (ConfigError, attribution_lines, default_branch, git_out, read_json, state_dir,
@@ -83,8 +84,23 @@ ROUTE_SEGMENT = re.compile(r"(?<=[/\x02])\(([^\s(),/]*)\)|(?<![^\s,])\(([^\s(),/
 NEW_REMARK = re.compile(r"\(\s*new(?:\s+(?:files?|directory|folder))?\s*\)(?:\s*[.;](?=\s*$))?(?=\s*(?:,|$))", re.IGNORECASE)
 
 
+# A path whose brackets hold a space or comma, which splitting would cut in two.
+SPLIT_BRACKETS = re.compile(r"[^\s,\x00]*(?:(?<=[^\s,\x00])\[[^\[\]\x00]*[\s,][^\[\]\x00]*\]"
+                            r"|\[[^\[\]\x00]*[\s,][^\[\]\x00]*\](?=[^\s,\x00]))[^\s,\x00]*")
+
+
+def _named(path: str, root: Path | None) -> bool:
+    """Whether `path`, or a glob, names something in the repository. A name that cannot be looked up does not."""
+    if root is None:
+        return False
+    if os.path.exists(os.path.join(root, path)):  # unlike Path.exists, false for a name too long to look up
+        return True
+    return bool(re.search(r"[*?\[]", path)) and next(iglob(path, root_dir=root, recursive=True,
+                                                          include_hidden=True), None) is not None
+
+
 def _is_path(word: str, root: Path | None) -> bool:
-    return bool(re.search(r"[/.*?\[\x00]", word)) or (root is not None and (root / word).exists())
+    return bool(re.search(r"[/.*?\[]", word)) or _named(word, root)
 
 
 def _protect(line: str) -> tuple[str, list[str]]:
@@ -103,66 +119,53 @@ def _protect(line: str) -> tuple[str, list[str]]:
     return NEW_REMARK.sub(" ", line).replace("(", " ").replace(")", " "), quoted
 
 
-def _split_path(left: str, right: str, root: Path | None) -> bool:
-    """Whether two words with only a space between them look like one path: the first stops short of a file
-    name in a directory that is not there, and the second does not start where anything is."""
-    if "/" not in left or left.endswith("/") or re.search(r"[*?\[]", left) or "." in left.rsplit("/", 1)[-1]:
-        return False
-    if right.startswith(("./", "*", "\x00")):
-        return False
-    if root is not None and ((root / left).exists() or (root / right).exists()):
-        return False
-    return "/" not in right or root is None or not (root / right).parent.is_dir()
+def _ticked(path: str, root: Path | None, bad: dict[str, list[str]], notes: list[str]) -> list[str]:
+    """The path in one pair of backticks. One with a space or comma must exist, or be a new name under a directory
+    that does: anything else may be a list or prose."""
+    if not path or path in ("-", "*") or path.startswith("<"):
+        return []
+    if re.search(r"[\s,]", path) and not _named(path, root):
+        first, slash, _ = path.removeprefix("./").partition("/")
+        if "," in path or not (slash and first and root is not None and os.path.isdir(os.path.join(root, first))):
+            bad["ticks"].append(path)
+            return []
+        notes.append(path)
+    return [path.removeprefix("./")]
 
 
-def _words(chunk: str, root: Path | None) -> list[str]:
-    """The words of one comma-free piece; words that together name something in the repository are one."""
-    spans = [match.span() for match in re.finditer(r"\S+", chunk)]
-    out = []
-    i = 0
-    while i < len(spans):
-        last = i
-        if root is not None:
-            for j in range(len(spans) - 1, i, -1):
-                joined = chunk[spans[i][0]:spans[j][1]]
-                if "\x00" not in joined and (root / joined).exists():
-                    last = j
-                    break
-        out.append(chunk[spans[i][0]:spans[last][1]])
-        i = last + 1
-    return out
+def _unquoted(part: str, root: Path | None, bad: dict[str, list[str]]) -> list[str]:
+    """The paths in one comma-free part outside backticks. With a space it is one path that exists, or a list whose
+    every word names something: any other reading could give a scope its author did not write."""
+    words = [word for word in part.split() if word not in ("-", "*") and not word.startswith("<")]
+    whole = re.sub(r"^[-*]\s+", "", part)
+    if len(words) > 1 and _named(whole, root):
+        return [whole.removeprefix("./")]
+    prose = [word for word in words if not _is_path(word, root)]
+    if len(words) > 1 and not all(_named(word, root) for word in words) and not prose:
+        bad["split"].append(whole)
+    bad["prose"].extend(prose)
+    return [word.removeprefix("./") for word in words if word not in prose]
 
 
-def _globs(text: str, root: Path | None, prose: list[str], split: list[str]) -> list[str]:
-    """Paths in a scope line. Backticked text is one path. Outside backticks a word is a path when it has `/`,
-    `.` or a glob character, or names something in the repository; other words go to `prose`, and a path
-    broken by a space to `split`, so the brief is refused, not silently cut."""
+def _globs(text: str, root: Path | None, bad: dict[str, list[str]], notes: list[str]) -> list[str]:
+    """Paths in a scope line. What cannot be read goes to `bad`, so the brief is refused, not silently cut."""
     out = []
     for line in text.splitlines():
         line, quoted = _protect(line)
-        for chunk in line.split(","):
-            previous = ""
-            for word in _words(chunk, root):
-                word = word.replace("\x01", "(").replace("\x02", ")")
-                if held := re.fullmatch(r"\x00(\d+)\x00", word):
-                    path, previous = quoted[int(held[1])], ""
-                    if path and path not in ("-", "*") and not path.startswith("<"):
-                        out.append(path.removeprefix("./"))
-                    continue
-                if word in ("-", "*") or word.startswith("<"):
-                    continue
-                if not _is_path(word, root):
-                    prose.append(word)
-                elif previous and _split_path(previous, word, root):
-                    split.append(f"{previous} {word}")
+        bad["split"].extend(match[0] for match in SPLIT_BRACKETS.finditer(line))
+        for chunk in SPLIT_BRACKETS.sub(" ", line).split(","):
+            for piece in re.split(r"(\x00\d+\x00)", chunk):
+                if held := re.fullmatch(r"\x00(\d+)\x00", piece):
+                    out.extend(_ticked(quoted[int(held[1])], root, bad, notes))
                 else:
-                    out.append(word.removeprefix("./"))
-                previous = word
+                    out.extend(_unquoted(piece.replace("\x01", "(").replace("\x02", ")").strip(), root, bad))
     return out
 
 
-def parse_brief(text: str, prefix: str, root: Path | None = None) -> tuple[dict, list[str]]:
-    """Read a builder prompt. Returns (record fields, problems); any problem means do not dispatch."""
+def parse_brief(text: str, prefix: str, root: Path | None = None,
+                notes: list[str] | None = None) -> tuple[dict, list[str]]:
+    """Read a builder prompt. Returns (record fields, problems); any problem means do not dispatch.
+    `notes` collects backticked paths with a space that name nothing yet."""
     found = sections(text)
     problems = [f"section `## {name.capitalize()}` is missing or empty" for name in REQUIRED_SECTIONS
                 if not found.get(name)]
@@ -173,8 +176,8 @@ def parse_brief(text: str, prefix: str, root: Path | None = None) -> tuple[dict,
     named = re.search(r"\bfrom\s+origin/([^\s,;()]+)", found.get("branch", "").replace("`", ""), re.I)
     scope_in: list[str] = []
     scope_out: list[str] = []
-    words: dict[str, list[str]] = {"In:": [], "Gate files:": []}
-    splits: dict[str, list[str]] = {"In:": [], "Gate files:": []}
+    bad = {label: {"prose": [], "split": [], "ticks": []} for label in ("`## Scope` `In:`", "`## Gate files`")}
+    notes = [] if notes is None else notes
     target = None
     for line in found.get("scope", "").splitlines():
         label = re.match(r"^\s*(in|out)\s*:\s*(.*)$", line, re.I)
@@ -186,7 +189,7 @@ def parse_brief(text: str, prefix: str, root: Path | None = None) -> tuple[dict,
         else:
             continue
         if target is scope_in:
-            target.extend(_globs(text, root, words["In:"], splits["In:"]))
+            target.extend(_globs(text, root, bad["`## Scope` `In:`"], notes))
         elif text.strip():
             target.append(text.strip())  # prose by design: recorded as written, never enforced
     if found.get("scope") and not scope_in:
@@ -197,16 +200,19 @@ def parse_brief(text: str, prefix: str, root: Path | None = None) -> tuple[dict,
     vague = [item for item in done if re.fullmatch(r"(it )?(works|done|complete[sd]?|tests? pass(es)?)\W*", item, re.I)]
     if vague:
         problems.append(f"`Done means` item is not checkable: `{vague[0]}`; say what is observable and how")
-    gate_files = _globs(found.get("gate files", ""), root, words["Gate files:"], splits["Gate files:"])
-    for kind, bad in words.items():
-        where = "`## Gate files`" if kind == "Gate files:" else f"`## Scope` `{kind}`"
-        if bad:
-            problems.append(f"{where} holds words that are not paths: {', '.join(bad)}; put prose and remarks "
-                            "elsewhere in the brief (a path that does not exist yet needs `/` or an extension, e.g. `./LICENSE`; put "
-                            "a path with a space or brackets between backticks)")
-        if splits[kind]:
-            problems.append(f"{where} holds a path with a space outside backticks: {', '.join(splits[kind])}; put it "
-                            "between backticks, or separate two paths with a comma")
+    gate_files = _globs(found.get("gate files", ""), root, bad["`## Gate files`"], notes)
+    for where, held in bad.items():
+        if held["prose"]:
+            problems.append(f"{where} holds words that are not paths: {', '.join(held['prose'])}; separate paths with "
+                            "commas and put prose and remarks elsewhere in the brief (a path that does not exist yet needs "
+                            "`/` or an extension, e.g. `./LICENSE`; put a path with a space or brackets between backticks)")
+        if held["split"]:
+            problems.append(f"{where} holds what is neither one path that exists nor a list of paths that do: "
+                            f"{'; '.join(held['split'])}; separate paths with commas, and put a path with a space or "
+                            "brackets between backticks")
+        if held["ticks"]:
+            problems.append(f"{where} holds backticked text that is not one path: {'; '.join(held['ticks'])}; write "
+                            "one path per pair of backticks")
     fields = {"title": title, "branch": branch, "base": named[1].rstrip(".:") if named else "",
               "scope_in": scope_in, "scope_out": scope_out, "done": done,
               "gate_files": gate_files}
