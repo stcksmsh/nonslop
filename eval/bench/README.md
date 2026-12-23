@@ -60,7 +60,7 @@ The commits are in `pins.json`. Nothing from these repositories is copied here.
 | [problems](https://github.com/gabeorlanski/scb-problems) | `9cd9ca3a` | Apache-2.0 (its README badge says MIT) |
 | [ponytail](https://github.com/DietrichGebert/ponytail) | `c0184881` | MIT |
 | [caveman](https://github.com/JuliusBrussee/caveman) | `c5fea1e0` | Apache-2.0 |
-| nonslop | `d7b0407` (0.2.114), or `--nonslop-ref` | this repository |
+| nonslop | `716904c` (0.2.118), or `--nonslop-ref` | this repository |
 | Claude Code | 2.1.354 | |
 
 Each problem's `config.yaml` holds a canary string. Never add problem files,
