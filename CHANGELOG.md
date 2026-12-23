@@ -11,7 +11,11 @@ From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:"
 
 ## 0.2.118
 
-The guard now also judges a rebase, `git reset`, rebasing pull or `filter-branch` against the branch's own remote counterpart, not on `HEAD` alone: with a local commit on top of a pushed one, rewriting the pushed one is refused, while rewriting only local commits (`git reset` of them, `git rebase -i HEAD~1`) stays allowed. A rebase of a pushed `HEAD` is refused as before. When git fails or hangs while a rewrite or an `--amend` is judged, the call is refused. A builder's `cd` or `git -C` into the main checkout no longer carries a writing git command there, and `checkout -f`, `switch --discard-changes` and `reset --merge` are refused in a worktree like the other discarding forms. A subagent's command that only mentions `nonslop` as data, such as `ls ../nonslop && git status`, is no longer refused; anything that could run it still is.
+The guard now also judges a rebase, `git reset`, rebasing pull or `filter-branch` against the branch's own remote counterpart, not on `HEAD` alone: with a local commit on top of a pushed one, rewriting the pushed one is refused, while rewriting only local commits (`git reset` of them, `git rebase -i HEAD~1`) stays allowed. Where the guard cannot tell the directory, the branch or the commits (a variable, a repository the command itself makes, a `git switch` before it), only the earlier check of `HEAD` applies. When git fails or hangs in a repository that opens while a rewrite or an `--amend` is judged, the call is refused.
+
+A builder's `cd` or `git -C` into the main checkout no longer carries a writing git command there, and `checkout -f`, `switch --discard-changes` and `reset --merge` are refused in a subagent or worktree like the other discarding forms.
+
+A subagent's command that names `nonslop` only as data is no longer refused when every part of it only reads, prints to the terminal or is a plain `git clone <url>`, such as `ls ../nonslop && git status`. With any other part, such as a redirection to a file, the command is judged as before.
 
 Upgrade: nothing.
 
