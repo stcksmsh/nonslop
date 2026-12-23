@@ -237,9 +237,15 @@ def test_secret_names(repo: Path) -> None:
         "echo NEW=1 | tee -a .env", "echo x | tee server.key", "echo x >> .env",
         "python3 tools/rotate.py --out build/server.key", "python3 tools/rotate.py -o build/server.pem",
         "node gen.js --output build/server.key", "python3 tools/rotate.py --out=build/server.key",
-        "cat pub/ca.pem", "head -n 1 < pub/req.pem", "cat pub/public.key", "cd pub && cat ca.pem",
-        "grep BEGIN pub/ca.pem", "rg TOKEN pub", "python3 show.py pub/ca.pem", "for f in pub/ca.pem; do cat $f; done",
-        "git diff --no-index /dev/null pub/ca.pem"])
+        "cat pub/ca.pem", "head -n 1 < pub/req.pem", "cat pub/public.key", "grep BEGIN pub/ca.pem", "rg TOKEN pub",
+        "cat pub/ca.pem 2>/dev/null | head -n 1", "cat pub/ca.pem 2>&1 | wc -l", "echo ==; cat pub/ca.pem",
+        "openssl x509 -in pub/ca.pem -noout; cat pub/ca.pem", "for f in pub/ca.pem; do cat $f; done",
+        # a quote on an earlier line does not put a later word in quotes
+        "python3 - <<'PY'\nprint('a')\nk = item.key\nprint('b')\nPY",
+        "python3 - <<'PY'\n# it's\nk = item.key\n# it's\nPY",
+        # out of a revision a `.pem` or `.key` name stays as it was, and a target inside `sh -c` is a write
+        "git show HEAD:pub/ca.pem", "git show HEAD:locales/en.key", "sh -c 'echo x > terraform.tfvars'",
+        "bash -c 'echo x >> config/secrets.yml'", "sh -c 'echo x | tee -a .env'"])
     judge("Read", "file_path", [], [str(repo / name) for name in ("pub/ca.pem", "pub/req.pem", "pub/public.key")])
 
     # a key file that is not there, holds a private key, or cannot be told to be public
@@ -248,9 +254,30 @@ def test_secret_names(repo: Path) -> None:
         "python3 x.py certs/priv.pem", "python3 x.py --out certs/priv.pem", "python3 - <<'EOF'\nopen('server.key')\nEOF",
         "cat certs/both.pem", "cat certs/priv.pem", "cat certs/empty.pem", "cat certs/big.pem", "cat certs/gone.pem",
         "cat pub/*.pem", "cd certs; cat ca.pem", "cd \"$D\" && cat pub/ca.pem", "cd - && cat pub/ca.pem",
-        "git show HEAD:pub/ca.pem", "cat .env | tee copy.txt", "tee copy.txt < .env",
+        "cat .env | tee copy.txt", "tee copy.txt < .env",
         "jq --arg a b . .env", "jq --slurpfile x .env -n '$x'", "jq --rawfile x .env -n '$x'"], [])
     judge("Read", "file_path", [str(repo / "certs" / name) for name in ("both.pem", "priv.pem", "gone.pem")], [])
+
+    # where the call can change files or the directory, a certificate is judged as before
+    (repo / "server.key").write_text(pem("PUBLIC KEY"), encoding="utf-8")
+    judge("Bash", "command", [f"{change}; cat pub/ca.pem" for change in (
+        "mv certs/priv.pem pub/ca.pem", "cp certs/priv.pem pub/ca.pem", "ln -sf ../certs/priv.pem pub/ca.pem",
+        "openssl genrsa -out pub/ca.pem", "openssl genrsa > pub/ca.pem", "echo x | tee pub/ca.pem",
+        "openssl x509 -in pub/ca.pem -out pub/ca.pem", "rg --pre ./gen x pub")] + [
+        "cat pub/ca.pem $(mv certs/priv.pem pub/ca.pem)","cat <(mv certs/priv.pem pub/ca.pem) pub/ca.pem",
+        "env -C certs cat server.key", "env --chdir=certs cat server.key", "cd pub && cat ca.pem",
+        "python3 show.py pub/ca.pem",
+        "for f in pub/ca.pem; do cp certs/priv.pem $f; cat $f; done",
+        "git diff --no-index /dev/null pub/ca.pem", "python3 -c \"print(open('server.key').read())\""], [])
+    (repo / "server.key").unlink()
+    judge("Bash", "command", ["env -C certs python3 x.py server.key", "env --chdir=certs python3 x.py server.key"], [])
+    for command, denied in (("grep -r BEGIN .", False), ('cd "$D" && grep -r BEGIN .', True)):
+        out = t.guard(repo / "pub", "Bash", {"command": command})
+        check(f"guard {'denies' if denied else 'allows'} in a folder of public keys `{command}`",
+              ('"deny"' in out) == denied, out)
+    judge("Bash", "command", [
+        "sh -c 'cat .env > copy.txt'", "sh -c 'cat .env > .env'", "bash -c 'echo > .env; cat credentials.json'",
+        "sh -c 'python3 -c \"import shutil\" .env > .env'"], [])
 
     # names added to the list, also through a variable a loop sets and out of a git revision
     judge("Bash", "command", [

@@ -106,6 +106,18 @@ PUBLIC_PEM = re.compile(rb" (?:(?:X509 |TRUSTED )?CERTIFICATE|(?:NEW )?CERTIFICA
                         rb"|PGP PUBLIC KEY BLOCK)-----[ \t]*")
 PEM_ENDS = (".pem", ".key")
 PEM_MAX = 1 << 20
+# cleared for a Bash call that can change files (only_reads): its public files are then judged by name
+PUBLIC_OK = True
+# programs that only read and print (only_reads); not `sort`, `uniq`, `xxd` or `diff`, which can write
+PLAIN_READERS = frozenset({"cat", "head", "tail", "grep", "egrep", "fgrep", "rg", "cut", "strings", "od", "hexdump",
+                           "base64", "nl", "tac", "paste", "column", "fold", "rev", "join", "comm", "expand",
+                           "unexpand", "fmt", "pr", "cmp", "jq", "ls", "wc", "echo"})
+# wrappers, and their options that run a command in another directory (moved_by_wrapper)
+CHDIR_WRAPPER = re.compile(r"\b(?:env|sudo)\b")
+CHDIR_OPTION = re.compile(r"\s(?:-\w*[CD]|--chdir)")
+# one string in source code; only a backtick or triple-quoted one runs over lines
+STRING_LITERAL = re.compile(r'"""(.*?)"""|\'\'\'(.*?)\'\'\'|"((?:\\.|[^"\\\n])*)"|\'((?:\\.|[^\'\\\n])*)\'|`([^`]*)`',
+                            re.DOTALL)
 # an interpreter argument after one of these names a file to write
 OUTPUT_OPTIONS = {"-o", "--out", "--output"}
 # jq's options that take two words, a name and a value; for those in JQ_FILES the value is a file it reads
@@ -328,6 +340,69 @@ def shell_body(simple) -> str | None:
     return None
 
 
+def only_reads(command: str) -> bool:
+    """Whether nothing in the call can change a file or the directory: every command in it is a plain
+    reader, with no substitution and no redirect to a file. A file is judged before the call runs, so
+    only then is it the file that gets read."""
+    if "`" in command or "$(" in command:
+        return False
+    tokens, subs = SH._lex(command)
+    segments: list[list[str]] = [[]]
+    operator = ""
+    for kind, text in tokens:
+        if kind == "w" and operator:  # the target of a redirection
+            harmless = text == "/dev/null" or (operator == ">&" and (text.isdigit() or text == "-"))
+            if ">" in operator and not harmless:
+                return False
+            operator = ""
+        elif kind == "w":
+            segments[-1].append(text)
+        elif text in SH.SEPARATORS:
+            segments.append([])
+            operator = ""
+        else:
+            operator = text
+    return not subs and all(plain_read(words) for words in map(in_loop, segments) if words)
+
+
+def in_loop(words: list[str]) -> list[str]:
+    """The command a segment holds behind shell keywords; a `for` header runs none. A loop variable in
+    capitals may be `PATH`, so such a header is not passed over."""
+    while words and words[0] in SH.KEYWORDS:
+        words = words[1:]
+    header = words[:1] == ["for"] and words[2:3] == ["in"] and words[1].islower()
+    return [] if header else words
+
+
+def plain_read(words: list[str]) -> bool:
+    """One command, as written, that only reads: a wrapper or a path to a program is not one."""
+    if words[0] == "openssl":
+        return words[1:2] == ["x509"] and "-in" in words and not any(
+            word in ("-out", "-writerand") or word.startswith("-CA") for word in words)
+    if words[0] == "rg" and any(word.startswith(("--pre", "--hostname-bin")) for word in words):
+        return False  # these run a program
+    return words[0] in PLAIN_READERS
+
+
+def moved_by_wrapper(text: str) -> bool:
+    """`env -C dir cmd` and the like: the parser drops the wrapper, so the text is looked at. One pass
+    per part of the line, as one pattern over all of it would be quadratic."""
+    for part in re.split(r"[;&|\n]", text):
+        wrapper = CHDIR_WRAPPER.search(part)
+        if wrapper and CHDIR_OPTION.search(part, wrapper.end()):
+            return True
+    return False
+
+
+def written_only(script: str) -> frozenset:
+    """The words a shell script only writes to, as a redirection or `tee` target."""
+    simples = SH.parse(script, keywords=True)
+    written = {word for s in simples for word in s.writes + (s.argv[1:] if s.prog == "tee" else [])}
+    read = [word for s in simples if s.prog != "tee" for word in [*s.argv, *s.env.values()]]
+    read += [word for s in simples for word in s.reads + s.heredocs]
+    return frozenset(word for word in written if not any(word in other for other in read))
+
+
 def is_secret(path: str, base: Path | None = None) -> bool:
     """`path` names a secret file. A relative one is looked at on disk only when `base`, the directory
     it is read from, is known."""
@@ -344,7 +419,7 @@ def is_secret(path: str, base: Path | None = None) -> bool:
 
 def is_public(path: str) -> bool:
     """A `.pem` or `.key` file that exists and holds certificates, requests or public keys only."""
-    if not path.lower().endswith(PEM_ENDS):
+    if not (PUBLIC_OK and path.lower().endswith(PEM_ENDS)):
         return False
     try:
         if not os.path.isfile(path) or os.path.getsize(path) >= PEM_MAX:
@@ -827,16 +902,18 @@ def unquoted_glob(token: str) -> bool:
 
 
 def revision_secret(call) -> str | None:
-    """A secret file `git show` or `git cat-file` prints from a revision (`HEAD:.env`)."""
+    """A secret file `git show` or `git cat-file` prints from a revision (`HEAD:.env`). A `.pem` or
+    `.key` name there is not judged: what the revision holds is not looked at."""
     if call is None or call.sub not in ("show", "cat-file"):
         return None
     if call.sub == "cat-file" and {"-e", "-t", "-s"} & set(call.args):  # existence, type or size only
         return None
     return next((a for a in call.args if ":" in a and not a.startswith(("-", ":/"))
-                 and is_secret(a.rsplit(":", 1)[1])), None)
+                 and not a.lower().endswith(PEM_ENDS) and is_secret(a.rsplit(":", 1)[1])), None)
 
 
-def interpreter_secret(args: list[str], base: Path | None = None, quoted: bool = False) -> str | None:
+def interpreter_secret(args: list[str], base: Path | None = None, quoted: bool = False,
+                       skip: frozenset = frozenset()) -> str | None:
     """A secret file named anywhere in an interpreter's arguments: a script argument, or a name
     inside inline code. A script that opens the file without naming it here cannot be seen. With the
     directory `base` known, a `.pem` or `.key` word that is no file there, has no `/` and stands in no
@@ -847,7 +924,7 @@ def interpreter_secret(args: list[str], base: Path | None = None, quoted: bool =
                                    for m in CODE_NAME.finditer(arg)]
         output, previous = previous in OUTPUT_OPTIONS, arg
         for name, in_quotes in names:
-            if not (PATH_LIKE.fullmatch(name) and is_secret(name, base)):
+            if name in skip or not (PATH_LIKE.fullmatch(name) and is_secret(name, base)):
                 continue
             path = os.path.join(base or "", expand_home(name))
             if not os.path.isabs(path) or os.path.exists(path):
@@ -988,9 +1065,9 @@ def script_parts(command: str, deadline: float, depth: int = 0) -> tuple[list[tu
 def body_secret(body: str, base: Path | None = None) -> str | None:
     """A secret file named in a heredoc body: also when an apostrophe in a comment pairs with one
     on another line, as in `# it's`."""
-    pieces = re.split(r"['\"`]", body)  # the inner pieces stood in quotes
-    return (interpreter_secret([body, *body.split("\n"), pieces[0], pieces[-1]], base)
-            or interpreter_secret(pieces[1:-1], base, quoted=True))
+    literals = [next(g for g in m.groups() if g is not None) for m in STRING_LITERAL.finditer(body)]
+    return (interpreter_secret([body, *body.split("\n"), *re.split(r"['\"`]", body)], base)
+            or interpreter_secret(literals, base, quoted=True))
 
 
 def option_ends(args: list[str], values: set[str]) -> set[int]:
@@ -2949,6 +3026,8 @@ class Guard:
             return ""
 
     def bash_verdict(self, command: str) -> tuple[str, str] | None:
+        global PUBLIC_OK
+        PUBLIC_OK = only_reads(command)
         try:
             docs, scripts = script_parts(command, self.deadline)
             everything = with_runners(SH.parse(command), self.deadline)
@@ -2966,7 +3045,8 @@ class Guard:
         except OutOfTime:
             return self.timeout_verdict()
         # a relative path is read from where the hook runs, unless the command moves
-        start = None if any({"cd", "pushd", "popd"} & set(s.argv) for s in everything) else self.start
+        moves = moved_by_wrapper(command) or any({"cd", "pushd", "popd"} & set(s.argv) for s in everything)
+        start = None if moves else self.start
         interpreted = all(s.prog in TEXT_ONLY or INTERPRETER.fullmatch(s.prog) or not any(s.argv) for s in everything)
         if hit := (self.heredoc_secret(docs, text_only, start if interpreted else None)
                    or (not text_only and self.heredoc_write(docs))):
@@ -3168,7 +3248,7 @@ class Guard:
         self.simples = simples
         # after a move to a place that cannot be told, a relative path is not looked at on disk
         self.lost = any(s.prog == "popd" or (s.prog in ("cd", "pushd") and change_dir(s, Place(self.start)) is None)
-                        for s in simples)
+                        for s in simples) or any(moved_by_wrapper(text) for text in self.texts)
         self.final = places[-1].cwd if places else self.start
         self.config_writes = [simple for simple in simples if config_write(simple)]
         counts = Counter(repr(simple) for simple in simples)
@@ -3260,8 +3340,10 @@ class Guard:
                     "enter the conversation. `gh auth status` shows who is logged in without it.")
         if reason := self.recursive_reason(simple):
             return reason
-        if (INTERPRETER.fullmatch(simple.prog) or shell_argv(simple)) and (hit := interpreter_secret(simple.argv[1:], base)):
-            return self.secret_message(hit)
+        if INTERPRETER.fullmatch(simple.prog) or shell_argv(simple):
+            skip = written_only(shell_body(simple) or "")  # what a script writes is not read
+            if hit := interpreter_secret(simple.argv[1:], base, skip=skip):
+                return self.secret_message(hit)
         return None
 
     def recursive_reason(self, simple) -> str | None:

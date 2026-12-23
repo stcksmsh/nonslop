@@ -13,7 +13,7 @@ From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:"
 
 The secret-read guard judges files by what they are. `credentials*.json`, `client_secret*.json`, `secrets.yml`, `secrets.yaml`, `*.tfvars` and the files directly in `~/.ssh` (not `*.pub`, `known_hosts*`, `authorized_keys` or `config`) are now refused, and so are reads out of a git revision (`git show HEAD:.env`) and through a `for` loop over literal words.
 
-These are no longer refused: a `jq` `--arg` value or a filter such as `.foo.key`, a `.key` or `.pem` word in inline code that names no file, a `tee` target, the value of `--out` that does not exist yet, and a `.pem` or `.key` file that holds only certificates and public keys.
+These are no longer refused: a `jq` `--arg` value or a filter such as `.foo.key`, a `.key` or `.pem` word in inline code that names no file, a `tee` target, the value of `--out` that does not exist yet, and a `.pem` or `.key` file that holds only certificates and public keys, read by Read, Grep or a Bash call that only reads.
 
 Upgrade: nothing.
 
