@@ -9,6 +9,14 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.120
+
+Heavy builds can start on a small machine. Without a value in `machine.toml`, the Gradle size is now min(14G, MemTotal/2), the cargo and default sizes min(4G, MemTotal/4), and `all-in` keeps min(3G, MemTotal/8) free; from 28 GB up nothing changes. A job that can never start says which key to lower, in which file, or which profile to leave. Gradle and Maven calls that only report (`./gradlew tasks`, `dependencies`, `mvn dependency:tree`) are no longer heavy builds.
+
+With Python older than 3.11 the Stop hooks of a wired project print one line naming the version needed instead of a traceback, and let the session stop.
+
+Upgrade: nothing. A `machine.toml` written earlier by `nonslop machine init` keeps its numbers; delete keys from it to get the scaled ones.
+
 ## 0.2.119
 
 The gate checks now judge a command behind a shell keyword (`if ...; then git commit --no-verify`, `while ! ...`, `{ ...; }`, `do sed -i ...`), which passed before. A `find -exec` that only reads (`grep`, `cat`, `head`, `tail`, `wc`, `ls`) is no longer refused.
