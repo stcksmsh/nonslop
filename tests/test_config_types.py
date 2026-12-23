@@ -60,6 +60,10 @@ def shell_operators() -> None:
         check(f"an unquoted operator is refused: {command!r}", f"holds `{operator}`" in error(command), error(command))
     for command in ('pytest -k "a|b"', "bash -c 'a && b'", "grep a\\|b", 'a "\\" ; "', "a --x='<y>'"):
         check(f"a quoted or escaped operator is legal: {command!r}", not error(command), error(command))
+    for command in ("pytest\nruff check", "a 'x'\nb"):
+        check(f"an unquoted newline is refused: {command!r}", "holds a newline" in error(command), error(command))
+    for command in ("\npytest\n", "pytest \\\n -q", "bash -c 'a\nb'"):
+        check(f"a newline that separates nothing is legal: {command!r}", not error(command), error(command))
     check("shell syntax in [verify].setup is refused", "holds `;`" in error("a; b", "verify", "setup"))
     check("shell syntax in a command nothing runs is no error",
           gates.config_error({"commands": {"t": "a && b"}}) is None)

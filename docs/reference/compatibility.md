@@ -77,7 +77,7 @@ Every table and key the code reads. This is the reference; [docs/workflow.md, Co
 
 | Table | Key | Default | Meaning | Status |
 |---|---|---|---|---|
-| `[commands]` | `<name>` | none | A command agents must use, shown to every agent when not empty; run without a shell. `[done].run`, `[verify].run` and `[verify].setup` name these keys, and a command they name may not hold an unquoted shell operator | stable |
+| `[commands]` | `<name>` | none | A command agents must use, shown to every agent when not empty; run without a shell. `[done].run`, `[verify].run` and `[verify].setup` name these keys, and a command they name may not hold an unquoted shell operator or a newline between two commands | stable |
 | `[commands]` | `clean` | none | Run after a slice passes, when `[done] auto_clean` is true | stable |
 | `[slop]` | `allow_suppress` | `[]` | Substrings of lint suppressions agents may still add | stable |
 | `[slop]` | `allow_suppressions` | `false` | `true` lets agents add any suppression | stable |

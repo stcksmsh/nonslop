@@ -41,8 +41,9 @@ import machine
 CLI = Path(__file__).resolve().parent.parent / "cli" / "nonslop"
 STOP_GRACE_S = 10  # a wrapped gate's build gets this long to stop on SIGTERM before it is killed
 CLEAN_GRACE_S = 5  # an unwrapped gate gets this long to clean up before it is killed
-# Quoted and escaped text is matched first, so only an operator outside it fills the group.
-SHELL_OPERATOR = re.compile(r"""\\.|'[^']*'|"(?:\\.|[^"\\])*"|(&&|\|\||[|&;<>])""", re.DOTALL)
+# Quoted and escaped text is matched first, so only an operator outside it fills the group. A newline separates
+# commands too.
+SHELL_OPERATOR = re.compile(r"""\\.|'[^']*'|"(?:\\.|[^"\\])*"|(&&|\|\||[|&;<>\n])""", re.DOTALL)
 
 TAIL_LINES = 12
 FAILURE_LINES = 12
@@ -110,7 +111,7 @@ def _ask_to_end(group: int) -> None:
             pid = int(status.parent.name)
             if os.getpgid(pid) != group:
                 continue
-            caught = re.search(r"^SigCgt:\s*(\w+)", status.read_text(), re.MULTILINE)
+            caught = re.search(r"^SigCgt:\s*(\w+)", status.read_text(errors="replace"), re.MULTILINE)
             mask = int(caught[1], 16) if caught else 0
             only_int = mask >> (signal.SIGINT - 1) & 1 and not mask >> (signal.SIGTERM - 1) & 1
             os.kill(pid, signal.SIGINT if only_int else signal.SIGTERM)
@@ -249,9 +250,18 @@ def cannot_run(name: str, command: str | None, cwd: Path, timeout: object, expec
     return f"gate '{name}' could not be run: {why}" if why else None
 
 
-def config_error(config: dict) -> str | None:
+def shell_error(command: str) -> str | None:
+    """What is wrong with a command that holds shell syntax, to go after `[commands].<name> `."""
+    found = SHELL_OPERATOR.finditer(command.strip())
+    if not (operator := next((match[1] for match in found if match[1]), None)):
+        return None
+    shown = "a newline" if operator == "\n" else f"`{operator}`"
+    return f"holds {shown}, and commands are run without a shell: put it in a script or `bash -c '...'`"
+
+
+def config_error(config: dict, syntax: bool = True) -> str | None:
     """The first fault among [commands], [done].run, [verify].run and [verify].setup, naming the table and key:
-    a wrong type, or shell syntax in a command that one of those lists runs."""
+    a wrong type, or (unless `syntax` is off) shell syntax in a command that one of those lists runs."""
     for table in ("commands", "done", "verify"):
         if not isinstance(config.get(table, {}), dict):
             return f"[{table}] must be a table"
@@ -264,10 +274,8 @@ def config_error(config: dict) -> str | None:
         if not isinstance(names, list) or not all(isinstance(item, str) for item in names):
             return f"[{table}].{key} must be a list of command names"
         for name in names:
-            found = SHELL_OPERATOR.finditer(commands.get(name, ""))
-            if operator := next((match[1] for match in found if match[1]), None):
-                return (f"[commands].{name} holds `{operator}`, and commands are run without a shell: put it in a "
-                        "script or `bash -c '...'`")
+            if syntax and (problem := shell_error(commands.get(name, ""))):
+                return f"[commands].{name} {problem}"
     return None
 
 

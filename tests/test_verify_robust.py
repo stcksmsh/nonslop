@@ -463,6 +463,14 @@ def cleanup_on_stop(work: Path) -> None:
             out, err = proc.communicate(timeout=30)
             check(f"a gate that catches {name}{how} cleans up on Ctrl-C",
                   (folder / f"{name}.cleaned").exists() and gone(folder / f"{name}.pid"), (out, err))
+    # Linux cuts a process name at 15 bytes, here in the middle of the last character
+    named = script(folder / ("x" * 14 + "\u00e9.sh"), "#!/bin/sh\ntrap 'touch named.cleaned; exit 0' TERM\n"
+                   "echo $$ > named.pid\nwhile :; do sleep 0.1; done\n")
+    named.chmod(0o755)
+    proc = subprocess.Popen([str(named)], cwd=folder, start_new_session=True)
+    appears(folder / "named.pid")
+    gates.stop_gate(proc, False)
+    check("a gate whose cut process name is not UTF-8 is asked to end", (folder / "named.cleaned").exists())
     stubborn = script(folder / "stubborn.py", "import os, pathlib, signal, time\n"
                       "signal.signal(signal.SIGINT, signal.SIG_IGN)\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
                       "pathlib.Path('stubborn.pid').write_text(str(os.getpid()))\ntime.sleep(60)\n")
