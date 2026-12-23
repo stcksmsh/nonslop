@@ -302,7 +302,8 @@ def test_scope_paths(work: Path) -> None:
                                                                        "app/@modal/(.)photo/x.tsx"],
         "app/[id]/page.tsx, app/[...slug]/(group)/@modal/x.tsx": ["app/[id]/page.tsx", "app/[...slug]/(group)/@modal/x.tsx"],
         "src/a.py (new file)": ["src/a.py"],
-        "src/a.py (new, small), `tests/t.py` (see `docs.md`).": ["src/a.py", "tests/t.py"],
+        "src/a.py (New), `tests/t.py` (new files), src/b (NEW Directory), src/c (new folder).": ["src/a.py", "tests/t.py",
+                                                                                              "src/b", "src/c"],
         "src/a.py (tests/t.py)": ["src/a.py", "tests/t.py"],
         "src/a.py tests/t.py": ["src/a.py", "tests/t.py"],
         "src/new.py tests/new_test.py": ["src/new.py", "tests/new_test.py"],
@@ -315,6 +316,10 @@ def test_scope_paths(work: Path) -> None:
         check(f"scope `{scope}` is refused with the backtick hint, not split",
               f"a path with a space outside backticks: {scope}" in problems and "between backticks" in problems,
               (got, problems))
+    for remark in ("(only the parser)", "(new, small)", "(renewed)", "(new) src/b.py"):
+        got, problems = parsed(work, f"src/a.py {remark}")
+        check(f"remark `{remark}` is refused, pointing elsewhere",
+              "not paths" in problems and "remarks elsewhere in the brief" in problems, (got, problems))
     got, problems = parsed(work, "src/a.py and more")
     check("prose is still refused, naming backticks", "not paths: and, more" in problems and "backticks" in problems, problems)
     got, problems = parsed(work, "src/a.py", "## Done Means:")

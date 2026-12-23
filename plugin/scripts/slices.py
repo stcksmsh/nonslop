@@ -79,17 +79,17 @@ def sections(text: str) -> dict[str, str]:
 
 
 ROUTE_SEGMENT = re.compile(r"(?<=[/\x02])\(([^\s(),/]*)\)|(?<![^\s,])\(([^\s(),/]*)\)(?=[^\s,]*/)")
-# A bracketed remark that closes an entry: before a comma or the end of the line.
-REMARK = re.compile(r"\(([^()]*)\)(?:\s*[.;](?=\s*$))?(?=\s*(?:,|$))")
+# A closing remark that only says the path is new. Any other may be a limit nothing enforces, so it stays prose.
+NEW_REMARK = re.compile(r"\(\s*new(?:\s+(?:files?|directory|folder))?\s*\)(?:\s*[.;](?=\s*$))?(?=\s*(?:,|$))", re.IGNORECASE)
 
 
 def _is_path(word: str, root: Path | None) -> bool:
     return bool(re.search(r"[/.*?\[\x00]", word)) or (root is not None and (root / word).exists())
 
 
-def _protect(line: str, root: Path | None) -> tuple[str, list[str]]:
+def _protect(line: str) -> tuple[str, list[str]]:
     """Set aside what must not be split: backticked text (returned apart, `\x00<n>\x00` in its place) and
-    route segments such as `app/(auth)/x` (their brackets become `\x01` and `\x02`). Remarks are dropped."""
+    route segments such as `app/(auth)/x` (their brackets become `\x01` and `\x02`). `(new file)` is dropped."""
     quoted: list[str] = []
 
     def keep(match: re.Match) -> str:
@@ -100,13 +100,7 @@ def _protect(line: str, root: Path | None) -> tuple[str, list[str]]:
     found = 1
     while found:
         line, found = ROUTE_SEGMENT.subn(lambda match: f"\x01{match[1] or match[2] or ''}\x02", line)
-
-    def remark(match: re.Match) -> str:
-        # Brackets holding nothing but paths list paths.
-        words = re.split(r"[,\s]+", match[1].strip())
-        return match[0] if all(word and _is_path(word, root) for word in words) else " "
-
-    return REMARK.sub(remark, line).replace("(", " ").replace(")", " "), quoted
+    return NEW_REMARK.sub(" ", line).replace("(", " ").replace(")", " "), quoted
 
 
 def _split_path(left: str, right: str, root: Path | None) -> bool:
@@ -145,7 +139,7 @@ def _globs(text: str, root: Path | None, prose: list[str], split: list[str]) -> 
     broken by a space to `split`, so the brief is refused, not silently cut."""
     out = []
     for line in text.splitlines():
-        line, quoted = _protect(line, root)
+        line, quoted = _protect(line)
         for chunk in line.split(","):
             previous = ""
             for word in _words(chunk, root):
@@ -207,8 +201,8 @@ def parse_brief(text: str, prefix: str, root: Path | None = None) -> tuple[dict,
     for kind, bad in words.items():
         where = "`## Gate files`" if kind == "Gate files:" else f"`## Scope` `{kind}`"
         if bad:
-            problems.append(f"{where} holds words that are not paths: {', '.join(bad)}; put prose elsewhere in the "
-                            "brief (a path that does not exist yet needs `/` or an extension, e.g. `./LICENSE`; put "
+            problems.append(f"{where} holds words that are not paths: {', '.join(bad)}; put prose and remarks "
+                            "elsewhere in the brief (a path that does not exist yet needs `/` or an extension, e.g. `./LICENSE`; put "
                             "a path with a space or brackets between backticks)")
         if splits[kind]:
             problems.append(f"{where} holds a path with a space outside backticks: {', '.join(splits[kind])}; put it "
