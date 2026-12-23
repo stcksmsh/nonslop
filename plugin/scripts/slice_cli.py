@@ -202,6 +202,27 @@ def machine_busy(path: Path) -> tuple[int, str]:
     return code, "; ".join(line.strip() for line in lines[last:] if "FAIL" in line or line.startswith("PARK"))
 
 
+def missing_slop_tools(tree: Path, changed: list[str], ref: str | None) -> list[str]:
+    """The tools the slop checks had a use for on the changed files and could not find: they skip those without
+    a word."""
+    if str(slices.SLOP.parent) not in sys.path:
+        sys.path.append(str(slices.SLOP.parent))
+    import slop
+    cfg = slop.load_config(tree, ref)
+    need: set[str] = set()
+    for path in changed:
+        if (tree / path).is_file() and not slop.excluded(path, cfg):
+            need.add("gitleaks")
+            if lang := slop.lang_of(path, tree):
+                need.update(["jscpd", *slop.TOOLS_BY_LANG.get(lang, [])])
+    # these two run only where the project is set up for them
+    if not (tree / "tsconfig.json").exists() or (tree / "node_modules" / ".bin" / "tsc").exists():
+        need.discard("tsc")
+    if not any((folder / "compile_commands.json").exists() for folder in (tree, tree / "build")):
+        need.discard("clang-tidy")
+    return sorted(tool for tool in need if not any(slop.have(name) for name in tool.split("|")))
+
+
 def cmd_verify(args: list[str]) -> int:
     if len(args) != 1:
         usage_error("usage: nonslop slice verify <branch>")
@@ -227,6 +248,7 @@ def cmd_verify(args: list[str]) -> int:
                  "`nonslop slice new <brief> --force`, then verify")
     failures: list[str] = []
     notes: list[str] = []
+    caveats: list[str] = []  # what a passing verdict did not prove
     # The default branch's config judges the branch: the branch's own could switch off what checks it.
     code, text = git_out(["show", f"origin/{default}:.nonslop.toml"], main)
     if code == 0:
@@ -299,20 +321,25 @@ def cmd_verify(args: list[str]) -> int:
                 if check_docs:
                     failures.extend(docs_check.docs_failures(main, base, head, index, f"origin/{default}"))
             failures.extend(slices.slop_failures(tree, base, slop_args, record, notes))
+            # before setup, which may install what the checks above did not have
+            if missing := missing_slop_tools(tree, changed, f"origin/{default}" if slop_args else None):
+                caveats.append(f"slop tools missing: {', '.join(missing)}")
         log_dir = state_dir(config, main) / "verify"
         error = config_error(tree_config)
         gates = [] if error else tree_config.get("verify", {}).get("run") or tree_config.get("done", {}).get("run", [])
+        setup = [] if error else tree_config.get("verify", {}).get("setup", [])
         if error:
             failures.append(f".nonslop.toml: {error}")
-        elif gates:
+        elif gates or setup:
             code, busy = machine_busy(tree)
             if code == 2:  # parked on a low battery: a run could take the machine down with it
                 failures.append(f"machine gate: {busy}")
             else:
                 if code:  # a box that never clears (a small cloud VM) must not block every verify for good
                     print(f"gate still closed after {GATE_TIMEOUT_S / 60:g} min ({busy}); running anyway", flush=True)
-                failures.extend(run_gates(tree_config, tree, log_dir, gates, tree.name))
-        else:
+                failures.extend(run_gates(tree_config, tree, log_dir, gates, tree.name, setup))
+        if not (error or gates):
+            caveats.insert(0, "slop checks and scope only: no gates configured")
             notes.append("no gates configured in [done].run or [verify].run: only slop checks and scope were verified")
     finally:
         git_out(["worktree", "remove", "--force", str(tree)], main)
@@ -327,7 +354,7 @@ def cmd_verify(args: list[str]) -> int:
     for failure in failures:
         print(f"FAIL {failure}")
     if ok:
-        print(f"ok  {branch} verified at {head[:9]}")
+        print(f"ok  {branch} verified at {head[:9]}" + "".join(f" ({caveat})" for caveat in caveats))
     else:
         print(f"FAIL {branch} at {head[:9]}: {len(failures)} failure(s)")
     print(json.dumps({"type": "verdict", "slice": branch, "sha": head, "ok": ok, "failures": len(failures)}))

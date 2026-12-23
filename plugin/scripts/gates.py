@@ -17,6 +17,10 @@ A gate that is a heavy build (machine.heavy_kind) runs as `nonslop heavy -- <com
 memory reservation like every other build on this machine; the wait counts against its timeout. It runs
 directly on CI (`CI` set: a runner has no machine.toml and too little memory for a gradle reservation) and
 off Linux, where `heavy` reserves nothing.
+
+[verify].setup names commands that prepare a fresh worktree (install dependencies, generate code). `slice
+verify` runs them ahead of the gates, under the same rules, except that a pass is never remembered: the next
+worktree is fresh again.
 """
 
 import contextlib
@@ -36,6 +40,10 @@ import machine
 
 CLI = Path(__file__).resolve().parent.parent / "cli" / "nonslop"
 STOP_GRACE_S = 10  # a wrapped gate's build gets this long to stop on SIGTERM before it is killed
+CLEAN_GRACE_S = 5  # an unwrapped gate gets this long to clean up before it is killed
+# Quoted and escaped text is matched first, so only an operator outside it fills the group. A newline separates
+# commands too.
+SHELL_OPERATOR = re.compile(r"""\\.|'[^']*'|"(?:\\.|[^"\\])*"|(&&|\|\||[|&;<>\n])""", re.DOTALL)
 
 TAIL_LINES = 12
 FAILURE_LINES = 12
@@ -94,15 +102,43 @@ def wraps(argv: list[str]) -> bool:
     return bool(machine.heavy_kind(argv)) and sys.platform.startswith("linux") and not os.environ.get("CI")
 
 
+def _ask_to_end(group: int) -> None:
+    """SIGTERM to each process of the gate's group, or SIGINT to one that catches that and not SIGTERM. Sending
+    both would end a process that catches only one of them before it cleaned up. Without /proc: SIGINT to all."""
+    found = False
+    for status in Path("/proc").glob("[0-9]*/status"):
+        with contextlib.suppress(OSError):  # it ended meanwhile
+            pid = int(status.parent.name)
+            if os.getpgid(pid) != group:
+                continue
+            caught = re.search(r"^SigCgt:\s*(\w+)", status.read_text(errors="replace"), re.MULTILINE)
+            mask = int(caught[1], 16) if caught else 0
+            only_int = mask >> (signal.SIGINT - 1) & 1 and not mask >> (signal.SIGTERM - 1) & 1
+            os.kill(pid, signal.SIGINT if only_int else signal.SIGTERM)
+            found = True
+    if not found:
+        with contextlib.suppress(OSError):
+            os.killpg(group, signal.SIGINT)
+
+
 def stop_gate(proc: subprocess.Popen, wrapped: bool) -> None:
-    """Stops a gate and every process it started (test workers), which share its process group. `heavy` first
-    gets SIGTERM, which it passes on to the build before it releases its reservation; killing it outright would
-    leave the reservation behind."""
+    """Stops a gate and every process it started (test workers), which share its process group. They are asked
+    to end first, so they can clean up, and killed after a grace period. `heavy` alone gets the SIGTERM of a
+    wrapped gate: it passes it on to the build before it releases its reservation, which killing it outright
+    would leave behind."""
     try:
         if wrapped:
             proc.terminate()
             with contextlib.suppress(subprocess.TimeoutExpired):
                 proc.wait(timeout=STOP_GRACE_S)
+        elif hasattr(os, "killpg"):
+            _ask_to_end(proc.pid)
+            until = time.monotonic() + CLEAN_GRACE_S
+            with contextlib.suppress(OSError):  # signal 0 raises once the group is empty
+                while time.monotonic() < until:
+                    proc.poll()
+                    os.killpg(proc.pid, 0)
+                    time.sleep(0.05)
     finally:  # also when a second Ctrl-C ends the grace period
         with contextlib.suppress(OSError):  # the group is already gone
             if hasattr(os, "killpg"):
@@ -138,13 +174,14 @@ def waiting_line(log: Path) -> str | None:
 
 
 def run_gate(name: str, command: str, cwd: Path, log_dir: Path, timeout: int, expect: str | None = None,
-             deadline: float | None = None, run: str = "") -> str | None:
+             deadline: float | None = None, run: str = "", cached: bool = True) -> str | None:
     """Run one gate, for `timeout` seconds or until `deadline` (time.monotonic()), whichever comes first.
     Returns a failure description, or None when it passed. `run` names this run in the log file, so runs
-    that share `log_dir` at the same time do not write over each other's log."""
+    that share `log_dir` at the same time do not write over each other's log. `cached=False` runs it even if
+    it passed on this commit before."""
     log = log_dir / (f"gate-{name}-{run}.log" if run else f"gate-{name}.log")
     cache = log_dir / "gate-passes.json"
-    key = _commit_key(name, command, cwd, expect, timeout)
+    key = _commit_key(name, command, cwd, expect, timeout) if cached else None
     if _passed_before(cache, key):
         return None
     left = timeout if deadline is None else min(timeout, deadline - time.monotonic())
@@ -213,24 +250,39 @@ def cannot_run(name: str, command: str | None, cwd: Path, timeout: object, expec
     return f"gate '{name}' could not be run: {why}" if why else None
 
 
-def config_error(config: dict) -> str | None:
-    """The first wrong type among [commands], [done].run and [verify].run, naming the table and key."""
+def shell_error(command: str) -> str | None:
+    """What is wrong with a command that holds shell syntax, to go after `[commands].<name> `."""
+    found = SHELL_OPERATOR.finditer(command.strip())
+    if not (operator := next((match[1] for match in found if match[1]), None)):
+        return None
+    shown = "a newline" if operator == "\n" else f"`{operator}`"
+    return f"holds {shown}, and commands are run without a shell: put it in a script or `bash -c '...'`"
+
+
+def config_error(config: dict, syntax: bool = True) -> str | None:
+    """The first fault among [commands], [done].run, [verify].run and [verify].setup, naming the table and key:
+    a wrong type, or (unless `syntax` is off) shell syntax in a command that one of those lists runs."""
     for table in ("commands", "done", "verify"):
         if not isinstance(config.get(table, {}), dict):
             return f"[{table}] must be a table"
-    for name, command in config.get("commands", {}).items():
+    commands = config.get("commands", {})
+    for name, command in commands.items():
         if not isinstance(command, str):
             return f"[commands].{name} must be a command string"
-    for table in ("done", "verify"):
-        run = config.get(table, {}).get("run", [])
-        if not isinstance(run, list) or not all(isinstance(item, str) for item in run):
-            return f"[{table}].run must be a list of command names"
+    for table, key in (("done", "run"), ("verify", "run"), ("verify", "setup")):
+        names = config.get(table, {}).get(key, [])
+        if not isinstance(names, list) or not all(isinstance(item, str) for item in names):
+            return f"[{table}].{key} must be a list of command names"
+        for name in names:
+            if syntax and (problem := shell_error(commands.get(name, ""))):
+                return f"[commands].{name} {problem}"
     return None
 
 
-def run_gates(config: dict, cwd: Path, log_dir: Path, names: list[str] | None = None, run: str = "") -> list[str]:
-    """Run every gate in [done].run (or `names`), in order, stopping at the first failure. Together they
-    get DEADLINE_S; each gets what is left of it when that is less than its own timeout."""
+def run_gates(config: dict, cwd: Path, log_dir: Path, names: list[str] | None = None, run: str = "",
+              setup: list[str] | None = None) -> list[str]:
+    """Run `setup`, then every gate in [done].run (or `names`), in order, stopping at the first failure. Together
+    they get DEADLINE_S; each gets what is left of it when that is less than its own timeout."""
     if error := config_error(config):
         return [error]
     done = config.get("done", {})
@@ -239,10 +291,13 @@ def run_gates(config: dict, cwd: Path, log_dir: Path, names: list[str] | None = 
     timeout = done.get("gate_timeout_s", 1800)
     deadline = time.monotonic() + DEADLINE_S
     label = "[verify].run" if names is not None and names == config.get("verify", {}).get("run") else "[done].run"
-    for name in done.get("run", []) if names is None else names:
+    steps = [("setup", name, "[verify].setup") for name in setup or []]
+    steps += [("gate", name, label) for name in (done.get("run", []) if names is None else names)]
+    for kind, name, listed in steps:
         command = commands.get(name)
         if not command:
-            return [f"gate '{name}' is listed in {label} but [commands].{name} is empty"]
-        if failure := run_gate(name, command, cwd, log_dir, timeout, expect.get(name), deadline, run):
-            return [failure]
+            return [f"{kind} '{name}' is listed in {listed} but [commands].{name} is empty"]
+        if failure := run_gate(name, command, cwd, log_dir, timeout, expect.get(name), deadline, run,
+                               cached=kind == "gate"):
+            return [f"{kind} {failure.removeprefix('gate ')}" if failure.startswith("gate ") else failure]
     return []

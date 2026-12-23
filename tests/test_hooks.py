@@ -9,6 +9,7 @@ import importlib
 import io
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -526,7 +527,7 @@ def test_slices(repo: Path, tree: Path) -> None:
           and record["status"] == "open", result.stdout + result.stderr)
     lines = result.stdout.strip().splitlines()
     check("a passed verify ends with a human line, then the JSON verdict",
-          len(lines) >= 2 and lines[-2] == f"ok  claude/widget verified at {head[:9]}"
+          len(lines) >= 2 and re.fullmatch(rf"ok  claude/widget verified at {head[:9]}( \(slop tools missing: [^)]*\))?", lines[-2])
           and json.loads(lines[-1]) == {"type": "verdict", "slice": "claude/widget", "sha": head, "ok": True, "failures": 0},
           result.stdout)
     check("verify leaves no worktree behind", git(repo, "worktree", "list") == trees_before)
