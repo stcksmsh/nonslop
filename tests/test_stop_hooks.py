@@ -34,6 +34,7 @@ stop_retries = 1
 scratch = ".claude/tmp"
 """
 passed = failed = 0
+AGAIN = "give your full final report again"  # a block must not leave the user with a note about the finding only
 
 
 def check(name: str, condition: bool, detail: object = "") -> None:
@@ -127,6 +128,7 @@ def test_coordinator_in_worktree(repo: Path, state: Path) -> None:
     tree = worktree(repo, "w")
     code, err = stop("done_check.py", tree, "b", agent="b1")
     check("the builder's own Stop in its worktree is still checked", code == 2 and "uncommitted" in err, (code, err))
+    check("and its block asks for the full report again", AGAIN in err, err)
     counts, record = read(state / "done-check.json"), read(slices.record_path({}, tree, "claude/w"))
     for n in range(3):
         code, err = stop("done_check.py", tree, f"coord{n}")
@@ -276,6 +278,7 @@ def test_function_growth(work: Path) -> None:
         code, out, err = slop_stop_output(tree, name, active=False)
         check(f"a slice session ({name}) blocks on a far too complex function",
               code == 2 and "[function-growth]" in err and "new with complexity 30" in err, (code, out, err))
+        check(f"and asks for the full report again ({name})", AGAIN in err, err)
         check(f"and shows nothing to revert ({name})", "revert" not in err and "gate-tampered" not in err, err)
         code, out, err = slop_stop_output(tree, name, active=True)
         check(f"and then lets go with a note ({name})",
@@ -285,6 +288,71 @@ def test_function_growth(work: Path) -> None:
 
         result = verify(repo, "slice", "verify", branch)
         check(f"slice verify does not fail on it ({name})", result.returncode == 0, (result.stdout, result.stderr))
+
+
+def test_full_report(work: Path) -> None:
+    """The block texts of done-check that no other test reaches: a failing gate with a scope, and a bad config."""
+    work = work / "again"
+    work.mkdir()
+    repo = make_repo(work)
+    tree = repo / ".claude" / "worktrees" / "g"
+    git(repo, "worktree", "add", "-q", "-b", "claude/g", str(tree), "origin/main")
+    slices.touch({}, tree, "claude/g", status="open", scope_in=["check.py"])
+    (tree / "check.py").write_text("raise SystemExit(1)\n", encoding="utf-8")
+    git(tree, "add", "check.py")
+    git(tree, "commit", "-qm", "Break the gate")
+    git(tree, "push", "-q", "-u", "origin", "claude/g")
+    code, err = stop("done_check.py", tree, "g", agent="b1")
+    check("a gate failure in scope asks for the full report again",
+          code == 2 and "is in your scope" in err and AGAIN in err, (code, err))
+    (tree / ".nonslop.toml").write_text("[done\n", encoding="utf-8")
+    code, err = stop("done_check.py", tree, "g", agent="b2")
+    check("a config nobody can read asks for it too", code == 2 and "is invalid" in err and AGAIN in err, (code, err))
+
+
+def test_missing_base(work: Path) -> None:
+    """A default branch that is neither main nor master, with no origin/HEAD, leaves nothing to compare with."""
+    work = work / "base"
+    work.mkdir()
+    origin, repo = work / "origin.git", work / "repo"
+    git(work, "init", "-q", "--bare", "-b", "develop", str(origin))
+    git(work, "clone", "-q", str(origin), str(repo))
+    git(repo, "config", "user.email", "t@example.invalid")
+    git(repo, "config", "user.name", "t")
+    git(repo, "checkout", "-q", "-b", "develop")
+    (repo / ".nonslop.toml").write_text(CONFIG, encoding="utf-8")
+    (repo / ".gitignore").write_text(".claude/tmp/\n.claude/worktrees/\n", encoding="utf-8")
+    (repo / "check.py").write_text("print('3 passed')\n", encoding="utf-8")
+    git(repo, "add", ".nonslop.toml", ".gitignore", "check.py")
+    git(repo, "commit", "-qm", "base")
+    git(repo, "push", "-q", "-u", "origin", "develop")
+    tree = repo / ".claude" / "worktrees" / "b"
+    git(repo, "worktree", "add", "-q", "-b", "claude/b", str(tree), "origin/develop")
+    slices.touch({}, tree, "claude/b", status="open", scope_in=["app.py"], base="develop")
+    (tree / "stray.py").write_text("X = 1\n", encoding="utf-8")
+    git(tree, "add", "stray.py")
+    git(tree, "commit", "-qm", "Add a stray file", "-m", "It is outside the scope.")
+    git(tree, "push", "-q", "-u", "origin", "claude/b")
+    fix = "git remote set-head origin -a"
+
+    result = verify(repo, "slice", "verify", "claude/b")
+    check("slice verify names the missing base and the fix, and does not pass",
+          result.returncode != 0 and "origin/main" in result.stderr and fix in result.stderr
+          and "ok  claude/b" not in result.stdout, (result.returncode, result.stdout, result.stderr))
+    slices.touch({}, tree, "claude/b", base="")
+    code, err = stop("done_check.py", tree, "m", agent="b1")
+    check("done-check does the same at Stop", code == 2 and "origin/main" in err and fix in err, (code, err))
+    code, err = stop("done_check.py", tree, "m", agent="b1")
+    check("and lets go at the retry limit like any other finding",
+          code == 0 and slices.load({}, tree, "claude/b").get("status") == "released", (code, err))
+
+    git(repo, "remote", "set-head", "origin", "-a")
+    code, err = stop("done_check.py", tree, "m2", agent="b2")
+    check("with origin/HEAD on develop the scope is checked and no base is missed",
+          code == 2 and "stray.py" in err and fix not in err, (code, err))
+    git(repo, "remote", "remove", "origin")
+    code, err = stop("done_check.py", tree, "m3", agent="b3")
+    check("a repository with no remote is told nothing about a base", fix not in err, (code, err))
 
 
 def test_old_python(repo: Path, work: Path) -> None:
@@ -321,6 +389,8 @@ def test_old_python(repo: Path, work: Path) -> None:
 
 def run_tests(work: Path) -> None:
     test_function_growth(work)
+    test_full_report(work)
+    test_missing_base(work)
     repo = make_repo(work)
     state = nonslop_config.state_dir({}, repo)
     test_session_branch(repo, state)

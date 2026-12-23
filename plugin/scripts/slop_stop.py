@@ -46,8 +46,8 @@ if TOO_OLD and __name__ == "__main__":  # only a wired project gets here; exit 0
 import slices  # noqa: E402
 from done_check import PLAIN, handback_tree, not_the_main_sessions_slice, plain_session  # noqa: E402
 from log_event import append  # noqa: E402
-from nonslop_config import (BUILDER, HANDBACK_DENIALS, default_branch, dirty_files, file_mark, git_out,  # noqa: E402
-                            handback_checked, handback_denials, handback_report, last_handback, load_config,
+from nonslop_config import (BUILDER, FINAL_REPORT, HANDBACK_DENIALS, default_branch, dirty_files,  # noqa: E402
+                            file_mark, git_out, handback_checked, handback_denials, handback_report, last_handback, load_config,
                             note_handback, read_hook_input, read_json, session_file, start_dir, tree_state,
                             unchanged_since_start, worktree_root, write_json)
 
@@ -59,7 +59,21 @@ FINDING = re.compile(r"^  \S.*?:\d+  \[[^\]]+\]( \(advisory\))? ")
 MADE_HERE = re.compile(r"^(commit\b|cherry-pick:|revert:|am:)|\((pick|reword|squash|fixup|continue)\)")
 
 
+# What a failing machine (no git, a full disk) or bad data raises here. Anything else keeps its traceback.
+FAILURES = (AttributeError, LookupError, OSError, RuntimeError, TypeError, ValueError, subprocess.SubprocessError)
+
+
 def main() -> int:
+    """A failure of this hook lets the agent stop, and says in one line that nothing was checked."""
+    try:
+        return run_hook()
+    except FAILURES as error:
+        why = " ".join(f"{type(error).__name__}: {error}".split())
+        print(json.dumps({"systemMessage": f"nonslop: the slop check did not run: {why}"}))
+        return 0
+
+
+def run_hook() -> int:
     started = time.time()
     hook_input = read_hook_input()
     report = handback_report(hook_input)
@@ -74,9 +88,8 @@ def main() -> int:
     crashed = False
     try:
         code = check(hook_input, report is not None, *loaded, released)
-    except Exception as error:
+    except Exception:
         crashed = True
-        sys.stderr.write(f"nonslop slop-stop crashed, the slop checks did not run: {type(error).__name__}: {error}\n")
         raise
     finally:
         # Even after a crash: done-check waits for this note on every hand-back until it appears. A crash
@@ -182,6 +195,8 @@ def check(hook_input: dict, on_handback: bool, config: dict, root: Path, release
         released.append(note)
     sys.stdout.write(result.stdout)
     sys.stderr.write(result.stderr)
+    if result.returncode == 2 and not on_handback:  # a denied hand-back is sent again whole
+        print(FINAL_REPORT, file=sys.stderr)
     log("block" if result.returncode == 2 else "pass", branch=branch, code=result.returncode)
     note_release(config, work, branch)
     return result.returncode
@@ -377,6 +392,7 @@ def plain_slop(config: dict, root: Path, cwd: Path, hook_input: dict, log) -> in
         if any(f.get("rule") == "function-growth" for f in found):
             print("function-growth is a heuristic: if a function is right to be that long, say why and finish; it "
                   "does not block again.", file=sys.stderr)
+        print(FINAL_REPORT, file=sys.stderr)
         return 2
     log("released", reason=PLAIN, findings=len(found))
     told = set(state.get("told", []))

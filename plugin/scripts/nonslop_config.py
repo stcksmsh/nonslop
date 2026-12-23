@@ -456,6 +456,23 @@ def default_branch(cwd: Path) -> str:
     return "main"
 
 
+# A Stop block makes the agent write one more message, and the user reads that one instead of the report before it.
+FINAL_REPORT = ("The user reads your last message: when you finish, give your full final report again, brought up "
+                "to date, not only a note about this finding.")
+
+
+def missing_base(cwd: Path, against: str = "", head: str = "HEAD") -> str:
+    """Why `head` cannot be compared with `origin/<against>` (the default branch if none), so that its changes
+    would read as none, or "". Without an origin or a commit there is nothing to compare."""
+    if git_out(["remote", "get-url", "origin"], cwd)[0] != 0 or git_out(["rev-parse", "--verify", "-q", head], cwd)[0] != 0:
+        return ""
+    name = against or default_branch(cwd)
+    if git_out(["merge-base", f"origin/{name}", head], cwd)[0] == 0:
+        return ""
+    return (f"cannot tell what changed, so it was not checked: `origin/{name}` is not in this clone or shares no "
+            "history with it. Run `git fetch origin`, then `git remote set-head origin -a`")
+
+
 def state_dir(config: dict, cwd: Path) -> Path:
     """Where nonslop keeps what must outlive one worktree: the main checkout's scratch.
 
