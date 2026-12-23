@@ -487,7 +487,7 @@ CHAT = re.compile(  # strong: talks to the user / about the edit itself
     r"^\W*(an? )?simplified version\b|\ba simplified version\b|\bsimplified version for\b|"
     r"\.\.\.\s*(existing|rest of)\b|\b(improved|enhanced|corrected) (version|implementation|logic)\b|"
     r"\b(updated|fixed) (implementation|logic)\b|"
-    # "removed entries keep the old version" describes rows, not an edit
+    # a verb right after the noun makes the sentence about data, not about an edit
     r"\b(removed|replaced|deleted)\b(?!\s+(\w+\s+){1,2}(keeps?|retains?|stays?|remains?|holds?|is|are|has|have|still)\b)"
     r".{0,24}\b(old|previous|original|legacy)\b.{0,12}\b(implementation|code|logic|approach|version)\b|"
     r"\bnow using\b|^\s*(added|changed|fixed|updated|refactored)\b\s+(to|for|so|the)\b",
