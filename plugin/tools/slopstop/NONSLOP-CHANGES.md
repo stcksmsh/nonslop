@@ -491,13 +491,15 @@ fix.pl <gate file>` moved from the refused to the allowed commands: it runs a sc
 
 - `versioned-name` blocks only when the plain name is defined (`DEFINES`) in the same file or in the
   base version of a changed file (`judge_names`); otherwise it is advisory.
-- A test file moved with its tests and assertions is not `test-deleted`, and only its changed lines are
-  judged (`settle_moved_tests`).
-- Narrowed: `console.log` in node command-line and build scripts, `--- title ---` prints, the
+- A test file moved with only blank lines, import lines and relative paths changed, to a place the
+  runner still collects, is not `test-deleted`, and only its changed lines are judged
+  (`settle_moved_tests`).
+- Narrowed: `console.log` in files with a node shebang and in root or package `scripts/`, `bin/` and `build.js`, `--- title ---` prints, the
   "updated", "fixed" and "simplified version" phrases (now advisory in mid-sentence), "removed ... old
   version", `XXX` in a digit placeholder, TODOs that name an issue (advisory), AWS's example key, and
   `sk-` names without a digit.
-- A repository without commits is checked with every file as added.
+- A repository without commits is checked with every file as added. A new CI or lint file there gets no
+  `gate-tampered`: a first config may be created where none exists (owner, 2026-12-23).
 - `parse_diff` reads `---`/`+++` as headers only before a file's first hunk.
 
-`selftest.py`: `name_checks`, `moved_test_checks`, `wording_checks`, `diff_checks`.
+`selftest.py`: `name_checks`, `original_checks`, `moved_test_checks`, `wording_checks`, `diff_checks`.

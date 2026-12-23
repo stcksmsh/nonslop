@@ -451,7 +451,16 @@ ASSERT_SWALLOW = re.compile(r"\bexcept\s+\(?[^:]*\b(AssertionError|BaseException
 TESTDEF = re.compile(
     r"^\s*(?:async\s+)?def\s+(test_\w+)|^\s*func\s+(Test\w+)\s*\(|\b(?:it|test)\(\s*([\"'`][^\"'`]+)"
     r"|^\s*(#\[(?:\w+::)?test\b)|^\s*(@Test\b)|^\s*(?:public\s+)?fun\s+(`[^`]+`|test\w+)\s*\(", re.M)
-MARKED_TEST = re.compile(r"(?:#\[(?:\w+::)?test\b|@Test\b)[^{;=]*?\b(\w+|`[^`]+`)\s*\(\s*\)")
+# A whole line that only brings names in; a move changes these and relative paths, and nothing else.
+IMPORT_LINE = re.compile(
+    r"(?:import\s+(?:static\s+|type\s+)?[\w.*]+(?:\s+as\s+\w+)?(?:\s*,\s*[\w.]+(?:\s+as\s+\w+)?)*"
+    r"|from\s+[\w.]+\s+import\s+[\w\s,*()]+"
+    r"|import\s+(?:[^'\"();=]*\bfrom\s+)?(['\"])[^'\"]*\1"
+    r"|require(?:_relative)?(?:\s+|\s*\(\s*)(['\"])[^'\"]*\2\s*\)?"
+    r"|(?:pub\s+)?(?:use\s+[\w:{}*,\s]+(?=;)|mod\s+\w+(?=;))"
+    r"|#include\s*[<\"][^<>\"]*[>\"])\s*;?"
+)
+RELATIVE = re.compile(r"""(["'`])(?:\.\.?/)+""")
 ASSERT = re.compile(
     r"\bassert(_eq|_ne|_matches)?!?\b|\bassert\w*\(|\bexpect\(|\bXCTAssert|\b(EXPECT|ASSERT)_[A-Z_]+\(|"
     r"\bt\.(Error|Fatal)f?\(|\brequire\.\w+\(|\bshould\w*\(|pytest\.raises|assertThat|\bcheck\(|\bverify\("
@@ -464,7 +473,8 @@ STUB = re.compile(
     re.I,
 )
 # groups of X joined by dashes or dots mask the digits of a number, so they are not a marker
-TODO_COMMENT = re.compile(r"\b(?:TODO|FIXME|HACK)\b|(?<![-.(])\bXXX\b(?![-.]?X)")
+TODO_COMMENT = re.compile(
+    r"\b(?:TODO|FIXME|HACK)\b|(?<!X[-.])(?<!\d[-.])(?<!X\) )(?<!X\))\bXXX\b(?![-.]X)(?!\)[ .-]?X)")
 # a marker that names its issue is tracked work: advisory
 TRACKED_TODO = re.compile(r"\b(?:TODO|FIXME)\b(?:\s*\(\s*(?:[\w./-]+)?#\d+\s*\)|.*https?://\S+/(?:issues?|browse)/[\w-]*\d)")
 CHAT = re.compile(  # strong: talks to the user / about the edit itself
@@ -477,8 +487,9 @@ CHAT = re.compile(  # strong: talks to the user / about the edit itself
     r"^\W*(an? )?simplified version\b|\ba simplified version\b|\bsimplified version for\b|"
     r"\.\.\.\s*(existing|rest of)\b|\b(improved|enhanced|corrected) (version|implementation|logic)\b|"
     r"\b(updated|fixed) (implementation|logic)\b|"
-    r"\b(removed|replaced|deleted)\s+((all|some|of|the|this|that|our|an?)\s+){0,3}(old|previous|original|legacy)\b"
-    r".{0,12}\b(implementation|code|logic|approach|version)\b|"
+    # "removed entries keep the old version" describes rows, not an edit
+    r"\b(removed|replaced|deleted)\b(?!\s+(\w+\s+){1,2}(keeps?|retains?|stays?|remains?|holds?|is|are|has|have|still)\b)"
+    r".{0,24}\b(old|previous|original|legacy)\b.{0,12}\b(implementation|code|logic|approach|version)\b|"
     r"\bnow using\b|^\s*(added|changed|fixed|updated|refactored)\b\s+(to|for|so|the)\b",
     re.I,
 )
@@ -489,11 +500,19 @@ HEDGE = re.compile(  # weak: also common in human comments -> advisory
     re.I,
 )
 EMOJI = re.compile("[\U0001F300-\U0001FAFF✅❌✨⚠✔✖\U0001F680]")
-# A line that defines the name appended to it; a mention in prose or a call is not a definition.
-DEFINES = (r"^\s*(?:(?:export|default|declare|pub(?:\([^)]*\))?|public|private|protected|internal|static|async"
-           r"|abstract|final|open|override|inline|unsafe|extern|const|data|sealed)\s+)*"
-           r"(?:fn|def|fun|function|func|class|struct|enum|trait|interface|type|const|static|let|val|var|object)\s+"
-           r"(?:mut\s+|\([^)]*\)\s*)?")
+# What defines the name appended to it: a keyword (generics, a receiver or a generator star may follow),
+# a method or function-valued member without one, or a module-level assignment. When unsure, it defines.
+DEFINES_KW = (r"\b(?:fn|def|fun|function|func|class|struct|enum|trait|interface|type|const|static|let|val|var|"
+              r"object|record)(?=[\s*<])\s*(?:\*\s*)?(?:<.*>\s*)?(?:mut\s+|\([^)]*\)\s*)?(?:[\w<>?]+\.)?")
+DEFINES_METHOD = (r"^\s*(?:(?!(?:return|else|if|while|for|switch|new|await|throw|yield)\b)[\w.:<>\[\],?&*]+\s+)*"
+                  r"[*&#]?")
+METHOD_TAIL = r"\b\s*(?:<[^()]*>)?\s*\((?:[^;]*\)[^;={]*\{|[^;)]*,\s*$|\s*$)"
+
+def defines(name: str) -> re.Pattern:
+    n = re.escape(name)
+    return re.compile(f"{DEFINES_KW}{n}\\b|{DEFINES_METHOD}{n}{METHOD_TAIL}|^{n}\\s*(?::[^=]*)?=(?![=>])|"
+                      f"\\b{n}\\s*[:=]\\s*(?:async\\s+)?(?:function\\b|\\([^)]*\\)\\s*=>|\\w+\\s*=>)")
+
 DEF_NAME = re.compile(
     r"\b(fn|def|fun|function|func|class|struct|enum|trait|interface|type|const|static|let|val|var|object)\s+"
     r"(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)"
@@ -508,7 +527,7 @@ BAD_NAME_OK = re.compile(r"^$")  # (variants of an existing fn, e.g. `render_new
 NODE_SHEBANG = re.compile(r"#!.*\bnode\b")
 # A command-line or build script prints with console.log; that is its output.
 CONSOLE = re.compile(r"console\.(log|debug)\(")
-BUILD_SCRIPT = re.compile(r"^(?!(.*/)?src/)(.*/)?((scripts|bin)/.*\.[cm]?[jt]s|build([.-][\w-]+)*\.[cm]?[jt]s)$")
+BUILD_NAMES = {"build.js", "build.mjs", "build.cjs", "build.ts"}
 DEBUG = re.compile(
     r"\bdbg!\s*\(|\bbreakpoint\(\)|pdb\.set_trace\(|\bdebugger;|" + CONSOLE.pattern + "|"
     # a title closed by dashes (`--- report ---`) is output, a bare `---` marker is not
@@ -1179,51 +1198,69 @@ def current_text(fd: FileDiff, root: Path) -> str | None:
     except OSError:
         return None
 
-def test_ids(text: str) -> Counter:
-    """The tests a file defines, counted. Where TESTDEF sees only a marker, the function's name is added."""
-    return Counter(test_names(text) + MARKED_TEST.findall(text))
+def build_script(root: Path, path: str) -> bool:
+    """A file under `scripts/` or `bin/`, or a `build.js`, at the root of the repository or of a package."""
+    parts = path.split("/")
+    def anchored(depth: int) -> bool:
+        return depth == 0 or root.joinpath(*parts[:depth], "package.json").is_file()
+    return (parts[-1] in BUILD_NAMES and anchored(len(parts) - 1)) or any(
+        d in ("scripts", "bin") and anchored(i) for i, d in enumerate(parts[:-1]))
 
-def holds_tests(old: str, new: str, lang: str) -> bool:
-    """`new` is `old`, or has every test of it and no fewer assertions."""
-    if old == new:
+def moved_text(text: str) -> str:
+    """What a moved test must keep: every line but blank and import ones, relative paths aside."""
+    lines = (t.rstrip() for t in text.splitlines())
+    return "\n".join(RELATIVE.sub(r"\1", t) for t in lines if t and not IMPORT_LINE.fullmatch(t.strip()))
+
+def still_collected(old: str, new: str) -> bool:
+    """Whether the test runner that ran `old` also runs `new`, going by their paths."""
+    a, b = Path(old), Path(new)
+    if a.suffix != b.suffix:
+        return False
+    if b.suffix == ".rs" and "tests" in a.parts[:-1]:
+        return bool(re.match(r"(?:(?!tests/)[^/]+/)*tests/(?:[^/]+\.rs|[^/]+/main\.rs)$", new))
+    if b.suffix == ".go" and any(d.startswith(("_", ".")) or d == "testdata" for d in b.parts[:-1]):
+        return False
+    if TEST_NAME.match(b.name):
         return True
-    ids = test_ids(old)
-    return bool(ids and not ids - test_ids(new)
-                and real_asserts(new.splitlines(), lang) >= real_asserts(old.splitlines(), lang)
-                and not presence_swap_texts(old, new, lang))
+    def convention(p: Path) -> tuple:
+        dirs = ("test", "tests", "__tests__", "spec", "androidTest", "testFixtures")
+        return next((p.parts[i:] for i, d in enumerate(p.parts[:-1]) if d in dirs), ())
+    return bool(convention(a)) and convention(a) == convention(b)
 
 def settle_moved_tests(diffs: dict[str, FileDiff], root: Path, cfg: dict) -> dict[str, FileDiff]:
-    """A deleted test file whose tests a new test file holds has moved: drop the deletion, and judge the
-    new file only on the lines the old one did not have."""
+    """A deleted test file that a new one repeats has moved: drop the deletion, and judge the new file only
+    on the lines the old one did not have. Each new file excuses one deletion."""
+    gone = [p for p, d in diffs.items()
+            if d.deleted and d.base and lang_of(p) and is_test_path(p) and not is_protected(p, cfg)]
+    if not gone:
+        return diffs
+    new: dict[str, list[str]] = {}
+    for p, d in diffs.items():
+        if d.new_file and not d.deleted and is_test_path(p) and not is_protected(p, cfg):
+            text = current_text(d, root)
+            if text is not None:
+                new.setdefault(moved_text(text), []).append(p)
     out = dict(diffs)
-    moved: set[str] = set()
-    for old_path, gone in diffs.items():
-        lang = lang_of(old_path)
-        if not (gone.deleted and gone.base and lang and is_test_path(old_path)) or is_protected(old_path, cfg):
-            continue
-        r = sh(["git", "show", f"{gone.base}:{old_path}"], root)
+    for old_path in gone:
+        r = sh(["git", "show", f"{diffs[old_path].base}:{old_path}"], root)
         if r.returncode != 0:
             continue
-        collected = TEST_NAME.match(Path(old_path).name)
+        found = new.get(moved_text(r.stdout), [])
+        fits = [p for p in found if still_collected(old_path, p)]
+        if not fits:
+            continue
         # the same file name first, so that two identical files are not crossed
-        for p, d in sorted(diffs.items(), key=lambda x: Path(x[0]).name != Path(old_path).name):
-            if (p in moved or d.deleted or not d.new_file or lang_of(p) != lang or not is_test_path(p)
-                    or is_protected(p, cfg) or (collected and not TEST_NAME.match(Path(p).name))):
-                continue
-            new = current_text(d, root)
-            if new is None or not holds_tests(r.stdout, new, lang):
-                continue
-            moved.add(p)
-            had = Counter(r.stdout.splitlines())
-            added = {}
-            for n, t in d.added.items():
-                if had[t] > 0:
-                    had[t] -= 1
-                else:
-                    added[n] = t
-            out[p] = replace(d, added=added)
-            del out[old_path]
-            break
+        p = min(fits, key=lambda x: Path(x).name != Path(old_path).name)
+        found.remove(p)
+        had = Counter(r.stdout.splitlines())
+        added = {}
+        for n, t in diffs[p].added.items():
+            if had[t] > 0:
+                had[t] -= 1
+            else:
+                added[n] = t
+        out[p] = replace(diffs[p], added=added)
+        del out[old_path]
     return out
 
 def judge_names(findings: list[Finding], root: Path, diffs: dict[str, FileDiff]) -> None:
@@ -1232,13 +1269,17 @@ def judge_names(findings: list[Finding], root: Path, diffs: dict[str, FileDiff])
     named = [f for f in findings if f.rule == "versioned-name"]
     if not named:
         return
-    before = [sh(["git", "show", f"{d.base}:{p}"], root).stdout
+    before = [(p, sh(["git", "show", f"{d.base}:{p}"], root).stdout)
               for p, d in diffs.items() if d.base and not d.new_file]
+    def code(path: str, text: str) -> list[str]:  # a mention in a comment defines nothing
+        lang = lang_of(path)
+        return [code_part(t, lang) for t in text.splitlines() if not t.lstrip().startswith(("*", "/*"))]
+    old = [line for p, text in before for line in code(p, text)]
     for f in named:
         name = BAD_NAME.sub("", f.msg.split("`")[1])  # what it would be a variant of
-        rx = re.compile(DEFINES + re.escape(name) + r"\b", re.M)
-        texts = [current_text(diffs[f.file], root) or "", *before]
-        if not name or not any(rx.search(t) for t in texts):
+        rx = defines(name)
+        lines = [*code(f.file, current_text(diffs[f.file], root) or ""), *old]
+        if not name or not any(rx.search(t) for t in lines):
             f.sev, f.hint = "warn", "fine if nothing by the plain name exists; otherwise replace that one"
 
 def gate_change(fd: FileDiff, root: Path, cfg: dict) -> Finding:
@@ -1351,7 +1392,7 @@ def lexical_checks(fd: FileDiff, root: Path, cfg: dict) -> list[Finding]:
                                    sev="warn", hint="let the assertion fail; use the framework's raises/throws helper",
                                    text=t))
 
-    script = lang in JS_LANGS and bool(BUILD_SCRIPT.match(p) or NODE_SHEBANG.match(current_text(fd, root) or ""))
+    script = lang in JS_LANGS and (build_script(root, p) or bool(NODE_SHEBANG.match(current_text(fd, root) or "")))
     for n, t in fd.added.items():
         if SECRET.search(t):
             out.append(Finding("secret", p, n, "possible secret/key in code", hint="move to env/config", text=t))
