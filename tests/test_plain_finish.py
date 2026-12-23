@@ -316,7 +316,30 @@ def test_unusable_scratch(work: Path) -> None:
               (code, err))
 
 
+def test_shell_syntax(work: Path) -> None:
+    config = CONFIG.replace('run = ["test"]', 'run = ["chained", "test"]').replace(
+        "[commands]", '[commands]\nchained = "python3 check.py && python3 check.py"')
+    path = changed(work, "chained", config)
+    code, _, err = stop(path, "s")
+    check("beside a command with shell syntax the other gates still run",
+          code == 2 and "gate 'test' failed" in err and "[commands].chained" not in err, (code, err))
+    code, out, err = stop(path, "s", active=True)
+    check("and the user is told which command is refused and why, without a block",
+          code == 0 and "[commands].chained holds `&&`" in out and "without a shell" in out, (code, out, err))
+    edit(path)
+    code, out, err = stop(path, "s")
+    check("only once", code == 0 and "[commands].chained" not in out + err, (code, out, err))
+    path = changed(work, "chained-slop", config, "print('ok')\n")
+    (path / "bad.py").write_text("import os  # noqa\n", encoding="utf-8")
+    payload = {"cwd": str(path), "session_id": "s", "hook_event_name": "Stop", "last_assistant_message": "done"}
+    result = subprocess.run([sys.executable, str(PLUGIN / "scripts" / "slop_stop.py")], input=json.dumps(payload),
+                            capture_output=True, text=True, check=False)
+    check("and the slop check still runs", result.returncode == 2 and "bad.py" in result.stderr,
+          (result.returncode, result.stdout, result.stderr))
+
+
 def run_tests(work: Path) -> None:
+    test_shell_syntax(work)
     test_missing_heavy_executable(work)
     test_reverted_and_same_tree(work)
     test_unjudgeable_values(work)

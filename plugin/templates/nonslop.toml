@@ -63,6 +63,9 @@ stop_retries = 2
 # List the [commands] keys to run here (e.g. run = ["test"]) or in [done].run: a command that is
 # only filled in under [commands] never runs as a gate.
 run = []
+# [commands] keys `slice verify` runs in the fresh worktree before the gates. It holds no ignored files
+# (node_modules, .venv, generated code): install or generate them here, e.g. setup = ["install"].
+setup = []
 
 [merge]
 # Before the coordinator may run `gh pr merge` on a slice branch, a hook checks that the slice is

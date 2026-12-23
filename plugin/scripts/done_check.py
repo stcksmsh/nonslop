@@ -80,7 +80,7 @@ if TOO_OLD and __name__ == "__main__":  # only a wired project gets here; exit 0
     print(json.dumps({"systemMessage": f"{TOO_OLD}, so the slice checks did not run."}))
     sys.exit(0)
 import slices  # noqa: E402
-from gates import DEADLINE_S, cannot_run, config_error, run_gate, run_gates  # noqa: E402
+from gates import DEADLINE_S, cannot_run, config_error, run_gate, run_gates, shell_error  # noqa: E402
 from log_event import OWNERS, append, worktree_branches, worktree_stamp  # noqa: E402
 from nonslop_config import (BUILDER, FINAL_REPORT, HANDBACK_DENIALS, ConfigError, branch_pulls_path,  # noqa: E402
                             default_branch, git_out, handback_checked, handback_denials, handback_report,
@@ -314,8 +314,9 @@ def not_the_main_sessions_slice(config: dict, cwd: Path, branch: str) -> str:
 def plain_session(config: dict, root: Path, cwd: Path, branch: str, session: str) -> bool:
     """Whether this main-session Stop, which is no slice's, gets the plain checks: the gates here and the slop
     check in slop_stop.py. A mistyped [commands] or [done] means no: they must not become a new way to crash or
-    trap a session that had no check before."""
-    if config_error(config) or config.get("done", {}).get("plain", True) is not True:
+    trap a session that had no check before. Shell syntax in a command is not one: plain_stop refuses that gate
+    alone, and the other gates and the slop check still run."""
+    if config_error(config, syntax=False) or config.get("done", {}).get("plain", True) is not True:
         return False
     if branch and slices.load(config, cwd, branch):
         return False
@@ -370,7 +371,9 @@ def plain_stop(config: dict, root: Path, cwd: Path, hook_input: dict, log) -> in
         if name in stalled_before:
             continue
         command = config.get("commands", {}).get(name)
-        problem = cannot_run(name, command, root, timeout, expects) or run_gate(
+        refused = shell_error(command or "")
+        problem = f"[commands].{name} {refused}" if refused else cannot_run(
+            name, command, root, timeout, expects) or run_gate(
             name, command, root, log_dir, timeout, expects.get(name), deadline, re.sub(r"[^A-Za-z0-9_-]", "_", session))
         if problem and GATE_FAILED.match(problem):
             failed[name] = problem

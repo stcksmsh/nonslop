@@ -24,6 +24,7 @@ NONSLOP: this skill's base directory (given when it loaded) is `<plugin>/skills/
 Write `<repo>/.claude/tmp/wire/draft.toml` (not named `.nonslop.toml`) from `templates/nonslop.toml` plus findings. Take keys only from that template and `examples/kabl.nonslop.toml` in the plugin dir. Do not invent keys.
 
 - `[commands]`: from step 1. No shell syntax; wrap complex ones in a script.
+- `[verify].setup`: the `[commands]` keys a fresh checkout needs before the gates can run (`npm ci`, a venv install, code generation), as CI does them.
 - `[done]`: `branch_prefix` must be non-empty and must not be a prefix of `nonslop-wire`. `run` = command keys CI does not already run on every PR.
 - `[state].file`: the project's handover file, or leave the default.
 - `[rules].notes`: short project facts every agent needs.
