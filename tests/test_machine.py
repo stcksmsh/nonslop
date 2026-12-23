@@ -140,6 +140,55 @@ def test_admission(box: Box) -> None:
           == ["gradle", "gradle", "cargo", "default"])
 
 
+def test_small_machine(box: Box) -> None:
+    """With no machine.toml the shipped sizes fit the machine; a value in the file is used as written."""
+    box.cli("machine", "use", "all-in")
+    for total, available in ((16, 12), (8, 6)):
+        box.mem(total, available)
+        for kind in ("gradle", "cargo"):
+            result = box.cli("heavy", "--no-wait", "--kind", kind, "--", "true")
+            check(f"a {kind} job is admitted on {total} GB with {available} GB available", result.returncode == 0,
+                  (result.returncode, result.stderr))
+
+    def values() -> tuple:
+        sizes, profiles = machine.load_config()
+        return (*(sizes[kind] / GB for kind in ("gradle", "cargo", "default")),
+                *(profiles[name]["keep_free"] / GB for name in ("all-in", "vm", "shared")))
+
+    for total, expected in ((32, (14, 4, 4, 3, 10, 8)), (28, (14, 4, 4, 3, 10, 8)), (16, (8, 4, 4, 2, 10, 8)),
+                            (8, (4, 2, 2, 1, 10, 8))):
+        box.mem(total, total)
+        check(f"the shipped numbers on {total} GB are {expected}", values() == expected, values())
+    box.mem(15.5, 12)
+    check("a share that is no whole number is rounded down", machine.load_config()[0]["gradle"] <= 7.75 * GB,
+          machine.load_config()[0])
+
+    box.mem(16, 12)
+    result = box.cli("machine", "init")
+    written = machine.config_path().read_text(encoding="utf-8")
+    check("machine init writes this machine's values", result.returncode == 0 and 'gradle = "8G"' in written
+          and 'keep_free = "2G"' in written and 'keep_free = "10G"' in written, written)
+    machine.config_path().write_text('[sizes]\ngradle = "15G"\n', encoding="utf-8")
+    check("a user's size is not scaled", values()[:2] == (15, 4), values())
+    result = box.cli("heavy", "--no-wait", "--kind", "gradle", "--", "true")
+    path = os.path.realpath(machine.config_path())
+    check("can never start names the size, the key, the file and the profile", result.returncode == 2
+          and all(part in result.stderr for part in ("a 15.0G job can never start", f"Lower sizes.gradle in {path}",
+                                                     "profile.all-in.keep_free", "leave profile all-in"))
+          and "enforce" not in result.stderr, result.stderr)
+    result = box.cli("heavy", "--no-wait", "--size", "15.5G", "--", "true")
+    check("with --size it says to lower that", result.returncode == 2 and "Lower --size, or" in result.stderr,
+          result.stderr)
+    machine.config_path().unlink()
+
+    (box.proc / "meminfo").unlink()
+    result = box.cli("machine", "profiles")
+    check("without meminfo the shipped numbers are listed", result.returncode == 0
+          and "keep_free 3G" in result.stdout, result.stdout + result.stderr)
+    check("and the sizes are the shipped ones", machine.load_config()[0]["gradle"] == 14 * GB, machine.load_config()[0])
+    box.mem(30, 20)
+
+
 def test_heavy_kind() -> None:
     table = {"./gradlew test": "gradle", "./gradlew": "gradle", "/opt/gradle/bin/gradle build": "gradle",
              "mvn package": "default", "mvn -q verify": "default", "timeout 600 ./gradlew test": "gradle",
@@ -152,6 +201,18 @@ def test_heavy_kind() -> None:
              "cargo --manifest-path a/Cargo.toml test": "cargo", "cargo --color always build": "cargo",
              "cargo -Z unstable-options check": "cargo", "cargo --config k=v run": "cargo",
              "cargo -C sub test": "cargo", "cargo --explain E0499": None}
+    reports = ["./gradlew tasks", "./gradlew help", "gradle projects", "./gradlew properties",
+               "./gradlew dependencies", "./gradlew dependencyInsight --dependency guava --configuration api",
+               "./gradlew buildEnvironment", "./gradlew :app:dependencies --configuration compileClasspath",
+               "./gradlew -p sub --console plain tasks --all", "./gradlew help --task build",
+               "./gradlew tasks help", "mvn help:effective-pom", "mvn dependency:tree",
+               "mvn -q -pl core -f p.xml dependency:list", "mvn help:help dependency:tree -Dverbose"]
+    table.update(dict.fromkeys(reports))
+    table.update({"./gradlew tasks build": "gradle", "./gradlew build tasks": "gradle",
+                  "./gradlew :app:dependencies :app:test": "gradle", "./gradlew --configuration tasks build": "gradle",
+                  "./gradlew tasks $EXTRA": "gradle", "./gradlew tasks --configuration $EXTRA": "gradle",
+                  "./gradlew --unknown value tasks": "gradle", "mvn dependency:tree package": "default",
+                  "mvn dependency:copy-dependencies": "default", "mvn tasks": "default", "./gradlew -p tasks": "gradle"})
     for sub in ("build", "test", "check", "clippy", "run", "bench", "doc", "nextest"):
         table[f"cargo {sub}"] = "cargo"
     for command, kind in table.items():
@@ -333,6 +394,7 @@ def body(work: Path) -> None:
     box = Box(work)
     test_profiles(box)
     test_admission(box)
+    test_small_machine(box)
     test_heavy_kind()
     test_tmp_files(box)
     test_concurrency(box)

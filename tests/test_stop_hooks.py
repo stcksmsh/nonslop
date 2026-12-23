@@ -7,6 +7,7 @@ release and for a new agent on the branch. Run: python3 tests/test_stop_hooks.py
 import importlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -286,6 +287,38 @@ def test_function_growth(work: Path) -> None:
         check(f"slice verify does not fail on it ({name})", result.returncode == 0, (result.stdout, result.stderr))
 
 
+def test_old_python(repo: Path, work: Path) -> None:
+    """Without tomllib (Python < 3.11) a wired project's Stop hooks say which Python is needed and let go."""
+    stub = work / "stub"
+    stub.mkdir()
+    (stub / "tomllib.py").write_text("raise ImportError('No module named tomllib')\n", encoding="utf-8")
+    plain = work / "plain"
+    plain.mkdir()
+    git(plain, "init", "-q")
+    interpreters = [("without tomllib", sys.executable, {"PYTHONPATH": str(stub)})]
+    if old := shutil.which("python3.10"):
+        interpreters.append(("on python3.10", old, {}))
+    else:
+        print("skip the real Python 3.10 case: no python3.10 on PATH")
+    for label, python, env in interpreters:
+        for script in ("done_check.py", "slop_stop.py"):
+            for event in ("Stop", "SubagentStop"):
+                for cwd in (repo, plain):
+                    payload = {"cwd": str(cwd), "session_id": "old", "hook_event_name": event,
+                               "stop_hook_active": False}
+                    result = subprocess.run([python, str(PLUGIN / "scripts" / script)], input=json.dumps(payload),
+                                            capture_output=True, text=True, check=False, env={**os.environ, **env})
+                    seen = (result.returncode, result.stdout, result.stderr[-300:])
+                    if cwd == plain:
+                        check(f"{script} {event} {label} is silent in an unwired project",
+                              seen == (0, "", ""), seen)
+                        continue
+                    lines = result.stdout.splitlines()
+                    check(f"{script} {event} {label} prints one line naming Python 3.11 and lets go",
+                          result.returncode == 0 and not result.stderr and len(lines) == 1
+                          and "nonslop needs Python 3.11+, found" in json.loads(lines[0])["systemMessage"], seen)
+
+
 def run_tests(work: Path) -> None:
     test_function_growth(work)
     repo = make_repo(work)
@@ -294,6 +327,7 @@ def run_tests(work: Path) -> None:
     test_coordinator_in_worktree(repo, state)
     test_retries_after_release(repo)
     test_no_tree_state(repo)
+    test_old_python(repo, work)
 
 
 def main() -> int:

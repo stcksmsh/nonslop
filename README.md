@@ -18,6 +18,7 @@ How the pieces fit: [docs/reference/workflow.md](docs/reference/workflow.md). A 
 
 - Claude Code 2.1.328 or newer (the plugin's `engines` setting).
 - Python 3.11 or newer (`tomllib`) and git.
+- Developed and tested on Linux; `heavy`, `machine` and `gate` limit nothing elsewhere, and macOS and Windows are untested.
 - `gh`, authenticated, for anything that reads pull requests or CI: the PR and CI columns of `nonslop status`, the `pr` finish check, the merge guard, `nonslop clean`.
 - Optional checkers, used when present and skipped silently otherwise: `ast-grep` (`pip install ast-grep-cli`), `ruff`, `jscpd`, `gitleaks`, `shellcheck`, and each language's own linter. `nonslop doctor` lists which ones it found. Without `ast-grep` some rules do not run; for example a test with no assertion is not flagged.
 
@@ -129,6 +130,8 @@ nonslop stats            # gate hits per rule, hook time, tokens per branch, rev
 
 nonslop gate [--wait]    # may this machine start a heavy job: memory, load, power, disk
 nonslop dispatch ...     # a job queue that runs one heavy job at a time
+nonslop heavy -- <cmd>   # run a heavy build once the machine has the memory for it
+nonslop machine          # that memory budget: active profile, running jobs; `machine use <profile>` switches
 ```
 
 What each one checks, and the slice lifecycle they belong to: [docs/reference/workflow.md](docs/reference/workflow.md).

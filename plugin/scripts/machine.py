@@ -10,7 +10,7 @@
 the Bash guard denies one run without it unless machine.toml sets `enforce = false` (guard.py).
 
 Profiles and job sizes are in $XDG_CONFIG_HOME/nonslop/machine.toml (shipped defaults when it is missing,
-overlaid key by key when present). The active profile's name and the reservations are in $XDG_STATE_HOME/nonslop/.
+overlaid key by key when present; some shipped sizes are smaller on a machine with little memory, see SCALED). The active profile's name and the reservations are in $XDG_STATE_HOME/nonslop/.
 A heavy job of size S is admitted when fewer than max_heavy heavy jobs run, MemAvailable - S - the sizes of
 running jobs admitted under FRESH seconds ago >= keep_free (a job that just started has not used its memory yet,
 so MemAvailable still looks high), and memory PSI `some avg10` <= max_pressure when the profile sets one.
@@ -71,6 +71,9 @@ max_heavy = 1
 [profile.quiet]
 max_heavy = 0
 """
+# Shipped sizes in GB that shrink on a small machine, and the share of MemTotal each may take at most: a 14G
+# Gradle job could never start on 16 GB. They never grow, and a value in machine.toml is not scaled.
+SCALED = (("gradle", 14, 2), ("cargo", 4, 4), ("default", 4, 4), ("keep_free", 3, 8))
 # Arguments with which gradle or maven only prints or stops a daemon; any other call builds.
 INFO_ONLY = {"--stop", "--status", "--version", "-v", "-V", "--help", "-h", "-?"}
 CARGO_HEAVY = {"build", "test", "check", "clippy", "run", "bench", "doc", "nextest"}
@@ -81,6 +84,10 @@ GRADLE_VALUE = {"-x", "--exclude-task", "-p", "--project-dir", "-b", "--build-fi
                 "--tests", "-P", "-D", "--init-script", "-I", "--console", "--warning-mode", "-g", "--gradle-user-home"}
 MAVEN_VALUE = {"-pl", "--projects", "-f", "--file", "-s", "--settings", "-P", "--activate-profiles", "-D", "-rf",
                "--resume-from", "-T", "--threads", "-gs", "--global-settings", "-t", "--toolchains", "-l", "--log-file"}
+# Gradle tasks and maven goals that only report, and the options of those gradle tasks that take a value.
+INFO_TASKS = {"tasks", "help", "projects", "properties", "dependencies", "dependencyInsight", "buildEnvironment"}
+INFO_TASK_VALUE = {"--configuration", "--dependency", "--group", "--property", "--task"}
+INFO_GOAL = re.compile(r"help:[\w-]+|dependency:(tree|list)")
 LOOKUP = re.compile(r"-[A-Za-z]*[vV][A-Za-z]*")  # `command -v` / `-V` prints where a program is, runs nothing
 # `command -v gradle` only prints where gradle is; the parser reads it as `gradle`
 LOOKUP_COMMAND = re.compile(r"(?<![\w./-])command(?=[ \t]+-[A-Za-z]*[vV])")
@@ -118,6 +125,29 @@ def fmt(size: float) -> str:
     return f"{size / GB:.1f}G"
 
 
+def mem_total() -> int | None:
+    """MemTotal in bytes; None off Linux or when unreadable, without exiting as meminfo() does."""
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        text = (PROC / "meminfo").read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return None
+    match = re.search(r"^MemTotal:\s+(\d+)", text, re.MULTILINE)
+    return int(match[1]) * 1024 if match else None
+
+
+def defaults() -> str:
+    """DEFAULTS with the sizes that apply on this machine; as shipped when its memory cannot be read."""
+    text = DEFAULTS
+    if (total := mem_total()) is None:
+        return text
+    for key, cap, share in SCALED:
+        size = min(cap, total * 10 // share // GB / 10)  # rounded down to a tenth: never above the share
+        text = text.replace(f'{key} = "{cap}G"', f'{key} = "{size:g}G"')
+    return text
+
+
 def load_config() -> tuple[dict[str, int], dict[str, dict]]:
     """(sizes in bytes by kind, profiles by name); a malformed machine.toml exits 2 naming the file."""
     path = config_path()
@@ -128,7 +158,7 @@ def load_config() -> tuple[dict[str, int], dict[str, dict]]:
         data = {}
     except (OSError, tomllib.TOMLDecodeError) as error:
         die(f"{path}: {error}")
-    defaults = tomllib.loads(DEFAULTS)
+    shipped = tomllib.loads(defaults())
     if unknown := set(data) - {"sizes", "profile", "enforce"}:
         die(f"{path}: unknown table or key {sorted(unknown)} (expected enforce, [sizes] and [profile.<name>])")
     if not isinstance(data.get("enforce", True), bool):
@@ -137,7 +167,7 @@ def load_config() -> tuple[dict[str, int], dict[str, dict]]:
     for name in ("sizes", "profile"):
         if not isinstance(data.get(name, {}), dict):
             die(f"{path}: {name} must be a table")
-        tables[name] = {**defaults[name], **data.get(name, {})}
+        tables[name] = {**shipped[name], **data.get(name, {})}
     sizes = {}
     for kind, text in tables["sizes"].items():
         sizes[kind] = parse_size(text)
@@ -294,9 +324,29 @@ def kind_of(program: str) -> str:
     return "gradle" if name in ("gradle", "gradlew") else "cargo" if name == "cargo" else "default"
 
 
+def only_reports(maven: bool, args: list[str]) -> bool:
+    """Whether a gradle or maven call builds nothing: it names no task and only prints or stops a daemon, or
+    every task it names only reports. An argument the shell expands could name anything, so it may build."""
+    if any("$" in arg or "`" in arg for arg in args):
+        return False
+    values = MAVEN_VALUE if maven else GRADLE_VALUE | INFO_TASK_VALUE
+    tasks, i = [], 0
+    while i < len(args):
+        if args[i] in values:
+            i += 1
+        elif not args[i].startswith("-"):
+            tasks.append(args[i])
+        i += 1
+    if not tasks:
+        return bool(INFO_ONLY & set(args))
+    if maven:
+        return all(INFO_GOAL.fullmatch(task) for task in tasks)
+    return all(task.rsplit(":", 1)[-1] in INFO_TASKS for task in tasks)
+
+
 def heavy_kind(argv: list[str]) -> str | None:
-    """The size kind of a heavy build command, None for any other: gradle, gradlew or mvn unless it has no
-    task and only prints or stops a daemon, and cargo build, test, check, clippy, run, bench, doc or nextest.
+    """The size kind of a heavy build command, None for any other: gradle, gradlew or mvn unless it
+    only_reports, and cargo build, test, check, clippy, run, bench, doc or nextest.
     Leading assignments and wrappers (`env FOO=1`, `timeout 600`) are looked through; `command -v` is a lookup."""
     words = list(argv)
     while words and shellcmd.ASSIGN.match(words[0]):
@@ -310,8 +360,7 @@ def heavy_kind(argv: list[str]) -> str | None:
         return None
     name, args = Path(program[0]).name, program[1:]
     if name in ("gradle", "gradlew", "mvn"):
-        tasks = [arg for arg in args if not arg.startswith("-")]
-        return None if not tasks and INFO_ONLY & set(args) else kind_of(name)
+        return None if only_reports(name == "mvn", args) else kind_of(name)
     if name == "cargo":
         i = cargo_sub(args)
         return "cargo" if i < len(args) and args[i] in CARGO_HEAVY else None
@@ -369,7 +418,16 @@ def oom_first() -> None:
         Path("/proc/self/oom_score_adj").write_text("500", encoding="utf-8")
 
 
-def admit(key: str, entry: dict, size: int, no_wait: bool) -> bool:
+def never_fits(size: int, total: int, name: str, profile: dict, knob: str) -> str:
+    """Says what to change when a job is larger than the machine can ever give it; `knob` set the size."""
+    path = os.path.realpath(config_path())
+    missing = "" if os.path.exists(path) else ", which `nonslop machine init` creates"
+    return (f"a {fmt(size)} job can never start: MemTotal {fmt(total)} - keep_free {profile['keep_text']} "
+            f"(profile {name}) is smaller. Lower {knob}, or profile.{name}.keep_free in {path}{missing}; "
+            f"or leave profile {name}: `nonslop machine use <profile>`")
+
+
+def admit(key: str, entry: dict, size: int, no_wait: bool, knob: str) -> bool:
     """Waits until the job may start and records it as running; False when refused under --no-wait."""
     said = None
     while True:
@@ -378,8 +436,7 @@ def admit(key: str, entry: dict, size: int, no_wait: bool) -> bool:
         profile = profiles[name]
         total, _ = meminfo()
         if size > total - profile["keep_free"]:
-            die(f"a {fmt(size)} job can never start: MemTotal {fmt(total)} - keep_free {profile['keep_text']} "
-                f"(profile {name}) is smaller")
+            die(never_fits(size, total, name, profile, knob))
         now = time.time()
         with locked_jobs() as jobs:
             reason = refusal(profile, size, [job for other, job in jobs.items() if other != key], now)
@@ -463,19 +520,20 @@ def cmd_heavy(args: list[str]) -> int:
     if size_text is not None:
         if (size := parse_size(size_text)) is None:
             usage_error(f"nonslop heavy: --size {size_text!r} is not a size such as \"4G\"\n{HEAVY_USAGE}")
-        kind = "default"
+        kind, knob = "default", "--size"
     else:
         kind = kind or heavy_kind(command) or kind_of(command[0])
         if kind not in sizes:
             die(f"unknown kind {kind!r}; [sizes] in {config_path()} has: {', '.join(sizes)}")
         size = sizes[kind]
+        knob = f"sizes.{kind} in {os.path.realpath(config_path())}"
     pid = os.getpid()
     key = f"{pid}:{start_time(pid)}"
     entry = {"pid": pid, "start": start_time(pid), "size": size, "kind": kind, "cmd": " ".join(command)}
     signal.signal(signal.SIGINT, stop)  # the finally below releases the reservation, also while waiting
     signal.signal(signal.SIGTERM, stop)
     try:
-        if not admit(key, entry, size, no_wait):
+        if not admit(key, entry, size, no_wait, knob):
             return NO_WAIT_EXIT
         if not scope_works():
             return run(command, oom_first)
@@ -533,7 +591,7 @@ def cmd_machine(args: list[str]) -> int:
             print(f"  keep    {path} (already exists)")
             return 0
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(DEFAULTS, encoding="utf-8")
+        path.write_text(defaults(), encoding="utf-8")
         print(f"  create  {path}")
         return 0
     if len(args) == 2 and args[0] == "use":

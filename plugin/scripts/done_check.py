@@ -74,6 +74,11 @@ from contextlib import contextmanager
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from nonslop_config import TOO_OLD  # noqa: E402
+
+if TOO_OLD and __name__ == "__main__":  # only a wired project gets here; exit 0 lets the session stop
+    print(json.dumps({"systemMessage": f"{TOO_OLD}, so the slice checks did not run."}))
+    sys.exit(0)
 import slices  # noqa: E402
 from gates import DEADLINE_S, cannot_run, config_error, run_gate, run_gates  # noqa: E402
 from log_event import OWNERS, append, worktree_branches, worktree_stamp  # noqa: E402
