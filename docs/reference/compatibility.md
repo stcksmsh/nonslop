@@ -61,7 +61,7 @@ A command name, an argument listed here, or the meaning of one of these exit cod
 
 These are printed on stdout. Other lines around them are for people and may change.
 
-- `ok  <text>`: success of `slice new`, `slice verify`, `slice review` and `slice close` (two spaces after `ok`).
+- `ok  <text>`: success of `slice new`, `slice verify`, `slice review` and `slice close` (two spaces after `ok`). The `slice verify` one starts `ok  <branch> verified at <sha9>` and may go on with ` (slop checks and scope only: no gates configured)` and ` (slop tools missing: <names>)`.
 - `FAIL <text>`: one per failure of `slice verify`, then a summary `FAIL <branch> at <sha9>: <n> failure(s)`. The text of a gate failure ([scripts/gates.py](../../plugin/scripts/gates.py) `run_gate`) and of a slop check that crashed can span several lines, so a `FAIL` line can be followed by continuation lines without the prefix. Count failures from the verdict line, not by counting `FAIL` lines.
 - `FAIL docs: ...` lines of `slice verify` ([scripts/docs_check.py](../../plugin/scripts/docs_check.py) `docs_failures`): ``docs: <files> is covered by <doc>: update <doc>, or add a commit trailer `Docs-unchanged: <doc>: <reason>` `` (one per doc, naming up to 3 files, then `and <n> more`); `docs: <doc> Code glob <glob> matches no file`; `docs: <index> links to <path>, which does not exist`; `docs: <index>:<line> cannot be read` (with `: the table has no Code column` on a table header); `docs: <index>:<line> row lacks Covers/Read when` (an empty cell under a **Covers** or **Read when** column); `docs: <path> is not in <index>` (a tracked `*.md` under the index's folder that no row lists); `docs: <doc> header missing` and `docs: <doc> header differs from <index>` (the first non-blank line after the doc's H1 is not `> **Covers:** <cell> **Read when:** <cell>`, or its sentences differ from the row's cells); `docs: <path>:<line> links to <target>, which does not exist` (a relative link, `<target>` as written, in a `.md` changed in the slice); `docs: could not read the docs at <head>: <error>`; `.nonslop.toml: <error>` (an unreadable config or a `[docs]` key of the wrong type); `docs: <index> exists on origin/<default> but not at the slice head`; `docs: could not read <index>, the files or the commits of <base>..<head>`. In these lines `<doc>` is the doc's path from the repo root (the link target resolved against the index's folder, without `#fragment` or `?query`). The commit trailer that excuses a doc is `Docs-unchanged: <doc path from the repo root>: <reason of three words or more>`, its key matched in any case; only git's trailer block (the last paragraph of the message) counts.
 - `ESCALATE: <text>`: `slice review` recorded a must-fix round at or past `[slice] max_review_rounds` (default 2, so the second); the text carries `ACTION: decide <branch>: merge now ... or one more round`.
@@ -77,7 +77,7 @@ Every table and key the code reads. This is the reference; [docs/workflow.md, Co
 
 | Table | Key | Default | Meaning | Status |
 |---|---|---|---|---|
-| `[commands]` | `<name>` | none | A command agents must use, shown to every agent when not empty; run without a shell. `[done].run` and `[verify].run` name these keys | stable |
+| `[commands]` | `<name>` | none | A command agents must use, shown to every agent when not empty; run without a shell. `[done].run`, `[verify].run` and `[verify].setup` name these keys, and a command they name may not hold an unquoted shell operator | stable |
 | `[commands]` | `clean` | none | Run after a slice passes, when `[done] auto_clean` is true | stable |
 | `[slop]` | `allow_suppress` | `[]` | Substrings of lint suppressions agents may still add | stable |
 | `[slop]` | `allow_suppressions` | `false` | `true` lets agents add any suppression | stable |
@@ -104,6 +104,7 @@ Every table and key the code reads. This is the reference; [docs/workflow.md, Co
 | `[done]` | `plain` | `true` | A main session on no slice that changed the project runs the `run` gates when it stops, 120 s for all of them, and the slop check over the files it changed, 60 s; a failing set of gates blocks once per session, a set of findings once. `false` turns both off; not a boolean is a config error ([workflow.md](workflow.md#plain-sessions)) | stable |
 | `[done.expect]` | `<name>` | none | A pattern gate `<name>`'s output must contain, so a gate that ran nothing fails | stable |
 | `[verify]` | `run` | `[]` (then `[done].run`) | Gates `nonslop gates` and `slice verify` run | stable |
+| `[verify]` | `setup` | `[]` | `[commands]` keys `slice verify` runs in its fresh worktree before the gates (install, code generation); the first failure fails verify and no gate runs; `nonslop gates` does not run them | stable |
 | `[merge]` | `guard` | `true` | Check a slice is verified, reviewed and green before the coordinator's `gh pr merge` | stable |
 | `[merge]` | `require` | `["verify", "review", "ci"]` | What the merge guard checks | stable |
 | `[merge]` | `allow_no_ci` | `false` | Let the guard pass a pull request with no CI checks | stable |

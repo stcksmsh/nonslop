@@ -48,7 +48,25 @@ def project(work: Path, name: str, toml: str) -> Path:
     return directory
 
 
+def shell_operators() -> None:
+    gates = importlib.import_module("gates")
+
+    def error(command: str, table: str = "done", key: str = "run") -> str:
+        return gates.config_error({"commands": {"t": command}, table: {key: ["t"]}}) or ""
+
+    for command, operator in (("a && b", "&&"), ("a || b", "||"), ("a | tee out", "|"), ("a; b", ";"),
+                              ("a > out", ">"), ("a < in", "<"), ("a & b", "&"), ("a 2>&1", ">"),
+                              ("a 'x' | b 'y'", "|"), ('a "\\"" && b', "&&")):
+        check(f"an unquoted operator is refused: {command!r}", f"holds `{operator}`" in error(command), error(command))
+    for command in ('pytest -k "a|b"', "bash -c 'a && b'", "grep a\\|b", 'a "\\" ; "', "a --x='<y>'"):
+        check(f"a quoted or escaped operator is legal: {command!r}", not error(command), error(command))
+    check("shell syntax in [verify].setup is refused", "holds `;`" in error("a; b", "verify", "setup"))
+    check("shell syntax in a command nothing runs is no error",
+          gates.config_error({"commands": {"t": "a && b"}}) is None)
+
+
 def run_tests(work: Path) -> None:
+    shell_operators()
     for n, (toml, message) in enumerate(WRONG):
         directory = project(work, f"w{n}", toml + "\n")
         try:

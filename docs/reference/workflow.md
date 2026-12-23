@@ -91,9 +91,15 @@ PR. <captures, clips or renders, and how to make them>
 - the slop checks on everything the branch added since its merge base with `origin/<base>`;
 - the `[verify].run` gates (else `[done].run`).
 
+The fresh worktree holds no ignored files (`node_modules`, `.venv`, generated code). `[verify].setup` lists the `[commands]` keys that install or generate them, e.g. `setup = ["install"]`; verify runs them in order before the gates, with the gates' time limit, shared deadline and logs. The first failing one fails verify under its own name (`setup '<name>' failed`) with its log, and no gate runs. A setup command runs every time, even on a commit it passed on before. An absent or empty list changes nothing, and `nonslop gates` (CI, plain checkouts) does not run it. A builder runs the same commands once in its own new worktree.
+
+A command that `[done].run`, `[verify].run` or `[verify].setup` runs may not hold an unquoted `&&`, `||`, `|`, `;`, `>`, `<` or `&`: it is run without a shell, so only the first program would run, with the rest as its arguments. That is a config error. Put it in a script or `bash -c '...'`; quoted and escaped operators are legal.
+
+When a gate is stopped (time limit, Ctrl-C, SIGTERM), its processes are asked to end first, with SIGTERM, or SIGINT for one that catches only that, and killed 5 seconds later. A heavy build's `heavy` gets SIGTERM and 10 seconds.
+
 The slop settings, gates and `[done.expect]` come from `origin/<default>`'s `.nonslop.toml`, not the branch's own, so a branch cannot switch off what judges it; when the default branch has none yet (a wiring branch), the branch's own is used and a `note:` line says so.
 
-It removes the worktree afterwards, writes the result with the commit sha into the slice record, and prints each failure as a `FAIL` line, then a summary line (`ok  <branch> verified at <sha9>` or `FAIL <branch> at <sha9>: <n> failure(s)`), then one JSON line for scripts. Exit 0 on pass, 1 on failure.
+It removes the worktree afterwards, writes the result with the commit sha into the slice record, and prints each failure as a `FAIL` line, then a summary line (`ok  <branch> verified at <sha9>` or `FAIL <branch> at <sha9>: <n> failure(s)`), then one JSON line for scripts. The `ok` line adds what the pass did not prove: ` (slop checks and scope only: no gates configured)`, and ` (slop tools missing: <names>)` for tools the changed files have a use for that are not installed, so their checks were skipped. Exit 0 on pass, 1 on failure.
 
 A branch that is not on `origin` yet is refused ("push it, then verify") and nothing is recorded: verify judges only what others can see. A branch with no slice record, or a record without `Scope In`, fails with "no slice record: run `nonslop slice new <brief>` first" and nothing is recorded.
 
@@ -374,7 +380,7 @@ A list such as `[rules].notes` in a profile replaces the whole list. nonslop's o
 | `[slice]` | `max_in_flight`, the most open slices (default 1); `max_review_rounds`, must-fix rounds before the owner decides (default 2) |
 | `[done]` | Finish checks: `branch_prefix`, `require`, `run`, `gate_timeout_s`, `auto_clean`, `min_free_gb`, `stop_retries`, `plain` (the [plain session](#plain-sessions) check) |
 | `[done.expect]` | A pattern a gate's output must contain, so a command that exits 0 having run nothing fails |
-| `[verify]` | `run`: the gates `nonslop gates` and `slice verify` run (empty: `[done].run`) |
+| `[verify]` | `run`: the gates `nonslop gates` and `slice verify` run (empty: `[done].run`); `setup`: what `slice verify` runs in its fresh worktree before them |
 | `[merge]` | `guard`, `require`, `allow_no_ci`, `coordinator` |
 | `[guard]` | `secret_read` |
 | `[context]` | `budget_tokens`: main-session context budget (0 = off). Unset, it is three quarters of the context window Claude Code reports to hooks, capped at 200000, and 200000 when no window is reported. `NONSLOP_BUDGET_TOKENS` in the environment replaces it. In a cloud session either is clamped to 90% of the host's auto-compaction point, `(CLAUDE_CODE_AUTO_COMPACT_WINDOW - 20000) * CLAUDE_AUTOCOMPACT_PCT_OVERRIDE / 100`, when the window is set (an unset percentage counts as 100). `cloud_base_tokens`: the estimate base for a cloud session with no transcript (default 150000, deliberately below the ~226k a fresh Duet cloud thread measured on 2026-12-11) |

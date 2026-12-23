@@ -469,8 +469,12 @@ def missing_base(cwd: Path, against: str = "", head: str = "HEAD") -> str:
     name = against or default_branch(cwd)
     if git_out(["merge-base", f"origin/{name}", head], cwd)[0] == 0:
         return ""
+    if git_out(["rev-parse", "--is-shallow-repository"], cwd)[1] == "true":
+        fix = "This clone is shallow: run `git fetch --unshallow`"
+    else:
+        fix = "Run `git fetch origin`, then `git remote set-head origin -a`"
     return (f"cannot tell what changed, so it was not checked: `origin/{name}` is not in this clone or shares no "
-            "history with it. Run `git fetch origin`, then `git remote set-head origin -a`")
+            f"history with it. {fix}")
 
 
 def state_dir(config: dict, cwd: Path) -> Path:

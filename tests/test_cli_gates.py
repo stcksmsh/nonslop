@@ -69,6 +69,22 @@ def heavy_gates(work: Path) -> None:
     assert result.returncode == 1 and "timed out after 3 s:" in output and "waiting" not in output, output
 
 
+def shell_syntax(work: Path) -> None:
+    """A gate is run without a shell, so an unquoted operator is a config error, not an argument; a quoted one
+    is part of its argument. Only commands that are run are judged, and `gates` does not run [verify].setup."""
+    (work / "check.py").write_text("", encoding="utf-8")
+    chained = f"both = '{PY} {work / 'check.py'} && {PY} {work / 'nope.py'}'\n"
+    repo = make_repo(work, "chained", f"[commands]\n{chained}[done]\nrun = ['both']\n")
+    result = gates(repo)
+    output = result.stdout + result.stderr
+    assert result.returncode == 1 and "[commands].both holds `&&`" in output and "bash -c" in output, output
+    quoted = (f"[commands]\n{chained}a = '''{PY} -c \"print('x|y && z')\"'''\nb = \"bash -c 'true && true | cat'\"\n"
+              f"never = '{PY} -c \"raise SystemExit(3)\"'\n[done]\nrun = ['a', 'b']\n[verify]\nsetup = ['never']\n")
+    repo = make_repo(work, "quoted", quoted)
+    result = gates(repo)
+    assert result.returncode == 0 and "gates passed" in result.stdout, result.stdout + result.stderr
+
+
 def run(args: list[str]) -> subprocess.CompletedProcess:
     return subprocess.run(args, capture_output=True, text=True, check=False)
 
@@ -220,6 +236,7 @@ def main() -> None:
             assert result.returncode == 2 and "nonslop init" in result.stdout, (wrong, result.returncode, result.stdout)
 
         cli_contract(work, ok)
+        shell_syntax(work)
         heavy_gates(work)
     finally:
         shutil.rmtree(work, ignore_errors=True)

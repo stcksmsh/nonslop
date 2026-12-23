@@ -1,7 +1,8 @@
 """The gates share one deadline, the gate cache keys on expect and timeout, concurrent verifies of one
 head keep their own trees and gate logs, leftover verify trees of a reused pid are removed, a hung slop
 check fails verify (with or without gate files), a crashed slop-stop lets the agent stop with one line and
-still notes its hand-back, as not passed, and a stopped gate leaves no process behind.
+still notes its hand-back, as not passed, and a stopped gate cleans up and leaves no process behind.
+[verify].setup prepares the fresh worktree, and the `ok` line says what a pass did not prove.
 Run: python3 tests/test_verify_robust.py"""
 import contextlib
 import importlib
@@ -345,7 +346,142 @@ def stopped_gates(work: Path) -> None:
               proc.returncode != 0 and gone(folder / f"{name}.pid"), (proc.returncode, out, err))
 
 
+def setup_step(work: Path) -> None:
+    ran = work / "installs"
+    install = script(work / "install.py", "import pathlib\npathlib.Path('dep').mkdir()\n"
+                     f"open({str(ran)!r}, 'a').write('x')\n")
+    need = script(work / "need.py", "import pathlib, sys\nsys.exit(not pathlib.Path('dep').is_dir())\n")
+    base = f"[slice]\nmax_in_flight = 9\n[commands]\ninstall = '{PY} {install}'\nneed = '{PY} {need}'\n"
+    repos = {}
+    for name, extra in (("bare", ""), ("prepared", "setup = ['install']\n")):
+        repos[name] = make_repo(work, name, base + "[verify]\nrun = ['need']\n" + extra)
+        # dep/ is ignored, as node_modules and .venv are: the gate needs what no fresh checkout holds
+        (repos[name] / ".gitignore").write_text(".claude/\ndep/\n", encoding="utf-8")
+        git(repos[name], "commit", "-qm", "ignore", ".gitignore")
+        git(repos[name], "push", "-q")
+        slice_branch(repos[name], name)
+    result = nonslop(repos["bare"], "pass", "slice", "verify", "claude/bare")
+    check("without [verify].setup, a gate that needs an ignored file fails verify",
+          result.returncode == 1 and "gate 'need' failed" in result.stdout, result.stdout)
+    for _ in range(2):
+        result = nonslop(repos["prepared"], "pass", "slice", "verify", "claude/prepared")
+    check("[verify].setup runs before the gates, again on a commit it already passed on, and verify passes",
+          result.returncode == 0 and ran.read_text() == "xx", (result.stdout, result.stderr))
+    state = nonslop_config.state_dir(nonslop_config.load_config(repos["prepared"])[0], repos["prepared"])
+    check("the verify worktree is removed with what setup left in it",
+          not [path for path in (state / "verify").iterdir() if path.is_dir()], list((state / "verify").iterdir()))
+
+
+def failing_setup(work: Path) -> None:
+    gate_ran = work / "gate-ran"
+    boom = script(work / "boom.py", "import sys\nprint('no network')\nsys.exit(7)\n")
+    mark = script(work / "mark.py", f"open({str(gate_ran)!r}, 'w').close()\n")
+    repo = make_repo(work, "boom", f"[slice]\nmax_in_flight = 9\n[commands]\nfetch = '{PY} {boom}'\n"
+                                   f"mark = '{PY} {mark}'\n[verify]\nsetup = ['fetch', 'mark']\nrun = ['mark']\n")
+    slice_branch(repo, "boom")
+    result = nonslop(repo, "pass", "slice", "verify", "claude/boom")
+    check("a failing setup command fails verify under its own name, with its log, and nothing after it runs",
+          result.returncode == 1 and "FAIL setup 'fetch' failed (exit 7)" in result.stdout
+          and "no network" in result.stdout and "full log: " in result.stdout and "gate '" not in result.stdout
+          and not gate_ran.exists(), (result.stdout, result.stderr))
+    for name, setup, error in (("unknown", "['nope']", "setup 'nope' is listed in [verify].setup but [commands].nope"),
+                               ("typed", "'fetch'", "[verify].setup must be a list of command names")):
+        repo = make_repo(work, name, f"[commands]\nfetch = '{PY} -c pass'\n[verify]\nsetup = {setup}\n")
+        slice_branch(repo, name)
+        result = nonslop(repo, "pass", "slice", "verify", f"claude/{name}")
+        check(f"a [verify].setup with an {name} value fails verify naming the key",
+              result.returncode == 1 and error in result.stdout, (result.stdout, result.stderr))
+
+
+def verdict_caveats(work: Path) -> None:
+    repo = make_repo(work, "nogates", "[slice]\nmax_in_flight = 9\n")
+    head = slice_branch(repo, "nogates")
+    real = os.environ.get("SLOP_ONLY_TOOLS")
+    os.environ["SLOP_ONLY_TOOLS"] = "git"  # every other tool reads as missing, whatever this machine has
+    try:
+        result = nonslop(repo, "pass", "slice", "verify", "claude/nogates")
+    finally:
+        os.environ.pop("SLOP_ONLY_TOOLS") if real is None else os.environ.update(SLOP_ONLY_TOOLS=real)
+    lines = result.stdout.splitlines()
+    ok = next((line for line in lines if line.startswith("ok ")), "")
+    check("a pass without gates says so on the ok line, which keeps its beginning",
+          ok.startswith(f"ok  claude/nogates verified at {head[:9]} (slop checks and scope only: no gates configured)"),
+          result.stdout)
+    check("the ok line names the slop tools the changed Python file needed and did not find",
+          ok.endswith("(slop tools missing: ast-grep, basedpyright|pyright, gitleaks, jscpd, ruff, vulture)"), ok)
+    check("the JSON verdict line keeps its fields",
+          sorted(json.loads(lines[-1])) == ["failures", "ok", "sha", "slice", "type"], lines[-1])
+    patch = f"sys.path.append({str(PLUGIN / 'tools' / 'slopstop')!r}); import slop; slop.have = lambda tool: True"
+    repo = make_repo(work, "full", f"[commands]\nok = '{PY} -c pass'\n[verify]\nrun = ['ok']\n")
+    head = slice_branch(repo, "full")
+    result = nonslop(repo, patch, "slice", "verify", "claude/full")
+    check("a pass with gates and every tool adds nothing to the ok line",
+          f"ok  claude/full verified at {head[:9]}" in result.stdout.splitlines(), result.stdout)
+
+
+def shallow_clone(work: Path) -> None:
+    repo = make_repo(work, "deep", "")
+    git(repo, "commit", "-qm", "second", "--allow-empty")
+    git(repo, "push", "-q")
+    git(repo, "switch", "-qc", "side", "HEAD~1")
+    git(repo, "commit", "-qm", "side", "--allow-empty")
+    git(repo, "push", "-q", "origin", "side")
+    clone = work / "shallow"
+    git(work, "clone", "-q", "--depth", "1", "--no-single-branch", (work / "deep.git").as_uri(), str(clone))
+    said = nonslop_config.missing_base(clone, "main", "origin/side")
+    check("a shallow clone is told to fetch the missing history",
+          "`git fetch --unshallow`" in said and "set-head" not in said, said)
+
+
+def cleanup_on_stop(work: Path) -> None:
+    if not Path("/proc/self/stat").exists():
+        print("skip the cleanup cases: no /proc")
+        return
+    folder = work / "clean"
+    folder.mkdir()
+    catcher = script(folder / "catch.py", "import os, pathlib, signal, sys, time\n"
+                     "name = sys.argv[1]\n"
+                     "def clean(*_):\n"
+                     "    time.sleep(0.5)\n"
+                     "    pathlib.Path(name + '.cleaned').touch()\n"
+                     "    sys.exit(0)\n"
+                     "signal.signal(getattr(signal, name), clean)\n"
+                     "pathlib.Path(name + '.pid').write_text(str(os.getpid()))\n"
+                     "time.sleep(60)\n")
+    for name in ("SIGINT", "SIGTERM"):
+        # behind a shell that waits for it, the signal must reach the child, whose cleanup outlasts the shell
+        for how, command in (("", f"{PY} {catcher} {name}"),
+                             (" behind a shell", f'sh -c "{PY} {catcher} {name}; true"')):
+            (folder / f"{name}.pid").unlink(missing_ok=True)
+            (folder / f"{name}.cleaned").unlink(missing_ok=True)
+            (folder / ".nonslop.toml").write_text(f"[commands]\nslow = '''{command}'''\n[done]\nrun = ['slow']\n",
+                                                  encoding="utf-8")
+            proc = subprocess.Popen([PY, str(BIN), "gates"], cwd=folder, start_new_session=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            appears(folder / f"{name}.pid")
+            os.killpg(proc.pid, signal.SIGINT)
+            out, err = proc.communicate(timeout=30)
+            check(f"a gate that catches {name}{how} cleans up on Ctrl-C",
+                  (folder / f"{name}.cleaned").exists() and gone(folder / f"{name}.pid"), (out, err))
+    stubborn = script(folder / "stubborn.py", "import os, pathlib, signal, time\n"
+                      "signal.signal(signal.SIGINT, signal.SIG_IGN)\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                      "pathlib.Path('stubborn.pid').write_text(str(os.getpid()))\ntime.sleep(60)\n")
+    proc = subprocess.Popen([PY, str(stubborn)], cwd=folder, start_new_session=True)
+    appears(folder / "stubborn.pid")
+    real, gates.CLEAN_GRACE_S = getattr(gates, "CLEAN_GRACE_S", None), 1
+    try:
+        gates.stop_gate(proc, False)
+    finally:
+        gates.CLEAN_GRACE_S = real
+    check("an unwrapped gate that ignores SIGINT and SIGTERM still ends", gone(folder / "stubborn.pid"))
+
+
 def body(work: Path) -> None:
+    setup_step(work)
+    failing_setup(work)
+    verdict_caveats(work)
+    shallow_clone(work)
+    cleanup_on_stop(work)
     stopped_gates(work)
     no_git(work)
     shared_deadline(work)
