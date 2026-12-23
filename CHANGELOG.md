@@ -9,6 +9,14 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.121
+
+The secret-read guard judges files by what they are. `credentials*.json`, `client_secret*.json`, `secrets.yml`, `secrets.yaml`, `*.tfvars` and the files directly in `~/.ssh` (not `*.pub`, `known_hosts*`, `authorized_keys` or `config`) are now refused, and so are reads out of a git revision (`git show HEAD:.env`) and through a `for` loop over literal words.
+
+These are no longer refused: a `jq` `--arg` value or a filter such as `.foo.key`, a `.key` or `.pem` word in inline code that names no file, a `tee` target, the value of `--out` that does not exist yet, and a `.pem` or `.key` file that holds only certificates and public keys.
+
+Upgrade: nothing.
+
 ## 0.2.120
 
 Heavy builds can start on a small machine. Without a value in `machine.toml`, the Gradle size is now min(14G, MemTotal/2), the cargo and default sizes min(4G, MemTotal/4), and `all-in` keeps min(3G, MemTotal/8) free; from 28 GB up nothing changes. A job that can never start says which key to lower, in which file, or which profile to leave. Gradle and Maven calls that only report (`./gradlew tasks`, `dependencies`, `mvn dependency:tree`) are no longer heavy builds.

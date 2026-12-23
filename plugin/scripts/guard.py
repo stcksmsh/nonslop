@@ -94,9 +94,23 @@ SETS_VARIABLE = re.compile(r"\b(export|read|declare|env)\b|\bprintf\s+-v\b")
 READ_FILTERS = frozenset({"jq", "head", "tail", "cat", "grep"})
 # Secret file names, written as globs so a glob in a command can be matched against them (glob_secret).
 SECRET_GLOBS = (".env", ".env.?*", ".envrc", ".secrets", ".netrc", ".npmrc", ".pypirc", ".pgpass", "id_rsa",
-               "id_dsa", "id_ecdsa", "id_ed25519", "?*.pem", "?*.key")
+               "id_dsa", "id_ecdsa", "id_ed25519", "?*.pem", "?*.key", "credentials*.json", "client_secret*.json",
+               "secrets.yml", "secrets.yaml", "?*.tfvars")
+# the leading characters of a form that a glob must spell, not take by a `*`: `*.json` and `*.yml` are ordinary
+SECRET_STEMS = {"credentials*.json": 11, "client_secret*.json": 13, "secrets.yml": 7, "secrets.yaml": 7}
 # secret files known by their place, whose name alone is too common to refuse
-SECRET_PATH = re.compile(r"(?:^|/)\.aws/credentials$")
+SECRET_PATH = re.compile(r"(?:^|/)\.aws/credentials$"
+                         r"|(?:^|/)\.ssh/(?!(?:known_hosts[^/]*|authorized_keys|config)$)[^/*?\[{$]+$")
+# a `.pem` or `.key` file holding only these is public
+PUBLIC_PEM = re.compile(rb" (?:(?:X509 |TRUSTED )?CERTIFICATE|(?:NEW )?CERTIFICATE REQUEST|(?:RSA )?PUBLIC KEY"
+                        rb"|PGP PUBLIC KEY BLOCK)-----[ \t]*")
+PEM_ENDS = (".pem", ".key")
+PEM_MAX = 1 << 20
+# an interpreter argument after one of these names a file to write
+OUTPUT_OPTIONS = {"-o", "--out", "--output"}
+# jq's options that take two words, a name and a value; for those in JQ_FILES the value is a file it reads
+JQ_NAMED = {"--arg", "--argjson", "--slurpfile", "--rawfile", "--argfile"}
+JQ_FILES = {"--slurpfile", "--rawfile", "--argfile"}
 SECRET_NAME = re.compile("|".join(fnmatch.translate(g) for g in SECRET_GLOBS), re.IGNORECASE)
 SECRET_EXEMPT_ENDS = (".example", ".sample", ".template", ".dist", ".defaults", ".pub")
 SECRET_EXEMPT = re.compile("(" + "|".join(re.escape(e) for e in SECRET_EXEMPT_ENDS) + ")$", re.IGNORECASE)
@@ -314,21 +328,45 @@ def shell_body(simple) -> str | None:
     return None
 
 
-def is_secret(path: str) -> bool:
+def is_secret(path: str, base: Path | None = None) -> bool:
+    """`path` names a secret file. A relative one is looked at on disk only when `base`, the directory
+    it is read from, is known."""
     name = path.rstrip("/").rsplit("/", 1)[-1]
-    return (bool(SECRET_NAME.match(name)) or bool(SECRET_PATH.search(path))) and not SECRET_EXEMPT.search(name)
+    named = bool(SECRET_NAME.match(name))
+    if not (named or SECRET_PATH.search(path)) or SECRET_EXEMPT.search(name):
+        return False
+    full = os.path.join(base or "", expand_home(path))
+    if not os.path.isabs(full):
+        return True
+    # a directory below ~/.ssh is not a file directly in it
+    return not (is_public(full) or (not named and os.path.isdir(full)))
 
 
-def names_secret(word: str) -> bool:
+def is_public(path: str) -> bool:
+    """A `.pem` or `.key` file that exists and holds certificates, requests or public keys only."""
+    if not path.lower().endswith(PEM_ENDS):
+        return False
+    try:
+        if not os.path.isfile(path) or os.path.getsize(path) >= PEM_MAX:
+            return False
+        with open(path, "rb") as handle:
+            data = handle.read(PEM_MAX)
+    except OSError:
+        return False
+    labels = re.findall(rb"-----BEGIN([^\r\n]*)", data)
+    return bool(labels) and all(PUBLIC_PEM.fullmatch(label) for label in labels)
+
+
+def names_secret(word: str, base: Path | None = None) -> bool:
     """`word` can name a secret file once the shell expands it: as written, or any name one of its
     brace alternatives can match as a glob. A last path part made only of `*` and `?` is the
     ordinary "every file" glob, not one aimed at a secret, and passes."""
     if not GLOB_CHARS.search(word):
-        return is_secret(word)
+        return is_secret(word, base)
     for alternative in braces(word):
         name = alternative.rstrip("/").rsplit("/", 1)[-1]
         if not GLOB_CHARS.search(name):
-            if is_secret(name):
+            if is_secret(alternative, base):
                 return True
         elif set(name) - {"*", "?"} and glob_secret(name):
             return True
@@ -439,7 +477,7 @@ def glob_secret(pattern: str) -> bool:
                 if k < len(glob) and (glob[k] is None or takes(glob[k], symbol))]
 
     for secret in SECRET_GLOBS:
-        form, extension = glob_tokens(secret), secret.startswith("?*")
+        form, extension, stem = glob_tokens(secret), secret.startswith("?*"), SECRET_STEMS.get(secret, 0)
         todo = [(0, 0, "", True)]
         seen = set(todo)
         while todo:
@@ -453,7 +491,7 @@ def glob_secret(pattern: str) -> bool:
                     if first and symbol == "." and not (k == 0 and tokens[0] == dot):
                         continue
                     for spot, j2, _ in moves(form, j, lower):
-                        if starred and extension and spot >= 2:
+                        if starred and (extension and spot >= 2 or spot < stem):
                             continue
                         state = (i2, j2, after, False)
                         if state not in seen:
@@ -477,7 +515,7 @@ def exempt_tail(text: str) -> str:
     return next(text[k:] for k in range(len(text) + 1) if any(e.startswith(text[k:]) for e in SECRET_EXEMPT_ENDS))
 
 
-def reader_secret(simple, literal: frozenset = frozenset()) -> str | None:
+def reader_secret(simple, literal: frozenset = frozenset(), base: Path | None = None) -> str | None:
     """A secret file a reading program is given, or one a redirection with no program reads
     (`$(< .env)`). A pattern or program operand, and a word in `literal` (its glob characters were
     quoted), is only checked as written, not as a glob."""
@@ -494,7 +532,10 @@ def reader_secret(simple, literal: frozenset = frozenset()) -> str | None:
         operands = operands[:-1]  # the last one is where it copies to
     elif simple.prog == "dd":
         operands = [a[3:] for a in simple.argv[1:] if a.startswith("if=")]
-    return next((a for a in operands + simple.reads if (is_secret if a in literal else names_secret)(a)), None)
+    elif simple.prog == "tee":
+        operands = []  # it writes them; what it reads comes on stdin
+    return next((a for a in operands + simple.reads
+                 if (is_secret if a in literal else names_secret)(a, base)), None)
 
 
 def pattern_files(argv: list[str]) -> list[str]:
@@ -515,6 +556,11 @@ def search_words(argv: list[str]) -> tuple[list[str], list[tuple[str, str | None
         if arg == "--":
             operands += argv[i:]
             break
+        if prog == "jq" and arg in JQ_NAMED:
+            if arg in JQ_FILES:
+                files += argv[i + 1:i + 2]
+            i += 2
+            continue
         if not arg.startswith("-") or arg == "-":
             operands.append(arg)
             continue
@@ -650,7 +696,7 @@ def secrets_below(top: Path) -> list[Path]:
             if is_dir:
                 if depth == 0 and entry.name != ".git":
                     todo.append((Path(entry.path), 1))
-            elif is_secret(os.path.relpath(entry.path, top)):
+            elif is_secret(entry.path):
                 found.append(Path(entry.path))
     return found
 
@@ -686,23 +732,60 @@ def piped_argvs(texts: list[str]) -> Counter:
     return found
 
 
-def assigned_secret(texts: list[str]) -> str | None:
-    """A secret file read through a variable assigned earlier in the same command (`f=.env; cat $f`,
-    `export f=.env`, `g=$f`). Only assignments before the use count; a variable set elsewhere cannot
-    be seen. An expanded word is judged as a glob, quoted or not."""
+def assigned_secret(texts: list[str], base: Path | None = None) -> str | None:
+    """A secret file read through a variable set earlier in the same command: assigned (`f=.env; cat
+    $f`, `export f=.env`, `g=$f`) or by a `for` loop over literal words (`for f in .env; do cat $f`).
+    Only what is set before the use counts; a variable set elsewhere cannot be seen. An expanded word
+    is judged as a glob, quoted or not."""
     for text in texts:
-        values: dict[str, str] = {}
-        for simple in SH.parse(text):
-            argv, reads = [expanded(a, values) for a in simple.argv], [expanded(r, values) for r in simple.reads]
-            if not argv and not reads:
-                values.update({key: expanded(value, values) for key, value in simple.env.items()})
-                continue
-            if simple.prog in DECLARE:
-                values.update(a.split("=", 1) for a in argv[1:] if SH.ASSIGN.match(a))
-                continue
-            if (argv, reads) != (simple.argv, simple.reads) and (hit := reader_secret(SH.Simple(argv, reads=reads))):
-                return hit
+        values: dict[str, list[str]] = {}
+        for simple in SH.parse(text, keywords=True):
+            if not simple.argv and not simple.reads:
+                for key, value in simple.env.items():
+                    values[key] = [one for [one] in readings([value], values)]
+            elif simple.prog in DECLARE:
+                for key, value in (word.split("=", 1) for word in simple.argv[1:] if SH.ASSIGN.match(word)):
+                    values[key] = [one for [one] in readings([value], values)]
+            elif loop := loop_words(simple.argv, values):
+                values[loop[0]] = loop[1] or [f"${loop[0]}"]
+            else:
+                count = len(simple.argv)
+                for words in readings(simple.argv + simple.reads, values):
+                    argv, reads = words[:count], words[count:]
+                    if (argv, reads) != (simple.argv, simple.reads) and (
+                            hit := expanded_secret(SH.Simple(argv, reads=reads), base)):
+                        return hit
     return None
+
+
+def expanded_secret(simple, base: Path | None) -> str | None:
+    """A secret file read by a command whose variables have been filled in."""
+    hit = reader_secret(simple, base=base) or revision_secret(SH.git_call(simple))
+    if not hit and INTERPRETER.fullmatch(simple.prog):
+        return interpreter_secret(simple.argv[1:], base)
+    return hit
+
+
+def loop_words(argv: list[str], values: dict[str, list[str]]) -> tuple[str, list[str]] | None:
+    """The variable of a `for` loop and the literal words it takes; a glob or a substitution among
+    them adds none."""
+    argv = list(argv)
+    while argv and argv[0] in KEYWORDS:
+        argv.pop(0)
+    if argv[:1] != ["for"] or argv[2:3] != ["in"]:
+        return None
+    words = [one for word in argv[3:] for [one] in readings([word], values)]
+    literal = [one for word in words if word and "$" not in word for one in braces(word)
+               if not GLOB_CHARS.search(one)]
+    return argv[1], literal[:MAX_BRACES]
+
+
+def readings(words: list[str], values: dict[str, list[str]]) -> Iterator[list[str]]:
+    """`words` with each variable replaced by one of its values, for every combination, at most
+    MAX_BRACES."""
+    names = [n for n in dict.fromkeys(m[1] or m[2] for w in words for m in VARIABLE.finditer(w)) if n in values]
+    for chosen in itertools.islice(itertools.product(*(values[n] for n in names)), MAX_BRACES):
+        yield [expanded(word, dict(zip(names, chosen, strict=True))) for word in words]
 
 
 def expanded(word: str, values: dict[str, str]) -> str:
@@ -743,13 +826,36 @@ def unquoted_glob(token: str) -> bool:
     return False
 
 
-def interpreter_secret(args: list[str]) -> str | None:
+def revision_secret(call) -> str | None:
+    """A secret file `git show` or `git cat-file` prints from a revision (`HEAD:.env`)."""
+    if call is None or call.sub not in ("show", "cat-file"):
+        return None
+    if call.sub == "cat-file" and {"-e", "-t", "-s"} & set(call.args):  # existence, type or size only
+        return None
+    return next((a for a in call.args if ":" in a and not a.startswith(("-", ":/"))
+                 and is_secret(a.rsplit(":", 1)[1])), None)
+
+
+def interpreter_secret(args: list[str], base: Path | None = None, quoted: bool = False) -> str | None:
     """A secret file named anywhere in an interpreter's arguments: a script argument, or a name
-    inside inline code. A script that opens the file without naming it here cannot be seen."""
+    inside inline code. A script that opens the file without naming it here cannot be seen. With the
+    directory `base` known, a `.pem` or `.key` word that is no file there, has no `/` and stands in no
+    quotes is code (`item.key`), and an output option's value that is no file there is not read."""
+    previous = ""
     for arg in args:
-        names = [arg] + [next(g for g in m.groups() if g) for m in CODE_NAME.finditer(arg)]
-        if hit := next((n for n in names if PATH_LIKE.fullmatch(n) and is_secret(n)), None):
-            return hit
+        names = [(arg, quoted)] + [(next(g for g in m.groups() if g), quoted or m[3] is None)
+                                   for m in CODE_NAME.finditer(arg)]
+        output, previous = previous in OUTPUT_OPTIONS, arg
+        for name, in_quotes in names:
+            if not (PATH_LIKE.fullmatch(name) and is_secret(name, base)):
+                continue
+            path = os.path.join(base or "", expand_home(name))
+            if not os.path.isabs(path) or os.path.exists(path):
+                return name
+            if output and name == arg:
+                continue
+            if "/" in name or in_quotes or not name.lower().endswith(PEM_ENDS):
+                return name
     return None
 
 
@@ -879,10 +985,12 @@ def script_parts(command: str, deadline: float, depth: int = 0) -> tuple[list[tu
     return docs, scripts
 
 
-def body_secret(body: str) -> str | None:
+def body_secret(body: str, base: Path | None = None) -> str | None:
     """A secret file named in a heredoc body: also when an apostrophe in a comment pairs with one
     on another line, as in `# it's`."""
-    return interpreter_secret([body, *body.split("\n"), *re.split(r"['\"`]", body)])
+    pieces = re.split(r"['\"`]", body)  # the inner pieces stood in quotes
+    return (interpreter_secret([body, *body.split("\n"), pieces[0], pieces[-1]], base)
+            or interpreter_secret(pieces[1:-1], base, quoted=True))
 
 
 def option_ends(args: list[str], values: set[str]) -> set[int]:
@@ -1669,6 +1777,7 @@ class Guard:
         self.texts: list[str] = []             # its text and the scripts it runs
         self.expandable: list[str] = []        # `texts` as far as the shell expands them
         self.unknown = False                   # a `cd` in it went where this hook cannot tell (change_dir)
+        self.lost = False                      # some move in it has no target that can be told
         self.tail = ""                         # the literal path walked below that cd (Place.tail)
         self.piped: Counter | None = None      # the words of each command in it that reads a pipe (piped_argvs)
         self.searches: Counter = Counter()     # how often each command's words occur among self.simples
@@ -2737,7 +2846,9 @@ class Guard:
             names = [tool_input.get(key) for key in ("file_path", "path", "glob")]
             # Grep's glob and path are expanded as globs; a Read path is taken as written
             named = names_secret if tool == "Grep" else is_secret
-            hit = next((n for n in names if isinstance(n, str) and named(n)), None)
+            # Grep's glob is matched below its path, so where its file is cannot be told
+            hit = next((n for n, base in zip(names, (self.start, self.start, None), strict=True)
+                        if isinstance(n, str) and named(n, base)), None)
             # a link to a secret file reads the secret
             hit = hit or next((real for n in names[:2] if isinstance(n, str) and n and not GLOB_CHARS.search(n)
                                and is_secret(real := os.path.realpath(self.start / os.path.expanduser(n)))), None)
@@ -2854,11 +2965,15 @@ class Guard:
                 body for body, quoted in heredocs(command, self.deadline) if quoted or not re.search(r"\$\(|`", body)]
         except OutOfTime:
             return self.timeout_verdict()
-        if hit := self.heredoc_secret(docs, text_only) or (not text_only and self.heredoc_write(docs)):
+        # a relative path is read from where the hook runs, unless the command moves
+        start = None if any({"cd", "pushd", "popd"} & set(s.argv) for s in everything) else self.start
+        interpreted = all(s.prog in TEXT_ONLY or INTERPRETER.fullmatch(s.prog) or not any(s.argv) for s in everything)
+        if hit := (self.heredoc_secret(docs, text_only, start if interpreted else None)
+                   or (not text_only and self.heredoc_write(docs))):
             return hit
         self.literal = quoted_globs([command, *scripts])
         if self.config.get("guard", {}).get("secret_read", True) and (
-                hit := assigned_secret([command, *scripts]) or substituted_secret([command, *scripts])):
+                hit := assigned_secret([command, *scripts], start) or substituted_secret([command, *scripts])):
             return "secret-read", self.secret_message(hit)
         if self.subagent and (word := hidden_nonslop(command, bodies)) and not data_only(command):
             return "slice-guard", (f"`{word}` is not a plain nonslop call. Run nonslop as its own plain command (`nonslop status`, "
@@ -2906,14 +3021,15 @@ class Guard:
             return True
         return self.subagent and bool(calls) and any(SETS_VARIABLE.search(text) for text in bare)
 
-    def heredoc_secret(self, docs: list[tuple[str, bool]], text_only: bool) -> tuple[str, str] | None:
+    def heredoc_secret(self, docs: list[tuple[str, bool]], text_only: bool,
+                       base: Path | None) -> tuple[str, str] | None:
         """A heredoc body that names a secret file, in a command where something may read it: an
         interpreter or shell, or any program not known to only pass text on. An unquoted body that
         runs substitutions is read by the shell itself."""
         if not self.config.get("guard", {}).get("secret_read", True):
             return None
         for body, quoted in docs:
-            hit = body_secret(body)
+            hit = body_secret(body, base)
             if hit and (not text_only or (not quoted and ("$(" in body or "`" in body))):
                 return "secret-read", self.secret_message(hit)
         return None
@@ -3050,6 +3166,9 @@ class Guard:
     def judge_all(self, simples: list, places: list[Place], chained: dict[str, Place | None] | None = None,
                   ran: dict[str, list[Place]] | None = None) -> tuple[str, str] | None:
         self.simples = simples
+        # after a move to a place that cannot be told, a relative path is not looked at on disk
+        self.lost = any(s.prog == "popd" or (s.prog in ("cd", "pushd") and change_dir(s, Place(self.start)) is None)
+                        for s in simples)
         self.final = places[-1].cwd if places else self.start
         self.config_writes = [simple for simple in simples if config_write(simple)]
         counts = Counter(repr(simple) for simple in simples)
@@ -3128,18 +3247,20 @@ class Guard:
 
     def secret_reason(self, simple, call) -> str | None:
         """Why `simple` (its git call `call`, if any) would put a secret into the conversation."""
-        if hit := reader_secret(simple, self.literal):
+        base = None if self.unknown or self.lost else self.cwd
+        if hit := reader_secret(simple, self.literal, base) or revision_secret(call):
             return self.secret_message(hit)
-        if call and call.sub == "diff" and "--no-index" in call.args and (
-                hit := next((a for a in call.args if not a.startswith("-") and names_secret(a)), None)):
-            return self.secret_message(hit)
+        if call and call.sub == "diff" and "--no-index" in call.args:
+            there = base / (call.directory or "") if base else None
+            if hit := next((a for a in call.args if not a.startswith("-") and names_secret(a, there)), None):
+                return self.secret_message(hit)
         if simple.prog == "gh" and simple.argv[1:2] == ["auth"] and (
                 simple.argv[2:3] == ["token"] or {"-t", "--show-token"} & set(simple.argv[3:])):
             return ("`gh auth token` and `gh auth status --show-token` print the GitHub token, a secret; it must not "
                     "enter the conversation. `gh auth status` shows who is logged in without it.")
         if reason := self.recursive_reason(simple):
             return reason
-        if (INTERPRETER.fullmatch(simple.prog) or shell_argv(simple)) and (hit := interpreter_secret(simple.argv[1:])):
+        if (INTERPRETER.fullmatch(simple.prog) or shell_argv(simple)) and (hit := interpreter_secret(simple.argv[1:], base)):
             return self.secret_message(hit)
         return None
 

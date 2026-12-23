@@ -207,6 +207,83 @@ def test_secret_gaps(repo: Path) -> None:
         link.unlink()
 
 
+def test_secret_names(repo: Path) -> None:
+    """Secret files are judged by what they are: a certificate or public key is not one, code that ends
+    like a key file is not a file, a write is not a read, and more names hold secrets."""
+    def pem(*labels: str) -> str:
+        return "".join(f"-----BEGIN {label}-----\nAAAA\n-----END {label}-----\n" for label in labels)
+
+    files = {"pub/ca.pem": pem("CERTIFICATE", "CERTIFICATE"), "pub/req.pem": pem("CERTIFICATE REQUEST"),
+             "pub/public.key": pem("PUBLIC KEY"), "certs/both.pem": pem("CERTIFICATE", "PRIVATE KEY"),
+             "certs/priv.pem": pem("RSA PRIVATE KEY"), "certs/empty.pem": "",
+             "certs/big.pem": pem("CERTIFICATE") + "A" * (1 << 20), "deploy/credentials.json": "{}\n"}
+    for name, text in files.items():
+        (repo / name).parent.mkdir(exist_ok=True)
+        (repo / name).write_text(text, encoding="utf-8")
+
+    def judge(tool: str, key: str, denied: list[str], allowed: list[str]) -> None:
+        for value in denied:
+            out = t.guard(repo, tool, {key: value})
+            check(f"guard denies secret {tool} `{value}`", '"deny"' in out and "secret" in out, out)
+        for value in allowed:
+            out = t.guard(repo, tool, {key: value})
+            check(f"guard allows {tool} `{value}`", out.strip() == "", out)
+
+    # words that only end like a key file, writes, and public files
+    judge("Bash", "command", [], [
+        "jq -r --arg x y '.foo.key' data.json", "jq --argjson x 1 '.a.key' data.json", "jq -n --arg f .env '$f'",
+        "node -e 'const k = item.key; console.log(k)'", "python3 -c 'x = row.key'",
+        "python3 - <<'EOF'\nk = item.key\nEOF", "python3 x.py server.key",
+        "echo NEW=1 | tee -a .env", "echo x | tee server.key", "echo x >> .env",
+        "python3 tools/rotate.py --out build/server.key", "python3 tools/rotate.py -o build/server.pem",
+        "node gen.js --output build/server.key", "python3 tools/rotate.py --out=build/server.key",
+        "cat pub/ca.pem", "head -n 1 < pub/req.pem", "cat pub/public.key", "cd pub && cat ca.pem",
+        "grep BEGIN pub/ca.pem", "rg TOKEN pub", "python3 show.py pub/ca.pem", "for f in pub/ca.pem; do cat $f; done",
+        "git diff --no-index /dev/null pub/ca.pem"])
+    judge("Read", "file_path", [], [str(repo / name) for name in ("pub/ca.pem", "pub/req.pem", "pub/public.key")])
+
+    # a key file that is not there, holds a private key, or cannot be told to be public
+    judge("Bash", "command", [
+        "python3 -c \"print(open('server.key').read())\"", "python3 -c \"print(open('certs/priv.pem').read())\"",
+        "python3 x.py certs/priv.pem", "python3 x.py --out certs/priv.pem", "python3 - <<'EOF'\nopen('server.key')\nEOF",
+        "cat certs/both.pem", "cat certs/priv.pem", "cat certs/empty.pem", "cat certs/big.pem", "cat certs/gone.pem",
+        "cat pub/*.pem", "cd certs; cat ca.pem", "cd \"$D\" && cat pub/ca.pem", "cd - && cat pub/ca.pem",
+        "git show HEAD:pub/ca.pem", "cat .env | tee copy.txt", "tee copy.txt < .env",
+        "jq --arg a b . .env", "jq --slurpfile x .env -n '$x'", "jq --rawfile x .env -n '$x'"], [])
+    judge("Read", "file_path", [str(repo / "certs" / name) for name in ("both.pem", "priv.pem", "gone.pem")], [])
+
+    # names added to the list, also through a variable a loop sets and out of a git revision
+    judge("Bash", "command", [
+        "cat credentials.json", "cat client_secret_42.json", "cat config/secrets.yml", "head secrets.yaml",
+        "cat terraform.tfvars", "cat ~/.ssh/github_deploy", "cat $HOME/.ssh/github_deploy",
+        "cat config/secrets.*", "cat credentials*", "cat *.tfvars", "python3 -c \"open('credentials.json')\"",
+        "git diff --no-index /dev/null terraform.tfvars", "grep -rn TOKEN deploy",
+        "git show HEAD:.env", "git show HEAD:config/.env", "git show main:.env -- ", "git cat-file -p HEAD:.env",
+        "git -C . cat-file blob HEAD:config/secrets.yml",
+        "for f in .env; do cat $f; done", "for f in a .env; do cat \"$f\"; done",
+        "for f in {a,.env}; do cat $f; done", "for f in .env; do g=$f; cat $g; done",
+        "if true; then for f in .env; do head ${f}; done; fi", "for f in .env; do git show HEAD:$f; done",
+        "for f in credentials.json; do python3 show.py $f; done"], [])
+    judge("Read", "file_path", [str(repo / name) for name in
+                                ("credentials.json", "client_secret.json", "config/secrets.yml", "secrets.yaml",
+                                 "terraform.tfvars")] + ["/home/u/.ssh/github_deploy"], [])
+    judge("Grep", "path", ["credentials.json", "terraform.tfvars"], [])
+    judge("Grep", "glob", ["*.tfvars", "secrets.{yml,yaml}"], ["*.json", "*.{yml,yaml}"])
+
+    # neighbours of those names
+    judge("Bash", "command", [], [
+        "cat credentials.json.md", "cat src/secrets.yml.ts", "cat terraform.tfvars.example",
+        "cat credentials.json.example", "cat ~/.ssh/config", "cat ~/.ssh/known_hosts.old",
+        "cat ~/.ssh/authorized_keys", "cat ~/.ssh/github_deploy.pub", "cat *.json", "cat config/*.yml",
+        "cat *", "git show HEAD:.env.example", "git show HEAD -- src/a.py", "git cat-file -e HEAD:.env",
+        "for f in *.py; do cat $f; done", "for f in $(ls); do cat $f; done"])
+    judge("Read", "file_path", [], [str(repo / "credentials.json.md"), "/home/u/.ssh/config"])
+    for name in files:
+        (repo / name).unlink()
+    for folder in ("pub", "certs", "deploy"):
+        (repo / folder).rmdir()
+
+
 def test_nonslop_words(repo: Path) -> None:
     """A subagent's word that only ends in `nonslop` (a repo slug or URL given to gh or git) and a lone
     echo of it run nothing; a path that may be run, or text that can reach a program, still counts."""
@@ -810,6 +887,7 @@ def run_tests(work: Path):
     test_guard(repo)
     test_slop_pre_gate_ask(repo)
     test_secret_gaps(repo)
+    test_secret_names(repo)
     test_nonslop_words(repo)
     test_piped_brace_group(repo)
     test_scratch_and_symlinks(repo)
