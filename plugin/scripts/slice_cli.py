@@ -516,11 +516,11 @@ def ci_word(pr: dict) -> str:
     states = [(c.get("conclusion") or c.get("state") or c.get("status") or "").upper() for c in pr.get("statusCheckRollup") or []]
     if not states:
         return "no-ci"
-    if any(s in ("FAILURE", "ERROR", "CANCELLED", "TIMED_OUT") for s in states):
+    if any(s in ("FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE") for s in states):
         return "ci-failing"
-    if any(s in ("PENDING", "QUEUED", "IN_PROGRESS", "EXPECTED", "") for s in states):
+    if any(s not in ("SUCCESS", "SKIPPED", "NEUTRAL") for s in states):  # pending, waiting, stale or unknown
         return "ci-running"
-    return "ci-green"
+    return "ci-green" if "SUCCESS" in states else "ci-skipped"
 
 
 def slice_lines(config: dict, root: Path, remote: bool) -> tuple[list[str], str]:

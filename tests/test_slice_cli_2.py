@@ -1,6 +1,7 @@
 """Slice commands across a re-dispatch and under load: `slice new --force` keeps the review history,
 `slice verify` waits on the machine gate and fails cleanly on a mistyped config table, and the
-builder's hand-back check passes an owner-approved gate change, also before main is wired. Run: python3 tests/test_slice_cli_2.py
+builder's hand-back check passes an owner-approved gate change, also before main is wired; how a brief's scope paths are
+read, and the CI word of `status`. Run: python3 tests/test_slice_cli_2.py
 """
 import contextlib
 import importlib
@@ -280,7 +281,67 @@ def test_verify_notes_function_growth(work: Path) -> None:
           any("function-growth" in line for line in slices.load(config, repo, "claude/big")["verify"]["notes"]))
 
 
+def parsed(work: Path, scope: str, heading: str = "## Done means") -> tuple[list[str], str]:
+    """`Scope In` paths and problems of a brief whose scope line is `scope`, in a repository holding `work`'s files."""
+    fields, problems = slices.parse_brief(f"# x\n\n## Task\nt\n\n## Branch\nclaude/x\n\n## Scope\nIn: {scope}\n\n"
+                                          f"{heading}\n1. src/a.py prints x when run with python3\n", "claude/", work)
+    return fields["scope_in"], "; ".join(problems)
+
+
+def test_scope_paths(work: Path) -> None:
+    for path in ("src/Old Name/a.ts", "Read Me.md", "src/a.py", "tests/t.py"):
+        (work / path).parent.mkdir(parents=True, exist_ok=True)
+        (work / path).write_text("x", encoding="utf-8")
+    read = {
+        "`src/My Component/x.ts`": ["src/My Component/x.ts"],
+        "`./src/My Component/x.ts`, `app/(new file)`": ["src/My Component/x.ts", "app/(new file)"],
+        "src/Old Name/a.ts, Read Me.md": ["src/Old Name/a.ts", "Read Me.md"],
+        "app/(auth)/login/page.tsx": ["app/(auth)/login/page.tsx"],
+        "app/(auth), (shop)/cart/page.tsx": ["app/(auth)", "(shop)/cart/page.tsx"],
+        "app/feed/(..)(..)photo/page.tsx, app/@modal/(.)photo/x.tsx": ["app/feed/(..)(..)photo/page.tsx",
+                                                                       "app/@modal/(.)photo/x.tsx"],
+        "app/[id]/page.tsx, app/[...slug]/(group)/@modal/x.tsx": ["app/[id]/page.tsx", "app/[...slug]/(group)/@modal/x.tsx"],
+        "src/a.py (new file)": ["src/a.py"],
+        "src/a.py (new, small), `tests/t.py` (see `docs.md`).": ["src/a.py", "tests/t.py"],
+        "src/a.py (tests/t.py)": ["src/a.py", "tests/t.py"],
+        "src/a.py tests/t.py": ["src/a.py", "tests/t.py"],
+        "src/new.py tests/new_test.py": ["src/new.py", "tests/new_test.py"],
+    }
+    for scope, paths in read.items():
+        got, problems = parsed(work, scope)
+        check(f"scope `{scope}` is read", got == paths and not problems, (got, problems))
+    for scope in ("src/My Component/x.ts", "src/components/Foo Bar.tsx", "docs/Release Notes.md"):
+        got, problems = parsed(work, scope)
+        check(f"scope `{scope}` is refused with the backtick hint, not split",
+              f"a path with a space outside backticks: {scope}" in problems and "between backticks" in problems,
+              (got, problems))
+    got, problems = parsed(work, "src/a.py and more")
+    check("prose is still refused, naming backticks", "not paths: and, more" in problems and "backticks" in problems, problems)
+    got, problems = parsed(work, "src/a.py", "## Done Means:")
+    check("`## Done Means:` with a colon is found", got == ["src/a.py"] and not problems, problems)
+
+    for path, glob, inside in (("app/[id]/page.tsx", "app/[id]/page.tsx", True), ("app/[id]/page.tsx", "app/[id]", True),
+                               ("app/[id]/page.tsx", "app/[id]/*.tsx", True), ("app/[...slug]/a.ts", "app/[...slug]/*", True),
+                               ("app/(auth)/x.ts", "app/(auth)/*.ts", True), ("app/other/page.tsx", "app/[id]/*.tsx", False),
+                               ("src/a1.py", "src/a[12].py", True)):
+        check(f"in_scope: {path} {'is' if inside else 'is not'} in {glob}", slices.in_scope(path, [glob]) == inside)
+
+
+def test_ci_word() -> None:
+    cases = [([], "no-ci"), (["SUCCESS"], "ci-green"), (["SUCCESS", "SKIPPED", "NEUTRAL"], "ci-green"),
+             (["SKIPPED", "NEUTRAL"], "ci-skipped"), (["SKIPPED"], "ci-skipped")]
+    cases += [(["SUCCESS", state], "ci-failing") for state in ("FAILURE", "ACTION_REQUIRED", "STARTUP_FAILURE")]
+    cases += [(["SUCCESS", state], "ci-running") for state in ("PENDING", "WAITING", "STALE", "REQUESTED", "")]
+    for states, word in cases:
+        got = slice_cli.ci_word({"statusCheckRollup": [{"conclusion": state.lower()} for state in states]})
+        check(f"ci_word of {states} is {word}", got == word, got)
+    got = slice_cli.ci_word({"statusCheckRollup": [{"status": "waiting", "conclusion": None}]})
+    check("a waiting check run is running", got == "ci-running", got)
+
+
 def body(work: Path) -> None:
+    test_scope_paths(work / "paths")
+    test_ci_word()
     test_verify_notes_function_growth(work / "growth")
     test_redispatch_keeps_reviews(work / "redispatch")
     test_review_cap(work / "cap")

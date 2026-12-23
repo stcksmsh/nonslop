@@ -125,11 +125,12 @@ scratch = ".claude/tmp"
 # uncovered_ignore = []
 
 [commits]
-# `slice verify` checks every commit message of a slice: a capitalised subject without a trailing period, at
-# most subject_max characters and not "wip" or "fix", and a body that says why. Defaults: true, 72, true.
+# `slice verify` checks every commit message of a slice: a subject that starts with a capital letter, a type prefix
+# (`feat: `, `fix(api): `) or a word such as `iOS`, without a trailing period, at most subject_max characters and
+# not "wip" or "fix". `body = true` also asks for a body that says why. Defaults: true, 72, false.
 # check = false
 # subject_max = 72
-# body = false
+# body = true
 
 [rules]
 # Extra one-line rules for this project, shown to every agent.

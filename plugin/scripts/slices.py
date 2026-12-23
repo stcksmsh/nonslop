@@ -71,25 +71,99 @@ def sections(text: str) -> dict[str, str]:
     for line in text.splitlines():
         heading = re.match(r"^##\s+(.+?)\s*$", line)
         if heading:
-            current = heading[1].lower()
+            current = heading[1].lower().rstrip(": ")
             out[current] = []
         elif current is not None:
             out[current].append(line)
     return {name: "\n".join(lines).strip() for name, lines in out.items()}
 
 
-def _globs(text: str, root: Path | None, prose: list[str]) -> list[str]:
-    """Paths in a scope line. A word is a path when it has `/`, `.` or a glob character, or names
-    something in the repository; other words go to `prose` so the brief is refused, not silently cut."""
-    words = re.split(r"[,\s]+", text.replace("`", " ").replace("(", " ").replace(")", " "))
+ROUTE_SEGMENT = re.compile(r"(?<=[/\x02])\(([^\s(),/]*)\)|(?<![^\s,])\(([^\s(),/]*)\)(?=[^\s,]*/)")
+# A bracketed remark that closes an entry: before a comma or the end of the line.
+REMARK = re.compile(r"\(([^()]*)\)(?:\s*[.;](?=\s*$))?(?=\s*(?:,|$))")
+
+
+def _is_path(word: str, root: Path | None) -> bool:
+    return bool(re.search(r"[/.*?\[\x00]", word)) or (root is not None and (root / word).exists())
+
+
+def _protect(line: str, root: Path | None) -> tuple[str, list[str]]:
+    """Set aside what must not be split: backticked text (returned apart, `\x00<n>\x00` in its place) and
+    route segments such as `app/(auth)/x` (their brackets become `\x01` and `\x02`). Remarks are dropped."""
+    quoted: list[str] = []
+
+    def keep(match: re.Match) -> str:
+        quoted.append(match[1].strip())
+        return f" \x00{len(quoted) - 1}\x00 "
+
+    line = re.sub(r"`([^`]+)`", keep, line).replace("`", " ")
+    found = 1
+    while found:
+        line, found = ROUTE_SEGMENT.subn(lambda match: f"\x01{match[1] or match[2] or ''}\x02", line)
+
+    def remark(match: re.Match) -> str:
+        # Brackets holding nothing but paths list paths.
+        words = re.split(r"[,\s]+", match[1].strip())
+        return match[0] if all(word and _is_path(word, root) for word in words) else " "
+
+    return REMARK.sub(remark, line).replace("(", " ").replace(")", " "), quoted
+
+
+def _split_path(left: str, right: str, root: Path | None) -> bool:
+    """Whether two words with only a space between them look like one path: the first stops short of a file
+    name in a directory that is not there, and the second does not start where anything is."""
+    if "/" not in left or left.endswith("/") or re.search(r"[*?\[]", left) or "." in left.rsplit("/", 1)[-1]:
+        return False
+    if right.startswith(("./", "*", "\x00")):
+        return False
+    if root is not None and ((root / left).exists() or (root / right).exists()):
+        return False
+    return "/" not in right or root is None or not (root / right).parent.is_dir()
+
+
+def _words(chunk: str, root: Path | None) -> list[str]:
+    """The words of one comma-free piece; words that together name something in the repository are one."""
+    spans = [match.span() for match in re.finditer(r"\S+", chunk)]
     out = []
-    for word in words:
-        if not word or word in ("-", "*") or word.startswith("<"):
-            continue
-        if re.search(r"[/.*?\[]", word) or (root is not None and (root / word).exists()):
-            out.append(word.removeprefix("./"))
-        else:
-            prose.append(word)
+    i = 0
+    while i < len(spans):
+        last = i
+        if root is not None:
+            for j in range(len(spans) - 1, i, -1):
+                joined = chunk[spans[i][0]:spans[j][1]]
+                if "\x00" not in joined and (root / joined).exists():
+                    last = j
+                    break
+        out.append(chunk[spans[i][0]:spans[last][1]])
+        i = last + 1
+    return out
+
+
+def _globs(text: str, root: Path | None, prose: list[str], split: list[str]) -> list[str]:
+    """Paths in a scope line. Backticked text is one path. Outside backticks a word is a path when it has `/`,
+    `.` or a glob character, or names something in the repository; other words go to `prose`, and a path
+    broken by a space to `split`, so the brief is refused, not silently cut."""
+    out = []
+    for line in text.splitlines():
+        line, quoted = _protect(line, root)
+        for chunk in line.split(","):
+            previous = ""
+            for word in _words(chunk, root):
+                word = word.replace("\x01", "(").replace("\x02", ")")
+                if held := re.fullmatch(r"\x00(\d+)\x00", word):
+                    path, previous = quoted[int(held[1])], ""
+                    if path and path not in ("-", "*") and not path.startswith("<"):
+                        out.append(path.removeprefix("./"))
+                    continue
+                if word in ("-", "*") or word.startswith("<"):
+                    continue
+                if not _is_path(word, root):
+                    prose.append(word)
+                elif previous and _split_path(previous, word, root):
+                    split.append(f"{previous} {word}")
+                else:
+                    out.append(word.removeprefix("./"))
+                previous = word
     return out
 
 
@@ -106,6 +180,7 @@ def parse_brief(text: str, prefix: str, root: Path | None = None) -> tuple[dict,
     scope_in: list[str] = []
     scope_out: list[str] = []
     words: dict[str, list[str]] = {"In:": [], "Gate files:": []}
+    splits: dict[str, list[str]] = {"In:": [], "Gate files:": []}
     target = None
     for line in found.get("scope", "").splitlines():
         label = re.match(r"^\s*(in|out)\s*:\s*(.*)$", line, re.I)
@@ -117,7 +192,7 @@ def parse_brief(text: str, prefix: str, root: Path | None = None) -> tuple[dict,
         else:
             continue
         if target is scope_in:
-            target.extend(_globs(text, root, words["In:"]))
+            target.extend(_globs(text, root, words["In:"], splits["In:"]))
         elif text.strip():
             target.append(text.strip())  # prose by design: recorded as written, never enforced
     if found.get("scope") and not scope_in:
@@ -128,12 +203,16 @@ def parse_brief(text: str, prefix: str, root: Path | None = None) -> tuple[dict,
     vague = [item for item in done if re.fullmatch(r"(it )?(works|done|complete[sd]?|tests? pass(es)?)\W*", item, re.I)]
     if vague:
         problems.append(f"`Done means` item is not checkable: `{vague[0]}`; say what is observable and how")
-    gate_files = _globs(found.get("gate files", ""), root, words["Gate files:"])
+    gate_files = _globs(found.get("gate files", ""), root, words["Gate files:"], splits["Gate files:"])
     for kind, bad in words.items():
+        where = "`## Gate files`" if kind == "Gate files:" else f"`## Scope` `{kind}`"
         if bad:
-            where = "`## Gate files`" if kind == "Gate files:" else f"`## Scope` `{kind}`"
             problems.append(f"{where} holds words that are not paths: {', '.join(bad)}; put prose elsewhere in the "
-                            "brief (a path that does not exist yet needs `/` or an extension, e.g. `./LICENSE`)")
+                            "brief (a path that does not exist yet needs `/` or an extension, e.g. `./LICENSE`; put "
+                            "a path with a space or brackets between backticks)")
+        if splits[kind]:
+            problems.append(f"{where} holds a path with a space outside backticks: {', '.join(splits[kind])}; put it "
+                            "between backticks, or separate two paths with a comma")
     fields = {"title": title, "branch": branch, "base": named[1].rstrip(".:") if named else "",
               "scope_in": scope_in, "scope_out": scope_out, "done": done,
               "gate_files": gate_files}
@@ -141,12 +220,14 @@ def parse_brief(text: str, prefix: str, root: Path | None = None) -> tuple[dict,
 
 
 def glob_match(parts: list[str], pattern: list[str]) -> bool:
-    """Segment-wise glob: `*`, `?` and `[...]` stay inside one segment; a `**` segment spans zero or more."""
+    """Segment-wise glob: `*`, `?` and `[...]` stay inside one segment; a `**` segment spans zero or more. A segment
+    also matches itself, so a route directory such as `[id]` is found."""
     if not pattern:
         return not parts
     if pattern[0] == "**":
         return any(glob_match(parts[i:], pattern[1:]) for i in range(len(parts) + 1))
-    return bool(parts) and fnmatch.fnmatch(parts[0], pattern[0]) and glob_match(parts[1:], pattern[1:])
+    return (bool(parts) and (parts[0] == pattern[0] or fnmatch.fnmatch(parts[0], pattern[0]))
+            and glob_match(parts[1:], pattern[1:]))
 
 
 def in_scope(path: str, globs: list[str]) -> bool:
@@ -220,6 +301,7 @@ def attribution_failures(cwd: Path, base: str, head: str) -> list[str]:
 BAD_SUBJECTS = {"wip", "fix", "fixes", "update", "updates", "changes", "misc", "tmp", "temp", "test", "tests",
                 "cleanup", "review fixes", "address review"}
 FIXUP_PREFIXES = ("fixup!", "squash!", "amend!")
+TYPE_PREFIX = re.compile(r"[a-z]+(\([^)]*\))?!?: (?=\s*\S)")  # `feat: `, `fix(api)!: `, `npm: `
 
 
 def commit_settings(config: dict) -> tuple[bool, int, bool]:
@@ -233,7 +315,7 @@ def commit_settings(config: dict) -> tuple[bool, int, bool]:
     subject_max = commits.get("subject_max", 72)
     if isinstance(subject_max, bool) or not isinstance(subject_max, int) or subject_max < 20:
         raise ConfigError(f"[commits].subject_max must be a whole number of at least 20, got {subject_max!r}")
-    return commits.get("check", True), subject_max, commits.get("body", True)
+    return commits.get("check", True), subject_max, commits.get("body", False)
 
 
 def commit_problem(subject: str, body: str, trailers: str, subject_max: int, need_body: bool) -> str | None:
@@ -244,10 +326,14 @@ def commit_problem(subject: str, body: str, trailers: str, subject_max: int, nee
         return f"subject is {len(subject)} characters, over {subject_max}"
     if subject.endswith("."):
         return "subject ends with a period"
-    if not subject[0].isupper() and not subject[0].isdigit() and subject[0] != "`":
+    typed = TYPE_PREFIX.match(subject)
+    inner_capital = any(char.isupper() for char in subject.split()[0][1:])  # `iOS`, `macOS`
+    if not (typed or inner_capital or subject[0].isupper() or subject[0].isdigit() or subject[0] == "`"):
         return "subject does not start with a capital letter"
-    if subject.lower().startswith(FIXUP_PREFIXES) or subject.lower().rstrip(" .!:;,") in BAD_SUBJECTS:
-        return "subject says nothing about the change"
+    for said in (subject, subject[typed.end():] if typed else subject):
+        said = said.strip().lower()
+        if said.startswith(FIXUP_PREFIXES) or said.rstrip(" .!:;,") in BAD_SUBJECTS:
+            return "subject says nothing about the change"
     if need_body:
         in_trailers = {line.strip() for line in trailers.splitlines()}
         if not [line for line in body.splitlines() if line.strip() and line.strip() not in in_trailers]:
@@ -270,7 +356,8 @@ def commit_failures(cwd: Path, base: str, head: str, subject_max: int, need_body
         if problem := commit_problem(subject.strip(), body, trailers, subject_max, need_body):
             failures.append(f'commit {sha[:9]}: {problem}: "{subject.strip()}"')
     if failures:
-        failures.append("commit: reword them with `git rebase -i` on a fresh branch, or set `[commits] check = false`")
+        failures.append(f"commit: do not rewrite pushed commits. Make the same changes with good messages on a new "
+                        f"branch from {base}, or the owner sets `[commits] check = false`")
     return failures
 
 
@@ -295,11 +382,13 @@ MAX_SCOPE_FILES = 12
 
 def scope_size(globs: list[str], tracked: list[str]) -> int:
     """Distinct files `Scope In` covers: tracked files each entry matches, once however many entries match
-    them; a plain path that does not exist yet counts as one; a glob matching nothing counts none."""
+    them; a plain path that does not exist yet counts as one; a glob matching nothing counts none. A segment
+    that is all `[...]` is a route directory in a plain path."""
     files: set[str] = set()
     for glob in globs:
         matched = [path for path in tracked if in_scope(path, [glob])]
-        files.update(matched or ([] if any(ch in glob for ch in "*?[") else [glob.rstrip("/")]))
+        plain = not re.search(r"[*?\[]", re.sub(r"(?<![^/])\[[^\]/]*\](?![^/])", "", glob))
+        files.update(matched or ([glob.rstrip("/")] if plain else []))
     return len(files)
 
 
