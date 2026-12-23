@@ -95,7 +95,7 @@ The fresh worktree holds no ignored files (`node_modules`, `.venv`, generated co
 
 A command that `[done].run`, `[verify].run` or `[verify].setup` runs may not hold an unquoted `&&`, `||`, `|`, `;`, `>`, `<` or `&`: it is run without a shell, so only the first program would run, with the rest as its arguments. That is a config error. Put it in a script or `bash -c '...'`; quoted and escaped operators are legal.
 
-When a gate is stopped (time limit, Ctrl-C, SIGTERM), its processes are asked to end first, with SIGTERM, or SIGINT for one that catches only that, and killed 5 seconds later. A heavy build's `heavy` gets SIGTERM and 10 seconds.
+When a gate is stopped (time limit, Ctrl-C, SIGTERM), its processes are asked to end first, with SIGTERM, or SIGINT for one that catches only that, and killed 5 seconds later. Telling which a process catches needs `/proc`; without it (macOS) all of them get SIGINT, so one that catches only SIGTERM ends without cleaning up. A heavy build's `heavy` gets SIGTERM and 10 seconds.
 
 The slop settings, gates and `[done.expect]` come from `origin/<default>`'s `.nonslop.toml`, not the branch's own, so a branch cannot switch off what judges it; when the default branch has none yet (a wiring branch), the branch's own is used and a `note:` line says so.
 
