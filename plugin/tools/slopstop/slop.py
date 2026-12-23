@@ -463,9 +463,9 @@ STUB = re.compile(
     r"throw\s+new\s+Error\(\s*['\"`][^'\"`]*not\s+implemented",
     re.I,
 )
-# `XXX-XXX-XXXX` is a placeholder for digits, not a marker
+# groups of X joined by dashes or dots mask the digits of a number, so they are not a marker
 TODO_COMMENT = re.compile(r"\b(?:TODO|FIXME|HACK)\b|(?<![-.(])\bXXX\b(?![-.]?X)")
-# a TODO that names its issue is tracked work: advisory
+# a marker that names its issue is tracked work: advisory
 TRACKED_TODO = re.compile(r"\b(?:TODO|FIXME)\b(?:\s*\(\s*(?:[\w./-]+)?#\d+\s*\)|.*https?://\S+/(?:issues?|browse)/[\w-]*\d)")
 CHAT = re.compile(  # strong: talks to the user / about the edit itself
     r"\bas (you )?(requested|asked|mentioned|discussed)\b|\bper (your|the user'?s?) request\b|"
@@ -1235,7 +1235,7 @@ def judge_names(findings: list[Finding], root: Path, diffs: dict[str, FileDiff])
     before = [sh(["git", "show", f"{d.base}:{p}"], root).stdout
               for p, d in diffs.items() if d.base and not d.new_file]
     for f in named:
-        name = BAD_NAME.sub("", f.name)  # type: ignore[attr-defined]  # what it would be a variant of
+        name = BAD_NAME.sub("", f.msg.split("`")[1])  # what it would be a variant of
         rx = re.compile(DEFINES + re.escape(name) + r"\b", re.M)
         texts = [current_text(diffs[f.file], root) or "", *before]
         if not name or not any(rx.search(t) for t in texts):
@@ -1386,7 +1386,6 @@ def lexical_checks(fd: FileDiff, root: Path, cfg: dict) -> list[Finding]:
             if BAD_NAME.search(name) and not BAD_NAME_OK.match(name):
                 out.append(Finding("versioned-name", p, n, f"versioned/hedged name `{name}`",
                                    hint="replace the original instead of adding a variant", text=t))
-                out[-1].name = name  # type: ignore[attr-defined]
         if not test and DEBUG.search(CONSOLE.sub("", t) if script else t):
             out.append(Finding("debug-leftover", p, n, f"debug leftover: {t.strip()[:60]}", text=t))
 
