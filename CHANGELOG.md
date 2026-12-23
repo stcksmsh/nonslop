@@ -9,6 +9,14 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.119
+
+The gate checks now judge a command behind a shell keyword (`if ...; then git commit --no-verify`, `while ! ...`, `{ ...; }`, `do sed -i ...`), which passed before. A `find -exec` that only reads (`grep`, `cat`, `head`, `tail`, `wc`, `ls`) is no longer refused.
+
+A new test setup file is no longer refused when it controls no existing check: a `conftest.py` without collection or outcome hooks, a jest, vitest, mocha or karma config in a new subdirectory, or a config below `docs/` or `examples/`. It must be written with `Edit` or `Write`, and `slop check` reports it as an advisory.
+
+Upgrade: nothing.
+
 ## 0.2.118
 
 The guard now also judges a rebase, `git reset`, rebasing pull or `filter-branch` against the branch's own remote counterpart, not on `HEAD` alone: with a local commit on top of a pushed one, rewriting the pushed one is refused, while rewriting only local commits (`git reset` of them, `git rebase -i HEAD~1`) stays allowed. Where the guard cannot tell the directory, the branch or the commits (a variable, a repository the command itself makes, a `git switch` before it), only the earlier check of `HEAD` applies. When git fails or hangs in a repository that opens while a rewrite or an `--amend` is judged, the call is refused.

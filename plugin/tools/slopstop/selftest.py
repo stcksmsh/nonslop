@@ -1124,6 +1124,41 @@ def edit_checks(check, slop, kit: Path) -> None:
             check(f"{'blocks' if blocked else 'passes'} {name}", denied[path] == blocked and bool(rules) == blocked,
                   f"hook denied={denied[path]} check={rules}")
 
+def reach_checks(check, slop) -> None:
+    """What the gate checks reach: commands behind shell keywords, a reading `find`, and new gate files."""
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        git(root, "init", "-q", "-b", "main")
+        git(root, "config", "user.email", "t@t")
+        git(root, "config", "user.name", "t")
+        (root / "app").mkdir()
+        (root / "app" / "a.js").write_text("1;\n")
+        git(root, "add", "-A")
+        git(root, "commit", "-qm", "base")
+        cfg = slop.load_config(root)
+        for command, refused in (("if true; then git commit --no-verify -m x; fi", True),
+                                 ("{ rm conftest.py; }", True), ("echo if git commit --no-verify", False),
+                                 ("find . -name conftest.py -exec grep -l x {} +", False),
+                                 ("find . -name conftest.py -exec rm {} +", True)):
+            hit = slop.bash_verdict(command, root, cfg)
+            check(f"{'refuses' if refused else 'passes'} `{command}`", bool(hit) == refused, hit)
+        cases = (("new/conftest.py", "import os\n", "warn"),
+                 ("hook/conftest.py", "def pytest_runtest_call():\n    pass\n", "block"),
+                 ("new/jest.config.js", "1;\n", "warn"), ("app/jest.config.js", "1;\n", "block"),
+                 ("docs/ruff.toml", "line-length = 1\n", "warn"), ("src/ruff.toml", "line-length = 1\n", "block"))
+        for path, text, sev in cases:
+            payload = {"tool_name": "Write", "tool_input": {"file_path": str(root / path), "content": text}}
+            hit = slop.pre_verdict(payload, root, cfg)
+            check(f"the hook {'refuses' if sev == 'block' else 'passes'} a new {path}",
+                  bool(hit) == (sev == "block"), hit)
+        for path, text, _ in cases:
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).write_text(text)
+        found = slop.run_checks(root, slop.collect_diff(root, "base", "HEAD"), cfg, fast=True)
+        for path, _, sev in cases:
+            got = [f.sev for f in found if f.file == path and f.rule == "gate-tampered"]
+            check(f"check reports a new {path} as {sev}", got == [sev], got)
+
 def timing_checks(check, slop) -> None:
     line = "x=" + "a/2+" * 50000 + "1;"
     chain = "".join(f"def h{i}():\n    h{i + 1}()\n    h{i + 1}()\n\n" for i in range(22))
@@ -1254,6 +1289,7 @@ def main(kit: Path) -> int:
 
         edit_checks(check_edit, slop, kit)
         timing_checks(check_edit, slop)
+        reach_checks(check_edit, slop)
 
         # ---------------- hook behaviour
         def run_hook(ev, payload, optin=True):

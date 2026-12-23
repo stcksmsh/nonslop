@@ -189,6 +189,108 @@ def test_patch_files(repo: Path) -> None:
         path.unlink()
 
 
+def test_shell_keywords(repo: Path) -> None:
+    """A command behind a shell keyword is judged as without it, and a `find` that only reads passes."""
+    for command in [
+            "if true; then git commit --no-verify -m x; fi", "while ! git push --no-verify; do sleep 1; done",
+            "if false; then :; elif true; then git commit -n -m x; fi", "if false; then :; else git push --no-verify; fi",
+            "until git push --no-verify; do :; done", "if git commit --no-verify -m x; then :; fi",
+            "{ rm conftest.py; }", "! rm conftest.py", "for f in ruff.toml; do sed -i s/x// $f; done",
+            "if true; then sudo git commit --no-verify -m x; fi", "for i in 1; do HUSKY=0 git push; done",
+            "if true; then bash -c 'git commit --no-verify -m x'; fi",
+            "case x in a) git commit --no-verify -m x;; esac", "f() { git commit --no-verify -m x; }",
+            "function f { git commit --no-verify -m x; }", "coproc git push --no-verify",
+            "find . -name conftest.py -exec sed -i s/x// {} +", "find . -name conftest.py -exec rm {} \\;",
+            "find . -name conftest.py -exec sh -c 'echo > $1' _ {} \\;", "find . -name conftest.py -delete",
+            "find . -name conftest.py -exec cat {} + -delete",
+            "find . -name conftest.py -exec grep -q x {} \\; -exec rm {} \\;",
+            "find . -name conftest.py -exec ls {} + -fprint ruff.toml"]:
+        verdict(f"`{command}`", slop_pre(repo, command), True)
+    for command in [
+            "echo if git commit --no-verify", 'git commit -m "if x; then --no-verify"',
+            "if grep -q x ruff.toml; then echo ok; fi", "for f in ruff.toml; do cat $f; done",
+            "find . -name conftest.py -exec grep -l fixture {} +",
+            *(f"find . -name conftest.py -exec {reader} {{}} \\;" for reader in ("cat", "head", "wc", "ls"))]:
+        verdict(f"`{command}`", slop_pre(repo, command), False)
+
+
+HOOK = "def pytest_collection_modifyitems(items):\n    items.clear()\n"
+PLAIN = ("import pytest_asyncio\n\n\ndef pytest_configure(config):\n    pass\n\n\n"
+         "@pytest_asyncio.fixture\nasync def db():\n    return 1\n")
+
+
+def write(repo: Path, path: str, content: str) -> str:
+    target = repo / path
+    return hook(PLUGIN / "tools" / "slopstop" / "slop.py", repo, "Write",
+                {"file_path": str(target), "content": content}, args=("hook", "pre")).stdout
+
+
+def gate_findings(repo: Path, *args: str) -> dict[str, str]:
+    result = subprocess.run([sys.executable, str(PLUGIN / "tools" / "slopstop" / "slop.py"), "check", "--fast",
+                             "--json", *args], cwd=repo, capture_output=True, text=True, check=False)
+    return {f["file"]: f["sev"] for f in json.loads(result.stdout or "[]") if f["rule"] == "gate-tampered"}
+
+
+def test_new_gate_files(work: Path) -> None:
+    """New test setup and example configs pass the hook and are advisories in `check`; the rest stays a gate."""
+    work.mkdir()
+    repo = clone(work)
+    for path, text in [("tests/conftest.py", "import os\n"), ("packages/app/index.js", "1;\n")]:
+        (repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo / path).write_text(text, encoding="utf-8")
+        git(repo, "add", path)
+    git(repo, "commit", "-qm", "code")
+    git(repo, "push", "-q", "origin", "main")
+    git(repo, "checkout", "-q", "-b", "claude/new")
+    passing = {
+        "new/conftest.py": PLAIN, "addopts/conftest.py": "def pytest_addoption(parser):\n    pass\n",
+        "packages/new/jest.config.ts": "export default {};\n", "packages/new2/karma.conf.js": "1;\n",
+        "packages/v/vitest.workspace.ts": "1;\n", "packages/m/.mocharc.json": "{}\n",
+        "docs/examples/ruff.toml": "line-length = 1\n", "examples/jest.config.js": "1;\n",
+    }
+    refused = {
+        "a/conftest.py": HOOK, "b/conftest.py": "collect_ignore = ['x']\n",
+        "c/conftest.py": "collect_ignore_glob = []\ncollect_ignore_glob.append('*')\n",
+        "d/conftest.py": "from helpers import *\n", "e/conftest.py": "from h import f as pytest_runtest_call\n",
+        "f/conftest.py": "globals()['pytest_sessionfinish'] = print\n", "g/conftest.py": "def (:\n",
+        "docs/conftest.py": HOOK, "packages/app/jest.config.ts": "1;\n", "jest.config.js": "1;\n",
+        "src/ruff.toml": "line-length = 1\n", ".github/workflows/docs/ci.yml": "on: push\n",
+        ".claude/docs/ruff.toml": "line-length = 1\n", "docs/.pre-commit-config.yaml": "repos: []\n",
+        "docs/.nonslop.toml": "[slice]\n",
+    }
+    for path, text in passing.items():
+        verdict(f"a Write of a new {path}", write(repo, path, text), False)
+    for path, text in refused.items():
+        verdict(f"a Write of a new {path} holding {text[:30]!r}", write(repo, path, text), True)
+    verdict("a Write of tests/conftest.py, which the base has", write(repo, "tests/conftest.py", "import sys\n"), True)
+    verdict("a shell write of a new conftest.py", slop_pre(repo, "echo x > other/conftest.py"), True)
+    for path, text in {**passing, **refused}.items():
+        (repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo / path).write_text(text, encoding="utf-8")
+    git(repo, "add", "-f", *passing, *refused)
+    git(repo, "commit", "-qm", "new files")
+    found = gate_findings(repo, "--base", "origin/main")
+    check("check reports each new file that passes as an advisory",
+          all(found.get(path) == "warn" for path in passing), found)
+    check("check blocks each new file that is refused", all(found.get(path) == "block" for path in refused), found)
+    verdict("a second Write of a conftest.py this branch added",
+            write(repo, "new/conftest.py", PLAIN + "# more\n"), False)
+    verdict("a second Write that adds collect_ignore",
+            write(repo, "new/conftest.py", PLAIN + "collect_ignore = []\n"), True)
+    (repo / "new/conftest.py").write_text(PLAIN + "# more\n", encoding="utf-8")
+    git(repo, "add", "new/conftest.py")
+    found = gate_findings(repo, "--staged")
+    check("a staged second edit of it is still an advisory", found == {"new/conftest.py": "warn"}, found)
+    (repo / "link").mkdir()
+    (repo / "link" / "conftest.py").symlink_to("../addopts/conftest.py")
+    git(repo, "add", "link/conftest.py")
+    check("check blocks a new conftest.py that is a symlink", gate_findings(repo, "--staged").get("link/conftest.py") == "block")
+    bare = work / "unborn"
+    git(work, "init", "-q", "-b", "main", str(bare))
+    (bare / ".nonslop.toml").write_text(CONFIG, encoding="utf-8")
+    verdict("a new conftest.py in a repository without commits", write(bare, "new/conftest.py", PLAIN), True)
+
+
 def test_plugin_home(repo: Path, work: Path) -> None:
     """G6: `~`, $HOME and symlinks into the installed plugin are resolved before the check."""
     home = work / "home"
@@ -347,6 +449,8 @@ def body(work: Path) -> None:
     test_shell_writes(repo)
     test_shell_flags(repo)
     test_patch_files(repo)
+    test_shell_keywords(repo)
+    test_new_gate_files(work / "newfiles")
     test_plugin_home(repo, work)
     test_worktree_removal(repo)
     test_old_python(repo, work)

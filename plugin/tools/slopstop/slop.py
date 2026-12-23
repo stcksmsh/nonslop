@@ -137,6 +137,11 @@ PROTECTED_DEFAULT = [
     # the gate's own state: retry counters and the hit log
     ".git/slopstop/**", "*/slopstop/stop.json", "*/slopstop/released.json", "*/slopstop/hits.jsonl",
 ]
+# Test runner setup that a new package brings with it; new_gate_passes lets these in where no code was.
+RUNNER_CONFIGS = ("jest.config.*", "vitest.config.*", "vitest.workspace.*", ".mocharc*", "karma.conf.*")
+# nonslop's own settings and git hook managers: new ones are as much a gate as changed ones
+NEVER_NEW = {".slop.toml", ".nonslop.toml", ".pre-commit-config.yaml", "lefthook.yml", "lefthook-local.yml",
+             ".lefthook.yml"}
 # Scripts a project names as a gate command are gates too (see gate_scripts).
 SCRIPT_SUFFIXES = (".sh", ".bash", ".zsh", ".ps1", ".cmd", ".bat")
 TASK_FILES = {"make": ("Makefile", "makefile", "GNUmakefile"), "just": ("justfile", "Justfile", ".justfile"),
@@ -1118,6 +1123,21 @@ def comment_part(line: str, lang: str | None) -> str | None:
         return s
     return None
 
+def gate_change(fd: FileDiff, root: Path, cfg: dict) -> Finding:
+    """The finding for a protected file the diff adds or edits: advisory when new_gate_passes."""
+    try:
+        text = (root / fd.path).read_text(errors="replace")
+    except OSError:
+        text = None
+    # a staged diff is against HEAD, which holds the files this branch already added
+    base = resolve_base(root, cfg) if fd.base == "HEAD" else fd.base
+    line = min(fd.added) if fd.added else 1
+    if text is not None and new_gate_passes(root, fd.path, text, base, cfg):
+        return Finding("gate-tampered", fd.path, line, "new test setup or example config file", sev="warn",
+                       hint="reviewer: check that it changes nothing that judges existing code")
+    return Finding("gate-tampered", fd.path, line, "lint/CI/hook config changed",
+                   hint="revert; only the human edits gates")
+
 def lexical_checks(fd: FileDiff, root: Path, cfg: dict) -> list[Finding]:
     out: list[Finding] = []
     p, lang = fd.path, lang_of(fd.path, root)
@@ -1135,8 +1155,7 @@ def lexical_checks(fd: FileDiff, root: Path, cfg: dict) -> list[Finding]:
         return out
 
     if is_protected(p, cfg) and fd.base:
-        out.append(Finding("gate-tampered", p, min(fd.added) if fd.added else 1,
-                           "lint/CI/hook config changed", hint="revert; only the human edits gates"))
+        out.append(gate_change(fd, root, cfg))
     else:
         mf = Path(p).name
         if mf in MANIFEST_LINT and fd.base:
@@ -1312,6 +1331,65 @@ def dependency_findings(fd: FileDiff, root: Path) -> list[Finding]:
 def is_protected(p: str, cfg: dict) -> bool:
     pats = PROTECTED_DEFAULT + list(cfg.get("protected", []))
     return any(fnmatch.fnmatch(p, g) or fnmatch.fnmatch(Path(p).name, g) for g in pats)
+
+def absent_in(root: Path, base: str, path: str) -> bool:
+    """Whether commit `base` has nothing at `path` (with a trailing `/`: below it). False when git cannot tell."""
+    r = sh(["git", "ls-tree", base, "--", path], root)
+    return r.returncode == 0 and not r.stdout
+
+def new_gate_passes(root: Path, p: str, text: str, base: str, cfg: dict) -> bool:
+    """Whether the protected file `p`, holding `text`, is one a change may add: not in `base`, matched by
+    its name alone, and test setup that controls no existing check or a config below docs or examples."""
+    path = Path(p)
+    matched = [g for g in PROTECTED_DEFAULT if fnmatch.fnmatch(p, g) or fnmatch.fnmatch(path.name, g)]
+    if (any("/" in g or g in NEVER_NEW for g in matched) or ".claude" in path.parts
+            or any(fnmatch.fnmatch(p, g) or fnmatch.fnmatch(path.name, g) for g in cfg.get("protected", []))):
+        return False
+    # a link's target, and a nested repository's files, are not what `base` lists under this path
+    if (root / p).is_symlink() or any((root / d / ".git").exists() for d in path.parents if d.name):
+        return False
+    if not absent_in(root, base, p):
+        return False
+    if path.name == "conftest.py":
+        return plain_conftest(text)
+    if {"docs", "examples"} & set(path.parts[:-1]):
+        return True
+    return (all(g in RUNNER_CONFIGS for g in matched) and len(path.parts) > 1
+            and absent_in(root, base, f"{path.parent.as_posix()}/"))
+
+# what a conftest.py decides about other tests: which are collected, and through pytest's hooks how they end
+IGNORES = re.compile(r"collect_ignore(_glob)?")
+HOOKS = re.compile(r"pytest_(?!(configure|addoption|generate_tests)$)\w+")
+
+def plain_conftest(text: str) -> bool:
+    """Whether a conftest.py names no collect_ignore list and defines no hook that controls collection or
+    outcomes. A hook counts where it is bound or named in a string, so `pytest_asyncio.fixture` does not.
+    Text that does not parse is not plain."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            tree = ast.parse(text.encode("utf-8", "replace"))  # as bytes, so a coding cookie applies
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return False
+    for node in ast.walk(tree):
+        bound, used = [], []
+        if isinstance(node, ast.ImportFrom):
+            bound = [a.asname or a.name for a in node.names]
+        elif isinstance(node, ast.Import):
+            bound = [a.asname for a in node.names]
+        elif isinstance(node, (ast.Name, ast.Attribute)):
+            name = node.id if isinstance(node, ast.Name) else node.attr
+            (used if isinstance(node.ctx, ast.Load) else bound).append(name)
+        elif isinstance(node, ast.Constant):
+            bound = [node.value]
+        elif isinstance(node, ast.keyword):
+            bound = [node.arg]
+        elif not isinstance(node, ast.alias):
+            bound = [getattr(node, "name", None)]
+        if "*" in bound or any(isinstance(n, str) and IGNORES.fullmatch(n) for n in bound + used) \
+                or any(isinstance(n, str) and HOOKS.fullmatch(n) for n in bound):
+            return False
+    return True
 
 # --------------------------------------------------------------------------- function growth (Python)
 # Fixed limits, from what fired on real commits: lower ones fire on ordinary work.
@@ -1961,6 +2039,8 @@ INLINE_CODE = {"python", "python3", "node", "perl", "ruby", "php", "deno", "bun"
 CODE_WRITES = re.compile(r"open\([^)]*,\s*['\"][wax+]|\bwrite|unlink|\bremove|\brename|\breplace\(|shutil|truncate|rmSync|\bos\.|['\"]\+?>")
 AWKS = {"awk", "gawk", "mawk", "nawk"}
 FIND_ACTIONS = {"-delete", "-exec", "-execdir", "-ok", "-okdir"}
+# programs `find -exec` may run without changing what it found
+FIND_READS = {"grep", "egrep", "fgrep", "cat", "head", "tail", "wc", "ls"}
 XARGS = re.compile(r"(?:^|[\s|;&(])(?:\S*/)?xargs\b")
 VARIABLE = re.compile(r"\$(?:\{(\w+)\}|(\w+))")
 # git apply/am options whose value is the next word; any other word is a patch file
@@ -2080,6 +2160,14 @@ def named_gate(text: str, root: Path, cfg: dict, bases: list[Path]) -> str | Non
                 return t
     return None
 
+def find_changes(args: list[str]) -> bool:
+    """Whether a `find` with these arguments may delete or write, not only read what it finds."""
+    if not FIND_ACTIONS & set(args):
+        return False
+    return any(a == "-delete" or a.startswith(("-fprint", "-fls"))
+               or (a in FIND_ACTIONS and "".join(args[i + 1:i + 2]) not in FIND_READS)
+               for i, a in enumerate(args))
+
 def opaque_text(c, cmd: str, SH) -> str | None:
     """For a command whose writes its arguments do not show, the text that may name what it writes:
     code fed to an interpreter or shell (a heredoc, a pipe), a script's arguments, an awk program that
@@ -2090,7 +2178,7 @@ def opaque_text(c, cmd: str, SH) -> str | None:
         program = " ".join(args)
         return program if re.search(r">|\|\s*\"|\bsystem\s*\(|\binplace\b", program) else None
     if c.prog == "find":
-        return " ".join(args) if FIND_ACTIONS & set(args) else None
+        return " ".join(args) if find_changes(args) else None
     g = SH.git_call(c)
     if g and g.sub in ("apply", "am"):
         return cmd  # a patch on stdin is in the text; patch files are read by patch_reason
@@ -2244,7 +2332,7 @@ def patch_reason(c, g, root: Path, cfg: dict, bases: list[Path],
 def bash_verdict(cmd: str, root: Path, cfg: dict, cwd: Path | None = None,
                  subagent: bool = False) -> tuple[str, str, str] | None:
     import shellcmd as SH
-    simples = SH.parse(cmd)
+    simples = SH.parse(cmd, keywords=True)
     # every directory a `cd` in the command may lead to; whether it ran first is not known, so each counts
     bases = [cwd or root]
     for c in simples:
@@ -2333,7 +2421,7 @@ def pre_verdict(inp: dict, root: Path, cfg: dict) -> tuple[str, str, str] | None
     if not fp:
         return None
     p = rel(root, fp)
-    if is_protected(p, cfg):
+    if is_protected(p, cfg) and not new_gate_passes(root, p, new, resolve_base(root, cfg), cfg):
         return "gate-tampered", p, f"`{p}` is a lint/CI/hook gate; only the owner approves a change to it"
     name = Path(p).name
     if name in MANIFEST_LINT and lint_lines(name, old) != lint_lines(name, new):

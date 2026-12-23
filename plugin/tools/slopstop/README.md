@@ -16,7 +16,9 @@ existing OSS tools, keeps only findings on lines the agent added, adds checks no
 **Only new code counts.** The diff base is `auto`: merge-base with the default branch (or `HEAD` when you're
 on it), plus uncommitted and untracked files. Legacy findings never show up unless the agent touches them.
 
-**Gate files in commands.** A Bash command is refused when it writes a gate file visibly (a redirect, `sed -i`, `tee`, `cp`/`mv` onto it, a formatter or fixer given it, `ruby -i` or `perl -i`, a script told `--out`, `--output` or `--junitxml`), or when inline code, a heredoc or a program on stdin names one. A script or module may be given one as an argument (`pytest tests/conftest.py`); if it rewrote the file, the diff check reports `gate-tampered`.
+**Gate files in commands.** A Bash command is refused when it writes a gate file visibly (a redirect, `sed -i`, `tee`, `cp`/`mv` onto it, a formatter or fixer given it, `ruby -i` or `perl -i`, a script told `--out`, `--output` or `--junitxml`), or when inline code, a heredoc or a program on stdin names one. A script or module may be given one as an argument (`pytest tests/conftest.py`); if it rewrote the file, the diff check reports `gate-tampered`. A command behind a shell keyword (`if ...; then`, `do`, `{`, `!`) is judged like any other, and `find -exec` of a program that only reads (`grep`, `cat`, `head`, `tail`, `wc`, `ls`) passes.
+
+**New gate files.** A file the diff base does not have passes `Edit`/`Write` and is an advisory in `check` when it is a `conftest.py` with no `collect_ignore` and no `pytest_*` hook beyond `pytest_configure`, `pytest_addoption` and `pytest_generate_tests`; a jest, vitest, mocha or karma config in a subdirectory the base has nothing under; or a config protected by name alone below `docs/` or `examples/`. Workflows, git hooks, `.claude/`, the gate's own settings and `protected` entries stay refused.
 
 **Loop breaker.** If Stop blocks on the same findings `stop_retries` (2) times in a row, it lets the agent stop
 and shows you the list instead of looping forever. Advisory-only findings get a single look, then pass.

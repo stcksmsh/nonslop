@@ -153,7 +153,19 @@ Agents may not edit what decides whether their work passes without the owner's a
 - anything in `[slop] protected`;
 - slopstop's own state: its hit log and retry counters.
 
-The full list is `PROTECTED_DEFAULT` in [tools/slopstop/slop.py](../../plugin/tools/slopstop/slop.py). nonslop's own state, `<scratch>/nonslop/` (logs, slice records, retry counters), is not on that list: the guard denies edits and shell writes there as `path-guard` (see [Hooks](#hooks)).
+The full list is `PROTECTED_DEFAULT` in [tools/slopstop/slop.py](../../plugin/tools/slopstop/slop.py).
+
+**New files that pass.** A file that the diff's base commit does not have judged nothing yet, so these may be added, through `Edit` or `Write` only (a shell write stays refused, since its content is not judged):
+
+- a `conftest.py` that names no `collect_ignore` or `collect_ignore_glob` and defines no `pytest_*` hook other than `pytest_configure`, `pytest_addoption` and `pytest_generate_tests` (`pytest_plugins` and `import *` are refused too, since either can bring hooks in; so is a file that does not parse). Suppressions and skips are judged as in any file;
+- a `jest.config.*`, `vitest.config.*`, `vitest.workspace.*`, `.mocharc*` or `karma.conf.*` in a directory below the repository root under which the base has no file;
+- a file protected by its name alone below a `docs` or `examples` directory (`docs/examples/ruff.toml`); `conftest.py` is judged by the first rule.
+
+Everything else stays refused, new or not: workflows, git hooks and their managers' files, `.claude/**`, nonslop's own files and anything in `[slop] protected`. `slop check` reports a file that passes as an advisory `gate-tampered` finding, which does not fail `slice verify`. When git cannot say whether the file is new (no commit yet), it is refused. A second edit of a file the branch added passes by the same rules. The `PreToolUse` hook compares with the default branch: in a slice based on another branch, a protected file that only that branch has can pass the hook as new, and `slice verify` still refuses it.
+
+In a `find`, `-exec` of `grep`, `egrep`, `fgrep`, `cat`, `head`, `tail`, `wc` or `ls` only reads and may name a gate file. A command behind a shell keyword (`then`, `do`, `{`, `!`, a `case` arm, a function body) is judged like any other.
+
+nonslop's own state, `<scratch>/nonslop/` (logs, slice records, retry counters), is not on that list: the guard denies edits and shell writes there as `path-guard` (see [Hooks](#hooks)).
 
 **An owner-approved gate change.** When you approve a change to a gate file for one slice, the coordinator adds a `## Gate files` section to the brief listing exactly those paths (globs stay inside one path segment). `slice verify` then passes `gate-tampered` on those paths and prints `owner-approved gate change: <path>`; any other gate path still fails. A builder's gate edit still needs the owner's answer to the prompt, or is denied where nobody can answer, so the coordinator applies the approved change itself through the GitHub API, or hands the owner a ready-to-run script for it.
 
