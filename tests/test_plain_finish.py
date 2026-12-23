@@ -97,6 +97,7 @@ def test_blocks_once_then_passes(work: Path) -> None:
         check(f"a failing gate blocks a plain session on {where}",
               code == 2 and "gate 'test' failed" in err and "`python3 check.py`" in err and "full log:" in err
               and "Fix it if your change caused it" in err, (code, err))
+        check(f"and asks for the full report again on {where}", "give your full final report again" in err, err)
         (path / "check.py").write_text("print('ok')\n", encoding="utf-8")
         code, out, err = stop(path, "s", active=True)
         check(f"and it passes once fixed on {where}", code == 0 and out == "" and logged(path)[-1]["decision"] == "pass",

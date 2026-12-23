@@ -129,6 +129,7 @@ def test_blocks_then_passes(work: Path) -> None:
             check(f"a finding {where} blocks a plain session",
                   code == 2 and "app.py:4" in err and "files this session changed" in err
                   and "do not undo it: tell the user" in err and "older than" not in err, (code, err))
+            check(f"and asks for the full report again {where}", "give your full final report again" in err, err)
             (commit if how == "committed" else write)(path, "app.py", CLEAN + "\n\nTWO = 2\n")
             result = stop(path, active=True)
             check(f"and it passes once fixed {where}", quiet(result), result)

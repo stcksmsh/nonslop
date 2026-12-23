@@ -82,11 +82,12 @@ if TOO_OLD and __name__ == "__main__":  # only a wired project gets here; exit 0
 import slices  # noqa: E402
 from gates import DEADLINE_S, cannot_run, config_error, run_gate, run_gates  # noqa: E402
 from log_event import OWNERS, append, worktree_branches, worktree_stamp  # noqa: E402
-from nonslop_config import (BUILDER, HANDBACK_DENIALS, ConfigError, branch_pulls_path, default_branch, git_out,  # noqa: E402
-                            handback_checked, handback_denials, handback_report, last_handback, load_checked_config,
-                            load_config, main_root, note_handback, pull_from_rest, read_hook_input, read_json, released_by, scratch_dir, self_fix,
-                            session_file, start_dir, started_here, state_dir, tree_state, unchanged_since_start, with_findings,
-                            worktree_root, write_json)
+from nonslop_config import (BUILDER, FINAL_REPORT, HANDBACK_DENIALS, ConfigError, branch_pulls_path,  # noqa: E402
+                            default_branch, git_out, handback_checked, handback_denials, handback_report,
+                            last_handback, load_checked_config, load_config, main_root, missing_base, note_handback,
+                            pull_from_rest, read_hook_input, read_json, released_by, scratch_dir, self_fix,
+                            session_file, start_dir, started_here, state_dir, tree_state, unchanged_since_start,
+                            with_findings, worktree_root, write_json)
 
 DEFAULT_REQUIRE = ["clean_tree", "pushed", "pr"]
 PLAIN_BUDGET_S = 120  # all the gates of one plain stop: it comes after every turn, so it must stay short
@@ -195,6 +196,8 @@ def check_scope(config: dict, cwd: Path, branch: str) -> str | None:
     if against and git_out(["rev-parse", "--verify", "-q", f"origin/{against}"], cwd)[0] != 0:
         return (f"the slice's base `origin/{against}` is not in this clone, so its scope cannot be checked: "
                 f"`git fetch origin {against}`")
+    if problem := missing_base(cwd, against):
+        return problem
     stray = slices.outside_scope(record, changed_files(cwd, against)) if record else []
     if not stray:
         return None
@@ -393,6 +396,7 @@ def plain_stop(config: dict, root: Path, cwd: Path, hook_input: dict, log) -> in
         print(f"  - {problem}", file=sys.stderr)
     print("Fix it if your change caused it or the fix is part of the task; otherwise tell the user which gate "
           "fails and why, then stop.", file=sys.stderr)
+    print(FINAL_REPORT, file=sys.stderr)
     return 2
 
 
@@ -668,6 +672,8 @@ def check(hook_input: dict, report: str | None, let_go: list[str] | None = None)
         # exit 1 would let the session end unchecked; a config nobody can read blocks instead
         print(f"nonslop done-check: .nonslop.toml is invalid, so the slice cannot be checked: {error}",
               file=sys.stderr)
+        if report is None:
+            print(FINAL_REPORT, file=sys.stderr)
         return 2
     if loaded is None:
         return 0
@@ -765,6 +771,8 @@ def check(hook_input: dict, report: str | None, let_go: list[str] | None = None)
                   "outside your scope, hand back a report that starts with BLOCKED, naming the file, with a "
                   "`tried:` line (what you did to fix it yourself) and a `needs:` line (what it needs).",
                   file=sys.stderr)
+        else:
+            print(FINAL_REPORT, file=sys.stderr)
         return 2
     if report is not None:
         print("Your report was not delivered. Fix this and call SubagentHandback again; if you cannot, "
@@ -772,6 +780,7 @@ def check(hook_input: dict, report: str | None, let_go: list[str] | None = None)
               "yourself) and a `needs:` line (what it needs).", file=sys.stderr)
     else:
         print("If you cannot resolve this, end with a report that starts with BLOCKED.", file=sys.stderr)
+        print(FINAL_REPORT, file=sys.stderr)
     return 2
 
 

@@ -39,7 +39,7 @@ import gate
 import slices
 from gates import config_error, run_gates
 from nonslop_config import (ConfigError, apply_profile, default_branch, git_out, load_config, main_root,
-                            no_attribution, pull_from_rest, read_json, state_dir, usage_error)
+                            missing_base, no_attribution, pull_from_rest, read_json, state_dir, usage_error)
 
 VERDICTS = ("clean", "minor", "must-fix")
 
@@ -214,6 +214,9 @@ def cmd_verify(args: list[str]) -> int:
         if remote_head(main, branch, fetch=False):
             sys.exit(f"nonslop: `{branch}` is not on origin: push it, then verify (verify checks the pushed head)")
         sys.exit(f"nonslop: no branch `{branch}` on origin or locally")
+    # Without it the config judged by would be the branch's own, and scope and slop checks would have no base.
+    if problem := missing_base(main, default, head):
+        sys.exit(f"nonslop: {problem}")
     record = slices.load(config, main, branch)
     if not record.get("scope_in"):
         sys.exit("nonslop: no slice record: run `nonslop slice new <brief>` first")
@@ -249,8 +252,11 @@ def cmd_verify(args: list[str]) -> int:
                 log.unlink()
         except OSError:  # another verify pruned it first
             continue
-    for left in tree.parent.glob(f"{head[:12]}*"):  # leftovers of interrupted verifies of this head
-        pid = left.name[13:]
+    for left in tree.parent.glob("*"):  # leftovers of interrupted verifies, of any head
+        named = re.fullmatch(r"[0-9a-f]{12}(?:-(\d+))?", left.name)
+        if not named:
+            continue
+        pid = named[1] or ""
         # A pid that is ours, or one still running past any verify's length, was reused after a killed verify.
         live = pid.isdigit() and int(pid) != os.getpid() and pid_running(int(pid))
         try:

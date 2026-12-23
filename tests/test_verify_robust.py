@@ -1,12 +1,14 @@
 """The gates share one deadline, the gate cache keys on expect and timeout, concurrent verifies of one
 head keep their own trees and gate logs, leftover verify trees of a reused pid are removed, a hung slop
-check fails verify (with or without gate files), and a crashed slop-stop still notes its hand-back, as not
-passed. Run: python3 tests/test_verify_robust.py"""
+check fails verify (with or without gate files), a crashed slop-stop lets the agent stop with one line and
+still notes its hand-back, as not passed, and a stopped gate leaves no process behind.
+Run: python3 tests/test_verify_robust.py"""
 import contextlib
 import importlib
 import io
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -188,8 +190,15 @@ def leftover_trees(work: Path) -> None:
     result = nonslop(repo, ours, "slice", "verify", "claude/leftover")
     check("a leftover verify tree named by our own pid is removed and verify passes",
           result.returncode == 0 and not list(verify_dir.glob(f"{head[:12]}-*")), (result.stdout, result.stderr))
+    dead = subprocess.Popen([PY, "-c", "pass"])
+    dead.wait()
+    other = verify_dir / f"{'0' * 12}-{dead.pid}"
+    git(repo, "worktree", "add", "-q", "--detach", str(other), head)
+    result = nonslop(repo, "pass", "slice", "verify", "claude/leftover")
+    check("a leftover verify tree of another head is removed too", result.returncode == 0 and not other.exists(),
+          (result.stdout, result.stderr))
     sleeper = subprocess.Popen([PY, "-c", "import time; time.sleep(300)"])
-    tree = verify_dir / f"{head[:12]}-{sleeper.pid}"
+    tree = verify_dir / f"{'1' * 12}-{sleeper.pid}"
     try:
         for age, kept, how in ((3 * 3600, False, "older than any verify is removed"), (0, True, "is kept")):
             if not tree.exists():
@@ -239,26 +248,106 @@ def crashed_slop_stop(work: Path) -> None:
 
     real_check, real_stdin = slop_stop.check, sys.stdin
     slop_stop.check, sys.stdin = crash, io.StringIO(json.dumps(hook_input))
-    err = io.StringIO()
+    out, err = io.StringIO(), io.StringIO()
     try:
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
-            slop_stop.main()
-        crashed = False
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = slop_stop.main()
     except KeyError:
-        crashed = True
+        code = 1
     finally:
         slop_stop.check, sys.stdin = real_check, real_stdin
     config = nonslop_config.load_config(repo)[0]
     note = nonslop_config.read_json(nonslop_config._handback_file(config, repo, "slop-stop", "a1"))
-    check("slop-stop crashing before its note still crashes and still notes the hand-back",
-          crashed and note.get("last", {}).get("call") == "toolu_1", note)
-    check("a crashed slop-stop says so on stderr, naming the error",
-          "slop-stop crashed" in err.getvalue() and "KeyError" in err.getvalue(), err.getvalue())
+    check("slop-stop crashing before its note lets the agent go and still notes the hand-back",
+          code == 0 and note.get("last", {}).get("call") == "toolu_1", (code, note))
+    said = out.getvalue().splitlines()
+    check("a crashed slop-stop says in one line that the check did not run, naming the error",
+          len(said) == 1 and "slop check did not run: KeyError" in json.loads(said[0])["systemMessage"]
+          and "Traceback" not in err.getvalue(), (out.getvalue(), err.getvalue()))
     check("the SubagentStop after a crashed slop-stop does not read the hand-back as checked",
           not nonslop_config.handback_checked(config, repo, "slop-stop", "a1", "toolu_1"), note)
 
 
+def no_git(work: Path) -> None:
+    repo = work / "nogit"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    (repo / ".nonslop.toml").write_text("[done]\nrun = []\n", encoding="utf-8")
+    hook_input = {"hook_event_name": "Stop", "cwd": str(repo), "session_id": "s", "last_assistant_message": "done"}
+    result = subprocess.run([PY, str(PLUGIN / "scripts" / "slop_stop.py")], input=json.dumps(hook_input),
+                            capture_output=True, text=True, check=False, env={**os.environ, "PATH": str(work / "none")})
+    check("with no git, slop-stop lets the session stop with one line that the check did not run",
+          result.returncode == 0 and len(result.stdout.splitlines()) == 1 and "did not run" in result.stdout
+          and "Traceback" not in result.stderr, (result.returncode, result.stdout, result.stderr))
+
+
+def running(pid: int) -> bool:
+    """Whether `pid` still runs. A killed orphan stays a zombie until init reaps it."""
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError:
+        return False
+
+
+def gone(pid_file: Path) -> bool:
+    """Whether the process that wrote `pid_file` ends within a few seconds; it is killed if not."""
+    pid = int(pid_file.read_text())
+    until = time.monotonic() + 5
+    while running(pid) and time.monotonic() < until:
+        time.sleep(0.05)
+    if running(pid):
+        os.kill(pid, signal.SIGKILL)
+        return False
+    return True
+
+
+def appears(path: Path) -> None:
+    until = time.monotonic() + 30
+    while not (path.exists() and path.read_text()) and time.monotonic() < until:
+        time.sleep(0.05)
+
+
+def stopped_gates(work: Path) -> None:
+    if not Path("/proc/self/stat").exists():
+        print("skip the stopped-gate cases: no /proc")
+        return
+    folder = work / "tree"
+    folder.mkdir()
+    worker = script(folder / "worker.py", "import os, pathlib, signal, sys, time\n"
+                    "if sys.argv[2:] == ['stubborn']:\n    signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                    "pathlib.Path(sys.argv[1]).write_text(str(os.getpid()))\ntime.sleep(60)\n")
+    gate_script = script(folder / "gate.py", "import subprocess, sys\n"
+                         f"subprocess.run([sys.executable, {str(worker)!r}, *sys.argv[1:]])\n")
+
+    failure = gates.run_gate("t", f"{PY} {gate_script} limit.pid", folder, folder, 3)
+    check("a gate stopped at its time limit leaves no child running",
+          "timed out" in (failure or "") and gone(folder / "limit.pid"), failure)
+
+    # a wrapped gate is stopped with SIGTERM first; one that ignores it is killed with its children
+    proc = subprocess.Popen([PY, str(gate_script), "stubborn.pid", "stubborn"], cwd=folder, start_new_session=True)
+    appears(folder / "stubborn.pid")
+    real, gates.STOP_GRACE_S = gates.STOP_GRACE_S, 1
+    try:
+        gates.stop_gate(proc, True)
+    finally:
+        gates.STOP_GRACE_S = real
+    check("a wrapped gate's child that ignores SIGTERM is killed", gone(folder / "stubborn.pid"))
+
+    for name, number in (("ctrlc", signal.SIGINT), ("term", signal.SIGTERM)):
+        (folder / ".nonslop.toml").write_text(f"[commands]\nslow = '{PY} {gate_script} {name}.pid'\n"
+                                              "[done]\nrun = ['slow']\n", encoding="utf-8")
+        proc = subprocess.Popen([PY, str(BIN), "gates"], cwd=folder, start_new_session=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        appears(folder / f"{name}.pid")
+        os.killpg(proc.pid, number)  # as a terminal's Ctrl-C reaches the group, which the gate is not in
+        out, err = proc.communicate(timeout=30)
+        check(f"{number.name} on `nonslop gates` still stops the gate and its children",
+              proc.returncode != 0 and gone(folder / f"{name}.pid"), (proc.returncode, out, err))
+
+
 def body(work: Path) -> None:
+    stopped_gates(work)
+    no_git(work)
     shared_deadline(work)
     cache_key(work)
     crashed_slop_stop(work)
