@@ -16,6 +16,10 @@ They share PLAIN_BUDGET_S, a gate that does not end in it never blocks and is no
 started again, one set of failing gates blocks once per session and never while
 stop_hook_active is set. It writes no slice record.
 
+When origin's URL shows it is not on GitHub (a local path, `file://`, or a known other
+host), there is no pull request to look up: that check is skipped with a note. An unknown
+host, which may be GitHub Enterprise, is checked as GitHub.
+
 Order: cheap git checks first, then the project's gates ([done].run), then
 free disk. When everything passes and [done].auto_clean is set, the hook runs
 the project's clean command itself, so agents do not have to remember it.
@@ -72,6 +76,7 @@ import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from nonslop_config import TOO_OLD  # noqa: E402
@@ -132,8 +137,36 @@ def upstream_branch(cwd: Path, base: str = "") -> str:
     return "" if pushed in (default_branch(cwd), base) else pushed
 
 
+# hosts that cannot be GitHub; any host not listed may be a GitHub Enterprise one
+OTHER_HOSTS = ("gitlab.com", "bitbucket.org", "codeberg.org", "git.sr.ht", "dev.azure.com", "ssh.dev.azure.com")
+
+
+def non_github_origin(cwd: Path) -> str:
+    """What origin is when its URL alone shows it is not on GitHub, else "" (also without an origin)."""
+    code, url = git_out(["remote", "get-url", "origin"], cwd)
+    if code != 0:
+        return ""
+    if "://" in url:
+        try:
+            parts = urlsplit(url)
+            host = parts.hostname or ""
+        except ValueError:  # an unreadable URL names no known host: checked as GitHub
+            return ""
+        if parts.scheme == "file":
+            return "a local path"
+    else:
+        # `[user@]host:path` is ssh; without a colon before the first slash it is a path, as is a drive letter
+        head, colon, _ = url.split("/", 1)[0].partition(":")
+        if not colon or len(head) == 1:
+            return "a local path"
+        host = head.rsplit("@", 1)[-1].lower()
+    return f"on {host}" if host in OTHER_HOSTS or host.startswith("gitlab.") else ""
+
+
 def check_pr(cwd: Path, branch: str, base: str = "") -> tuple[str | None, bool]:
     """(problem, merged): `merged` when the PR is merged and HEAD holds nothing it did not carry."""
+    if non_github_origin(cwd):
+        return None, False
     if shutil.which("gh") is None:
         return "gh not installed, cannot verify the pull request", False
     # Named by the branch pushed to, then the local name, so a worktree on another local branch still finds
@@ -740,7 +773,15 @@ def check(hook_input: dict, report: str | None, let_go: list[str] | None = None)
         clear_state(state_file, key)
         auto_clean(config, cwd)
         slices.touch(config, cwd, branch, status="open", done_check={"sha": sha, "ok": True})
-        log("pass", branch=branch)
+        where = non_github_origin(cwd) if "pr" in done.get("require", DEFAULT_REQUIRE) else ""
+        log("pass", branch=branch, **({"pr_skipped": where} if where else {}))
+        if where:
+            note = f"nonslop: origin is {where}, not on GitHub, so the pull request check was skipped."
+            # on a hand-back stdout belongs to main(), which may rewrite the report there
+            if report is None:
+                print(json.dumps({"systemMessage": note}))
+            else:
+                print(note, file=sys.stderr)
         return 0
     if handback:
         # The report went out before this SubagentStop: a block would reach nobody.

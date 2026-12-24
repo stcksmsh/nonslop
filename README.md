@@ -14,12 +14,21 @@ It is for people who already let Claude Code agents write most of their code and
 
 How the pieces fit: [docs/reference/workflow.md](docs/reference/workflow.md). A full example on a toy project, with real output: [docs/how-to/quickstart.md](docs/how-to/quickstart.md).
 
+## Enforced and asked
+
+Hooks enforce these, whatever the model says: the guard's denials above, the slop checks on edits and at finish, a slice's finish checks (scope, clean tree, pushed, pull request, gates) and the merge guard (verify, review, CI, as `[merge]` sets them). A finish check that keeps failing lets the agent go after a few tries and records the slice as `released`, not done. The guard protects against slips and is no sandbox ([SECURITY.md](SECURITY.md)).
+
+These are only asked of the model, in rules and prompts: that the coordinator implements nothing beyond a few small edits, that a report states only results the agent saw, that a slice makes no unasked changes inside its scope, that product and taste decisions come to you, and that merges wait for your word under `[merge] coordinator = "ask"`. The rules reach main sessions, builders and reviewers; other subagent types get none, though the guard still applies to them.
+
+Agents commit and push by themselves. A builder pushes its branch and opens the pull request without asking, and under the default `[merge] coordinator = "auto"` the coordinator merges.
+
 ## Requirements
 
 - Claude Code 2.1.328 or newer (the plugin's `engines` setting).
 - Python 3.11 or newer (`tomllib`) and git.
 - Developed and tested on Linux; `heavy`, `machine` and `gate` limit nothing elsewhere, and macOS and Windows are untested.
 - `gh`, authenticated, for anything that reads pull requests or CI: the PR and CI columns of `nonslop status`, the `pr` finish check, the merge guard, `nonslop clean`.
+- A GitHub repository, for the coordinator workflow. With another `origin` (GitLab, Bitbucket, Codeberg, a local path) use the rules, the guard, the slop checks and your gates: the finish checks skip the pull request check, and `nonslop doctor` says so. The host is read from the URL alone, so a host it does not know is checked as GitHub (Enterprise); on such a self-hosted forge set `[done] require = ["clean_tree", "pushed"]`.
 - Optional checkers, used when present and skipped silently otherwise: `ast-grep` (`pip install ast-grep-cli`), `ruff`, `jscpd`, `gitleaks`, `shellcheck`, and each language's own linter. `nonslop doctor` lists which ones it found. Without `ast-grep` some rules do not run; for example a test with no assertion is not flagged.
 
 ## Install
@@ -78,7 +87,7 @@ nonslop check                   # what an agent would be told about the current 
 
 Then start Claude Code in the repository, run `/nonslop:coordinator`, and tell it what you want built.
 
-`init` puts the deny rules and the plugin entry in `.claude/settings.json`, which you commit, and the allow rules in `.claude/settings.local.json`, which stays yours: each teammate runs `nonslop init` for their own. A `.nonslop.toml` in a repository you clone can run commands and switch checks off; a line at session start says what it does, so read it.
+`init` puts the deny rules and the plugin entry in `.claude/settings.json`, which you commit, and the allow rules in `.claude/settings.local.json`, which stays yours: each teammate runs `nonslop init` for their own. A `.nonslop.toml` in a repository you clone can run commands and switch checks off. A line at session start names the commands it runs at Stop and the slop, guard and merge-guard switches it turns off; it does not name `[verify] run`, `[done] require` or `[merge] require`, so read the file before you run agents in that repository.
 
 Two things trip people up. Commit `.nonslop.toml` and `.claude/settings.json` before you run `nonslop check`: until then they count as a changed gate and show as `gate-tampered`. And ignore build output (`__pycache__/`, `target/`, `node_modules/`) in `.gitignore`, or `nonslop status` reports the checkout `DIRTY`.
 
@@ -104,7 +113,7 @@ run = ["test"]
 
 ## Only the static checks
 
-If you want slopstop without the coordinator, builders and reviewers: wire the project as above (`nonslop init`, fill in `[commands]`, commit) and run `nonslop check` from any shell or in CI. Inside Claude Code the plugin's edit hooks then check every agent's edits, whatever workflow you use; the finish checks run only on branches that start with `[done].branch_prefix` (default `claude/`). The checks, their settings and the standalone kit are described in [tools/slopstop/README.md](plugin/tools/slopstop/README.md); nonslop reads them from the `[slop]` table of `.nonslop.toml`.
+If you want slopstop without the coordinator, builders and reviewers: wire the project as above (`nonslop init`, fill in `[commands]`, commit) and run `nonslop check` from any shell or in CI. Inside Claude Code the plugin's edit hooks then check every agent's edits, whatever workflow you use; the slice finish checks run on branches that start with `[done].branch_prefix` (default `claude/`). A main session on no slice, also on `main`, another branch or a detached HEAD, gets smaller ones: the slop check over what it changed and the `[done].run` gates ([plain sessions](docs/reference/workflow.md#plain-sessions); `[done] plain = false` turns both off). The checks, their settings and the standalone kit are described in [tools/slopstop/README.md](plugin/tools/slopstop/README.md); nonslop reads them from the `[slop]` table of `.nonslop.toml`.
 
 ## Commands
 
