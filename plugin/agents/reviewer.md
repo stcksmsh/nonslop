@@ -22,7 +22,7 @@ When the project has a docs index, run `nonslop docs <words>` to find the doc fo
    - it is wired in: something calls, imports or registers it,
    - real data reaches it: not a hardcoded or empty value where a computed one belongs,
    - a test that would fail without the change covers it.
-   An item that is present but has no such test is `unverified`, not `pass`.
+   An item that is present but has no such test is `unverified`, not `pass`. So is an item that depends on state changing over time, on cleanup or on order, when no test exercises that at run time.
 4. Then look for, in this order:
    - **Correctness**: wrong behaviour, unhandled error paths, races, off-by-one, broken invariants. Trace nulls, empty collections and boundary values; "it compiles" and "tests pass" are not evidence.
    - **Delivered less than promised**: "for now", "simplified", "static", "v1", "will be wired later", in the code, the PR text or the diff's shape, against an item that asked for the full thing. Always must-fix.

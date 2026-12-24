@@ -268,6 +268,8 @@ def config_effects(config: dict, room: int | None = ROOMS[0]) -> str:
     parts = []
     if isinstance(run := done.get("run"), list) and run:
         parts.append("runs at Stop: " + _some([commands.get(str(name)) or name for name in run], room, "`{}`"))
+    if done.get("auto_clean") and (clean := commands.get("clean")):  # as done_check.auto_clean decides
+        parts.append("runs when the finish checks pass: " + _some([clean], room, "`{}`"))
     off = []
     if done.get("plain", True) is not True:
         off.append("[done].plain = false")
