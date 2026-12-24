@@ -127,6 +127,48 @@ def test_failing_import(work: Path, project: Path, unwired: Path) -> None:
           and "internal error" in after.stderr, after.stdout + after.stderr)
 
 
+def test_error_at_load(work: Path, project: Path, unwired: Path) -> None:
+    plugin = copy_plugin(work, "raising")
+    for script in ("scripts/guard.py", "tools/slopstop/slop.py"):
+        with (plugin / script).open("a", encoding="utf-8") as handle:
+            handle.write("\nnot_defined_anywhere\n")
+    for (args, payload), prefix in zip(payloads(project), ("nonslop", "slopstop"), strict=True):
+        wired = hook(plugin, args, payload)
+        check(f"{prefix} raises NameError at load, wired: denied", decision(wired) == "deny"
+              and "(NameError" in wired.stdout, wired.stdout + wired.stderr)
+        silent = hook(plugin, args, {**payload, "cwd": str(unwired)})
+        check(f"{prefix} raises NameError at load, unwired: silent", silent.returncode == 0 and silent.stdout == "",
+              silent.stdout + silent.stderr)
+
+
+def test_broken_config_module(work: Path) -> None:
+    """A linked worktree that lost its own config is still wired when nonslop_config.py cannot load."""
+    plugin = copy_plugin(work, "no-config-module")
+    for script in ("scripts/guard.py", "scripts/nonslop_config.py"):
+        with (plugin / script).open("a", encoding="utf-8") as handle:
+            handle.write("\ndef (\n")
+    for where in ("in-main", "on-origin", "nowhere"):
+        main, tree = work / where, work / f"{where}-tree"
+        git = ["git", "-C", str(main), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(["git", "init", "-q", "-b", "main", str(main)], check=True)
+        if where == "on-origin":
+            (main / ".nonslop.toml").write_text("[commands]\n", encoding="utf-8")
+            subprocess.run([*git, "add", ".nonslop.toml"], check=True)
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "Start"], check=True)
+        if where == "on-origin":
+            subprocess.run([*git, "update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
+        subprocess.run([*git, "worktree", "add", "-q", "-b", "claude/x", str(tree)], check=True)
+        if where == "on-origin":
+            (tree / ".nonslop.toml").unlink()
+            (main / ".nonslop.toml").unlink()
+        elif where == "in-main":
+            (main / ".nonslop.toml").write_text("[commands]\n", encoding="utf-8")
+        result = hook(plugin, GUARD, payloads(tree)[0][1])
+        check(f"config module broken, linked worktree, config {where}",
+              decision(result) == ("" if where == "nowhere" else "deny") and result.returncode == 0,
+              result.stdout + result.stderr)
+
+
 def run_tests(work: Path) -> None:
     project, unwired = work / "project", work / "unwired"
     for path in (project, unwired):
@@ -135,6 +177,8 @@ def run_tests(work: Path) -> None:
     test_cached(work, project)
     test_old_python(work, project, unwired)
     test_failing_import(work, project, unwired)
+    test_error_at_load(work, project, unwired)
+    test_broken_config_module(work)
 
 
 if __name__ == "__main__":

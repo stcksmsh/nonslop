@@ -16,12 +16,6 @@ import sys
 from pathlib import Path
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
-# What a broken file raises when imported: slop.py's INTERNAL_ERRORS, which cannot be read from a slop.py that
-# does not load, and SyntaxError. Listed, not `Exception`, for the reason given there.
-LOAD_ERRORS = (SyntaxError, ArithmeticError, AssertionError, AttributeError, ImportError, LookupError, OSError,
-               RuntimeError, TypeError, ValueError, subprocess.SubprocessError)
-
-
 def walk_up(cwd: Path, names: tuple) -> bool:
     """Whether a file in `names` is in `cwd` or above it inside its repository, or, outside every repository,
     directly below `cwd`."""
@@ -33,6 +27,18 @@ def walk_up(cwd: Path, names: tuple) -> bool:
     return any((child / name).is_file() for child in cwd.iterdir() for name in names)
 
 
+def linked_elsewhere(cwd: Path) -> bool:
+    """wired_elsewhere of nonslop_config, for when that file is the broken one: a linked worktree whose main
+    checkout or origin's default branch has the config."""
+    top = next((d for d in (cwd, *cwd.parents) if (d / ".git").exists()), None)
+    if top is None or not (top / ".git").is_file():
+        return False
+    gitdir = (top / ".git").read_text(encoding="utf-8").partition(":")[2].strip()  # <main>/.git/worktrees/<name>
+    return ((top / gitdir).resolve().parents[2] / ".nonslop.toml").is_file() or any(
+        subprocess.run(["git", "-C", str(top), "cat-file", "-e", f"origin/{branch}:.nonslop.toml"],
+                       capture_output=True, check=False).returncode == 0 for branch in ("HEAD", "main", "master"))
+
+
 def wired(hook_input: dict, slop: bool) -> bool:
     """Whether the hook that failed to load would have judged a call here."""
     cwd = Path(hook_input.get("cwd") or os.getcwd())
@@ -40,8 +46,8 @@ def wired(hook_input: dict, slop: bool) -> bool:
         config = importlib.import_module("nonslop_config")
         start = config.start_dir(hook_input)
         found = config.find_config(start) is not None or config.wired_elsewhere(start) is not None
-    except LOAD_ERRORS:  # the broken file can be this one
-        found = walk_up(cwd, (".nonslop.toml",))
+    except Exception:  # the broken file can be this one
+        found = walk_up(cwd, (".nonslop.toml",)) or linked_elsewhere(cwd)
     return found or slop and (os.environ.get("SLOP_ALL") == "1" or walk_up(cwd, (".slop.toml",)))
 
 
@@ -81,7 +87,7 @@ def main() -> int:
         return 0
     try:
         module = importlib.import_module(target.stem)
-    except LOAD_ERRORS as error:
+    except Exception as error:  # whatever stops a load: an uncaught one would let the call through
         return not_loaded(target.stem, args, error)
     return module.main(args) if target.stem == "slop" else module.main()
 

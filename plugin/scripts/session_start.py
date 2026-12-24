@@ -397,17 +397,19 @@ def render_tail(config: dict, root: Path, with_state: bool, hook_input: dict, bu
     gives no tail."""
     if not with_state:
         return ""
+    relative = config.get("state", {}).get("file")
+    note = ("[cut to fit the hook output: run `nonslop status`"
+            + (f" or read {relative}" if relative else "") + " for the rest]")
+    # what `cut` keeps when the parts after the state overflow: a state printed whole must fit in that too
+    room = None if budget is None else budget - len(note.encode()) - 1
     parts = (
-        render_state(config, root, check_fresh=bool(hook_input), budget=budget),
+        render_state(config, root, check_fresh=bool(hook_input), budget=room),
         render_slices(config, root),
         render_disk(config, root) if hook_input.get("source") in ("startup", "clear") else "",
     )
     tail = "\n".join(part for part in parts if part)
     if budget is None:
         return tail
-    relative = config.get("state", {}).get("file")
-    note = ("[cut to fit the hook output: run `nonslop status`"
-            + (f" or read {relative}" if relative else "") + " for the rest]")
     return cut(tail, budget, note)
 
 

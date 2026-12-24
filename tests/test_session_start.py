@@ -67,6 +67,31 @@ def test_cap(work: Path) -> None:
           out[-300:])
 
 
+def test_cap_edge(work: Path) -> None:
+    """A state near the limit, with open slices after it, is printed whole or as its path, never cut."""
+    repo = make_repo(work, "edge", "# State\n")
+    records = repo / ".claude" / "tmp" / "nonslop" / "slices"
+    records.mkdir(parents=True)
+    for n in range(3):
+        record = {"branch": f"claude/edge-{n}", "status": "open", "scope_in": [], "done": []}
+        (records / f"claude_edge_{n}.json").write_text(json.dumps(record), encoding="utf-8")
+    sent = {"cwd": str(repo), "session_id": "e1", "source": "startup"}
+    room = MAX_BYTES - len(hook(sent).stdout.split("## Current state")[0].encode())
+    state = repo / "docs" / "STATE.md"
+    seen, broken = set(), []
+    for size in range(room - 200, room + 20, 7):
+        body = "x" * (size - 60) + "\nlast line\n"
+        state.write_text("# State\n" + body, encoding="utf-8")
+        out = hook(sent).stdout
+        whole = body in out
+        path_only = f"Too long to print here: read `{state}`." in out and "xxxx" not in out
+        seen.add((whole, path_only))
+        if not (whole or path_only) or len(out.encode()) > MAX_BYTES:
+            broken.append(size)
+    check("H1: a state around the limit is whole or a path, with slices after it",
+          not broken and seen == {(True, False), (False, True)}, (room, broken, seen))
+
+
 def test_cap_many_slices(work: Path) -> None:
     repo = make_repo(work, "slices", "# State\n## Next\nShip it.\n")
     records = repo / ".claude" / "tmp" / "nonslop" / "slices"
@@ -264,6 +289,7 @@ def run_tests(work: Path) -> None:
     test_remote_once(work)
     test_cloud_marker(work)
     test_cap(work)
+    test_cap_edge(work)
     test_cap_many_slices(work)
     test_unwritable_scratch(work)
     test_scratch_blocked_by_file(work)

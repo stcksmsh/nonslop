@@ -69,7 +69,7 @@ def check_resume_path(work: Path, unwired: Path) -> None:
 
 
 def check_versions(project: Path) -> None:
-    """The CLI warns once when the hooks recorded another version, and its exit code stays."""
+    """The CLI warns once when it is older than the recorded hooks version, and its exit code stays."""
     version = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"]
     record = project / ".claude" / "tmp" / "nonslop" / "hooks-version"
     plain = cli(project, "slice", "show", "claude/none")
@@ -79,17 +79,25 @@ def check_versions(project: Path) -> None:
         session(project, *args, source=source)
         assert record.read_text(encoding="utf-8") == version, source
     assert "/reload-plugins" not in cli(project, "slice", "show", "claude/none").stderr
-    record.write_text("0.0.1", encoding="utf-8")
+    newer = "0.10000.0"  # sorts before the current version as a string, after it as numbers
+    record.write_text(newer, encoding="utf-8")
     other = cli(project, "slice", "show", "claude/none")
     warnings = [line for line in other.stderr.splitlines() if "/reload-plugins" in line]
-    assert len(warnings) == 1 and version in warnings[0] and "0.0.1" in warnings[0], other.stderr
+    assert len(warnings) == 1 and version in warnings[0] and newer in warnings[0], other.stderr
+    assert "restart the session" in warnings[0], warnings
     assert other.returncode == plain.returncode and other.stdout == plain.stdout, (other.returncode, plain.returncode)
+    for older in ("0.0.1", "0.2.9"):  # an older session started last: nothing is wrong with this CLI
+        record.write_text(older, encoding="utf-8")
+        assert cli(project, "slice", "show", "claude/none").stderr == plain.stderr, older
     for unreadable in (b"\xff\xfe", b"not a version"):
         record.write_bytes(unreadable)
         assert cli(project, "slice", "show", "claude/none").stderr == plain.stderr, unreadable
     record.unlink()
     record.mkdir()
     assert cli(project, "slice", "show", "claude/none").stderr == plain.stderr
+    (project / ".nonslop.toml").write_text('env = "x"\n', encoding="utf-8")
+    mistyped = cli(project, "slice", "show", "claude/none").stderr
+    assert "warn_other_version" not in mistyped, mistyped
 
 
 def check_linked_claude_dir(work: Path) -> None:

@@ -659,15 +659,20 @@ def record_hooks_version(config: dict, root: Path) -> None:
             path.write_text(version, encoding="utf-8")
 
 
+def version_key(version: str) -> tuple:
+    return tuple(int(part) for part in version.split("."))
+
+
 def warn_other_version(cwd: Path) -> None:
-    """One line on stderr when the hooks of the project around `cwd` are another version than this CLI. No
-    record, or one that cannot be read, says nothing, and neither does a project whose config does not parse."""
-    with contextlib.suppress(OSError, ValueError, KeyError, ConfigError):
+    """One line on stderr when this CLI is older than the hooks last recorded for the project around `cwd`. The
+    record is one per project, so an older one only says that an older session started last. No record, or one
+    that cannot be read, says nothing."""
+    with contextlib.suppress(Exception):  # runs before every command: a mistyped config must not stop one here
         if loaded := load_config(cwd):
             hooks, here = hooks_version_file(*loaded).read_text(encoding="utf-8").strip(), plugin_version()
-            if re.fullmatch(r"\d+(\.\d+)+", hooks) and hooks != here:
-                print(f"nonslop: warning: this `nonslop` is {here} and the project's hooks are {hooks}; "
-                      "run /reload-plugins", file=sys.stderr)
+            if re.fullmatch(r"\d+(\.\d+)+", hooks) and version_key(here) < version_key(hooks):
+                print(f"nonslop: warning: this `nonslop` is {here}, older than the project's hooks ({hooks}); run "
+                      "/reload-plugins, then resume or restart the session if the warning stays", file=sys.stderr)
 
 
 def cmd_status(args: list[str]) -> int:
