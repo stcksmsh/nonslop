@@ -7,6 +7,7 @@ record that says "passed" is pinned to the commit it was true for, so a later pu
 instead of leaving it looking current.
 """
 
+import contextlib
 import fnmatch
 import json
 import os
@@ -16,8 +17,14 @@ import stat
 import subprocess
 import sys
 import time
+from collections.abc import Callable, Iterator
 from glob import iglob
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:  # no lock there: records are written as without one
+    fcntl = None
 
 from nonslop_config import (ConfigError, attribution_lines, default_branch, git_out, read_json, state_dir,
                             write_json)
@@ -32,22 +39,84 @@ def record_path(config: dict, cwd: Path, branch: str) -> Path:
     return state_dir(config, cwd) / "slices" / (re.sub(r"[^A-Za-z0-9_.-]", "_", branch) + ".json")
 
 
+LOCK_WAIT_S = 5.0
+
+
+@contextlib.contextmanager
+def locked(path: Path) -> Iterator[None]:
+    """Hold the record at `path` against other writers. The lock is on a file beside it, because the record
+    itself is replaced at every write. Where it cannot be had, the write goes ahead without it."""
+    handle = None
+    if fcntl:
+        with contextlib.suppress(OSError):  # a read-only folder: the write itself will say so
+            path.parent.mkdir(parents=True, exist_ok=True)
+            handle = os.open(path.with_name(path.name + ".lock"), os.O_RDWR | os.O_CREAT, 0o666)
+    try:
+        if handle is not None:
+            _wait_for(handle, path)
+        yield
+    finally:
+        if handle is not None:
+            os.close(handle)
+
+
+def _wait_for(handle: int, path: Path) -> None:
+    deadline = time.monotonic() + LOCK_WAIT_S
+    while True:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                print(f"nonslop: `{path.name}` stayed locked for {LOCK_WAIT_S:g} s; writing it anyway",
+                      file=sys.stderr)
+                return
+            time.sleep(0.01)
+        except OSError:  # a file system without locks
+            return
+
+
 def load(config: dict, cwd: Path, branch: str) -> dict:
     return read_json(record_path(config, cwd, branch))
 
 
-def save(config: dict, cwd: Path, record: dict) -> None:
+def _write(path: Path, record: dict) -> None:
     record["updated"] = int(time.time())
-    write_json(record_path(config, cwd, record["branch"]), record)
+    write_json(path, record)
+
+
+def save(config: dict, cwd: Path, record: dict) -> None:
+    """Replace a record with `record`. To change one that is there, use `update`: what another writer set
+    since a `load` would be lost here."""
+    path = record_path(config, cwd, record["branch"])
+    with locked(path):
+        _write(path, record)
+
+
+def update(config: dict, cwd: Path, branch: str, change: Callable[[dict], dict]) -> dict:
+    """Write what `change` makes of the record as it is now ({} when there is none), with no other writer in
+    between."""
+    path = record_path(config, cwd, branch)
+    with locked(path):
+        record = change(read_json(path))
+        _write(path, record)
+    return record
 
 
 def touch(config: dict, cwd: Path, branch: str, **fields: object) -> dict:
     """Update a record, creating a bare one for a slice that was dispatched without a brief."""
-    record = load(config, cwd, branch) or {"branch": branch, "status": "open", "scope_in": [], "done": [],
-                                           "reviews": [], "created": int(time.time())}
-    record.update(fields)
-    save(config, cwd, record)
-    return record
+    def change(record: dict) -> dict:
+        record = record or {"branch": branch, "status": "open", "scope_in": [], "done": [], "reviews": [],
+                            "created": int(time.time())}
+        record.update(fields)
+        return record
+
+    return update(config, cwd, branch, change)
+
+
+def rescoped(before: dict, after: dict) -> bool:
+    """Whether what a verify judges a slice by differs between two records of it."""
+    return any((before.get(key) or []) != (after.get(key) or []) for key in ("scope_in", "gate_files", "base"))
 
 
 def base_of(record: dict, cwd: Path) -> str:
@@ -84,9 +153,12 @@ ROUTE_SEGMENT = re.compile(r"(?<=[/\x02])\(([^\s(),/]*)\)|(?<![^\s,])\(([^\s(),/
 NEW_REMARK = re.compile(r"\(\s*new(?:\s+(?:files?|directory|folder))?\s*\)(?:\s*[.;](?=\s*$))?(?=\s*(?:,|$))", re.IGNORECASE)
 
 
-# A path whose brackets hold a space or comma, which splitting would cut in two.
-SPLIT_BRACKETS = re.compile(r"[^\s,\x00]*(?:(?<=[^\s,\x00])\[[^\[\]\x00]*[\s,][^\[\]\x00]*\]"
-                            r"|\[[^\[\]\x00]*[\s,][^\[\]\x00]*\](?=[^\s,\x00]))[^\s,\x00]*")
+# Brackets or braces that hold a space or comma, which splitting would cut in two. Round brackets on their own,
+# not attached to a path, list paths.
+SPLIT_BRACKETS = re.compile(r"[^\s,\x00]*(?:\[[^\[\]]*[\s,][^\[\]]*\]?"
+                            r"|(?<=[^\s,\x00])\([^()]*[\s,][^()]*\)?"
+                            r"|\([^()]*[\s,][^()]*\)(?=[.;:]*[^\s,\x00.;:])"
+                            r"|\{[^{}]*[\s,][^{}]*\}?)[^\s,\x00]*")
 
 
 def _named(path: str, root: Path | None) -> bool:
@@ -116,13 +188,16 @@ def _protect(line: str) -> tuple[str, list[str]]:
     found = 1
     while found:
         line, found = ROUTE_SEGMENT.subn(lambda match: f"\x01{match[1] or match[2] or ''}\x02", line)
-    return NEW_REMARK.sub(" ", line).replace("(", " ").replace(")", " "), quoted
+    return NEW_REMARK.sub(" ", line), quoted
 
 
 def _ticked(path: str, root: Path | None, bad: dict[str, list[str]], notes: list[str]) -> list[str]:
     """The path in one pair of backticks. One with a space or comma must exist, or be a new name under a directory
     that does: anything else may be a list or prose."""
     if not path or path in ("-", "*") or path.startswith("<"):
+        return []
+    if not re.search(r"[\s,]", path) and not _is_path(path, root):
+        bad["prose"].append(path)
         return []
     if re.search(r"[\s,]", path) and not _named(path, root):
         first, slash, _ = path.removeprefix("./").partition("/")
@@ -147,13 +222,19 @@ def _unquoted(part: str, root: Path | None, bad: dict[str, list[str]]) -> list[s
     return [word.removeprefix("./") for word in words if word not in prose]
 
 
+def _as_written(text: str, quoted: list[str]) -> str:
+    """`text` of a protected line with its backticked parts and route brackets put back."""
+    text = re.sub(r" ?\x00(\d+)\x00 ?", lambda match: f"`{quoted[int(match[1])]}`", text)
+    return text.replace("\x01", "(").replace("\x02", ")")
+
+
 def _globs(text: str, root: Path | None, bad: dict[str, list[str]], notes: list[str]) -> list[str]:
     """Paths in a scope line. What cannot be read goes to `bad`, so the brief is refused, not silently cut."""
     out = []
     for line in text.splitlines():
         line, quoted = _protect(line)
-        bad["split"].extend(match[0] for match in SPLIT_BRACKETS.finditer(line))
-        for chunk in SPLIT_BRACKETS.sub(" ", line).split(","):
+        bad["split"].extend(_as_written(match[0], quoted) for match in SPLIT_BRACKETS.finditer(line))
+        for chunk in SPLIT_BRACKETS.sub(" ", line).replace("(", " ").replace(")", " ").split(","):
             for piece in re.split(r"(\x00\d+\x00)", chunk):
                 if held := re.fullmatch(r"\x00(\d+)\x00", piece):
                     out.extend(_ticked(quoted[int(held[1])], root, bad, notes))
@@ -204,8 +285,9 @@ def parse_brief(text: str, prefix: str, root: Path | None = None,
     for where, held in bad.items():
         if held["prose"]:
             problems.append(f"{where} holds words that are not paths: {', '.join(held['prose'])}; separate paths with "
-                            "commas and put prose and remarks elsewhere in the brief (a path that does not exist yet needs "
-                            "`/` or an extension, e.g. `./LICENSE`; put a path with a space or brackets between backticks)")
+                            "commas and put prose and remarks elsewhere in the brief (write a file at the root that does "
+                            "not exist yet with `./`, e.g. `./Dockerfile`; any other new path needs `/` or an extension; "
+                            "put a path with a space or brackets between backticks)")
         if held["split"]:
             problems.append(f"{where} holds what is neither one path that exists nor a list of paths that do: "
                             f"{'; '.join(held['split'])}; separate paths with commas, and put a path with a space or "
