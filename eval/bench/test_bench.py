@@ -16,12 +16,21 @@ import snapshot_check
 HERE = Path(__file__).resolve().parent
 
 
+PRICE = [2.0, 10.0, 0.10, 2.5]
+
+
+def transcript_line(number, usage, kind="assistant"):
+    return json.dumps({"type": kind, "message": {"id": f"msg_{number}", "usage": usage}})
+
+
 class FakeRunner:
     """Stands in for `slop-code run`: it writes what the real one writes and stops as it does."""
 
-    def __init__(self, costs=(), error=False, tokens=1, reported=True, say=""):
+    def __init__(self, costs=(), error=False, tokens=1, reported=True, say="", transcript=(),
+                 failure=""):
         self.costs, self.error, self.tokens = costs, error, tokens
         self.reported, self.say, self.limits = reported, say, []
+        self.transcript, self.failure = transcript, failure
 
     def __call__(self, command, **kwargs):
         config = json.loads(Path(command[-1]).read_text())
@@ -33,9 +42,14 @@ class FakeRunner:
             checkpoint = problem / f"checkpoint_{index + 1}"
             (checkpoint / "agent").mkdir(parents=True)
             (checkpoint / "inference_result.json").write_text(json.dumps(
-                {"usage": {"cost": cost, "net_tokens": {"input": self.tokens}}}))
+                {"usage": {"cost": cost, "net_tokens": {"input": self.tokens}},
+                 "error_message": self.failure}))
             (checkpoint / "agent" / "stdout.jsonl").write_text(
                 self.say + ('{"total_cost_usd": 0}' if self.reported else ""))
+            for name, lines in self.transcript:
+                path = checkpoint / "agent" / "workspace" / "projects" / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("\n".join(lines) + "\n")
             total += cost
             statuses[index] = "error" if self.error else "ran"
             if self.error:
@@ -57,21 +71,118 @@ class Runs(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.out = Path(directory.name)
 
-    def go(self, runner, arms=("plain",), problems=("p",), cap=None, key=None):
-        def run_pair(arm, problem, directory, remaining):
-            return run.runner_call(self.out / "work", arm, problem, directory, remaining)
+    def go(self, runner, arms=("plain",), problems=("p",), cap=None, key=None, session=None):
+        def run_pair(arm, problem, directory, limit):
+            return run.runner_call(self.out / "work", arm, problem, directory, limit, session)
 
-        with mock.patch.object(run.subprocess, "run", runner):
-            return run.run_all(list(arms), list(problems), self.out, cap, run_pair, key)
+        with mock.patch.object(run.subprocess, "run", runner), \
+                mock.patch.object(sys, "stdout", io.StringIO()) as self.printed:
+            return run.run_all(list(arms), list(problems), self.out, cap, session, PRICE,
+                               run_pair, key)
+
+    def spent(self, arm="*"):
+        return run.spent(self.out, PRICE, arm)
+
+    def refused(self, *arguments):
+        with mock.patch.object(sys, "stderr", io.StringIO()) as stderr, self.assertRaises(SystemExit):
+            run.main(["--problems", "p", "--out", str(self.out), *arguments])
+        return stderr.getvalue()
 
     def done(self, arm="plain"):
         return (self.out / arm / "p" / "done").exists()
 
-    def test_the_runner_is_given_what_is_left_of_the_cap(self):
+    def test_the_runner_is_given_what_is_left_of_the_arms_share(self):
         runner = FakeRunner([2, 2])
-        self.go(runner, ["plain", "nonslop", "caveman"], ["p", "q"], cap=5)
-        self.assertEqual(runner.limits, [5, 1])
-        self.assertEqual(run.spent(self.out), 6)
+        self.go(runner, ["plain", "nonslop"], ["p", "q"], cap=12)
+        self.assertEqual(runner.limits, [6, 6, 2, 2])
+        self.assertEqual(self.spent(), 12)
+
+    def test_sessions_that_spend_their_whole_budget_stay_within_the_cap(self):
+        runner = FakeRunner([1] * 5)
+        self.go(runner, ["plain", "nonslop"], ["p", "q"], cap=7, session=1)
+        self.assertEqual(runner.limits, [2.5, 2.5])
+        self.assertEqual((self.spent("plain"), self.spent("nonslop")), (3, 3))
+        self.assertIn("plain q: not started", self.printed.getvalue())
+
+    def test_a_pair_with_exactly_one_session_budget_left_still_has_a_cap(self):
+        runner = FakeRunner([1, 1])
+        self.go(runner, cap=1, session=1)
+        self.assertGreater(runner.limits[0], 0)
+        self.assertEqual(self.spent(), 1)
+
+    def test_an_arm_keeps_its_share_after_another_used_up_its_own(self):
+        self.go(FakeRunner([5]), ["plain"], cap=5)
+        runner = FakeRunner([1])
+        self.go(runner, ["plain", "nonslop"], ["p", "q"], cap=10, session=1)
+        self.assertEqual(runner.limits, [4, 3])
+        self.assertIn("plain q: not started", self.printed.getvalue())
+        self.assertEqual(self.spent("nonslop"), 2)
+
+    def test_earlier_results_of_an_arm_not_named_count_against_the_total(self):
+        self.go(FakeRunner([8.5]), ["caveman"])
+        runner = FakeRunner([1])
+        self.go(runner, ["plain", "nonslop"], cap=10, session=1)
+        self.assertEqual(runner.limits, [0.5])
+        self.assertIn("nonslop p: not started", self.printed.getvalue())
+
+    def test_a_paid_run_needs_both_caps(self):
+        paid = ["--price", "2,10,0.10,2.5"]
+        for given in ([], ["--max-cost-usd", "5"], ["--max-session-usd", "1"]):
+            with self.subTest(given=given):
+                self.assertIn("needs --max-cost-usd and --max-session-usd",
+                              self.refused(*paid, *given))
+
+    def test_a_session_budget_above_an_arms_share_is_refused(self):
+        self.assertIn("above an arm's share", self.refused(
+            "--stub", "--arms", "plain,nonslop", "--max-cost-usd", "5", "--max-session-usd", "3"))
+
+    def test_both_arms_are_given_the_same_session_budget(self):
+        configs = []
+
+        def runner(command, **kwargs):
+            configs.append(json.loads(Path(command[-1]).read_text()))
+            return FakeRunner([1])(command)
+
+        with mock.patch.object(run.subprocess, "run", runner), \
+                mock.patch.object(run, "write_model"), mock.patch("stub.Stub") as stub, \
+                mock.patch.object(run, "image_commit", return_value="a" * 40), \
+                mock.patch.object(run, "entry_of"), mock.patch.object(sys, "stdout", io.StringIO()):
+            stub.return_value.__enter__.return_value.url = "http://127.0.0.1:1"
+            run.main(["--stub", "--arms", "plain,nonslop", "--problems", "p", "--work",
+                      str(self.out / "work"), "--out", str(self.out), "--max-session-usd", "0.5"])
+        self.assertEqual([config["agent"]["extra_args"] for config in configs],
+                         [["--max-budget-usd", "0.5"]] * 2)
+
+    def test_a_session_the_budget_ended_is_failed_and_the_grid_goes_on(self):
+        # "completed" is what the runner says when a success came before the budget ran out.
+        runner = FakeRunner([1], say='{"type":"result","subtype":"error_max_budget_usd"}')
+        failed = self.go(runner, ["plain", "nonslop"], session=1)
+        self.assertEqual(failed, [("plain", "p"), ("nonslop", "p")])
+        self.assertFalse(self.done())
+        self.assertIn("plain p: a session was ended by the session budget", self.printed.getvalue())
+        self.assertEqual(self.spent(), 2)
+
+    def test_a_session_the_time_limit_ended_says_so(self):
+        runner = FakeRunner([1], error=True,
+                            failure="AgentError: Claude Code process timed out after 3600s.")
+        self.assertEqual(self.go(runner), [("plain", "p")])
+        self.assertIn("ended by the time limit", self.printed.getvalue())
+        self.assertNotIn("session budget", self.printed.getvalue())
+
+    def test_a_cost_without_a_reported_total_comes_from_the_transcripts(self):
+        usage = {"input_tokens": 1_000_000, "output_tokens": 1, "cache_read_input_tokens": 1_000_000,
+                 "cache_creation_input_tokens": 3_000_000,
+                 "cache_creation": {"ephemeral_5m_input_tokens": 2_000_000,
+                                    "ephemeral_1h_input_tokens": 1_000_000}}
+        final = {**usage, "output_tokens": 1_000_000}
+        session = [transcript_line(1, usage), transcript_line(1, final),
+                   transcript_line(2, final, kind="user"), '{"type": "assist']
+        subagent = [transcript_line(3, {"output_tokens": 100_000})]
+        runner = FakeRunner([0.5], error=True, reported=False, transcript=[
+            ("-workspace/a.jsonl", session), ("-workspace/a/subagents/b.jsonl", subagent)])
+        self.go(runner)
+        # input 2, output 10 + 1, cache read 0.1, two 5 minute writes 5, one 1 hour write 4
+        self.assertAlmostEqual(self.spent(), 22.1)
 
     def test_a_problem_the_cap_cut_short_is_not_finished(self):
         self.go(FakeRunner([2, 2]), cap=2)
@@ -100,15 +211,12 @@ class Runs(unittest.TestCase):
         self.assertFalse(self.done())
 
     def test_unknown_spend_stops_the_grid_and_stays_stopped(self):
-        runner = FakeRunner([0], error=True, reported=False)
+        runner = FakeRunner([0.5], error=True, reported=False,
+                            transcript=[("-workspace/a.jsonl", ['{"type": "user"}'])])
         for _ in range(2):
             with self.assertRaisesRegex(SystemExit, "spend unknown"):
                 self.go(runner, ["plain", "nonslop"])
         self.assertEqual(len(runner.limits), 1)
-
-    def test_token_cost_without_a_total_from_claude_code_counts(self):
-        self.go(FakeRunner([2], error=True, reported=False))
-        self.assertEqual(run.spent(self.out), 2)
 
     def test_the_key_in_a_result_fails_without_being_printed(self):
         with self.assertRaises(SystemExit) as caught:

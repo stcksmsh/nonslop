@@ -17,6 +17,8 @@ REPO = HERE.parents[1]
 ARMS = ("plain", "nonslop", "ponytail", "caveman", "md-handover", "rules-only")
 PLUGINS = ("nonslop", "ponytail", "caveman")
 MARKERS = ("slopcode", "slop-code", "slop_code", "scbench", "scb-problems", "2603.24755")
+SLACK = 1e-9  # USD; float sums of costs and shares are not exact
+SESSION_BUDGET = "the session budget (--max-session-usd)"
 
 
 def load_arm(arm, arms_dir=HERE / "arms"):
@@ -182,27 +184,57 @@ def check_commit(out, commit):
                      "use another --out")
 
 
-def checkpoint_cost(directory):
+def transcript_cost(directory, price):
+    """USD for the token usage in a checkpoint's session transcripts, None if they hold none.
+
+    The stream is no substitute: its output token counts are placeholders.
+    """
+    used = {}
+    for path in sorted((directory / "agent" / "workspace" / "projects").rglob("*.jsonl")):
+        for line in path.read_text(errors="ignore").splitlines():
+            try:
+                entry = json.loads(line)
+                if entry["type"] == "assistant":
+                    # A message takes several lines; the last has the final counts.
+                    used[entry["message"]["id"]] = entry["message"]["usage"]
+            except (ValueError, KeyError, TypeError):
+                continue  # a session that was killed can leave half a line
+    input_price, output_price, read_price, write_price = price
+    total = 0
+    for usage in used.values():
+        hour = (usage.get("cache_creation") or {}).get("ephemeral_1h_input_tokens") or 0
+        total += ((usage.get("input_tokens") or 0) * input_price
+                  + (usage.get("output_tokens") or 0) * output_price
+                  + (usage.get("cache_read_input_tokens") or 0) * read_price
+                  + ((usage.get("cache_creation_input_tokens") or 0) - hour) * write_price
+                  + hour * 2 * input_price)
+    return total / 1_000_000 or None
+
+
+def checkpoint_cost(directory, price):
     """USD spent on one started checkpoint. Exits rather than guess."""
-    try:
-        cost = json.loads((directory / "inference_result.json").read_text())["usage"]["cost"]
-    except (OSError, ValueError, KeyError):
-        cost = None
-    # Without Claude Code's own total, the runner's figure is its sum over the token
-    # usage in the stream. Zero then means the stream had none, not that it was free.
     stream = directory / "agent" / "stdout.jsonl"
-    reported = stream.exists() and '"total_cost_usd"' in stream.read_text(errors="ignore")
-    if cost is None or not (cost or reported):
-        sys.exit(f"spend unknown for {directory}: no cost from Claude Code and no token usage. "
-                 "Stopping. Look up the spend in the Anthropic console, move that attempt "
-                 "directory out of the results and lower --max-cost-usd by the amount.")
+    cost = None
+    # Without Claude Code's own total, the runner's figure is its sum over the stream.
+    if stream.exists() and '"total_cost_usd"' in stream.read_text(errors="ignore"):
+        try:
+            cost = json.loads((directory / "inference_result.json").read_text())["usage"]["cost"]
+        except (OSError, ValueError, KeyError):
+            pass
+    if cost is None:
+        cost = transcript_cost(directory, price)
+    if cost is None:
+        sys.exit(f"spend unknown for {directory}: no cost from Claude Code and no token usage "
+                 "in a session transcript. Stopping. Look up the spend in the Anthropic console, "
+                 "move that attempt directory out of the results and lower --max-cost-usd by "
+                 "the amount.")
     return cost
 
 
-def spent(out):
+def spent(out, price, arm="*"):
     """Total cost in USD of every checkpoint started under out, finished or not."""
-    return sum(checkpoint_cost(path)
-               for path in sorted(out.glob("*/*/attempt-*/*/checkpoint_*")) if path.is_dir())
+    return sum(checkpoint_cost(path, price)
+               for path in sorted(out.glob(f"{arm}/*/attempt-*/*/checkpoint_*")) if path.is_dir())
 
 
 def leaked(directory, key):
@@ -214,33 +246,42 @@ def leaked(directory, key):
     return None
 
 
-def run_all(arms, problems, out, max_cost, run_pair, key=None):
-    """Run every (problem, arm) pair not finished yet, until max_cost is spent.
+def run_all(arms, problems, out, max_cost, session_usd, price, run_pair, key=None):
+    """Run every (problem, arm) pair not finished yet, within max_cost.
 
-    run_pair(arm, problem, directory, remaining) returns True when the problem
-    finished, False when it failed and None when the cap cut it short. Problems
-    are the outer loop so a cap cuts all arms alike.
+    Each arm has an equal share of max_cost. A pair is started only when a full
+    session budget is left for it. run_pair(arm, problem, directory, limit) gets
+    the runner's cap (0: none) and returns True when the problem finished, False
+    when it failed and None when that cap cut it short.
     """
-    failed = []
+    failed, session_usd = [], session_usd or 0
     for problem in problems:
         for arm in arms:
             directory = out / arm / problem
             if (directory / "done").exists():
                 print(f"{arm} {problem}: finished earlier, skipped")
                 continue
-            total = spent(out)
-            remaining = 0 if max_cost is None else max_cost - total
-            if max_cost is not None and remaining <= 0:
-                print(f"cost cap of {max_cost} USD reached ({total:.2f} spent), stopping")
-                return failed
+            # Read even without a cap: an unknown spend stops the grid.
+            total, limit = spent(out, price), 0
+            if max_cost is not None:
+                left = min(max_cost / len(arms) - spent(out, price, arm), max_cost - total)
+                if left <= SLACK or left < session_usd - SLACK:
+                    print(f"{arm} {problem}: not started, {max(left, 0):.4f} USD left of the cost cap "
+                          f"for this arm, a session may spend {session_usd}")
+                    continue
+                # The runner starts another checkpoint while it is below its cap, so the
+                # cap leaves room for that session. It reads 0 as "no limit".
+                limit = max(left - session_usd, SLACK)
             directory.mkdir(parents=True, exist_ok=True)
             try:
-                finished = run_pair(arm, problem, directory, remaining)
+                finished = run_pair(arm, problem, directory, limit)
                 if finished:
                     (directory / "done").touch()
                 elif finished is False:
                     print(f"{arm} {problem}: failed, not marked done")
                     failed.append((arm, problem))
+                else:
+                    print(f"{arm} {problem}: cut short by the cost cap, not marked done")
             finally:
                 # The agent holds the key in its environment and can print it.
                 if key and (found := leaked(directory, key)):
@@ -262,11 +303,14 @@ def write_model(runner, name, price):
     (runner / "configs" / "models" / f"{name}.yaml").write_text(json.dumps(model, indent=2) + "\n")
 
 
-def runner_call(work, arm, problem, directory, remaining, base_url=None):
+def runner_call(work, arm, problem, directory, limit, session_usd=None, base_url=None):
     """One problem for one arm through the pinned runner."""
     config = load_arm(arm)
     # The runner's own cap: it stops before the next checkpoint once reached.
-    config["agent"]["cost_limits"]["net_cost_limit"] = remaining
+    config["agent"]["cost_limits"]["net_cost_limit"] = limit
+    if session_usd is not None:
+        # Claude Code's own cap on one session.
+        config["agent"]["extra_args"] = ["--max-budget-usd", str(session_usd)]
     attempt = f"attempt-{len(list(directory.glob('attempt-*'))) + 1}"
     environment = json.loads((HERE / "environment.json").read_text())
     config.update(environment=environment, problems=[problem],
@@ -290,7 +334,26 @@ def runner_call(work, arm, problem, directory, remaining, base_url=None):
     results = list((directory / attempt).glob("*/run_info.yaml"))
     if code != 0 or not results:
         return False
+    stopped = ended_early(results[0].parent)
+    if stopped:
+        print(f"{arm} {problem}: a session was ended by {' and '.join(stopped)}")
+    # Not left to the runner's state: it can report "completed" for such a session.
+    if SESSION_BUDGET in stopped:
+        return False
     return outcome(results[0])
+
+
+def ended_early(attempt):
+    """Which limits cut a session of this attempt short."""
+    found = []
+    for checkpoint in sorted(attempt.glob("checkpoint_*")):
+        stream = checkpoint / "agent" / "stdout.jsonl"
+        if stream.exists() and '"subtype":"error_max_budget_usd"' in stream.read_text(errors="ignore"):
+            found.append(SESSION_BUDGET)
+        result = checkpoint / "inference_result.json"
+        if result.exists() and "Claude Code process timed out" in result.read_text():
+            found.append("the time limit")
+    return found
 
 
 def outcome(run_info):
@@ -323,7 +386,10 @@ def main(argv=None):
     parser.add_argument("--out", type=Path, help="results directory (default: <work>/results)")
     parser.add_argument("--arms", default=",".join(ARMS))
     parser.add_argument("--problems", help="comma-separated problem names")
-    parser.add_argument("--max-cost-usd", type=float, help="stop once this much is recorded")
+    parser.add_argument("--max-cost-usd", type=float,
+                        help="cap on the recorded cost, split evenly over the arms")
+    parser.add_argument("--max-session-usd", type=float,
+                        help="cap on one session, Claude Code's --max-budget-usd")
     parser.add_argument("--price", help="USD per million tokens: input,output,cache_read,cache_write")
     parser.add_argument("--stub", action="store_true", help="canned model answers, no API, no spend")
     args = parser.parse_args(argv)
@@ -343,10 +409,18 @@ def main(argv=None):
         parser.error(f"arms are: {', '.join(ARMS)}")
     if not args.problems:
         parser.error("--problems is required")
-    if args.max_cost_usd is not None and args.max_cost_usd <= 0:
-        parser.error("--max-cost-usd must be above 0")
+    for option, value in (("--max-cost-usd", args.max_cost_usd),
+                          ("--max-session-usd", args.max_session_usd)):
+        if value is not None and not value > 0:
+            parser.error(f"{option} must be above 0")
+    if (None not in (args.max_cost_usd, args.max_session_usd)
+            and args.max_session_usd > args.max_cost_usd / len(arms) + SLACK):
+        parser.error(f"--max-session-usd {args.max_session_usd} is above an arm's share of "
+                     f"--max-cost-usd: {args.max_cost_usd / len(arms):.4f}")
     if not args.stub and not args.out:
         parser.error("pass --out for a paid run: the default directory is scratch")
+    if not args.stub and None in (args.max_cost_usd, args.max_session_usd):
+        parser.error("a paid run needs --max-cost-usd and --max-session-usd")
     out = (args.out or work / "results").resolve()
     model = load_arm(arms[0])["model"]["name"]
     if args.stub:
@@ -363,18 +437,19 @@ def main(argv=None):
     commit = image_commit(agent_image(load_arm(arms[0])["agent"]["version"]))
     check_commit(out, commit)
 
-    def run_pair(arm, problem, directory, remaining):
+    def run_pair(arm, problem, directory, limit):
         (directory / "nonslop_commit").write_text(commit + "\n")
         if not args.stub:
-            return runner_call(work, arm, problem, directory, remaining)
+            return runner_call(work, arm, problem, directory, limit, args.max_session_usd)
         from stub import Stub
 
         with Stub(entry_of(work / "problems" / problem)) as stub:
-            return runner_call(work, arm, problem, directory, remaining, base_url=stub.url)
+            return runner_call(work, arm, problem, directory, limit, args.max_session_usd, stub.url)
 
     key = None if args.stub else os.environ["ANTHROPIC_API_KEY"]
-    failed = run_all(arms, args.problems.split(","), out, args.max_cost_usd, run_pair, key)
-    print(f"recorded cost: {spent(out):.2f} USD")
+    failed = run_all(arms, args.problems.split(","), out, args.max_cost_usd, args.max_session_usd,
+                     price, run_pair, key)
+    print(f"recorded cost: {spent(out, price):.4f} USD")
     if failed:
         sys.exit(f"{len(failed)} run(s) failed")
 
