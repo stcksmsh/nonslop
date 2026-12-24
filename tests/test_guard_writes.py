@@ -505,6 +505,8 @@ def test_builder_work(work: Path) -> None:
         for branch in ("claude/pushed", "claude/merged", "claude/norecord"):
             command = spelling.format(branch)
             verdict(f"`{command}`", guard(repo, command, agent=""), False)
+    check("the message names `slice close` for a merged pull request",
+          "nonslop slice close claude/w1 merged" in guard(repo, "git branch -D claude/w1", agent=""))
     verdict("a delete that names an unpushed open branch second",
             guard(repo, "git branch -D claude/norecord claude/w1", agent=""), True)
     verdict("`git -C` from outside the repository", guard(repo, f"git -C {repo} branch -D claude/w1", agent=""), True)
@@ -512,10 +514,22 @@ def test_builder_work(work: Path) -> None:
     git(repo, "switch", "-q", "claude/w1")
     verdict("resetting the branch checked out here", guard(repo, "git checkout -B claude/w1 main", agent=""), False)
     verdict("pushing HEAD to its own name", guard(repo, "git push origin HEAD:claude/w1", agent=""), False)
+    verdict("pushing its own branch by commit", guard(repo, "git push origin HEAD~1:claude/w1", agent=""), False)
     git(repo, "switch", "-q", "claude/mine")
-    for command in ("git push origin claude/mine:claude/w1", "git push origin HEAD:claude/pushed",
-                    "git push origin claude/mine:refs/heads/claude/w1"):
+    for command in ("git push origin claude/w1:claude/pushed", "git push origin claude/pushed~1:claude/w1",
+                    "git push origin claude/mine:claude/pushed", "git push origin HEAD:claude/pushed",
+                    "git push origin main:refs/heads/claude/pushed"):
         verdict(f"`{command}` over another open slice", guard(repo, command, agent=""), True)
+    verdict("a slice branch nobody pushed yet, from a branch of no slice",
+            guard(repo, "git push origin claude/mine:claude/w1", agent=""), False)
+    for how in ("switch -q -c successor", "switch -q --detach"):
+        git(repo, *how.split(), "origin/claude/pushed")
+        git(repo, "commit", "-q", "--allow-empty", "-m", f"continued, {how}")
+        verdict(f"a successor after `git {how}`", guard(repo, "git push origin HEAD:claude/pushed"), False)
+    git(repo, "merge", "-q", "--no-ff", "-m", "merge base", "claude/norecord")
+    verdict("a detached successor that merged another branch in", guard(repo, "git push origin HEAD:claude/pushed"), False)
+    verdict("an older commit than origin holds", guard(repo, "git push origin HEAD~3:claude/pushed"), True)
+    git(repo, "switch", "-q", "claude/mine")
     for command in ("git push origin claude/w1", "git push origin claude/w1:claude/w1",
                     "git push origin refs/heads/claude/w1:claude/w1", "git push origin claude/mine:claude/merged",
                     "git push -u origin claude/mine"):
@@ -540,6 +554,22 @@ def test_builder_work(work: Path) -> None:
                     "cd .claude/tmp/other/nested && git add src"):
         verdict(f"`{command}` in a repository nested in scratch", guard(repo, command), False)
     verdict("adding the project's own scratch path", guard(repo, "git add .claude/tmp/other"), True)
+    for command in ("git init .claude/tmp/new && git -C .claude/tmp/new add notes",
+                    "git init -q .claude/tmp/new && cd .claude/tmp/new && git add notes",
+                    "git clone . .claude/tmp/copy && git -C .claude/tmp/copy add notes"):
+        verdict(f"`{command}`", guard(repo, command), False)
+    for command in (f"git init {work / 'elsewhere'} && git -C .claude/tmp add other",
+                    "git init .claude/tmp/new && git -C .claude/tmp add other",
+                    "git init && git -C .claude/tmp add other"):
+        verdict(f"`{command}` in the project's scratch", guard(repo, command), True)
+
+    plain = work / "plain"
+    plain.mkdir()
+    git(plain, "init", "-q")
+    (plain / ".nonslop.toml").write_text(CONFIG, encoding="utf-8")
+    for command in ("rm -r build", "mv a b"):
+        verdict(f"`{command}` with no slice records", guard(plain, command, agent=""), False)
+    check("judging a removal makes no folder", not (plain / ".claude").exists())
 
 
 def body(work: Path) -> None:

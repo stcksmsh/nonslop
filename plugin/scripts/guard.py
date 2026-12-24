@@ -8,7 +8,8 @@ Denies, in a project wired with .nonslop.toml:
     pushed commits, `add -f`, `git add`/`git commit` of a file in the scratch directory; and inside
     a subagent or a linked worktree also `reset --hard`, `clean`, `stash`, whole-tree `checkout`/`restore`; removing a worktree that holds unsaved work;
   - deleting or moving the local branch of an open slice that has commits on no remote (not the branch
-    checked out here), pushing another branch over an open slice's, and removing (`rm -r`, `mv`) the
+    checked out here), pushing over an open slice's branch from a source that is another open slice
+    or does not contain what origin holds of it, and removing (`rm -r`, `mv`) the
     folder of slice records, or a parent of it, while a slice is open;
   - an edit that leaves the worktree for the main checkout, or touches nonslop's own state
     (`<scratch>/nonslop/`), the installed plugin or the machine owner's machine.toml;
@@ -58,7 +59,7 @@ sys.path.insert(0, str(PLUGIN_ROOT / "tools" / "slopstop"))
 
 from nonslop_config import (TOO_OLD, ConfigError, attribution_lines, attribution_problem,  # noqa: E402
                             branch_pulls_path, ci_polling, default_branch, find_config, git_out, load_config, main_root,
-                            no_attribution, pull_from_rest, read_hook_input, scratch_dir, start_dir, wired_elsewhere, worktree_root)
+                            no_attribution, pull_from_rest, read_hook_input, start_dir, wired_elsewhere, worktree_root)
 
 if TOO_OLD and __name__ == "__main__":  # the modules below may not load on this Python; only a wired project gets here
     print(json.dumps({"hookSpecificOutput": {
@@ -1727,7 +1728,8 @@ class Guard:
         """The folder of the project's slice records, None when there is none."""
         if self.main is None:
             return None
-        path = scratch_dir(self.config, self.main) / "slices"  # scratch_dir is already nonslop's own
+        # not `scratch_dir`, which makes the folder: judging a `mv` or `rm` must not change the project
+        path = self.main / self.config.get("env", {}).get("scratch", ".claude/tmp") / "nonslop" / "slices"
         return path if path.is_dir() else None
 
     def open_slice(self, where: Path, branch: str) -> bool:
@@ -1750,7 +1752,8 @@ class Guard:
             if code == 0 and count != "0":
                 return (f"`{branch}` is the branch of an open slice and {count} of its commits are on no remote; "
                         f"`git {call.sub}` here would lose them. Save them first, as its own call: "
-                        f"`git push origin {branch}`.")
+                        f"`git push origin {branch}`. If its pull request is merged (a squash merge), do not push: "
+                        f"close the slice instead, `nonslop slice close {branch} merged`.")
         return None
 
     def records_removal_reason(self, simple) -> str | None:
@@ -2099,7 +2102,30 @@ class Guard:
         mine, project = main_root(top) if top else None, main_root(self.root)
         if top and self.in_scratch(str(top), self.cwd):
             return mine is not None and project is not None and mine.resolve() != project.resolve()
-        return bool(self.earlier() & {"init", "clone"})
+        return self.made_here(where)
+
+    def made_here(self, where: Path) -> bool:
+        """Whether `where` is in a repository that an earlier `git init` or `git clone` of this command
+        makes under the scratch directory."""
+        for other in self.simples[:self.index]:
+            call = SH.git_call(other)
+            if not call or call.sub not in ("init", "clone"):
+                continue
+            positional = SH.options(call.args, "bcjou", ("--template", "--separate-git-dir", "--initial-branch",
+                                                         "--object-format", "--branch", "--depth", "--origin",
+                                                         "--config", "--reference"))[2]
+            if call.sub == "init":
+                target = positional[0] if positional else "."
+            elif len(positional) > 1:
+                target = positional[1]
+            else:
+                target = re.split(r"[/:]", "".join(positional).rstrip("/"))[-1].removesuffix(".git")
+            # this part's directory, or the session's: a `cd` may stand on either side of the `init`
+            for base in (self.cwd, self.start):
+                made = base / (call.directory or "") / expand_home(target)
+                if self.in_scratch(str(made), base) and inside(where.resolve(), made.resolve()):
+                    return True
+        return False
 
     def earlier(self) -> set[str]:
         """The git subcommands in the parts before this one, without a reset that moves no branch."""
@@ -2247,11 +2273,32 @@ class Guard:
                         "Name the destination: `git push origin HEAD:<your branch>`.")
             if name == default:
                 return f"`{refspec}` writes to the default branch `{default}`. Push your slice branch and open a pull request."
-            source = current if src in ("HEAD", "@") else src.removeprefix("refs/").removeprefix("heads/")
-            if src and name != source and self.open_slice(self.cwd / directory if directory else self.cwd, name):
-                return (f"`{refspec}` writes over `{name}`, the branch of another open slice. Push your branch "
-                        "under its own name: `git push -u origin <branch>`.")
+            if reason := self.push_over_reason(refspec, src, name, current, directory):
+                return reason
         return None
+
+    def push_over_reason(self, refspec: str, src: str, name: str, current: str, directory: str | None) -> str | None:
+        """Why a push of `src` over the open slice branch `name` is refused. A successor builder pushes it
+        from another branch or a detached HEAD, so the name of the source alone does not tell."""
+        where = self.cwd / directory if directory else self.cwd
+        if not src or not self.open_slice(where, name):
+            return None
+        rev = current if src in ("HEAD", "@") and current != "HEAD" else src
+        source = re.sub(r"[~^].*", "", rev)
+        for prefix in ("refs/", "heads/", "remotes/", "origin/"):
+            source = source.removeprefix(prefix)
+        if source == name:
+            return None
+        if self.open_slice(where, source):
+            why = f"`{source}`, the branch of another open slice, over `{name}`"
+        elif current == name:
+            return None  # this branch by one of its commits
+        elif self.git(["merge-base", "--is-ancestor", f"refs/remotes/origin/{name}", rev], directory)[0] == 1:
+            why = f"over `{name}`, the branch of an open slice, without the commits `origin/{name}` holds"
+        else:
+            return None  # it only adds to what is there, or nothing is there yet
+        return (f"`{refspec}` pushes {why}. Push your branch under its own name, or, to continue that slice, "
+                f"start from `origin/{name}`.")
 
     def implied_reason(self, directory: str | None, default: str, current: str) -> str | None:
         """Why a push with no refspec anywhere reaches the default branch, by push.default."""
