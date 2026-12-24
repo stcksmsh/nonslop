@@ -66,7 +66,7 @@ nonslop() { "$(ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/nonslop
 In a git repository that has an `origin`:
 
 ```sh
-nonslop init                    # writes .nonslop.toml and .claude/settings.json, ignores .claude/tmp/
+nonslop init                    # writes .nonslop.toml and .claude/settings*.json, updates .gitignore
 $EDITOR .nonslop.toml           # [commands] test = "<your test command>", [verify] run = ["test"]
 git switch -c wire-nonslop
 git add .nonslop.toml .claude/settings.json .gitignore
@@ -77,6 +77,8 @@ nonslop check                   # what an agent would be told about the current 
 ```
 
 Then start Claude Code in the repository, run `/nonslop:coordinator`, and tell it what you want built.
+
+`init` puts the deny rules and the plugin entry in `.claude/settings.json`, which you commit, and the allow rules in `.claude/settings.local.json`, which stays yours: each teammate runs `nonslop init` for their own. A `.nonslop.toml` in a repository you clone can run commands and switch checks off; a line at session start says what it does, so read it.
 
 Two things trip people up. Commit `.nonslop.toml` and `.claude/settings.json` before you run `nonslop check`: until then they count as a changed gate and show as `gate-tampered`. And ignore build output (`__pycache__/`, `target/`, `node_modules/`) in `.gitignore`, or `nonslop status` reports the checkout `DIRTY`.
 
@@ -107,7 +109,7 @@ If you want slopstop without the coordinator, builders and reviewers: wire the p
 ## Commands
 
 ```sh
-nonslop init [--from F]  # wire the current project (.nonslop.toml, .claude/settings.json, .gitignore)
+nonslop init [--from F]  # wire the current project (.nonslop.toml, .claude/settings*.json, .gitignore)
 nonslop doctor           # what is wired, which checkers are active, installed plugin version
 nonslop check            # slop checks on the diff, then the [done].run gates: what an agent would be told now
 nonslop check --all      # whole repository, legacy code included (a one-off audit, not a gate)

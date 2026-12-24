@@ -41,6 +41,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from nonslop_config import (  # noqa: E402
     TOO_OLD,
     ConfigError,
+    config_notes,
     default_branch,
     find_config,
     git_deadline,
@@ -374,6 +375,9 @@ def print_compact(config: dict, root: Path) -> None:
     # to a compaction would merge without the owner's word.
     merge_line = merge_policy_line(config)
     print(merge_line, flush=True)
+    notes = "\n".join(config_notes(config, root))
+    if notes:
+        print(notes, flush=True)
     relative = config.get("state", {}).get("file")
     pointer = ("Full rules, project commands and project rules: run `nonslop rules`."
                + (f" State file: {relative}." if relative else ""))
@@ -381,7 +385,7 @@ def print_compact(config: dict, root: Path) -> None:
     print(open_slices, flush=True)
     # Each print adds a newline.
     budget = (MAX_BYTES - len(RESUME_LINE.encode()) - len(merge_line.encode()) - len(open_slices.encode())
-              - len(pointer.encode()) - 5)
+              - len(notes.encode()) - len(pointer.encode()) - 6)
     if state := handover_state(config, root, budget):
         print(state)
     print(pointer)
@@ -535,7 +539,8 @@ def late_start(config: dict, root: Path, hook_input: dict) -> int:
             return 0
     except OSError:  # no scratch to record the start in: this runs on every call, so it cannot add them once
         return 0
-    text = "\n".join(filter(None, (render(config, root, with_state=True, hook_input=hook_input),
+    notes = "\n".join(config_notes(config, root))
+    text = "\n".join(filter(None, (render(config, root, with_state=True, hook_input=hook_input, extra=notes),
                                     prepare_scratch(config, root, ""))))
     # printed before the start is recorded: a run killed in between leaves the next call to print them
     print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}), flush=True)
@@ -600,6 +605,9 @@ def main() -> int:
         # The rules go out before any git call: a hook killed at its timeout keeps what it printed.
         rules = render_rules(config)
         print(rules, flush=True)
+        if not subagent and (notes := "\n".join(config_notes(config, root))):
+            print(notes, flush=True)
+            rules += "\n" + notes  # for the budget below
         if mode != "--print" and not subagent and (warning := prepare_scratch(config, root, "")):
             print(warning, flush=True)
             rules += "\n" + warning  # for the budget below

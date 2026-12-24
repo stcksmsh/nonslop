@@ -15,7 +15,98 @@ BIN = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else PLUGIN / "cli" / "no
 def init(repo: Path, source: Path, home: Path) -> subprocess.CompletedProcess:
     # A fake HOME: the person's real user settings must not change what init writes.
     return subprocess.run([sys.executable, str(BIN), "init", "--from", str(source)],
-                          cwd=repo, capture_output=True, text=True, check=False, env={**os.environ, "HOME": str(home)})
+                          cwd=repo, capture_output=True, text=True, check=False, env=env_of(home))
+
+
+def env_of(home: Path) -> dict:
+    # XDG_CONFIG_HOME too: a person's global ignore file must not stand in for the line init adds.
+    return {**os.environ, "HOME": str(home), "XDG_CONFIG_HOME": str(home)}
+
+
+def read(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def fresh(work: Path, name: str, files: dict[str, bytes]) -> Path:
+    repo = work / name
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    for relative, data in files.items():
+        (repo / relative).parent.mkdir(parents=True, exist_ok=True)
+        (repo / relative).write_bytes(data)
+    return repo
+
+
+def contents(repo: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(repo)): p.read_bytes() for p in repo.rglob("*")
+            if p.is_file() and ".git" not in p.parts}
+
+
+def settings_split(work: Path, source: Path, home: Path) -> None:
+    repo = fresh(work, "split", {})
+    assert init(repo, source, home).returncode == 0
+    team, mine = read(repo / ".claude" / "settings.json"), read(repo / ".claude" / "settings.local.json")
+    assert "allow" not in team["permissions"] and "Bash(git push --force:*)" in team["permissions"]["deny"], team
+    assert team["enabledPlugins"] == {"nonslop@nonslop": True} and "nonslop" in team["extraKnownMarketplaces"], team
+    assert list(mine) == ["permissions"] and {"Edit", "Bash(git:*)"} <= set(mine["permissions"]["allow"]), mine
+    ignored = subprocess.run(["git", "check-ignore", "-q", ".claude/settings.local.json"], cwd=repo, check=False,
+                             env=env_of(home))
+    assert ignored.returncode == 0, "settings.local.json must be ignored"
+    first = contents(repo)
+    again = init(repo, source, home)
+    assert again.returncode == 0 and contents(repo) == first, "a second run changes nothing"
+
+    # A file init has nothing to add to keeps its bytes, however it is laid out.
+    compact = json.dumps(read(repo / ".claude" / "settings.json")).encode()
+    (repo / ".claude" / "settings.json").write_bytes(compact)
+    assert init(repo, source, home).returncode == 0 and (repo / ".claude" / "settings.json").read_bytes() == compact
+
+    kept = fresh(work, "team-allow", {
+        ".claude/settings.json": b'{"permissions": {"allow": ["Bash(make:*)", "Read"]}}',
+        ".claude/settings.local.json": b'{"model": "x", "permissions": {"allow": ["WebFetch"]}}'})
+    assert init(kept, source, home).returncode == 0
+    assert read(kept / ".claude" / "settings.json")["permissions"]["allow"] == ["Bash(make:*)", "Read"]
+    mine = read(kept / ".claude" / "settings.local.json")
+    assert mine["model"] == "x" and mine["permissions"]["allow"][0] == "WebFetch", mine
+
+    tracked = fresh(work, "tracked", {".claude/settings.local.json": b"{}"})
+    subprocess.run(["git", "-C", str(tracked), "add", ".claude/settings.local.json"], check=True, env=env_of(home))
+    result = init(tracked, source, home)
+    assert result.returncode == 0 and "warn    git does not ignore .claude/settings.local.json" in result.stdout, \
+        result.stdout
+
+
+def refusals(work: Path, source: Path, home: Path) -> None:
+    """Every file init would change is checked first: a bad one is named, and nothing is written."""
+    cases = [
+        ("settings.json", b"[]", "must hold a JSON object"),
+        ("settings.json", b'{"permissions": null}', "permissions must be an object"),
+        ("settings.json", b'{"permissions": {"allow": "x"}}', "permissions.allow must be a list"),
+        ("settings.json", b'{"permissions": {"deny": null}}', "permissions.deny must be a list"),
+        ("settings.json", b'{"env": null}', "env must be an object"),
+        ("settings.json", b'{\n  // why\n}', "is not valid JSON"),
+        ("settings.json", b"\xef\xbb\xbf{}", "is not valid JSON"),
+        ("settings.json", b'{"a": "\xe9"}', "is not valid JSON"),
+        ("settings.local.json", b"[]", "must hold a JSON object"),
+        ("settings.local.json", b'{"permissions": {"allow": "x"}}', "permissions.allow must be a list"),
+    ]
+    for number, (name, data, message) in enumerate(cases):
+        repo = fresh(work, f"refused-{number}", {f".claude/{name}": data})
+        before = contents(repo)
+        result = init(repo, source, home)
+        assert result.returncode == 1 and message in result.stderr and str(repo / ".claude" / name) in result.stderr \
+            and "Traceback" not in result.stderr, (name, data, result.stderr)
+        assert contents(repo) == before, f"nothing may be written for {name} {data!r}: {sorted(contents(repo))}"
+    for name, relative in (("claude-file", ".claude"), ("gitignore-folder", ".gitignore/x")):
+        repo = fresh(work, name, {relative: b""})
+        before = contents(repo)
+        result = init(repo, source, home)
+        assert result.returncode == 1 and "Traceback" not in result.stderr and contents(repo) == before, result.stderr
+
+    latin = fresh(work, "latin1", {".gitignore": b"caf\xe9/\r\nbuild"})
+    result = init(latin, source, home)
+    assert result.returncode == 0, result.stderr
+    assert (latin / ".gitignore").read_bytes() == \
+        b"caf\xe9/\r\nbuild\n.claude/tmp/\n.claude/settings.local.json\n", (latin / ".gitignore").read_bytes()
 
 
 def main() -> None:
@@ -25,6 +116,9 @@ def main() -> None:
     try:
         home = work / "home"
         home.mkdir()
+        settings_split(work, PLUGIN / "templates" / "nonslop.toml", home)
+        refusals(work, PLUGIN / "templates" / "nonslop.toml", home)
+
         repo = work / "repo"
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
         first, second, bad = work / "a.toml", work / "b.toml", work / "bad.toml"
@@ -104,7 +198,7 @@ def main() -> None:
         plain = work / "plain"
         subprocess.run(["git", "init", "-q", str(plain)], check=True)
         default = subprocess.run([sys.executable, str(BIN), "init"], cwd=plain, capture_output=True, text=True,
-                                 check=False, env={**os.environ, "HOME": str(home)})
+                                 check=False, env=env_of(home))
         assert warning in default.stdout and "allow_no_ci = true" in default.stdout, default.stdout
         for name, body in (("verify", '[verify]\nrun = ["test"]\n'), ("done", '[done]\nrun = ["test"]\n')):
             gated = work / f"{name}.toml"
@@ -211,9 +305,10 @@ def main() -> None:
         assert result.returncode == 0 and "Bash(gh api:*)" in allow and "Bash(find:*)" not in allow, allow
         assert "remove  allow Bash(gh api:*)" not in result.stdout, result.stdout
 
-        for name, before, after in (("unterminated", "node_modules", "node_modules\n.claude/tmp/\n"),
-                                    ("empty", "", ".claude/tmp/\n"),
-                                    ("present", "a\n.claude/tmp/", "a\n.claude/tmp/")):
+        added = ".claude/settings.local.json\n"
+        for name, before, after in (("unterminated", "node_modules", "node_modules\n.claude/tmp/\n" + added),
+                                    ("empty", "", ".claude/tmp/\n" + added),
+                                    ("present", "a\n.claude/tmp/", "a\n.claude/tmp/\n" + added)):
             ignored = work / f"ignore-{name}"
             subprocess.run(["git", "init", "-q", str(ignored)], check=True)
             (ignored / ".gitignore").write_text(before, encoding="utf-8")
