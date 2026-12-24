@@ -60,6 +60,9 @@ def body(work: Path) -> None:
           result.returncode != 0 and "covers 13 files" in result.stdout, result.stdout)
     result = new(make_repo(work, "f"), "f", listed(12) + ", docs/*.md")
     check("a glob matching nothing counts none", result.returncode == 0, result.stdout + result.stderr)
+    result = new(make_repo(work, "h"), "h", listed(12) + ", app/[id]/page.tsx")
+    check("a route path that does not exist yet counts as one",
+          result.returncode != 0 and "covers 13 files" in result.stdout, result.stdout + result.stderr)
     result = new(make_repo(work, "g"), "g", listed(13), "--force")
     check("--force passes 13 files and prints the size note",
           result.returncode == 0 and "note: Scope In covers 13 files" in result.stdout, result.stdout + result.stderr)
