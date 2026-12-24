@@ -129,6 +129,7 @@ command   test: python3 -m unittest discover -s tests
 done      require=[] run=[] auto_clean=False
 merge     guard=True require=['verify', 'review', 'ci'] allow_no_ci=False
 guard     secret_read=True
+note      origin is a local path, not on GitHub: the coordinator workflow (pull requests, `ci`, merging) needs GitHub and `gh`; the rules, the guard and the slop checks still apply, and the finish checks skip the pull request
 state     STATE.md (present)
 plugin    nonslop@nonslop <installed> scope=user enabled=True; this copy <this copy>
 note      compaction: no auto-compact window is set; add "autoCompactWindow": 250000 to <home>/.claude/settings.json, or run `/autocompact 250k`
@@ -350,7 +351,7 @@ GitHub unreadable: <gh error>
 
 `status` reads git and GitHub, not anyone's memory. With `gh` and a GitHub `origin` each line also shows the pull request and its CI, and a `->` line under it says what to do next (open the PR, close a merged slice, escalate, resume a dead builder's worktree). Here `origin` is not on GitHub, so the first line says GitHub is unreadable and there is no pull request or CI; so this slice is verified and reviewed but would not pass the merge guard: by default it also wants CI green on the pull request.
 
-Any new push makes both the verify and the review stale, and `status` says so.
+Any new push makes the verify stale, and the review too unless the push only merged the base branch in cleanly; `status` says so.
 
 ## What happens in real use
 

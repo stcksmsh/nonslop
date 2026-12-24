@@ -73,6 +73,7 @@ Start here. Pick the group, read the **Covers** and **Read when** cells, and ope
 | Doc | Covers | Read when | Code |
 |---|---|---|---|
 | [CONTRIBUTING.md](../CONTRIBUTING.md) | how to report bugs and false findings, run the tests (`python3 tests/run_all.py`) and send a pull request. | you want to change the project or report a problem with it. | `tests/run_all.py`, `.nonslop.toml` |
+| [SECURITY.md](../SECURITY.md) | how to report a security problem, and what the guard and a project's `.nonslop.toml` can and cannot do. | you found a way past a check, or you are about to run agents in a repository you did not write. | `plugin/hooks/hooks.json` |
 | [CHANGELOG.md](../CHANGELOG.md) | every released version with what changed and the `Upgrade:` steps for wired projects. | you release a version, upgrade an installed copy, or need to know when something changed. | `plugin/.claude-plugin/plugin.json` |
 | [THIRD_PARTY.md](../THIRD_PARTY.md) | the third-party code and licenses the repository includes. | you add or update vendored code. | - |
 | [tools/cloud/README.md](../tools/cloud/README.md) | tools/cloud/setup.sh, the author's cloud-session setup script, and what was measured in Claude Code cloud sessions. | you set up the plugin in a cloud session or wonder why cloud behaves differently from the laptop. | `tools/cloud/setup.sh` |
