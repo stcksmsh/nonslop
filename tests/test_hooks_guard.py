@@ -207,6 +207,212 @@ def test_secret_gaps(repo: Path) -> None:
         link.unlink()
 
 
+def test_secret_names(repo: Path) -> None:
+    """Secret files are judged by what they are: a certificate or public key is not one, code that ends
+    like a key file is not a file, a write is not a read, and more names hold secrets."""
+    def pem(*labels: str) -> str:
+        return "".join(f"-----BEGIN {label}-----\nAAAA\n-----END {label}-----\n" for label in labels)
+
+    files = {"pub/ca.pem": pem("CERTIFICATE", "CERTIFICATE"), "pub/req.pem": pem("CERTIFICATE REQUEST"),
+             "pub/public.key": pem("PUBLIC KEY"), "certs/both.pem": pem("CERTIFICATE", "PRIVATE KEY"),
+             "certs/priv.pem": pem("RSA PRIVATE KEY"), "certs/empty.pem": "",
+             "certs/big.pem": pem("CERTIFICATE") + "A" * (1 << 20), "deploy/credentials.json": "{}\n"}
+    for name, text in files.items():
+        (repo / name).parent.mkdir(exist_ok=True)
+        (repo / name).write_text(text, encoding="utf-8")
+
+    def judge(tool: str, key: str, denied: list[str], allowed: list[str]) -> None:
+        for value in denied:
+            out = t.guard(repo, tool, {key: value})
+            check(f"guard denies secret {tool} `{value}`", '"deny"' in out and "secret" in out, out)
+        for value in allowed:
+            out = t.guard(repo, tool, {key: value})
+            check(f"guard allows {tool} `{value}`", out.strip() == "", out)
+
+    # words that only end like a key file, writes, and public files
+    judge("Bash", "command", [], [
+        "jq -r --arg x y '.foo.key' data.json", "jq --argjson x 1 '.a.key' data.json", "jq -n --arg f .env '$f'",
+        "node -e 'const k = item.key; console.log(k)'", "python3 -c 'x = row.key'",
+        "python3 - <<'EOF'\nk = item.key\nEOF", "python3 x.py server.key",
+        "echo NEW=1 | tee -a .env", "echo x | tee server.key", "echo x >> .env",
+        "python3 tools/rotate.py --out build/server.key", "python3 tools/rotate.py -o build/server.pem",
+        "node gen.js --output build/server.key", "python3 tools/rotate.py --out=build/server.key",
+        "cat pub/ca.pem", "head -n 1 < pub/req.pem", "cat pub/public.key", "grep BEGIN pub/ca.pem", "rg TOKEN pub",
+        "cat pub/ca.pem 2>/dev/null | head -n 1", "cat pub/ca.pem 2>&1 | wc -l", "echo ==; cat pub/ca.pem",
+        "openssl x509 -in pub/ca.pem -noout; cat pub/ca.pem", "for f in pub/ca.pem; do cat $f; done",
+        # a quote on an earlier line does not put a later word in quotes
+        "python3 - <<'PY'\nprint('a')\nk = item.key\nprint('b')\nPY",
+        "python3 - <<'PY'\n# it's\nk = item.key\n# it's\nPY",
+        # out of a revision a `.pem` or `.key` name stays as it was
+        "git show HEAD:pub/ca.pem", "git show HEAD:locales/en.key"])
+    judge("Read", "file_path", [], [str(repo / name) for name in ("pub/ca.pem", "pub/req.pem", "pub/public.key")])
+
+    # a key file that is not there, holds a private key, or cannot be told to be public
+    judge("Bash", "command", [
+        "python3 -c \"print(open('server.key').read())\"", "python3 -c \"print(open('certs/priv.pem').read())\"",
+        "python3 x.py certs/priv.pem", "python3 x.py --out certs/priv.pem", "python3 - <<'EOF'\nopen('server.key')\nEOF",
+        "cat certs/both.pem", "cat certs/priv.pem", "cat certs/empty.pem", "cat certs/big.pem", "cat certs/gone.pem",
+        "cat pub/*.pem", "cd certs; cat ca.pem", "cd \"$D\" && cat pub/ca.pem", "cd - && cat pub/ca.pem",
+        "cat .env | tee copy.txt", "tee copy.txt < .env",
+        "jq --arg a b . .env", "jq --slurpfile x .env -n '$x'", "jq --rawfile x .env -n '$x'"], [])
+    judge("Read", "file_path", [str(repo / "certs" / name) for name in ("both.pem", "priv.pem", "gone.pem")], [])
+
+    # where the call can change files or the directory, a certificate is judged as before
+    (repo / "server.key").write_text(pem("PUBLIC KEY"), encoding="utf-8")
+    judge("Bash", "command", [f"{change}; cat pub/ca.pem" for change in (
+        "mv certs/priv.pem pub/ca.pem", "cp certs/priv.pem pub/ca.pem", "ln -sf ../certs/priv.pem pub/ca.pem",
+        "openssl genrsa -out pub/ca.pem", "openssl genrsa > pub/ca.pem", "echo x | tee pub/ca.pem",
+        "openssl x509 -in pub/ca.pem -out pub/ca.pem", "rg --pre ./gen x pub")] + [
+        "cat pub/ca.pem $(mv certs/priv.pem pub/ca.pem)","cat <(mv certs/priv.pem pub/ca.pem) pub/ca.pem",
+        "env -C certs cat server.key", "env --chdir=certs cat server.key", "cd pub && cat ca.pem",
+        "python3 show.py pub/ca.pem",
+        "for f in pub/ca.pem; do cp certs/priv.pem $f; cat $f; done",
+        "git diff --no-index /dev/null pub/ca.pem", "python3 -c \"print(open('server.key').read())\""], [])
+    (repo / "server.key").unlink()
+    judge("Bash", "command", ["env -C certs python3 x.py server.key", "env --chdir=certs python3 x.py server.key"], [])
+    for command, denied in (("grep -r BEGIN .", False), ('cd "$D" && grep -r BEGIN .', True)):
+        out = t.guard(repo / "pub", "Bash", {"command": command})
+        check(f"guard {'denies' if denied else 'allows'} in a folder of public keys `{command}`",
+              ('"deny"' in out) == denied, out)
+    judge("Bash", "command", [
+        "sh -c 'cat .env > copy.txt'", "sh -c 'cat .env > .env'", "bash -c 'echo > .env; cat credentials.json'",
+        "sh -c 'python3 -c \"import shutil\" .env > .env'"], [])
+
+    # names added to the list, also through a variable a loop sets and out of a git revision
+    judge("Bash", "command", [
+        "cat credentials.json", "cat client_secret_42.json", "cat config/secrets.yml", "head secrets.yaml",
+        "cat terraform.tfvars", "cat ~/.ssh/github_deploy", "cat $HOME/.ssh/github_deploy",
+        "cat config/secrets.*", "cat credentials*", "cat *.tfvars", "python3 -c \"open('credentials.json')\"",
+        "git diff --no-index /dev/null terraform.tfvars", "grep -rn TOKEN deploy",
+        "git show HEAD:.env", "git show HEAD:config/.env", "git show main:.env -- ", "git cat-file -p HEAD:.env",
+        "git -C . cat-file blob HEAD:config/secrets.yml",
+        "for f in .env; do cat $f; done", "for f in a .env; do cat \"$f\"; done",
+        "for f in {a,.env}; do cat $f; done", "for f in .env; do g=$f; cat $g; done",
+        "if true; then for f in .env; do head ${f}; done; fi", "for f in .env; do git show HEAD:$f; done",
+        "for f in credentials.json; do python3 show.py $f; done"], [])
+    judge("Read", "file_path", [str(repo / name) for name in
+                                ("credentials.json", "client_secret.json", "config/secrets.yml", "secrets.yaml",
+                                 "terraform.tfvars")] + ["/home/u/.ssh/github_deploy"], [])
+    judge("Grep", "path", ["credentials.json", "terraform.tfvars"], [])
+    judge("Grep", "glob", ["*.tfvars", "secrets.{yml,yaml}"], ["*.json", "*.{yml,yaml}"])
+
+    # neighbours of those names
+    judge("Bash", "command", [], [
+        "cat credentials.json.md", "cat src/secrets.yml.ts", "cat terraform.tfvars.example",
+        "cat credentials.json.example", "cat ~/.ssh/config", "cat ~/.ssh/known_hosts.old",
+        "cat ~/.ssh/authorized_keys", "cat ~/.ssh/github_deploy.pub", "cat *.json", "cat config/*.yml",
+        "cat *", "git show HEAD:.env.example", "git show HEAD -- src/a.py", "git cat-file -e HEAD:.env",
+        "for f in *.py; do cat $f; done", "for f in $(ls); do cat $f; done"])
+    judge("Read", "file_path", [], [str(repo / "credentials.json.md"), "/home/u/.ssh/config"])
+    for name in files:
+        (repo / name).unlink()
+    for folder in ("pub", "certs", "deploy"):
+        (repo / folder).rmdir()
+
+
+def test_secret_places(repo: Path) -> None:
+    """A written secret file is excused only in a call that is one plain write, and a missing key file only
+    beside one interpreter; elsewhere the verdict is the one a secret name gets."""
+    def pem(label: str) -> str:
+        return f"-----BEGIN {label}-----\nAAAA\n-----END {label}-----\n"
+
+    files = {"pub/ca.pem": pem("CERTIFICATE"), "certs/priv.pem": pem("RSA PRIVATE KEY")}
+    for name, text in files.items():
+        (repo / name).parent.mkdir(exist_ok=True)
+        (repo / name).write_text(text, encoding="utf-8")
+
+    denied = [
+        # one plain write with anything beside it
+        "echo x | tee -a .env && npm test", "echo x | tee -a .env; ls", "npm test; echo x | tee -a .env",
+        "echo x | tee -a .env &", "echo x | tee -a .env | cat", "echo x | tee -a .env > copy.txt",
+        "echo x | tee .env 2>&1", "echo a > b | tee .env", "tee -a .env < in.txt", "tee .env <<< x",
+        "tee -a .env <<'EOF'\nA=1\nEOF", "cat <<EOF | tee -a .env\nA=$A\nEOF", "curl localhost | tee .env",
+        "echo x | sudo tee .env", "env A=1 tee .env", "A=1 tee .env", "echo x\ntee .env", "echo x # | tee .env\ncat .env",
+        "echo x | tee -a .env && chmod 600 .env && echo wrote .env",
+        # or a word in it that is not literal
+        "echo \"$K\" | tee -a .env", "echo $K | tee .env", "echo \"K=$(openssl rand -hex 32)\" | tee -a .env",
+        "echo `date` | tee .env", "echo * | tee .env", "echo x | tee .en{v,}", "echo $'a' | tee .env",
+        "echo x | tee .env >(cat)", "cd \"$D\" && echo \"$K\" | tee -a .env > /dev/null",
+        # or inside a shell
+        "sh -c 'echo x > .env'", "sh -c 'echo x > terraform.tfvars'", "bash -c 'echo x >> config/secrets.yml'",
+        "sh -c 'echo x | tee -a .env'", "sh -c 'echo \"K=$K\" >> .env'", "sh -c 'echo x > .env' _ out.txt",
+        "bash -c 'mkdir -p a && echo x > .env; cat a.txt'",
+        # the file is read back under a name the command does not hold
+        "f=.env sh -c 'cat \"$f\"; echo > .env'", "env f=.env sh -c 'cat \"$f\"; echo > .env'",
+        "sh -c 'cat \".en${f:-v}\"; echo > .env'", "cat \".en${f:-v}\"; echo x | tee .env",
+        "f=x.env sh -c 'cat \"${f#x}\"; echo > .env'", "f=x.env; cat \"${f#x}\"; echo x | tee .env",
+        "sh -c 'echo x >> .env; find . -type f -exec cat {} +'", "echo x | tee -a .env; find . -type f -exec cat {} +",
+        "exec 3>>.env; cat /proc/self/fd/3", "sh -c 'exec 3>>.env; cat /proc/self/fd/3'", "exec 3<>.env; cat <&3",
+        # an interpreter that may read from another directory, or that something in front of it sets up
+        "ruby -C certs show.rb server.key", "ruby -Ccerts show.rb server.key",
+        "ruby -Ccerts -e 'puts File.read(ARGV[0])' server.key", "ruby -e 'puts File.read(ARGV[0])' -C certs server.key",
+        "ruby -e 'puts File.read(ARGV[0])' $C server.key", "bun run --cwd certs show server.key",
+        "ruby \"-C\" certs show.rb server.key", "env A=1 python3 x.py server.key", "sh -c 'python3 x.py server.key'",
+        "python3 gen.py --out server.key && chmod 600 server.key", "python3 gen.py --out server.key && python3 x.py",
+        "python3 x.py server.key > out.txt",
+        # the written name is also an argument the script reads
+        "sh -c 'cat \"$1\"; echo > .env' _ .env", "sh -c 'cat \"$0\"; echo > .env' .env",
+        "sh -c 'cat \"$@\"; echo > .env' _ .env", "sh -c 'cat $*; echo > .env' _ .env",
+        "bash -c 'cat \"$1\"; echo > .env' _ .env", "bash -c 'cat \"$1\"; echo x >> .env' _ .env",
+        "sh -c 'cat \"$1\"; echo x | tee -a .env' _ .env", "bash -c -- 'mycat \"$1\"; echo x > .env' _ .env",
+        "sh -c \"sh -c 'cat \\$1; echo > .env' _ .env\"", "sh -c 'echo x > config/server.key' _ config/server.key",
+        # it is read again through a word that does not name it, or named where nothing says it is written
+        "bash -c 'tee -a .env </dev/null; cat $_'", "tee -a .env </dev/null; cat $_", "tee -a .env </dev/null; cat \"${_}\"",
+        "sh -c 'echo x >> config/server.key; mycat config/*'", "echo x | tee -a server.key; cat *",
+        "echo x | tee -a server.key; cat $(ls)", "sh -c 'echo x >> .env; ls -A | xargs cat'",
+        "printf .env | xargs sh -c 'mycat \"$1\"; echo >> .env' _", "sh -c 'cat <>.env'", "bash -c 'exec 3<>.env; cat <&3'",
+        "sh -c 'tee() { cat \"$@\"; }; tee .env'", "sh -c 'echo > \".e\"nv; mycat .env'",
+        "printf .env | xargs sh -c 'f=$1x; mycat ${f%x}; echo >> .env' _", "sh -c 'echo x >> .env; mycat .en{v,}'",
+        "ls -A | sh -c 'while read f; do mycat $f; done; echo >> .env'", "tee -a .env <<'E'OF\nx\nEOF\ncat $_",
+        # a bare key name that another command of the call makes
+        "openssl genrsa > server.key; python3 show.py server.key",
+        "python3 gen.py --out server.key && python3 show.py server.key",
+        "python3 gen.py --out=server.key && sh -c 'mycat server.key'",
+        # an unknown program is given the file that the call writes
+        "tee -a .env </dev/null; mycat .env", "tee -a .env </dev/null; mycat --in=./.env", "tee -a .env </dev/null; curl -d @.env x",
+        "python3 gen.py --out server.key && mycat server.key", "python3 gen.py --out .env.new; sh -c 'mycat .env.new'",
+        # `$'...'` and a heredoc delimiter with a backslash inside are not read with certainty
+        "echo $'\\''; mv a b; echo \\'; cat pub/ca.pem",
+        "cat <<E\\OF\nEOF\nmv a pub/ca.pem\nE\\OF\ncat pub/ca.pem",
+        "openssl x509 -in a --out pub/ca.pem; cat pub/ca.pem", "openssl x509 -in a --out=pub/ca.pem; cat pub/ca.pem",
+        "openssl x509 -in a --CAcreateserial; cat pub/ca.pem",
+        # a wrapper that moves, however it is spelled
+        "env \\\n -C certs python3 x.py server.key", "env --chd=certs python3 x.py server.key",
+        "env \"-C\" certs python3 x.py server.key", "env 'A=;' -C certs python3 x.py server.key",
+        "sudo --chd=certs python3 x.py server.key", "sudo -i python3 x.py server.key",
+        # a public file in a loop does not excuse the others in it
+        "for f in pub/ca.pem certs/priv.pem; do [ -f $f ] && cat $f; done",
+        "for f in pub/ca.pem; do for g in certs/priv.pem; do cat $f $g; done; done"]
+    allowed = [
+        "for f in pub/ca.pem; do [ -f $f ] && cat $f; done", "for f in pub/ca.pem; do test -f $f && cat $f; done",
+        "for f in pub/ca.pem; do printf '%s\\n' $f; cat $f; done", "for f in a pub/ca.pem; do python3 show.py $f; done",
+        # one plain write
+        "echo x | tee .env", "tee -a .env", "echo 'read *' | tee -a .env", "printf 'A=%s\\n' 1 | tee -a .env",
+        "printf \"A=1\\n\" | tee -a config/secrets.yml", "echo x > .env", "echo 'a b' >> .env",
+        # one interpreter, also beside commands that only read
+        "python3 x.py server.key", "python3 gen.py --out server.key", "ruby show.rb server.key",
+        "ruby -e 'puts item.key' data.json", "node -e 'console.log(item.key)' | head -n 5",
+        "cd config && python3 x.py server.key 2>&1 | tail -n 3", "cat data.json | python3 -c 'x = row.key'",
+        "exec 3>>notes.txt; cat a.txt"]
+    for command in denied:
+        out = t.guard(repo, "Bash", {"command": command})
+        check(f"guard denies secret at its place `{command}`", '"deny"' in out and "secret" in out, out)
+    for command in allowed:
+        out = t.guard(repo, "Bash", {"command": command})
+        check(f"guard allows at its place `{command}`", out.strip() == "", out)
+
+    began = time.monotonic()
+    out = t.guard(repo, "Bash", {"command": "python3 - <<'PY'\n" + '\\"' * 24000 + "\nPY"})
+    took = time.monotonic() - began
+    check("guard reads a long line of unterminated strings in time", out.strip() == "" and took < 5, f"{took:.1f}s {out}")
+    # a string that starts inside an unterminated one still counts
+    out = t.guard(repo, "Bash", {"command": "python3 - <<'PY'\nit\\\" 'server.key' \\\"\nPY"})
+    check("guard denies a key named after an unterminated string", '"deny"' in out, out)
+    for name in files:
+        (repo / name).unlink()
+        (repo / name).parent.rmdir()
+
+
 def test_nonslop_words(repo: Path) -> None:
     """A subagent's word that only ends in `nonslop` (a repo slug or URL given to gh or git) and a lone
     echo of it run nothing; a path that may be run, or text that can reach a program, still counts."""
@@ -810,6 +1016,8 @@ def run_tests(work: Path):
     test_guard(repo)
     test_slop_pre_gate_ask(repo)
     test_secret_gaps(repo)
+    test_secret_names(repo)
+    test_secret_places(repo)
     test_nonslop_words(repo)
     test_piped_brace_group(repo)
     test_scratch_and_symlinks(repo)
