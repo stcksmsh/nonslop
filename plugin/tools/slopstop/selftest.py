@@ -1129,7 +1129,14 @@ EDIT_CASES = [
     ("an assertion replaced by a call to a helper", "tests/test_call.py",
      "def _ok(r):\n    assert r\n\n\ndef test_a():\n    r = get()\n    assert r\n",
      "def _ok(r):\n    assert r\n\n\ndef test_a():\n    r = get()\n    _ok(r)\n", False),
-    ("a test that returns at once", "tests/test_ret.py", "def test_a():\n    assert add() == 2\n",
+    ("a node skip after a statement of its test", "test/later.test.js", "test('a', (t) => {\n  f();\n});\n",
+     "test('a', (t) => {\n  f();\n  t.sk~ip('flaky');\n});\n", True),
+    ("a `<` over tuples", "tests/test_less.py", "def test_a():\n    assert a < 9\n    assert b < 9\n",
+     "def test_a():\n    assert (a, b) < (9, 9)\n", True),
+    ("a helper call that names none of what was asserted", "tests/test_blind.py",
+     "def _ok(x):\n    assert x\n\n\ndef test_a():\n    assert f(2) == 4\n",
+     "def _ok(x):\n    assert x\n\n\ndef test_a():\n    _ok(1)\n", True),
+    ("a test that returns at once", "tests/test_ret.py","def test_a():\n    assert add() == 2\n",
      "def test_a():\n    ret~urn\n    assert add() == 2\n", True),
 ]
 REFACTOR_RULES = {"suppression-added", "test-weakened", "test-removed"}

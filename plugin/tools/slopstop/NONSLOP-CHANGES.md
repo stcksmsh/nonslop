@@ -551,7 +551,7 @@ for a heredoc written to a file beside a shell, and for a script of 8000 lines.
 ## 2026-12-24: skips and suppressions, the common ones and the honest ones
 
 `slop.py`: newly refused in a test file are `.fixme(` with no condition, `it.fails(`, `.skipIf(true)`, a
-node `t.skip()` that opens its test, JUnit `assumeTrue(false)` and RSpec `xit`; newly refused in a comment
+node `t.skip()` that is a statement of its test's own body, JUnit `assumeTrue(false)` and RSpec `xit`; newly refused in a comment
 are the directives of flake8, pylint, mypy, bandit, istanbul, Sonar, SwiftLint, RuboCop, oxlint and
 PHPStan, and as code `#pragma warning disable`. Newly allowed: a Go skip directly under
 `if testing.Short()`, a Rust ignore with a reason, a TypeScript expected error in a test file, a member's
@@ -563,4 +563,11 @@ on a long unclosed line.
 `selftest.py`: an edit case for each rule.
 
 `README.md`: the two rules as they now are.
+
+The allowances are narrow: tuples pair up for `==` alone; only asserts and helper calls that run on every
+call count, and a helper stands for an assert only when it names all the assert named; a closed
+`if testing.Short() {}` guards nothing; `@generated` counts where it opens its comment, and the new
+directives where nothing but the comment sign precedes them. An early `return` counts in the test's own
+brace and, in Python, in a test function or a method of a test class. `check` reports a skip whose guard
+was deleted.
 

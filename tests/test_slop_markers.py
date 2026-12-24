@@ -204,6 +204,106 @@ def assertions(repo: Path) -> None:
         repo, "a.test.js", js, js.replace("  expect", "  return expect")) == "")
 
 
+def narrow(repo: Path) -> None:
+    """Each allowance side by side with the near form that must still be refused."""
+    def assert_edit(name: str, old: str, new: str, allowed: bool) -> None:
+        got = verdict(repo, "tests/test_n.py", old, new)
+        check(f"{'allowed' if allowed else 'refused'}: {name}", got == ("" if allowed else "test-weakened"), got)
+
+    for op in ("<", "!=", "=="):
+        old = f"def test_a():\n    assert a {op} 10\n    assert b {op} 11\n"
+        assert_edit(f"a tuple merge of `{op}`", old, f"def test_a():\n    assert (a, b) {op} (10, 11)\n", op == "==")
+
+    old = "def test_a():\n    assert a == 1\n    assert b == 2\n"
+    merged = "assert (a, b) == (1, 2)\n"
+    assert_edit("a merge under `with`", old, "def test_a():\n    with db():\n        " + merged, True)
+    for name, body in [("under `if 0 > 1:`", "    if 0 > 1:\n        " + merged),
+                       ("after `return`", "    f()\n    return\n    " + merged),
+                       ("in an uncalled function", "    def later():\n        " + merged),
+                       ("under `with suppress`", "    with suppress(AssertionError):\n        " + merged),
+                       ("in another test", "    pass\n\n\ndef test_b():\n    " + merged)]:
+        assert_edit(f"a merge {name}", old, "def test_a():\n" + body, False)
+
+    helper = "def _ok(x):\n    assert x\n\n\ndef test_a():\n"
+    calls = "    _ok(1)\n" * 3
+    assert_edit("a helper that names none of the removed assertions",
+                helper + "    assert f(1) == 1\n    assert f(2) == 4\n    assert f(3) == 9\n", helper + calls, False)
+    for name, define, call in [
+            ("a helper that asserts the same", "def check(r):\n    assert r.code == 1\n", "check(r)"),
+            ("a helper given what was compared", "def eq(a, b):\n    assert a == b\n", "eq(r.code, 1)"),
+            ("a helper that asserts in a loop",
+             "def each(r):\n    for c in [r.code]:\n        assert c == 1\n", "each(r)")]:
+        test = "\n\ndef test_a():\n    r = get()\n"
+        old = define + test + "    assert r.code == 1\n"
+        assert_edit(name, old, define + test + f"    {call}\n", True)
+        # a call named `check(` already counts as an assertion wherever it stands
+        if call != "check(r)":
+            assert_edit(f"{name}, under `if`", old, define + test + f"    if r:\n        {call}\n", False)
+
+    body = "  f();\n"
+    js = "test('a', (t) => {\n" + body + "});\n"
+    skip = "t.sk" "ip();"
+    for name, new, allowed in [
+            ("after a statement", js.replace(body, body + f"  {skip}\n"), False),
+            ("with a reason after a const", js.replace(body, "  const x = 1;\n  t.sk" "ip('flaky');\n"), False),
+            ("without semicolons", js.replace(body, f"  f()\n  {skip}\n"), False),
+            ("under a multi-line opener", f"test('a', {{\n  timeout: 1,\n}}, async (t) => {{\n  {skip}\n}});\n", False),
+            ("as a concise callback", "test('a', t => t.sk" "ip());\n", False),
+            ("under a braceless if", js.replace(body, f"  if (!gpu) {skip}\n" + body), True),
+            ("under an if on the line above", js.replace(body, f"  if (!has(gpu))\n    {skip}\n" + body), True),
+            ("under a braced if", js.replace(body, f"  if (!gpu) {{ {skip} }}\n" + body), True),
+            ("returned under an if", js.replace(body, f"  if (!gpu) return {skip}\n" + body), True)]:
+        got = verdict(repo, "test/n.test.js", js, new)
+        check(f"{'allowed' if allowed else 'refused'}: node skip {name}", got == ("" if allowed else "suppression-added"), got)
+
+    for name, new, allowed in [
+            ("a brace of a mock on the opener line", "it('a', () => m.mockImplementation(() => { return; }));\n", True),
+            ("a brace of a const on the line", "it('a', () => {}); const noop = () => { return }\n", True),
+            ("a return in an inner callback", "it('a', () => { xs.forEach((x) => {\n  return;\n}); });\n", True),
+            ("the test's own brace", "it('a', async () => {\n  return;\n  f();\n});\n", False)]:
+        got = verdict(repo, "a.test.js", "", new)
+        check(f"{'allowed' if allowed else 'refused'}: early return, {name}", (got == "") == allowed, got)
+    for name, head, allowed in [("a class that is no test class", "class Client:", True),
+                                ("a Test class", "class TestClient:", False),
+                                ("a TestCase", "class Client(unittest.TestCase):", False)]:
+        old = head + "\n    def test_connection(self):\n        self.go()\n"
+        got = verdict(repo, "tests/test_n.py", old, old.replace("        self", "        ret" "urn\n        self"))
+        check(f"{'allowed' if allowed else 'refused'}: early return in {name}", (got == "") == allowed, got)
+
+    for name, line, allowed in [
+            ("a directive quoted in a comment", "# CI rejects any '# pylint" ": disable' line", True),
+            ("a URL fragment", "# see https://example.invalid/docs#no" "sec", True),
+            ("a directive after code", "x = 1  # pylint" ": disable=all", False),
+            ("a directive after code with an f-string", "x = f'{a}'  # no" "sec", False)]:
+        got = verdict(repo, "src/n.py", "", line + "\n")
+        check(f"{'allowed' if allowed else 'refused'}: {name}", (got == "") == allowed, got)
+
+    go = "package a\n\nfunc TestA(t *testing.T) {\n\tcheck(t)\n}\n"
+    skip = "t.Sk" "ip()"
+    for name, lines, allowed in [("an open guard on the line", f"\tif testing.Short() {{ {skip} }}\n", True),
+                                 ("a closed guard above", f"\tif testing.Short() {{}}\n\t{skip}\n", False),
+                                 ("a closed guard on the line", f"\tif testing.Short() {{}}; {skip}\n", False)]:
+        got = verdict(repo, "a/n_test.go", go, go.replace("\tcheck", lines + "\tcheck"))
+        check(f"{'allowed' if allowed else 'refused'}: Go skip with {name}", (got == "") == allowed, got)
+
+    for name, header, allowed in [("a @generated header", "/**\n * @generated\n */\n", True),
+                                  ("a header that denies it", "// not @generated, hand written\n", False)]:
+        got = verdict(repo, "src/n.ts", None, header + "/* eslint-dis" "able */\n")
+        check(f"{'allowed' if allowed else 'refused'}: {name}", (got == "") == allowed, got)
+
+    guarded_go = go.replace("\tcheck", "\tif testing.Short() {\n\t\tt.Sk" "ip()\n\t}\n\tcheck")
+    lost_go = go.replace("\tcheck", "\t\tt.Sk" "ip()\n\tcheck")
+    guarded_js = js.replace(body, "  if (!gpu) {\n    t.sk" "ip();\n  }\n" + body)
+    lost_js = js.replace(body, "    t.sk" "ip();\n" + body)
+    for n, (path, old, new) in enumerate([("a/g_test.go", guarded_go, lost_go),
+                                          ("test/g.test.js", guarded_js, lost_js)]):
+        check(f"refused: the guard deleted in {path}", verdict(repo, path, old, new) == "suppression-added")
+        got = findings(repo, path.replace("g", f"g{n}", 1) if n == 0 else "test/g1.test.js", old, new)
+        check(f"check reports the guard deleted in {path}", ("suppression-added", "block") in got, got)
+        got = findings(repo, f"test/k{n}.test.js" if n else "a/k_test.go", old, old + "\n")
+        check(f"check passes the guard kept in {path}", got == [], got)
+
+
 def debug_time() -> None:
     line = 'print("---' + "a" * 8000
     best = float("inf")
@@ -228,6 +328,7 @@ def body(work: Path) -> None:
     skips(repo)
     suppressions(repo)
     assertions(repo)
+    narrow(repo)
     debug_time()
 
 
