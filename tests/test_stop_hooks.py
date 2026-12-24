@@ -238,6 +238,10 @@ def test_function_growth(work: Path) -> None:
     work = work / "growth"
     work.mkdir()
     repo = make_repo(work)
+    (repo / "ruff.toml").write_text("line-length = 80\n", encoding="utf-8")
+    git(repo, "add", "ruff.toml")
+    git(repo, "commit", "-qm", "Configure ruff")
+    git(repo, "push", "-q", "origin", "main")
     # `gated`: an approved gate change beside it must not swallow the one block
     cases = (("grow", [], []), ("gated", ["ruff.toml"], ["ruff.toml"]), ("back", [], []),
              ("gated-back", ["ruff.toml"], ["ruff.toml"]), ("noisy-back", [], []), ("blocked-back", ["ruff.toml"], []))

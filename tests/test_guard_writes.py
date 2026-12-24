@@ -245,7 +245,8 @@ def test_new_gate_files(work: Path) -> None:
     """New test setup and example configs pass the hook and are advisories in `check`; the rest stays a gate."""
     work.mkdir()
     repo = clone(work)
-    for path, text in [("tests/conftest.py", "import os\n"), ("packages/app/index.js", "1;\n")]:
+    for path, text in [("tests/conftest.py", "import os\n"), ("packages/app/index.js", "1;\n"),
+                       ("package.json", '{"jest": {}}\n'), ("ruff.toml", "line-length = 80\n")]:
         (repo / path).parent.mkdir(parents=True, exist_ok=True)
         (repo / path).write_text(text, encoding="utf-8")
         git(repo, "add", path)
@@ -314,7 +315,10 @@ def test_new_gate_files(work: Path) -> None:
     bare =work / "unborn"
     git(work, "init", "-q", "-b", "main", str(bare))
     (bare / ".nonslop.toml").write_text(CONFIG, encoding="utf-8")
-    verdict("a new conftest.py in a repository without commits", write(bare, "new/conftest.py", PLAIN), True)
+    verdict("a new conftest.py in a repository without commits", write(bare, "new/conftest.py", PLAIN), False)
+    for what, text in [("a refused hook", HOOK), ("collect_ignore", "collect_ignore = ['x']\n")]:
+        verdict(f"a new conftest.py with {what} in a repository without commits",
+                write(bare, "new/conftest.py", text), True)
 
 
 def test_plugin_home(repo: Path, work: Path) -> None:

@@ -256,6 +256,10 @@ def test_slop_stop_worktree(work: Path) -> None:
     base = work / "sst"
     base.mkdir()
     repo = t.make_repo(base)
+    (repo / "ruff.toml").write_text("line-length = 80\n", encoding="utf-8")
+    t.git(repo, "add", "ruff.toml")
+    t.git(repo, "commit", "-qm", "Configure ruff")
+    t.git(repo, "push", "-q", "origin", "main")
     tree = base / "builder-tree"
     t.git(repo, "worktree", "add", "-q", "-b", "claude/x", str(tree), "origin/main")
     (tree / "pyproject.toml").write_text('[tool.ruff.lint]\nignore = ["E501"]\n', encoding="utf-8")
@@ -304,6 +308,10 @@ def test_worktree_owner(work: Path) -> None:
     base = work / "own"
     base.mkdir()
     repo = t.make_repo(base)
+    (repo / "ruff.toml").write_text("line-length = 80\n", encoding="utf-8")
+    t.git(repo, "add", "ruff.toml")
+    t.git(repo, "commit", "-qm", "Configure ruff")
+    t.git(repo, "push", "-q", "origin", "main")
     config = t.nonslop_config.load_config(repo)[0]
     owners_file = t.nonslop_config.state_dir(config, repo) / "worktree-owners.json"
 
