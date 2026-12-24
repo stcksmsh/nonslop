@@ -2121,7 +2121,8 @@ class Guard:
             else:
                 target = re.split(r"[/:]", "".join(positional).rstrip("/"))[-1].removesuffix(".git")
             # this part's directory, or the session's: a `cd` may stand on either side of the `init`
-            for base in (self.cwd, self.start):
+            made_dir = [] if self.final.exists() else [self.final]  # `mkdir x && cd x`: x is not there yet
+            for base in (self.cwd, self.start, *made_dir):
                 made = base / (call.directory or "") / expand_home(target)
                 if self.in_scratch(str(made), base) and inside(where.resolve(), made.resolve()):
                     return True
