@@ -148,6 +148,41 @@ def test_rescope_and_verify(work: Path) -> None:
           child.returncode == 1 and "rescoped while verify ran" in said and "verify" not in record, (record, said))
 
 
+def test_release_and_verify(work: Path) -> None:
+    repo_ = slice_2.make_repo(work)
+    tree = slice_2.worktree(repo_, "x")
+    head = slice_2.commit(tree, "src/x.py", "A = 1\n")
+    common = Path(config.git_out(["rev-parse", "--path-format=absolute", "--git-common-dir"], tree)[1])
+    (common / "slopstop").mkdir(exist_ok=True)
+    write_json(common / "slopstop" / "released.json", {BRANCH: {"ts": 1, "sha": head, "findings": []}})
+    slices.touch({}, tree, BRANCH)
+    real = slices.locked
+
+    @contextlib.contextmanager
+    def after_a_verify(path: Path):
+        """Another writer had the lock first, and left a passing verify."""
+        with real(path):
+            write_json(path, {**read_json(path), "verify": {"sha": head, "ok": True}})
+            yield
+
+    slices.locked = after_a_verify
+    try:
+        importlib.import_module("slop_stop").note_release({}, tree, BRANCH)
+    finally:
+        slices.locked = real
+    record = slices.load({}, tree, BRANCH)
+    check("a release does not overrule a passing verify written meanwhile", record.get("status") == "open", record)
+
+
+def test_missing_record(work: Path) -> None:
+    verdict = {"ok": True, "failures": []}
+    judged = {"branch": BRANCH, "scope_in": ["src/x.py"]}
+    importlib.import_module("slice_cli").record_verify({}, work, judged, verdict)
+    check("a verify of a slice whose record is gone writes no stub, and says so",
+          not slices.record_path({}, work, BRANCH).exists() and "record is missing" in "".join(verdict["failures"]),
+          (slices.load({}, work, BRANCH), verdict))
+
+
 def test_killed_holder(work: Path) -> None:
     holder = spawn(HOLDER, str(work))
     check("the holder took the lock", holder.stdout.readline().strip() == "held")
@@ -181,7 +216,8 @@ def body(work: Path) -> None:
     test_two_writers(work / "two")
     test_two_reviews(work / "two-reviews")
     test_rescope_and_verify(work / "rescope-verify")
-    for test in (test_killed_holder, test_long_holder):
+    test_release_and_verify(work / "release-verify")
+    for test in (test_missing_record, test_killed_holder, test_long_holder):
         test(repo(work / test.__name__))
 
 

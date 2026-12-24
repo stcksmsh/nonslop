@@ -76,8 +76,15 @@ def _wait_for(handle: int, path: Path) -> None:
             return
 
 
+class Record(dict):
+    """A record as `load` read it, with the checkout it was read from: `merge_blockers` asks git there."""
+    repo: Path | None = None
+
+
 def load(config: dict, cwd: Path, branch: str) -> dict:
-    return read_json(record_path(config, cwd, branch))
+    record = Record(read_json(record_path(config, cwd, branch)))
+    record.repo = cwd
+    return record
 
 
 def _write(path: Path, record: dict) -> None:
@@ -93,21 +100,26 @@ def save(config: dict, cwd: Path, record: dict) -> None:
         _write(path, record)
 
 
-def update(config: dict, cwd: Path, branch: str, change: Callable[[dict], dict]) -> dict:
+def update(config: dict, cwd: Path, branch: str, change: Callable[[dict], dict | None]) -> dict:
     """Write what `change` makes of the record as it is now ({} when there is none), with no other writer in
-    between."""
+    between. None from `change` writes nothing."""
     path = record_path(config, cwd, branch)
     with locked(path):
         record = change(read_json(path))
-        _write(path, record)
-    return record
+        if record is not None:
+            _write(path, record)
+    return record or {}
+
+
+def bare(branch: str) -> dict:
+    """The record of a slice that was dispatched without a brief."""
+    return {"branch": branch, "status": "open", "scope_in": [], "done": [], "reviews": [], "created": int(time.time())}
 
 
 def touch(config: dict, cwd: Path, branch: str, **fields: object) -> dict:
     """Update a record, creating a bare one for a slice that was dispatched without a brief."""
     def change(record: dict) -> dict:
-        record = record or {"branch": branch, "status": "open", "scope_in": [], "done": [], "reviews": [],
-                            "created": int(time.time())}
+        record = record or bare(branch)
         record.update(fields)
         return record
 
@@ -484,6 +496,24 @@ def must_fix_rounds(record: dict) -> int:
     return len({review.get("sha") for review in record.get("reviews") or [] if review.get("verdict") == "must-fix"})
 
 
+def review_holds(repo: Path | None, record: dict, head: str, timeout: float = 20) -> bool:
+    """Whether the last review still stands at `head`: it is the reviewed commit, or that commit plus clean
+    merges of the slice's base and nothing else. Whatever git cannot show reads as "review again"."""
+    reviewed = last_review(record).get("sha")
+    if reviewed == head:
+        return True
+    if repo is None or not isinstance(reviewed, str) or not re.fullmatch(r"[0-9a-f]{40,64}", reviewed):
+        return False
+    if git_out(["merge-base", "--is-ancestor", reviewed, head], repo, timeout)[0] != 0:
+        return False
+    code, merged_in = git_out(["merge-base", head, f"origin/{base_of(record, repo)}"], repo, timeout)
+    if code != 0:
+        return False
+    # The tree a merge of the two makes by itself; a conflict or a git older than 2.38 exits non-zero.
+    code, tree = git_out(["merge-tree", "--write-tree", reviewed, merged_in], repo, timeout)
+    return code == 0 and git_out(["rev-parse", "--verify", "-q", f"{head}^{{tree}}"], repo, timeout) == (0, tree)
+
+
 def merge_blockers(record: dict, head: str, need: list[str]) -> list[str]:
     """Why this slice is not proven ready at commit `head`. Empty means ready."""
     problems = []
@@ -499,7 +529,7 @@ def merge_blockers(record: dict, head: str, need: list[str]) -> list[str]:
     if "review" in need:
         if not review:
             problems.append("no review recorded: review it, then `nonslop slice review <branch> <verdict>`")
-        elif review.get("sha") != head:
+        elif not review_holds(getattr(record, "repo", None), record, head):
             problems.append(f"reviewed at {str(review.get('sha'))[:9]}, but the head is now {head[:9]}: review again")
         elif review.get("verdict") == "must-fix":
             problems.append("the last review verdict is must-fix")

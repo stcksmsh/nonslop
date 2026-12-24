@@ -226,8 +226,17 @@ def coordinator_entry(line: str) -> bool:
     return False
 
 
+def review_text(root: Path, record: dict, head: str | None) -> str:
+    """The last verdict and its commit, and past that commit whether it still stands at the branch head."""
+    review = slices.last_review(record)
+    text = f"{review.get('verdict', 'none')} {str(review.get('sha', ''))[:9]}".strip()
+    if not review or not head or review.get("sha") == head:
+        return text
+    return text + (" (holds at head)" if slices.review_holds(root, record, head, GIT_TIMEOUT_S) else " (stale)")
+
+
 def render_slices(config: dict, root: Path) -> str:
-    """What the slice records say is open. Local files only: this hook has ten seconds."""
+    """What the slice records say is open. Local files and local git only: this hook has ten seconds."""
     lines = []
     try:
         files = slices.record_files(config, root)
@@ -238,10 +247,11 @@ def render_slices(config: dict, root: Path) -> str:
         if status not in slices.OPEN:
             continue
         try:
-            verify, review = record.get("verify") or {}, slices.last_review(record)
+            verify = record.get("verify") or {}
+            head = remote_head(root, record["branch"], fetch=False) if slices.last_review(record) else None
             line = (f"- {record['branch']}: {status}; verify "
                     f"{'none' if not verify else 'ok' if verify.get('ok') else 'FAILED'} "
-                    f"{str(verify.get('sha', ''))[:9]}; review {review.get('verdict', 'none')} {str(review.get('sha', ''))[:9]}")
+                    f"{str(verify.get('sha', ''))[:9]}; review {review_text(root, record, head)}")
         except (AttributeError, KeyError, TypeError, IndexError):
             lines.append(f"- skipped a malformed slice record: {path}")
             continue
@@ -305,11 +315,11 @@ def render_open_slices(config: dict, root: Path) -> str:
                 if unsaved:
                     lines.append(f"- {branch}: no slice record{where}")
                 continue
-            verify, review = record.get("verify") or {}, slices.last_review(record)
+            verify = record.get("verify") or {}
+            head = remote_head(main, branch, fetch=False)
             verify_text = f"{'none' if not verify else 'ok' if verify.get('ok') else 'FAILED'} {str(verify.get('sha', ''))[:9]}"
-            review_text = f"{review.get('verdict', 'none')} {str(review.get('sha', ''))[:9]}"
-            lines.append(f"- {branch}: {record['status']}; head {(remote_head(main, branch, fetch=False) or 'none')[:9]}; "
-                         f"verify {verify_text.strip()}; review {review_text.strip()}{where}")
+            lines.append(f"- {branch}: {record['status']}; head {(head or 'none')[:9]}; "
+                         f"verify {verify_text.strip()}; review {review_text(main, record, head)}{where}")
     except (OSError, AttributeError, KeyError, TypeError, ValueError) as error:
         append(config, root, "session-start", {"error": repr(error)})
         return section(title, f"Could not read the slice records: {error!r}. Run `nonslop status`.")

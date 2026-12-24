@@ -377,7 +377,10 @@ def cmd_verify(args: list[str]) -> int:
 def record_verify(config: dict, main: Path, judged: dict, verdict: dict) -> None:
     """Put `verdict` in the record, unless the slice was rescoped since `judged`, the record it was reached by:
     then it says nothing about the slice, and `verdict["failures"]` says so."""
-    def change(current: dict) -> dict:
+    def change(current: dict) -> dict | None:
+        if not current:
+            verdict["failures"].append("the slice record is missing: nothing was recorded")
+            return None
         if slices.rescoped(judged, current):
             verdict["failures"].append("the slice was rescoped while verify ran: verify again")
             return current
@@ -609,7 +612,7 @@ def slice_lines(config: dict, root: Path, remote: bool) -> tuple[list[str], str,
             verify, review = record.get("verify") or {}, slices.last_review(record)
             parts.append("verify " + ("none" if not verify else ("stale" if verify.get("sha") != head else
                                                                  "ok" if verify.get("ok") else "FAILED")))
-            parts.append("review " + ("none" if not review else ("stale" if review.get("sha") != head else review["verdict"])))
+            parts.append("review " + ("none" if not review else (review["verdict"] if slices.review_holds(main, record, head) else "stale")))
             if slices.must_fix_rounds(record) >= cap:
                 actions.append(f"{slices.must_fix_rounds(record)} must-fix rounds: " + decide_text(branch))
         if tree := trees.get(branch):
