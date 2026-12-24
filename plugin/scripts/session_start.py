@@ -12,8 +12,8 @@
   session_start.py --subagent   SubagentStart hook: the same rules as additionalContext JSON, so
                                 builders and reviewers start with them. No state file: a subagent
                                 gets its task from its prompt.
-  session_start.py --resume     SessionStart hook on resume: takes anew what slop-stop compares a plain
-                                session's changes with. Prints nothing.
+  session_start.py --resume     SessionStart hook on resume: puts this version's `nonslop` on PATH and takes
+                                anew what slop-stop compares a plain session's changes with. Prints nothing.
   session_start.py --print      Plain text for a human (`nonslop rules`).
   session_start.py --subagent-stop
                                 SubagentStop hook: marks the agent's scratch directory finished, for
@@ -42,7 +42,6 @@ from nonslop_config import (  # noqa: E402
     TOO_OLD,
     ConfigError,
     config_notes,
-    default_branch,
     find_config,
     git_deadline,
     git_out,
@@ -70,14 +69,15 @@ from slice_cli import (  # noqa: E402
     human,
     managed,
     prefix_of,
+    record_hooks_version,
     remote_head,
+    state_freshness,
     worktree_entries,
     worktrees,
 )
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 STATE_MAX_LINES = 80
-FETCH_TIMEOUT_S = 4
 RESUME_LINE = ("You are the coordinator. Continue where you were: run the coordinator skill's Start steps "
                "(`nonslop status`, reconcile), then carry on with the step in progress.")
 # How Claude Code records a typed `/nonslop:coordinator` in the transcript.
@@ -136,40 +136,6 @@ def render_project_rules(config: dict) -> str:
     return section("This project", "\n".join(lines))
 
 
-def state_freshness(root: Path, relative: str, text: str) -> str:
-    """One warning line when the local state file is not what the remote default branch has.
-
-    The local file is still the one printed: a coordinator's edits stay local until one state PR per
-    session, so they may be the only copy of the last session's state. A main checkout that is behind
-    (nothing pulls it) is told to update keeping those edits, never to prefer origin's copy.
-    Offline or slow: say nothing.
-    """
-    default = default_branch(root)
-    if git_out(["fetch", "--quiet", "origin", default], root, timeout=FETCH_TIMEOUT_S)[0] != 0:
-        return ""
-    code, remote_text = git_out(["show", f"origin/{default}:./{relative}"], root)
-    if code == 0 and remote_text == text.strip():
-        return ""
-    main = main_root(root) or root
-    code, behind = git_out(["rev-list", "--count", f"HEAD..origin/{default}"], main)
-    if code != 0:
-        return (f"WARNING: this {relative} differs from origin/{default}:{relative} and it is unknown whether "
-                f"the main checkout is behind; keep any local edits, they may be the only copy.")
-    if behind == "0":
-        return (f"WARNING: this {relative} has uncommitted or unmerged edits; trust it over "
-                f"origin/{default}:{relative}.")
-    lag = f"the main checkout's HEAD is {behind} commit(s) behind origin/{default}"
-    if git_out(["rev-list", "--count", f"origin/{default}..HEAD", "--", relative], root)[1] not in ("", "0"):
-        return (f"WARNING: this {relative} has commits not on origin/{default} and {lag}: run "
-                f"`git -C {main} merge origin/{default}` (keeps the commits; on a {relative} conflict keep both "
-                f"sides' content), then trust the local file.")
-    if git_out(["diff", "--quiet", "HEAD", "--", relative], root)[0] != 0:
-        return (f"WARNING: this {relative} has uncommitted edits and {lag}: run "
-                f"`git -C {main} checkout --merge --detach origin/{default}` (merges the edits in; on a conflict "
-                f"resolve the markers keeping both sides), then trust the local file.")
-    return f"WARNING: {lag}: run `git -C {main} checkout --detach origin/{default}`, then read {relative} again."
-
-
 def cut(text: str, budget: int, note: str) -> str:
     """`text` cut at a line to fit `budget` bytes, ending with `note`; unchanged when it fits."""
     if len(text.encode()) <= budget:
@@ -178,7 +144,9 @@ def cut(text: str, budget: int, note: str) -> str:
     return kept[:kept.rfind("\n") + 1] + note + "\n"
 
 
-def render_state(config: dict, root: Path, check_fresh: bool = False) -> str:
+def render_state(config: dict, root: Path, check_fresh: bool = False, budget: int | None = None) -> str:
+    """The state file as the start context carries it. With a `budget` in bytes, a file that does not fit
+    whole gives its path and no part of its text: a few lines of it tell an agent nothing."""
     relative = config.get("state", {}).get("file")
     if not relative:
         return ""
@@ -190,9 +158,13 @@ def render_state(config: dict, root: Path, check_fresh: bool = False) -> str:
     body = "\n".join(lines[:STATE_MAX_LINES])
     if len(lines) > STATE_MAX_LINES:
         body += f"\n[truncated: {len(lines) - STATE_MAX_LINES} more lines in {relative}]"
-    if check_fresh and (warning := state_freshness(root, relative, text)):
-        body = f"{warning}\n{body}"
-    return section(f"Current state ({relative})", body)
+    warning = state_freshness(root, relative, text) if check_fresh else ""
+    warning = f"{warning}\n" if warning else ""
+    title = f"Current state ({relative})"
+    whole = section(title, warning + body)
+    if budget is not None and (len(lines) > STATE_MAX_LINES or len(whole.encode()) > budget):
+        return section(title, f"{warning}Too long to print here: read `{path}`.")
+    return whole
 
 
 def coordinator_invoked_now(hook_input: dict) -> bool:
@@ -420,21 +392,24 @@ def render_rules(config: dict, notes: str = "") -> str:
 
 def render_tail(config: dict, root: Path, with_state: bool, hook_input: dict, budget: int | None) -> str:
     """What follows the rules. `hook_input` is the SessionStart payload; without one (subagent, `nonslop
-    rules`) nothing is fetched. With a `budget`, the tail is cut at a line to stay within it in bytes, and
-    its last line then says where to read the rest. `with_state` False (a subagent) gives no tail."""
+    rules`) the state file is not compared with origin. With a `budget`, the tail is cut at a line to stay
+    within it in bytes, and its last line then says where to read the rest. `with_state` False (a subagent)
+    gives no tail."""
     if not with_state:
         return ""
+    relative = config.get("state", {}).get("file")
+    note = ("[cut to fit the hook output: run `nonslop status`"
+            + (f" or read {relative}" if relative else "") + " for the rest]")
+    # what `cut` keeps when the parts after the state overflow: a state printed whole must fit in that too
+    room = None if budget is None else budget - len(note.encode()) - 1
     parts = (
-        render_state(config, root, check_fresh=bool(hook_input)),
+        render_state(config, root, check_fresh=bool(hook_input), budget=room),
         render_slices(config, root),
         render_disk(config, root) if hook_input.get("source") in ("startup", "clear") else "",
     )
     tail = "\n".join(part for part in parts if part)
     if budget is None:
         return tail
-    relative = config.get("state", {}).get("file")
-    note = ("[cut to fit the hook output: run `nonslop status`"
-            + (f" or read {relative}" if relative else "") + " for the rest]")
     return cut(tail, budget, note)
 
 
@@ -454,10 +429,10 @@ CLI_DIR = Path(__file__).resolve().parent.parent / "cli"
 
 
 def put_cli_on_path() -> None:
-    """Put `nonslop` on the Bash tool's PATH for this session. Claude Code runs the export lines that
-    SessionStart hooks append to $CLAUDE_ENV_FILE before each Bash command. The CLI is not in the plugin's
-    bin/ folder, because claude.ai refuses an account plugin with files there. Written in unwired projects
-    too, as bin/ was, so `nonslop init` can run before a project is wired."""
+    """Put `nonslop` on the Bash tool's PATH for this session, ahead of any older copy. Claude Code runs the
+    export lines that SessionStart hooks append to $CLAUDE_ENV_FILE before each Bash command. The CLI is not
+    in the plugin's bin/ folder, because claude.ai refuses an account plugin with files there. Written in
+    unwired projects too, as bin/ was, so `nonslop init` can run before a project is wired."""
     env_file = os.environ.get("CLAUDE_ENV_FILE")
     if not env_file:
         return
@@ -465,7 +440,9 @@ def put_cli_on_path() -> None:
     try:
         with open(env_file, "a+", encoding="utf-8") as handle:
             handle.seek(0)
-            if line not in handle.read():
+            # the last PATH line wins: an older version's line after this one would hide it
+            paths = [old for old in handle.read().splitlines(keepends=True) if old.startswith("export PATH=")]
+            if paths[-1:] != [line]:
                 handle.write(line)
     except OSError:
         return
@@ -564,6 +541,7 @@ def resume(hook_input: dict) -> int:
     git_deadline(GIT_BUDGET_S)
     with contextlib.suppress(ConfigError):  # the other hooks report a broken config
         if loaded := load_checked_config(start_dir(hook_input)):
+            record_hooks_version(*loaded)
             record_session_resume(*loaded, start_dir(hook_input), session_id)
     return 0
 
@@ -574,6 +552,7 @@ def main() -> int:
     if mode == "--late" and (not hook_input.get("session_id") or hook_input.get("agent_id")):
         return 0  # before any config read: this runs on every tool call
     if mode == "--resume":
+        put_cli_on_path()  # after an upgrade the resumed session's PATH still names the old CLI
         return resume(hook_input)
     if mode != "--print":
         git_deadline(GIT_BUDGET_S)
@@ -583,6 +562,15 @@ def main() -> int:
     if loaded is None:
         return 0
     config, root = loaded
+    code = emit(mode, hook_input, config, root)
+    # last, since it asks git and a killed hook keeps only what it has printed; not after every tool call
+    if mode != "--print" and (mode != "--late" or hook_input.get("hook_event_name") == "UserPromptSubmit"):
+        record_hooks_version(config, root)
+    return code
+
+
+def emit(mode: str, hook_input: dict, config: dict, root: Path) -> int:
+    """What the hook of `mode` does in a wired project."""
     # A subagent's hooks carry its parent's session id: its compaction must not touch the parent's files.
     subagent = bool(hook_input.get("agent_id"))
     if (mode == "" and hook_input.get("source") in ("compact", "clear") and hook_input.get("session_id")

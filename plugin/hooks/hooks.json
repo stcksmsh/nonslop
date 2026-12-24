@@ -52,7 +52,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}\"/tools/slopstop/slop.py hook pre",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}\"/scripts/launch.py tools/slopstop/slop.py hook pre",
             "timeout": 60,
             "onFailure": "block"
           }
@@ -63,7 +63,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}\"/scripts/guard.py",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}\"/scripts/launch.py scripts/guard.py",
             "timeout": 120,
             "onFailure": "block"
           }
@@ -91,7 +91,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}\"/tools/slopstop/slop.py hook post",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}\"/scripts/launch.py tools/slopstop/slop.py hook post",
             "timeout": 60
           }
         ]

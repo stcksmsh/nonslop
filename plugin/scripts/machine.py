@@ -3,7 +3,7 @@
   nonslop machine                  active profile, MemAvailable, memory pressure, running and waiting heavy jobs
   nonslop machine use <profile>    switch profile; running jobs keep running, the next admission uses it
   nonslop machine profiles         every profile, the active one marked
-  nonslop machine init             write the shipped defaults to machine.toml when it does not exist
+  nonslop machine init             write this machine's defaults to machine.toml when it does not exist
   nonslop heavy [--size <S> | --kind <k>] [--no-wait] -- <cmd...>
 
 `heavy_kind` says which commands are heavy builds: project gates run those through `nonslop heavy` (gates.py), and
@@ -356,11 +356,12 @@ def heavy_kind(argv: list[str]) -> str | None:
     names = [Path(word).name for word in prefix]
     if "command" in names and any(LOOKUP.fullmatch(word) for word in prefix[names.index("command") + 1:]):
         return None
+    appends = "xargs" in names  # xargs adds words this cannot see, so no call through it only reports
     if not program:
         return None
     name, args = Path(program[0]).name, program[1:]
     if name in ("gradle", "gradlew", "mvn"):
-        return None if only_reports(name == "mvn", args) else kind_of(name)
+        return None if not appends and only_reports(name == "mvn", args) else kind_of(name)
     if name == "cargo":
         i = cargo_sub(args)
         return "cargo" if i < len(args) and args[i] in CARGO_HEAVY else None
@@ -422,9 +423,12 @@ def never_fits(size: int, total: int, name: str, profile: dict, knob: str) -> st
     """Says what to change when a job is larger than the machine can ever give it; `knob` set the size."""
     path = os.path.realpath(config_path())
     missing = "" if os.path.exists(path) else ", which `nonslop machine init` creates"
+    leave = f"or leave profile {name}: `nonslop machine use <profile>`"
+    if profile["keep_free"] >= total:  # no size fits, so lowering the job's would not help
+        return (f"a {fmt(size)} job can never start: keep_free {profile['keep_text']} (profile {name}) is at least "
+                f"MemTotal {fmt(total)}. Lower profile.{name}.keep_free in {path}{missing}; {leave}")
     return (f"a {fmt(size)} job can never start: MemTotal {fmt(total)} - keep_free {profile['keep_text']} "
-            f"(profile {name}) is smaller. Lower {knob}, or profile.{name}.keep_free in {path}{missing}; "
-            f"or leave profile {name}: `nonslop machine use <profile>`")
+            f"(profile {name}) is smaller. Lower {knob}, or profile.{name}.keep_free in {path}{missing}; {leave}")
 
 
 def admit(key: str, entry: dict, size: int, no_wait: bool, knob: str) -> bool:

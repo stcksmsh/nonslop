@@ -179,6 +179,11 @@ def test_small_machine(box: Box) -> None:
     result = box.cli("heavy", "--no-wait", "--size", "15.5G", "--", "true")
     check("with --size it says to lower that", result.returncode == 2 and "Lower --size, or" in result.stderr,
           result.stderr)
+    machine.config_path().write_text('[profile.all-in]\nkeep_free = "16G"\nmax_heavy = 1\n', encoding="utf-8")
+    result = box.cli("heavy", "--no-wait", "--size", "1G", "--", "true")
+    check("when keep_free alone is at least MemTotal, it is named and the size is not", result.returncode == 2
+          and "keep_free 16G (profile all-in) is at least MemTotal 16.0G" in result.stderr
+          and "Lower profile.all-in.keep_free" in result.stderr and "--size," not in result.stderr, result.stderr)
     machine.config_path().unlink()
 
     (box.proc / "meminfo").unlink()
@@ -208,7 +213,8 @@ def test_heavy_kind() -> None:
                "./gradlew tasks help", "mvn help:effective-pom", "mvn dependency:tree",
                "mvn -q -pl core -f p.xml dependency:list", "mvn help:help dependency:tree -Dverbose"]
     table.update(dict.fromkeys(reports))
-    table.update({"./gradlew tasks build": "gradle", "./gradlew build tasks": "gradle",
+    table.update({"xargs ./gradlew tasks": "gradle", "xargs -n 1 mvn dependency:tree": "default",
+                  "./gradlew tasks build": "gradle", "./gradlew build tasks": "gradle",
                   "./gradlew :app:dependencies :app:test": "gradle", "./gradlew --configuration tasks build": "gradle",
                   "./gradlew tasks $EXTRA": "gradle", "./gradlew tasks --configuration $EXTRA": "gradle",
                   "./gradlew --unknown value tasks": "gradle", "mvn dependency:tree package": "default",
