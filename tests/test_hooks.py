@@ -871,6 +871,8 @@ def test_handback(work: Path) -> None:
     (repo / "check.py").write_text(f"import os\nopen({str(runs)!r}, 'a').write('run\\n')\n"
                                    f"print('0 passed' if os.path.exists({str(gate_fails)!r}) else '3 passed')\n",
                                    encoding="utf-8")
+    (repo / "ruff.toml").write_text("line-length = 80\n", encoding="utf-8")
+    git(repo, "add", "ruff.toml")
     git(repo, "commit", "-qam", "count gate runs")
     git(repo, "push", "-q")
     tree = repo / ".claude" / "worktrees" / "hb"
@@ -1137,6 +1139,11 @@ def test_gate_files(repo: Path) -> None:
     fields, problems = slices.parse_brief(approved, "claude/")
     check("brief lists its gate files", not problems and fields["gate_files"] == [".nonslop.toml"], (fields, problems))
     tree = repo / ".claude" / "worktrees" / "gates"
+    (repo / ".github" / "workflows").mkdir(parents=True)
+    (repo / ".github" / "workflows" / "lint.yml").write_text("on: push\n", encoding="utf-8")
+    git(repo, "add", ".github/workflows/lint.yml")
+    git(repo, "commit", "-qm", "Add a workflow")
+    git(repo, "push", "-q", "origin", "main")
     git(repo, "worktree", "add", "-q", "-b", "claude/gates", str(tree), "origin/main")
     with (tree / ".nonslop.toml").open("a", encoding="utf-8") as handle:
         handle.write("# approved by the owner\n")
@@ -1154,7 +1161,7 @@ def test_gate_files(repo: Path) -> None:
     result = verify(GATE_BRIEF.format(gates=""))
     check("verify fails the same change without `## Gate files`",
           result.returncode == 1 and "gate-tampered" in result.stdout and "owner-approved" not in result.stdout, result.stdout)
-    (tree / ".github" / "workflows").mkdir(parents=True)
+    (tree / ".github" / "workflows").mkdir(parents=True, exist_ok=True)
     (tree / ".github" / "workflows" / "ci.yml").write_text("on: push\n", encoding="utf-8")
     git(tree, "add", ".github/workflows/ci.yml")
     git(tree, "commit", "-qm", "workflow change")

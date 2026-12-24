@@ -1133,6 +1133,9 @@ def reach_checks(check, slop) -> None:
         git(root, "config", "user.name", "t")
         (root / "app").mkdir()
         (root / "app" / "a.js").write_text("1;\n")
+        # the tools already configured, so another config for one of them is not its first
+        (root / "package.json").write_text('{"jest": {}}\n')
+        (root / "ruff.toml").write_text("line-length = 100\n")
         git(root, "add", "-A")
         git(root, "commit", "-qm", "base")
         cfg = slop.load_config(root)
@@ -1149,7 +1152,8 @@ def reach_checks(check, slop) -> None:
         cases = (("new/conftest.py", "import os\n", "warn"),
                  ("hook/conftest.py", "def pytest_runtest_call():\n    pass\n", "block"),
                  ("new/jest.config.js", "1;\n", "warn"), ("app/jest.config.js", "1;\n", "block"),
-                 ("docs/ruff.toml", "line-length = 1\n", "warn"), ("src/ruff.toml", "line-length = 1\n", "block"))
+                 ("docs/ruff.toml", "line-length = 1\n", "warn"), ("src/ruff.toml", "line-length = 1\n", "block"),
+                 ("web/biome.json", "{}\n", "warn"))  # the first config of its tool
         for path, text, sev in cases:
             payload = {"tool_name": "Write", "tool_input": {"file_path": str(root / path), "content": text}}
             hit = slop.pre_verdict(payload, root, cfg)
@@ -1169,6 +1173,24 @@ def reach_checks(check, slop) -> None:
         found = slop.run_checks(root, slop.collect_diff(root, "staged", None), cfg, fast=True)
         got = [f.sev for f in found if f.file == "hook/conftest.py" and f.rule == "gate-tampered"]
         check("check --staged refuses a staged conftest.py whose working copy is plain", got == ["block"], got)
+        for command, refused in (("git restore --staged ruff.toml", False),
+                                 ("git rm --cached web/ruff.toml", False), ("git rm --cached ruff.toml", True),
+                                 ("awk '$1 > 0' ruff.toml", False),
+                                 ("awk '/^#/ {print > \"ruff.toml\"}' in.txt", True),
+                                 ("python3 -c \"import json,os;print(os.path.exists('.eslintrc.json'))\"", False),
+                                 ("cat > notes.txt <<'EOF'\nfind . | xargs rm\nEOF\nsed -n 4,9p ruff.toml", False)):
+            hit = slop.bash_verdict(command, root, cfg)
+            check(f"{'refuses' if refused else 'passes'} `{command}`", bool(hit) == refused, hit)
+        (root / "eslint.config.js").symlink_to("app/a.js")
+        (root / ".git" / "info" / "exclude").write_text("examples/ruff.toml\n")
+        (root / "examples").mkdir()
+        (root / "examples" / "ruff.toml").write_text("line-length = 1\n")
+        for path, what in (("eslint.config.js", "a link with a gate's name"),
+                           ("examples/ruff.toml", "an edit of an ignored gate file")):
+            payload = {"tool_name": "Write",
+                       "tool_input": {"file_path": str(root / path), "content": "line-length = 2\n"}}
+            hit = slop.pre_verdict(payload, root, cfg)
+            check(f"the hook refuses {what}", bool(hit) and hit[1] == path, hit)
 
 def findings_after(slop, base: dict, new: dict) -> list:
     """The findings on a repository that committed `base` and then holds `new`; a None content deletes."""
