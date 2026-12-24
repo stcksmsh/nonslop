@@ -795,6 +795,12 @@ else:
 """
 
 
+def github_origin(repo: Path, bare: Path) -> None:
+    """origin reads as a github.com URL, so the pull request check runs; git still talks to `bare`."""
+    git(repo, "remote", "set-url", "origin", "https://github.com/o/r.git")
+    git(repo, "config", f"url.{bare}.insteadOf", "https://github.com/o/r.git")
+
+
 def test_done_check_mapping(work: Path) -> None:
     """A worktree branch pushed as a slice branch is that slice; a PR already merged at HEAD is done."""
     base = work / "fps"
@@ -804,6 +810,7 @@ def test_done_check_mapping(work: Path) -> None:
                                         encoding="utf-8")
     git(repo, "commit", "-qam", "require a PR")
     git(repo, "push", "-q")
+    github_origin(repo, base / "origin.git")
     bin_dir = base / "fake-bin"
     bin_dir.mkdir()
     (bin_dir / "gh").write_text(f"#!{sys.executable}\n" + FAKE_GH_PR, encoding="utf-8")

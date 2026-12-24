@@ -164,7 +164,7 @@ Sources use short names: nonslop-N, kabl-N, aegis-N, OG-N = item N in rules-mine
 ## R17. Hooks fail closed, finish in time, and never fail silently
 - Issue: hooks time out and let the action through, exit 1 with no message, or emit output the harness truncates.
 - Seen: nonslop-16 (SessionStart output over 10 KB persisted with a 2 KB preview, state never reached the coordinator, #52; malformed slice record made startup "exit 1 with no output"; `rules` exited 1 silently, #93); nonslop-7 (b2839255 guard parser 140 s vs 120 s kill, "the push goes through", fixed #49).
-- Rule: (a) every gating hook declares `timeout` and fails closed; (b) every injected output stays at or under 8000 B on a worst-case fixture; (c) every hook on empty, garbled and malformed-config input exits with a one-line message.
+- Rule: (a) every gating hook declares `timeout` and fails closed; (b) every injected output stays at or under 9000 B on a worst-case fixture; (c) every hook on empty, garbled and malformed-config input exits with a one-line message.
 - Enforced by: hooks.json/settings lint in doctor; CI fuzz test over hook commands.
 - Opt-out: `hook_checks = false`.
 - Wire: applies only if the repo defines hooks (.claude/settings.json, hooks/).

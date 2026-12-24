@@ -29,9 +29,9 @@
                           can this machine take a heavy job: memory, load, power, disk; exit 0 pass,
                           1 fail, 2 park (on battery below 20%); --wait rechecks until it passes
   nonslop ci <pr> [--timeout S] [--interval S]
-                          wait until every check on the pull request's head finished; exit 0 passed or
-                          merged, 1 failed, 2 timeout, 3 no checks or every check skipped or neutral,
-                          4 GitHub unreadable, 5 closed
+                          wait until every check on the pull request's head finished; exit 0 passed,
+                          1 failed, 2 timeout, 3 no checks or every check skipped or neutral,
+                          4 GitHub unreadable, 5 closed, 6 merged, 64 usage error, 130 interrupted
   nonslop dispatch <cmd>  job queue, one heavy job at a time: next <queue.toml> --owner ID --pid PID,
                           done <queue.toml> <n>, show <queue.toml>, label <repo-dir> <pr> needs-device|cloud-ok
   nonslop machine [use <profile> | profiles | init]
@@ -62,6 +62,7 @@ from advice import lines as advice_lines  # noqa: E402
 from ci_wait import cmd_ci  # noqa: E402
 from dispatch import cmd_dispatch  # noqa: E402
 from docs_check import cmd_docs  # noqa: E402
+from done_check import non_github_origin  # noqa: E402
 from gate import cmd_gate  # noqa: E402
 from gates import config_error, run_gates  # noqa: E402
 from machine import cmd_heavy, cmd_machine
@@ -351,6 +352,10 @@ def cmd_doctor(args: list[str]) -> int:
     print(f"merge     guard={merge.get('guard', True)} require={merge.get('require', ['verify', 'review', 'ci'])} "
           f"allow_no_ci={merge.get('allow_no_ci', False)}")
     print(f"guard     secret_read={config.get('guard', {}).get('secret_read', True)}")
+    if where := non_github_origin(root):
+        print(f"note      origin is {where}, not on GitHub: the coordinator workflow (pull requests, `ci`, merging) "
+              "needs GitHub and `gh`; the rules, the guard and the slop checks still apply, and the finish checks "
+              "skip the pull request")
     if state := config.get("state", {}).get("file"):
         print(f"state     {state} ({'present' if (root / state).exists() else 'missing'})")
     print(f"plugin    {plugin_status()}")
