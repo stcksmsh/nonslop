@@ -466,12 +466,15 @@ def note_release(config: dict, cwd: Path, branch: str) -> None:
     head = git_out(["rev-parse", "HEAD"], cwd)[1]
     if not released or released.get("sha") != head:
         return
-    record = slices.load(config, cwd, branch)
-    held = record.get("slop_released") or {}
-    verify = record.get("verify") or {}
-    if (held.get("ts"), held.get("sha")) == (released.get("ts"), head) or (verify.get("ok") and verify.get("sha") == head):
-        return
-    slices.touch(config, cwd, branch, status="released", slop_released=released)
+
+    def change(record: dict) -> dict | None:
+        held = record.get("slop_released") or {}
+        verify = record.get("verify") or {}
+        if (held.get("ts"), held.get("sha")) == (released.get("ts"), head) or (verify.get("ok") and verify.get("sha") == head):
+            return None
+        return {**(record or slices.bare(branch)), "status": "released", "slop_released": released}
+
+    slices.update(config, cwd, branch, change)
 
 
 if __name__ == "__main__":
