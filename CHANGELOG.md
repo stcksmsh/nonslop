@@ -11,9 +11,9 @@ From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:"
 
 ## 0.2.122
 
-An agent may now create a tool's first lint, typecheck, test or CI config, including `package.json` scripts and manifest sections. `slop check` reports it as advisory. Changing or deleting an existing one is still refused, and so is a link with a gate file's name. `git restore --staged`, `git checkout <default branch> -- <file>`, `git rm --cached` of a never-committed gate file and more read-only commands may name a gate file.
+An agent may now create a tool's first lint, typecheck, test or CI config, including `package.json` scripts and manifest sections. `slop check` reports it as advisory. Changing or deleting one that the default branch (or the slice's base) already has is still refused, and so is a link with a gate file's name. `git restore --staged`, `git checkout <default branch> -- <file>`, `git rm --cached` of a never-committed gate file and more read-only commands may name a gate file.
 
-The guard and the slop checks now read a Bash command the same way. `--no-verify` and writes to a gate file are also refused behind `fish -c`, `busybox sh -c`, `uv run`, `npx`, `npm exec`, `pnpm exec`, `yarn exec` and in a heredoc fed to a shell. The guard also reads commands behind `coproc`. Both refuse a command nested too deeply to read. A subagent's command is no longer refused for only mentioning nonslop. A removal is no longer refused for a substitution in another word, or for symlinks under `node_modules`, `.venv` or `venv` that it cannot reach.
+The guard and the slop checks now read a Bash command the same way. `--no-verify` and writes to a gate file are also refused behind `fish -c`, `busybox sh -c`, `uv run`, `npx`, `npm exec`, `pnpm exec`, `yarn exec` and in a heredoc fed to a shell. The guard also reads commands behind `coproc`. Both refuse a command nested too deeply to read. A subagent may now read a file under a folder named `nonslop`, use a path or heredoc text that holds the word, and give an agent name such as `nonslop:builder`. A removal is no longer refused for a substitution in another word, or for symlinks under `node_modules`, `.venv` or `venv` that it cannot reach.
 
 A subagent, or a session in a linked worktree, can no longer discard a whole directory with `git restore` or `git checkout`, nor run `git add -A`, `--all` or `.`. `git restore --staged` and repositories made under the scratch directory are not affected. `git add` in a repository nested in the scratch directory is no longer refused.
 
@@ -21,7 +21,7 @@ While a slice is open, the guard protects its work. It refuses deleting or force
 
 The slop checks now refuse `fixme` without a condition, `it.fails`, `skipIf(true)`, a bare node `t.skip()`, `assumeTrue(false)`, RSpec `xit` and tests that return at once. They also refuse the suppression comments of flake8, pylint, mypy, bandit, istanbul, Sonar, SwiftLint, RuboCop, oxlint, PHPStan and C# pragmas.
 
-The slop checks now allow Go skips under `testing.Short()`, Rust `#[ignore]` with a reason and `@ts-expect-error` in tests. In Python, asserts merged with `==` are allowed, and so are asserts replaced by a call to a helper in the same file that names everything they named. A suppression in a new generated file is only a warning.
+The slop checks now allow Go skips under `testing.Short()`, Rust `#[ignore]` with a reason and `@ts-expect-error` in tests. In Python, asserts merged with `==` are allowed, and so are asserts replaced by a call to a helper in the same file that names everything they named. A suppression in a new generated file is only a warning. A member `.only(` or `.skip(` outside test files, such as `runner.test.only(`, is allowed.
 
 Slice records are written under a lock, so commands that run at once no longer lose each other's update. `slice new` refuses a single backticked word that is no path, and brackets or brace lists that it would have cut without a message.
 
@@ -29,13 +29,13 @@ A review now still holds after clean merges of the base branch (needs git 2.38 o
 
 A main session now says in one line which `[done].run` commands `.nonslop.toml` runs at Stop and which checks it switches off. It also warns about unknown tables and keys, and about a config below the git root. `nonslop doctor` prints the same. `nonslop init` writes the allow rules to `.claude/settings.local.json` (git-ignored) instead of the shared `.claude/settings.json`. It checks every file before writing and names the one it cannot read or merge.
 
-Bash, Read and Edit calls cost less, because the hooks around them keep their compiled files. Session start no longer fetches from origin. `nonslop status` fetches and prints the state file warning. A state file too long to print is named instead of quoted in part. A resumed session gets the current `nonslop` on PATH, and a CLI older than the hooks warns to run `/reload-plugins`.
+Bash, Read and Edit calls cost less, because the hooks around them keep their compiled files. Session start no longer fetches from origin. `nonslop status` fetches and prints the state file warning. At session start, a state file too long to print is named instead of quoted in part; after a compaction it is still cut. A resumed session gets the current `nonslop` on PATH, and a CLI older than the hooks warns to run `/reload-plugins`.
 
 A gradle or maven call through `xargs` counts as a heavy build again. A job that can never start names `keep_free` when that is the cause. `nonslop init` explains a `.claude` that is a symlink.
 
-A slice in a project whose `origin` is not on GitHub (a local path, gitlab.com, bitbucket.org, codeberg.org and others) can now finish: the pull request check is skipped with a note. `nonslop doctor` says the coordinator workflow needs GitHub. The README now says what hooks enforce and what is only asked, and there is a new SECURITY.md. The docs are corrected on scope syntax, first config files, `check` without a base, merge methods and commit rules.
+A slice in a project that is not on GitHub can now finish. The pull request check is skipped, with a note, only when every configured remote URL is a local path or on gitlab.com, bitbucket.org, codeberg.org, git.sr.ht, dev.azure.com or a `gitlab.*` host. Any other host is checked as GitHub; there, set `[done] require = ["clean_tree", "pushed"]`. `nonslop doctor` says the coordinator workflow needs GitHub. The README now says what hooks enforce and what is only asked, and there is a new SECURITY.md. The docs are corrected on scope syntax, first config files, `check` without a base, merge methods and commit rules.
 
-Upgrade: in a brief's scope, write each path on its own instead of a brace list (`{a.py, b.py}`) or square brackets around a list, and write a new root file such as `Dockerfile` as `./Dockerfile`. `nonslop init` no longer shares its allow rules with the team, so each new person runs it once. Rules already in `settings.json` stay.
+Upgrade: in a brief's scope, write each path on its own instead of a brace list (`{a.py, b.py}`) or square brackets around a list, and write a new root file or folder without an extension, such as `Dockerfile` or `newdir`, with `./` in front (`./Dockerfile`). `nonslop init` no longer shares its allow rules with the team, so each new person runs it once. Rules already in `settings.json` stay.
 
 ## 0.2.121
 
