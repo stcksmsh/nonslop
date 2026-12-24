@@ -254,6 +254,13 @@ def _values(value: object) -> list:
     return value if isinstance(value, list) else [value]
 
 
+def _excludes_everything(exclude: object) -> list:
+    """The entries that leave nothing to check; excluding a vendored folder is ordinary. The list is read as
+    slop.py reads it, where a string counts as its characters, so "vendor/**" holds "*"."""
+    entries = list(exclude) if isinstance(exclude, (str, list, dict)) else []
+    return [entry for entry in entries if entry in ("*", "**", "**/*")]
+
+
 def config_effects(config: dict, room: int | None = ROOMS[0]) -> str:
     """One line saying what the config runs at Stop and what it switches off, or "" when it does neither.
     Every switch is named by its key however little `room` its values get."""
@@ -271,11 +278,7 @@ def config_effects(config: dict, room: int | None = ROOMS[0]) -> str:
         off.append("[slop].allow_suppressions = true")
     if value := slop.get("allow_suppress"):
         off.append(f"[slop].allow_suppress = {_some(_values(value), room)}")
-    # Only what leaves nothing to check: excluding a vendored folder is ordinary. The list is read as
-    # slop.py reads it, where a string counts as its characters, so "vendor/**" holds "*".
-    exclude = slop.get("exclude")
-    entries = list(exclude) if isinstance(exclude, (str, list, dict)) else []
-    if every := [entry for entry in entries if entry in ("*", "**", "**/*")]:
+    if every := _excludes_everything(slop.get("exclude")):
         off.append(f"[slop].exclude = {_some(every, room)}")
     if not _table(config, "guard").get("secret_read", True):
         off.append("[guard].secret_read = false")
