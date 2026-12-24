@@ -101,9 +101,9 @@ def test_long_heredoc(repo: Path) -> None:
     cfg = slop.load_config(repo)
     for line in ("echo line {}", "python3 -", "sed -n 1,3p f{}"):
         script = "bash <<'E'\n" + "\n".join(line.format(i) for i in range(8000)) + "\nE"
-        for name, verdict in [("guard", lambda: judge(repo, script)), ("slopstop", lambda: slop.bash_verdict(script, repo, cfg))]:
+        for name, verdict in [("guard", lambda text: judge(repo, text)), ("slopstop", lambda text: slop.bash_verdict(text, repo, cfg))]:
             began = time.process_time()
-            hit = verdict()
+            hit = verdict(script)
             spent = time.process_time() - began
             check(f"{name} reads 8000 lines of `{line}` in under 8 s", not hit and spent < 8, f"{spent:.1f} s {hit}")
     budget, slop.READ_BUDGET = slop.READ_BUDGET, 0.5
@@ -157,7 +157,7 @@ def test_mentions(repo: Path) -> None:
                     "parallel /srv/nonslop", "echo /srv/nonslop slice new | sh", "python3 -m x /srv/nonslop",
                     f"cat > s.sh {body}sh s.sh", f"cat > s.md {body}. s.md", f"cat > s.md {body}python3 s.md",
                     f"cat > s.sh {body}chmod +x s.sh && ./s.sh",
-                    *(f"cat > d/s.txt {body}{run}" for run in (
+                    *(f"cat > d/s.txt {body}{use}" for use in (
                         "chmod +x d/s.txt && ./d/s.txt", "python3 -u d/s.txt", "python3 < d/s.txt", "python3 d/*", "python3 d/s.???",
                         "cd d; python3 *.txt", "python3 $f", "python3 $(ls d/*)", "python3 d", "python3 -m x .", "cp d/s.txt x; python3 x",
                         "f=d/s.txt; python3 $f", "perl -e 'do \"./d/s.txt\"'", "python3 <<'F'\nopen('d/s.txt')\nF")),
