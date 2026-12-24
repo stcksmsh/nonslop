@@ -47,6 +47,9 @@ def wired(hook_input: dict, slop: bool) -> bool:
         start = config.start_dir(hook_input)
         found = config.find_config(start) is not None or config.wired_elsewhere(start) is not None
     except Exception:  # the broken file can be this one
+        import logging  # here and below only: a hook that loads does not pay for it
+
+        logging.getLogger("launch").exception("cannot ask nonslop_config whether this project is wired")
         found = walk_up(cwd, (".nonslop.toml",)) or linked_elsewhere(cwd)
     return found or slop and (os.environ.get("SLOP_ALL") == "1" or walk_up(cwd, (".slop.toml",)))
 
@@ -88,6 +91,9 @@ def main() -> int:
     try:
         module = importlib.import_module(target.stem)
     except Exception as error:  # whatever stops a load: an uncaught one would let the call through
+        import logging
+
+        logging.getLogger("launch").exception("%s.py failed to load", target.stem)
         return not_loaded(target.stem, args, error)
     return module.main(args) if target.stem == "slop" else module.main()
 
