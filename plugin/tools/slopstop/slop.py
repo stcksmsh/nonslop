@@ -405,22 +405,38 @@ def excluded(p: str, cfg: dict) -> bool:
 # Run on added/removed lines of any language. These are the agent-specific failure modes
 # that file linters can't see because they need the diff.
 
+# Markers that skip a test only in a test file of their own language; elsewhere the same words are ordinary code.
+# A Playwright or node skip with a condition is not one of these.
+TEST_SKIPS = {
+    "js": (r"\b(?:it|test|describe)\.(?:fixme\((?=\s*(?:\)|true\b|[\"'`]|$))|fails\()"
+           r"|\b(?:it|test|describe|suite)\.skip" r"If\(\s*(?:true|1|!\s*false|!0)\s*\)"
+           r"|\bt\.skip\((?=\s*(?:[\"'`][^\"'`]*[\"'`]\s*)?\))"),
+    "ruby": r"^\s*x(?:it|describe|context|specify)\b(?=[\s(]+[\"':A-Z])(?=.*\bdo\b)",
+    "jvm": r"\bassume(?:True\s*\(\s*(?:[^(),]*,\s*)?false|False\s*\(\s*(?:[^(),]*,\s*)?true)(?=\s*[,)])",
+}
+FAMILY_LANGS = {"js": {"javascript", "typescript", "tsx"}, "ruby": {"ruby"}, "jvm": {"java", "kotlin"}}
+
 # Skips and ignores silence the test they sit on, so their marker alone is what they silence.
 SKIP_MARK = re.compile(
     r"@(Ignore|Disabled)\b|pytest\.mark\.(skip|xfail)|\bpytest\.skip\(|@unittest\.skip|#\[ignore\b"
     r"|\b(it|describe|test|context)\.(skip|only|todo)\(|\b[xf](it|describe|context)\(|t\.Skip(f|Now)?\("
     r"|\.skipTest\(|\braise\s+(?:[\w.]+\.)?SkipTest\b|#\[cfg\(\s*any\(\s*\)\s*\)\]|\bpytest\.importorskip\("
-    r"|^//\s*(?:go:build|\+build)\s+ignore\b"
+    r"|^//\s*(?:go:build|\+build)\s+ignore\b|" + "|".join(TEST_SKIPS.values())
 )
 # A build constraint excludes the whole file, so one the file already had is not a new skip.
 FILE_SKIP = re.compile(r"^//\s*(?:go:build|\+build)\s+ignore\b", re.MULTILINE)
 # A suppression written as code, and one that only works from inside a comment.
-CODE_MARK = re.compile(r"#!?\[(allow|expect)\(|@Suppress(Warnings)?\(|" + SKIP_MARK.pattern)
+CODE_MARK = re.compile(r"#!?\[(allow|expect)\(|@Suppress(Warnings)?\(|^\s*#\s*pragma\s+warning\s+dis" r"able\b|"
+                       + SKIP_MARK.pattern)
 # the marker words are built from parts: this file is checked by the patterns it defines
-BARE_WORDS = r"eslint-dis" r"able|biome-ign" r"ore|@ts-(ignore|nocheck|expect-error)|NOL" r"INT|cppcheck-supp" r"ress"
+BARE_WORDS = r"eslint-dis" r"able|biome-ign" r"ore|@ts-(ignore|nocheck|expect-error)|NOL" r"INT|cppcheck-supp" r"ress|oxlint-dis" r"able|@phpstan-ig" r"nore"
+# Directives of other linters, which act only at the start of their comment.
+DIRECTIVES = (r"#\s*flake8\s*[:=]\s*no" r"qa|#\s*pylint:\s*dis" r"able|#\s*mypy:\s*ignore[-_]err" r"ors"
+              r"|(?:#|//)\s*#?no" r"sec\b|(?:#|//|/\*)\s*NOSO" r"NAR\b|(?://|/\*)\s*istanbul\s+ig" r"nore\b"
+              r"|//\s*swiftlint:dis" r"able|#\s*rubocop:dis" r"able")
 COMMENT_MARK = re.compile(
     r"#\s*(?:ruff:\s*)?[nN][oO][qQ][aA]|#\s*type:\s*ignore|#\s*pyright:\s*ignore|#\s*pragma:\s*no\s*cover"
-    r"|shellcheck\s+disable|selene:\s*allow|//\s*nolint|slop-" r"ok|^//\s*(?:go:build|\+build)\s+ignore\b|" + BARE_WORDS
+    r"|shellcheck\s+disable|selene:\s*allow|//\s*nolint|slop-" r"ok|^//\s*(?:go:build|\+build)\s+ignore\b|" + DIRECTIVES + "|" + BARE_WORDS
 )
 SUPPRESS = re.compile(CODE_MARK.pattern + "|" + COMMENT_MARK.pattern)
 # A middle line of a block comment has no comment token of its own, so a marker opening a line counts.
@@ -430,8 +446,17 @@ BARE_MARK = re.compile(r"^\s*(?:" + BARE_WORDS + r")(?!_|\s*=)")
 FOCUS = re.compile(r"[xf](it|describe|context)\(|it\.only\(")
 JS_LANGS = {"javascript", "typescript", "tsx"}
 JS_TEST = re.compile(r"(\.(test|spec|cy)|Spec)\.[cm]?[jt]sx?$|(^|/)cypress/.*\.[cm]?[jt]sx?$")
+# Test files that `is_test_path` and `JS_TEST` do not name: type tests, RSpec and Minitest, JUnit.
+MORE_TESTS = re.compile(r"\.test-d\.[cm]?tsx?$|_(spec|test)\.rb$|Tests\.(java|kt)$")
+# A `.skip(` on some other object's `test` is that object's method: `runner.test.only(`.
+MEMBER_MARK = re.compile(r"(it|describe|test|context)\.(skip|only|todo)\(")
+RUST_REASON = re.compile(r'#\[ignore\s*=\s*"\s*[^"\s]')
+GO_SHORT = re.compile(r"^\s*if\s+testing\.Short\(\)\s*\{")
+NODE_SKIP = re.compile(r"(?<![\w.])t\.skip\(")
+# The line that opens a test's callback: a skip directly in it has no condition.
+TEST_OPEN = re.compile(r"(?<![\w.])(?:test|it)(?:\.\w+)*\(.*(?:=>|\bfunction\b[^{]*\))\s*\{?\s*$")
 # Markers whose codes follow after a space (`... no-console`, `... lint/a/b: why`, `... arrayIndexOutOfBounds`).
-SPACE_CODES = re.compile(r"eslint|biome|cppcheck")
+SPACE_CODES = re.compile(r"eslint|biome|cppcheck|oxlint|swiftlint|rubocop|pragma")
 CODE_LIST = r"([\w./@\"'-]+(?:\s*,\s*[\w./@\"'-]+)*)"
 # An assertion that cannot fail: it keeps the count up while checking nothing.
 TAUTOLOGY = re.compile(
@@ -532,7 +557,8 @@ BUILD_NAMES = {"build.js", "build.mjs", "build.cjs", "build.ts"}
 DEBUG = re.compile(
     r"\bdbg!\s*\(|\bbreakpoint\(\)|pdb\.set_trace\(|\bdebugger;|" + CONSOLE.pattern + "|"
     # a title closed by dashes (`--- report ---`) is output, a bare `---` marker is not
-    r"print(ln!?)?\(\s*f?([\"'])(DEBUG|debug:|>>>|---(?![^\"']*[^-\"'\s][^\"']*---\3\s*\)))|"
+    # one class for the lead-in: two that overlap backtrack over every split of a long line
+    r"print(ln!?)?\(\s*f?([\"'])(DEBUG|debug:|>>>|---(?![-\s]*[^-\"'\s][^\"']*---\3\s*\)))|"
     r"System\.out\.println\(\s*\"DEBUG|\bdump\(\$"
 )
 SECRET = re.compile(
@@ -874,6 +900,91 @@ def checks_kept(old: str, new: str, lang: str | None) -> tuple[bool, bool]:
     kept = before.total > 0 and after.total >= before.total and not after.outside - before.outside
     return kept, kept and after.cases >= before.cases
 
+def _compared(tree) -> Counter:
+    """What the file's `assert` statements check: each compared pair (tuples of one length pairwise, the
+    sides of an `and` apart), or the whole expression. A pair of equal sides checks nothing."""
+    out: Counter = Counter()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Assert):
+            continue
+        test = node.test
+        for t in test.values if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And) else [test]:
+            if not (isinstance(t, ast.Compare) and len(t.ops) == 1):
+                out[ast.dump(t)] += 1
+                continue
+            left, right = t.left, t.comparators[0]
+            paired = isinstance(left, ast.Tuple) and isinstance(right, ast.Tuple) and len(left.elts) == len(right.elts)
+            for a, b in zip(left.elts, right.elts) if paired else [(left, right)]:
+                if (x := ast.dump(a)) != (y := ast.dump(b)):
+                    out[type(t.ops[0]).__name__, x, y] += 1
+    return out
+
+def _plain(f) -> list:
+    """The statements `f` runs on every call: its own body up to a `return`, not what stands under a block."""
+    body = []
+    for stmt in f.body:
+        if isinstance(stmt, ast.Return):
+            break
+        if isinstance(stmt, (ast.Assert, ast.Expr, ast.Assign, ast.AnnAssign)):
+            body.append(stmt)
+    return body
+
+def _helper_asserts(tree, text: str) -> int:
+    """The assertions reached through calls a test makes, in its own body, to an asserting function of the file."""
+    functions = [f for f in ast.walk(tree) if isinstance(f, _DEFS)]
+    helpers = {f.name: n for f in functions if not f.name.startswith("test")
+               and (n := sum(real_asserts((ast.get_source_segment(text, s) or "").splitlines(), "python")
+                             for s in _plain(f)))}
+    total = 0
+    for stmt in (s for f in functions if f.name.startswith("test") for s in _plain(f)):
+        if not isinstance(stmt, ast.Expr):
+            continue
+        call = stmt.value.value if isinstance(stmt.value, ast.Await) else stmt.value
+        if isinstance(call, ast.Call):
+            name = (_dotted(call.func) or "").removeprefix("self.")
+            # a call whose name reads as an assertion is already counted
+            if name in helpers and not ASSERT.search(name + "("):
+                total += helpers[name]
+    return total
+
+def asserts_moved(old: str, new: str, lang: str | None) -> bool:
+    """Whether fewer assertions check no less: merged comparisons, or ones replaced by calls to a helper."""
+    if lang != "python":
+        return False
+    try:
+        before, after = ast.parse(old), ast.parse(new)
+        a, b = real_asserts(old.splitlines(), lang), real_asserts(new.splitlines(), lang)
+        statements = [sum(isinstance(n, ast.Assert) for n in ast.walk(t)) for t in (before, after)]
+        if not _compared(before) - _compared(after) and b - statements[1] >= a - statements[0]:
+            return True
+        return _helper_asserts(after, new) - _helper_asserts(before, old) >= a - b
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return False
+
+# A bare `return` opening a test body, in the languages `ast` does not read.
+EMPTIED = re.compile(
+    r"(?:^[ \t]*func\s+Test\w+\s*\(|(?<![\w.])(?:it|test)\(|#\[(?:\w+::)?test\]\s*|@Test\b\s*)"
+    r"[^\n]*\{(?:[ \t]*\n(?:[ \t]*(?://[^\n]*)?\n)*)?[ \t]*return[ \t]*;?[ \t]*(?=\n|\}|$)", re.M)
+
+def emptied_tests(text: str, lang: str | None) -> int:
+    """Tests whose first statement returns, so nothing after it runs."""
+    if lang != "python":
+        return len(EMPTIED.findall(text))
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return 0
+    n = 0
+    for f in ast.walk(tree):
+        if not (isinstance(f, _DEFS) and f.name.startswith("test")):
+            continue
+        body = f.body[1:] if ast.get_docstring(f) is not None else f.body
+        first = body[0] if body else None
+        if isinstance(first, ast.Return) and (first.value is None or (
+                isinstance(first.value, ast.Constant) and first.value.value is None)):
+            n += 1
+    return n
+
 class _NotEnv(Exception):
     """The condition is not one `_env_value` can evaluate."""
 
@@ -1109,22 +1220,58 @@ def split_line(line: str, lang: str | None) -> tuple[str, str]:
         i += 1
     return "".join(code), "".join(comment)
 
+def in_test_file(path: str) -> bool:
+    return is_test_path(path) or bool(JS_TEST.search(path) or MORE_TESTS.search(path))
+
+def acts(m: re.Match, code: str, line: str, path: str, lang: str | None) -> bool:
+    """Whether the marker `m`, found in `code` or in the comment of `line`, does anything in this file."""
+    mark = m.group(0)
+    for family, pattern in TEST_SKIPS.items():
+        if re.match(pattern, code[m.start():]):
+            return lang in FAMILY_LANGS[family] and in_test_file(path)
+    if FOCUS.match(code, m.start()):
+        before = code[:m.start()].rstrip()
+        return (lang in JS_LANGS and in_test_file(path)
+                and (not before or before[-1] in ";{})" or before.endswith(("*/", "else"))))
+    if mark.startswith("t.Skip"):
+        return lang == "go" and is_test_path(path)
+    if MEMBER_MARK.match(code, m.start()):
+        before = code[:m.start()]
+        return not before.endswith(".") or before.endswith("test.") or in_test_file(path)
+    if mark == "#[ignore":
+        return not RUST_REASON.match(line, m.start())
+    return not (mark == "@ts-expect-" "error" and in_test_file(path))
+
+def without_conditional_skips(lines: list[str], path: str, lang: str | None) -> list[str]:
+    """`lines` with the marker taken out of each skip that a condition above it decides: a Go skip directly
+    under `if testing.Short()`, and a node `t.skip()` that does not open its test's body."""
+    out, above = [], ""
+    for line in lines:
+        code = code_part(line, lang)
+        if lang == "go" and (GO_SHORT.match(code) or GO_SHORT.match(above)):
+            line = re.sub(r"\bt\.Skip(f|Now)?\(", "t.short(", line)
+        elif lang in JS_LANGS and (m := NODE_SKIP.search(code)) and not TEST_OPEN.search(code[:m.start()].strip() or above):
+            line = NODE_SKIP.sub("t.maybe(", line)
+        out.append(line)
+        above = code if code.strip() else above
+    return out
+
+def has_skip(line: str, path: str, lang: str | None) -> bool:
+    return any(SKIP_MARK.match(line, m.start()) for m in marks(line, path, lang))
+
+def generated(lines: list[str], lang: str | None) -> bool:
+    """A header comment saying a tool wrote the file."""
+    return any("@generated" in (comment_part(t, lang) or "") for t in lines[:10])
+
 def marks(line: str, path: str, lang: str | None) -> list[re.Match]:
     """The suppressions `line` really holds, first one first: code markers found in its code, comment
     markers in its comment."""
     code, comment = split_line(line, lang)
-    found = [*COMMENT_MARK.finditer(comment)]
+    found = [m for m in COMMENT_MARK.finditer(comment) if acts(m, comment, line, path, lang)]
     if lang not in HASH_COMMENT | DASH_COMMENT and (m := BARE_MARK.match(line)):
-        found.append(m)
-    for m in CODE_MARK.finditer(code):
-        if FOCUS.match(code, m.start()):
-            before = code[:m.start()].rstrip()
-            if not (lang in JS_LANGS and (is_test_path(path) or JS_TEST.search(path))
-                    and (not before or before[-1] in ";{})" or before.endswith(("*/", "else")))):
-                continue
-        if m.group(0).startswith("t.Skip") and not (lang == "go" and is_test_path(path)):
-            continue
-        found.append(m)
+        if not (m.group(0).endswith("@ts-expect-" "error") and in_test_file(path)):
+            found.append(m)
+    found += [m for m in CODE_MARK.finditer(code) if acts(m, code, line, path, lang)]
     return sorted(found, key=lambda m: m.start())
 
 def suppression_key(line: str, allowed: tuple, path: str, lang: str | None) -> str | None:
@@ -1341,19 +1488,25 @@ def lexical_checks(fd: FileDiff, root: Path, cfg: dict) -> list[Finding]:
     out += dependency_findings(fd, root)
 
     allowed = tuple(cfg.get("allow_suppress", ()))
-    fresh = new_suppressions(fd.removed, fd.added.values(), allowed, p, lang) if code_file else Counter()
+    flines: list[str] = []
+    if code_file:
+        try:
+            flines = (root / p).read_text(errors="replace").splitlines()
+        except OSError:
+            pass
+    # only the whole file says what stands above an added line
+    acted = without_conditional_skips(flines, p, lang)
+    added = {n: acted[n - 1] if n <= len(flines) and flines[n - 1] == t else t for n, t in fd.added.items()}
+    fresh = new_suppressions(fd.removed, added.values(), allowed, p, lang) if code_file else Counter()
     added_file_skips = [t for t in fd.added.values() if FILE_SKIP.search(t)]
     if fresh and added_file_skips and fd.base and not fd.new_file \
             and FILE_SKIP.search(sh(["git", "show", f"{fd.base}:{p}"], root).stdout):
         for t in added_file_skips:
             fresh.pop(suppression_key(t, allowed, p, lang), None)
     if fresh:
-        try:
-            flines = (root / p).read_text(errors="replace").splitlines()
-        except OSError:
-            flines = []
+        by_tool = fd.new_file and generated(flines, lang)
         for n, t in fd.added.items():
-            k = suppression_key(t, allowed, p, lang)
+            k = suppression_key(added[n], allowed, p, lang)
             if k and fresh[k] > 0:
                 fresh[k] -= 1
                 sev = "block"
@@ -1363,6 +1516,8 @@ def lexical_checks(fd: FileDiff, root: Path, cfg: dict) -> list[Finding]:
                     m = re.search(r"(?<!/)//(?!/)\s*(.+)$|#\s*(?!\[)(.+)$", s.strip() if s is not t else s.split("]", 1)[-1])
                     if m and len((m.group(1) or m.group(2) or "").split()) >= 4 and not SUPPRESS.search(m.group(0)):
                         sev = "warn"
+                if by_tool and not has_skip(t, p, lang):
+                    sev = "warn"
                 out.append(Finding("suppression-added", p, n, f"suppression/skip added: {t.strip()[:60]}", sev=sev,
                                    hint="fix the underlying issue; suppressions need human approval", text=t))
 
@@ -1377,7 +1532,9 @@ def lexical_checks(fd: FileDiff, root: Path, cfg: dict) -> list[Finding]:
         gone = len(test_names("\n".join(fd.removed))) - len(test_names("\n".join(fd.added.values())))
         asserts_kept = tests_kept = False
         if fd.base and not fd.new_file and (a_rem > a_add or gone > 0):
-            asserts_kept, tests_kept = checks_kept(sh(["git", "show", f"{fd.base}:{p}"], root).stdout, new_text, lang)
+            old_text = sh(["git", "show", f"{fd.base}:{p}"], root).stdout
+            asserts_kept, tests_kept = checks_kept(old_text, new_text, lang)
+            asserts_kept = asserts_kept or asserts_moved(old_text, new_text, lang)
         if a_rem > a_add and not asserts_kept:
             out.append(Finding("test-weakened", p, min(fd.added) if fd.added else 1,
                                f"{a_rem - a_add} assertion(s) removed from test file",
@@ -1395,6 +1552,10 @@ def lexical_checks(fd: FileDiff, root: Path, cfg: dict) -> list[Finding]:
                                f"{gone} test(s) removed or renamed out of the runner's sight",
                                hint="restore them; a test that no longer applies is the owner's call"))
     if test and code_file:
+        base_text = sh(["git", "show", f"{fd.base}:{p}"], root).stdout if fd.base and not fd.new_file else ""
+        if emptied_tests("\n".join(flines), lang) > emptied_tests(base_text, lang):
+            out.append(Finding("test-weakened", p, min(fd.added) if fd.added else 1, "test returns before it checks anything",
+                               hint="remove the early return; a test that no longer applies is the owner's call"))
         for n, t in fd.added.items():
             code = code_part(t, lang)
             if TAUTOLOGY.search(code):
@@ -2909,15 +3070,20 @@ def pre_verdict(inp: dict, root: Path, cfg: dict) -> tuple[str, str, str] | None
     if not cfg["allow_suppressions"] and lang_of(p, root):
         allowed = tuple(cfg.get("allow_suppress", ()))
         lang = lang_of(p, root)
-        fresh = new_suppressions(old.splitlines(), new.splitlines(), allowed, p, lang)
+        lines = new.splitlines()
+        acted = without_conditional_skips(lines, p, lang)
+        if not (root / p).exists() and generated(lines, lang):
+            acted = [t if has_skip(t, p, lang) else "" for t in acted]
+        fresh = new_suppressions(without_conditional_skips(old.splitlines(), p, lang), acted, allowed, p, lang)
         if fresh:
-            m = next((l.strip() for l in new.splitlines() if suppression_key(l, allowed, p, lang) in fresh), "?")
+            m = next((l.strip() for l, t in zip(lines, acted) if suppression_key(t, allowed, p, lang) in fresh), "?")
             return ("suppression-added", p,
                     f"adding a suppression/skip (`{m[:60]}`) needs user approval. Fix the cause, or stop and ask.")
     if is_test_path(p) and lang_of(p, root):
         lang = lang_of(p, root)
         asserts_kept, tests_kept = checks_kept(old, new, lang)
-        if real_asserts(new.splitlines(), lang) < real_asserts(old.splitlines(), lang) and not asserts_kept:
+        if (real_asserts(new.splitlines(), lang) < real_asserts(old.splitlines(), lang) and not asserts_kept
+                and not asserts_moved(old, new, lang)):
             return ("test-weakened", p,
                     "this edit removes test assertions (comments and assertions that cannot fail do not count). "
                     "Change the code to satisfy the test; if the task changed the required behaviour, assert the new one; else ask the user.")
@@ -2929,6 +3095,10 @@ def pre_verdict(inp: dict, root: Path, cfg: dict) -> tuple[str, str, str] | None
             return ("test-weakened", p,
                     (f"this edit replaces a comparison on `{x[:40]}` with a check that it merely exists. "
                      "Change the code to satisfy the test; if the task changed the required behaviour, assert the new one; else ask the user."))
+        if emptied_tests(new, lang) > emptied_tests(old, lang):
+            return ("test-weakened", p,
+                    "this edit makes a test return before it checks anything. "
+                    "If the test no longer applies, stop and ask the user.")
         if len(test_names(new)) < len(test_names(old)) and not tests_kept:
             return ("test-removed", p,
                     "this edit removes or renames a test so the runner no longer sees it. "

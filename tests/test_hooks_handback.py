@@ -6,7 +6,6 @@ The test_handback cases live in test_hooks.py; this file gives them their own pr
 import importlib
 import json
 import os
-import re
 import shlex
 import subprocess
 import sys
@@ -20,25 +19,22 @@ from test_hooks import CONFIG, check, test_handback
 
 def test_self_fix(work: Path) -> None:
     """done-check refuses a BLOCKED SubagentHandback without `tried:`, `needs:` and, for an owner action, `run:`."""
-    project = work / "self-fix"
-    project.mkdir()
+    # A checkout of the test's own stands around the project, on a slice branch with a record: what a leak
+    # would mark blocked. The real checkout is not read, since other sessions write to it while this runs.
+    outer = work / "outer"
+    project = outer / "self-fix"
+    project.mkdir(parents=True)
+    t.git(outer, "init", "-q", "-b", "claude/outer")
+    t.git(outer, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "init", "--allow-empty")
     config = project / ".nonslop.toml"
     config.write_text(CONFIG, encoding="utf-8")
-    # Without a ceiling git finds the checkout the tests run in, and from a builder worktree a BLOCKED
-    # hand-back would mark that real slice blocked in the main checkout's records.
-    env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(work)}
-    common, branch = (subprocess.run(["git", *args], cwd=PLUGIN, capture_output=True, text=True,
-                                     check=False).stdout.strip()
-                      for args in (["rev-parse", "--path-format=absolute", "--git-common-dir"],
-                                   ["rev-parse", "--abbrev-ref", "HEAD"]))
-    # The record of the branch these tests run on, in the main checkout: the one a leak would mark blocked.
-    record = (Path(common).parent / ".claude" / "tmp" / "nonslop" / "slices"
-              / (re.sub(r"[^A-Za-z0-9_.-]", "_", branch) + ".json"))
-
-    def snapshot() -> object:
-        return record.stat().st_mtime_ns if common and record.is_file() else None
-
-    before = snapshot()
+    record = outer / ".claude" / "tmp" / "nonslop" / "slices" / "claude_outer.json"
+    record.parent.mkdir(parents=True)
+    record.write_text('{"branch": "claude/outer"}\n', encoding="utf-8")
+    # Without a ceiling git finds the checkout around the project, and a BLOCKED hand-back would mark its
+    # slice blocked.
+    env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(outer)}
+    before = record.read_bytes()
 
     def handback(message: str, n: int) -> tuple[int, str]:
         # Each call is its own agent, so earlier denials do not release a later one.
@@ -96,8 +92,8 @@ def test_self_fix(work: Path) -> None:
     config.write_text(CONFIG + "\n[rules]\nself_fix = 'no'\n", encoding="utf-8")
     code, err = handback("BLOCKED\nopen: which format?", n + 3)
     check("R29: a mistyped self_fix keeps the rule on", code == 2 and "`tried:`" in err, (code, err))
-    check("a BLOCKED hand-back in the test's work dir leaves the real checkout's slice record alone",
-          snapshot() == before, (record, before, snapshot()))
+    check("a BLOCKED hand-back in the test's work dir leaves the surrounding checkout's slice record alone",
+          record.read_bytes() == before, (record, before, record.read_bytes()))
 
 
 def test_handback_worktree(work: Path) -> None:

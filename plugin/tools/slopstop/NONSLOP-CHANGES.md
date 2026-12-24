@@ -547,3 +547,20 @@ writes) and the gate patterns run once, not once per command, so a long script s
 
 `selftest.py`: `reach_checks` has a case for each wrapper that was missed, for one nested too deeply,
 for a heredoc written to a file beside a shell, and for a script of 8000 lines.
+
+## 2026-12-24: skips and suppressions, the common ones and the honest ones
+
+`slop.py`: newly refused in a test file are `.fixme(` with no condition, `it.fails(`, `.skipIf(true)`, a
+node `t.skip()` that opens its test, JUnit `assumeTrue(false)` and RSpec `xit`; newly refused in a comment
+are the directives of flake8, pylint, mypy, bandit, istanbul, Sonar, SwiftLint, RuboCop, oxlint and
+PHPStan, and as code `#pragma warning disable`. Newly allowed: a Go skip directly under
+`if testing.Short()`, a Rust ignore with a reason, a TypeScript expected error in a test file, a member's
+`.only(` or `.skip(` outside test files, and a suppression in a new `@generated` file (a warning). Python
+asserts merged into one comparison, or replaced by a call to a helper of the file, no longer count as
+removed; a test that returns at once does. The `print` marker pattern no longer backtracks quadratically
+on a long unclosed line.
+
+`selftest.py`: an edit case for each rule.
+
+`README.md`: the two rules as they now are.
+
