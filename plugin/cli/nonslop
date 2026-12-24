@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """nonslop: a workflow for AI coding agents that does not ship slop.
 
-  nonslop init [--from F] wire the current project (.nonslop.toml, .claude/settings.json, .gitignore);
-                          --from writes F instead of the template when .nonslop.toml is missing
+  nonslop init [--from F] wire the current project (.nonslop.toml, .claude/settings.json and
+                          settings.local.json, .gitignore); --from writes F instead of the template when
+                          .nonslop.toml is missing
   nonslop doctor          show what is wired and which tools are present
   nonslop check [args]    what an agent would be told now: static slop checks, then the project's gates
                           (args go to `slop check`: --all, --staged, --base <ref>, --fast, --json)
@@ -44,6 +45,7 @@ Works from any shell. Inside Claude Code it is on PATH while the plugin is enabl
 """
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -63,7 +65,14 @@ from docs_check import cmd_docs  # noqa: E402
 from gate import cmd_gate  # noqa: E402
 from gates import config_error, run_gates  # noqa: E402
 from machine import cmd_heavy, cmd_machine
-from nonslop_config import find_config, parse_config, scratch_dir, side, usage_error  # noqa: E402
+from nonslop_config import (  # noqa: E402
+    config_notes,
+    find_config,
+    parse_config,
+    scratch_dir,
+    side,
+    usage_error,
+)
 from slice_cli import cmd_clean, cmd_scratch, cmd_slice, cmd_status  # noqa: E402
 from stats import cmd_stats  # noqa: E402
 
@@ -112,25 +121,89 @@ def other_enabled_nonslop(target: Path) -> str | None:
     return None
 
 
+# What `init` merges into each settings file: (the keys that must be objects, the lists under permissions).
+SETTINGS_SHAPE = {
+    "settings.json": (("env", "extraKnownMarketplaces", "enabledPlugins", "permissions"), ("allow", "deny")),
+    "settings.local.json": (("permissions",), ("allow",)),
+}
+
+
+def refuse(target: Path, why: str) -> None:
+    sys.exit(f"nonslop: {target}{why}; fix it first. Nothing was written.")
+
+
+def read_settings(target: Path) -> dict:
+    """The settings in `target`, {} when there is no file; exits naming it when `init` could not merge into it."""
+    if not target.exists():
+        return {}
+    try:
+        settings = json.loads(target.read_text(encoding="utf-8"))
+    except OSError as error:
+        refuse(target, f" cannot be read ({error.strerror})")
+    except ValueError as error:  # also a file that is not UTF-8
+        refuse(target, f" is not valid JSON ({error})")
+    if not isinstance(settings, dict):
+        refuse(target, " must hold a JSON object")
+    objects, lists = SETTINGS_SHAPE[target.name]
+    for key in objects:
+        if key in settings and not isinstance(settings[key], dict):
+            refuse(target, f": {key} must be an object")
+    for kind in lists:
+        if not isinstance(settings.get("permissions", {}).get(kind, []), list):
+            refuse(target, f": permissions.{kind} must be a list")
+    return settings
+
+
+def check_targets(root: Path) -> None:
+    """Exits before `init` writes anything when a path it may write is in the way of that."""
+    claude, config = root / ".claude", root / ".nonslop.toml"
+    for target in (config, claude, claude / "settings.json", claude / "settings.local.json", root / ".gitignore"):
+        if target.is_symlink() and not target.exists():  # writing would follow it, or fail half way
+            refuse(target, " is a symlink to nothing")
+        if target == claude:
+            if target.exists() and not (target.is_dir() and os.access(target, os.X_OK)):
+                refuse(target, " is not a directory that can be entered")
+        elif not target.exists():
+            folder = target.parent if target.parent.exists() else root
+            if not os.access(folder, os.W_OK | os.X_OK):
+                refuse(folder, " is a directory that cannot be written")
+        # an existing .nonslop.toml is kept, so it need not be readable or writable here
+        elif not (target.is_file() and (target == config or os.access(target, os.R_OK | os.W_OK))):
+            refuse(target, " is not a file that can be read and written")
+    for name in SETTINGS_SHAPE:
+        read_settings(claude / name)
+
+
+def write_settings(target: Path, settings: dict, before: str) -> None:
+    """Write `settings` unless the file already holds them: `before` is their JSON as it was read."""
+    created = not target.exists()
+    if not created and json.dumps(settings) == before:
+        print(f"  keep    {target}")
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
+    print(f"  {'create' if created else 'merge '}  {target}")
+
+
+def add_rules(settings: dict, kind: str, rules: list[str]) -> None:
+    existing = settings.setdefault("permissions", {}).setdefault(kind, [])
+    existing.extend(rule for rule in rules if rule not in existing)
+
+
 def merge_settings(target: Path) -> None:
-    """Add nonslop's entries to a project's settings; remove only the retired allow rules."""
+    """Add nonslop's entries to a project's settings; remove only the retired allow rules.
+
+    The deny rules and the plugin entries are the team's (`target`, committed). The allow rules are each
+    person's own and go into settings.local.json beside it, which is ignored.
+    """
     template = json.loads((TEMPLATES / "settings.json").read_text(encoding="utf-8"))
     if other := other_enabled_nonslop(target):
         template["enabledPlugins"].pop("nonslop@nonslop")
         print(f"  skip    enabledPlugins nonslop@nonslop: {other} is already enabled, and both would load the hooks twice")
-    if not target.exists():
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(json.dumps(template, indent=2) + "\n", encoding="utf-8")
-        print(f"  create  {target}")
-        return
-    try:
-        settings = json.loads(target.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as error:
-        sys.exit(f"nonslop: {target} is not valid JSON ({error}); fix it first")
+    settings = read_settings(target)
+    before = json.dumps(settings)
     for key in ("env", "extraKnownMarketplaces", "enabledPlugins"):
         merged = settings.setdefault(key, {})
-        if not isinstance(merged, dict):
-            sys.exit(f"nonslop: {target}: {key} must be an object; fix it first")
         for name, value in template[key].items():
             merged.setdefault(name, value)
     name, written = RETIRED_COMPACT_ENV
@@ -140,28 +213,45 @@ def merge_settings(target: Path) -> None:
             print(f"  remove  env.{name}")
         else:
             print(f"  note    env.{name} is {settings['env'][name]!r}; it overrides the user's /autocompact")
-    permissions = settings.setdefault("permissions", {})
-    for kind in ("allow", "deny"):
-        existing = permissions.setdefault(kind, [])
-        existing.extend(rule for rule in template["permissions"][kind] if rule not in existing)
+    add_rules(settings, "deny", template["permissions"]["deny"])
+    allow = settings["permissions"].get("allow", [])
     for rule in RETIRED_ALLOW:
-        if rule in permissions["allow"]:
-            permissions["allow"].remove(rule)
+        if rule in allow:
+            allow.remove(rule)
             print(f"  remove  allow {rule}")
-    target.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
-    print(f"  merge   {target}")
+    write_settings(target, settings, before)
+    local = target.with_name("settings.local.json")
+    mine = read_settings(local)
+    before = json.dumps(mine)
+    add_rules(mine, "allow", template["permissions"]["allow"])
+    write_settings(local, mine, before)
 
 
 def ensure_ignored(root: Path, entry: str) -> None:
     gitignore = root / ".gitignore"
-    text = gitignore.read_text(encoding="utf-8") if gitignore.exists() else ""
-    if entry in text.splitlines():
+    data = gitignore.read_bytes() if gitignore.exists() else b""  # bytes: the file need not be UTF-8
+    line = entry.encode()
+    if line in data.splitlines():
         return
-    with gitignore.open("a", encoding="utf-8") as handle:
-        if text and not text.endswith("\n"):
-            handle.write("\n")
-        handle.write(f"{entry}\n")
+    with gitignore.open("ab") as handle:
+        if data and not data.endswith(b"\n"):
+            handle.write(b"\n")
+        handle.write(line + b"\n")
     print(f"  ignore  {entry}")
+
+
+def git_ignores(root: Path, path: str) -> bool:
+    return subprocess.run(["git", "check-ignore", "-q", path], cwd=root, check=False).returncode == 0
+
+
+def ignore_own_settings(root: Path) -> None:
+    mine = ".claude/settings.local.json"
+    if git_ignores(root, mine):
+        return
+    ensure_ignored(root, mine)
+    if not git_ignores(root, mine):
+        print(f"  warn    git does not ignore {mine} (it is tracked, or .gitignore re-includes it): it holds one "
+              "person's allow rules, so keep it out of commits")
 
 
 def cmd_init(args: list[str]) -> int:
@@ -176,6 +266,7 @@ def cmd_init(args: list[str]) -> int:
     elif args:
         usage_error("usage: nonslop init [--from <file.toml>]")
     root = project_root()
+    check_targets(root)
     config = root / ".nonslop.toml"
     if config.exists():
         print(f"  keep    {config} (already exists)")
@@ -194,7 +285,8 @@ def cmd_init(args: list[str]) -> int:
               "a project without CI also sets [merge] allow_no_ci = true")
     merge_settings(root / ".claude" / "settings.json")
     ensure_ignored(root, ".claude/tmp/")
-    if subprocess.run(["git", "check-ignore", "-q", ".claude/settings.json"], cwd=root, check=False).returncode == 0:
+    ignore_own_settings(root)
+    if git_ignores(root, ".claude/settings.json"):
         print("  hint    .gitignore ignores .claude/settings.json, so `git add` fails: git cannot re-include a file in an "
               "ignored directory, so replace `.claude/` with `.claude/*` and add `!.claude/settings.json` below it "
               "(init leaves .gitignore as it is)")
@@ -230,6 +322,8 @@ def cmd_doctor(args: list[str]) -> int:
     root = project_root()
     config = load_project(root)
     print(f"project   {root}")
+    for line in config_notes(config, root, full=True):
+        print(line)
     if error := config_error(config):
         print(f"nonslop: {error}", file=sys.stderr)
         return 1
