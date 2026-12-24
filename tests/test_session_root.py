@@ -39,6 +39,70 @@ def run_late(payload: dict, remote: bool = False) -> str:
     return result.stdout.strip()
 
 
+def session(cwd: Path, *args: str, env: dict | None = None, source: str = "resume") -> None:
+    payload = {"hook_event_name": "SessionStart", "source": source, "cwd": str(cwd), "session_id": "s-v"}
+    subprocess.run([sys.executable, str(PLUGIN / "scripts" / "session_start.py"), *args], input=json.dumps(payload),
+                   env=env, capture_output=True, text=True, check=True)
+
+
+def cli(cwd: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, str(PLUGIN / "cli" / "nonslop"), *args], cwd=cwd, capture_output=True,
+                          text=True, check=False)
+
+
+def check_resume_path(work: Path, unwired: Path) -> None:
+    """A resumed session gets this version's CLI first on PATH, also in an unwired folder, and once."""
+    older = work / "older" / "cli"
+    older.mkdir(parents=True)
+    (older / "nonslop").write_text("#!/bin/sh\necho older\n", encoding="utf-8")
+    (older / "nonslop").chmod(0o755)
+    env_file = work / "resume.sh"
+    for before in ("", f'export PATH={PLUGIN / "cli"}:"$PATH"\nexport PATH={older}:"$PATH"\n'):
+        env_file.write_text(before, encoding="utf-8")
+        for _ in range(2):
+            session(unwired, "--resume", env={**os.environ, "CLAUDE_ENV_FILE": str(env_file)})
+        lines = env_file.read_text(encoding="utf-8").splitlines()
+        assert lines[:-1] == before.splitlines() and str(PLUGIN / "cli") in lines[-1], lines
+        found = subprocess.run(["sh", "-c", f'. "{env_file}"; command -v nonslop'], capture_output=True, text=True,
+                               check=True).stdout.strip()
+        assert found == str(PLUGIN / "cli" / "nonslop"), found
+
+
+def check_versions(project: Path) -> None:
+    """The CLI warns once when the hooks recorded another version, and its exit code stays."""
+    version = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"]
+    record = project / ".claude" / "tmp" / "nonslop" / "hooks-version"
+    plain = cli(project, "slice", "show", "claude/none")
+    assert not record.exists() and "warning" not in plain.stderr and plain.returncode, plain.stderr
+    for args, source in ((("--resume",), "resume"), ((), "startup")):
+        record.unlink(missing_ok=True)
+        session(project, *args, source=source)
+        assert record.read_text(encoding="utf-8") == version, source
+    assert "/reload-plugins" not in cli(project, "slice", "show", "claude/none").stderr
+    record.write_text("0.0.1", encoding="utf-8")
+    other = cli(project, "slice", "show", "claude/none")
+    warnings = [line for line in other.stderr.splitlines() if "/reload-plugins" in line]
+    assert len(warnings) == 1 and version in warnings[0] and "0.0.1" in warnings[0], other.stderr
+    assert other.returncode == plain.returncode and other.stdout == plain.stdout, (other.returncode, plain.returncode)
+    for unreadable in (b"\xff\xfe", b"not a version"):
+        record.write_bytes(unreadable)
+        assert cli(project, "slice", "show", "claude/none").stderr == plain.stderr, unreadable
+    record.unlink()
+    record.mkdir()
+    assert cli(project, "slice", "show", "claude/none").stderr == plain.stderr
+
+
+def check_linked_claude_dir(work: Path) -> None:
+    """git cannot look through a linked .claude: init says so instead of printing git's `fatal:`."""
+    project = repo(work / "linked", wired=False)
+    (work / "claude-home").mkdir()
+    (project / ".claude").symlink_to(work / "claude-home")
+    result = cli(project, "init")
+    out = result.stdout + result.stderr
+    assert "fatal:" not in out and ".claude is a link to" in out and "re-includes" not in out, out
+    assert "settings.local.json" not in (project / ".gitignore").read_text(encoding="utf-8")
+
+
 def main() -> None:
     # The system temp folder, not .claude/tmp: the case under test is a session outside every repository,
     # and anything under this checkout is inside one.
@@ -124,6 +188,10 @@ def main() -> None:
         lines = env_file.read_text(encoding="utf-8").splitlines()
         assert len(lines) == 1 and lines[0].endswith(':"$PATH"') and str(PLUGIN / "cli") in lines[0], lines
         assert (PLUGIN / "cli" / "nonslop").is_file() and not any((PLUGIN / "bin").glob("*")), "claude.ai refuses files in bin/"
+
+        check_resume_path(work, home / "notes")
+        check_versions(repo(home / "project_v", wired=True))
+        check_linked_claude_dir(work)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     print("session root: all passed")

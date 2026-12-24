@@ -73,7 +73,7 @@ from nonslop_config import (  # noqa: E402
     side,
     usage_error,
 )
-from slice_cli import cmd_clean, cmd_scratch, cmd_slice, cmd_status  # noqa: E402
+from slice_cli import cmd_clean, cmd_scratch, cmd_slice, cmd_status, warn_other_version  # noqa: E402
 from stats import cmd_stats  # noqa: E402
 
 
@@ -241,11 +241,18 @@ def ensure_ignored(root: Path, entry: str) -> None:
 
 
 def git_ignores(root: Path, path: str) -> bool:
-    return subprocess.run(["git", "check-ignore", "-q", path], cwd=root, check=False).returncode == 0
+    # git's `fatal:` for a path beyond a symlink is not for the reader: ignore_own_settings says it
+    return subprocess.run(["git", "check-ignore", "-q", path], cwd=root, check=False,
+                          stderr=subprocess.DEVNULL).returncode == 0
 
 
 def ignore_own_settings(root: Path) -> None:
     mine = ".claude/settings.local.json"
+    claude = root / ".claude"
+    if claude.is_symlink():  # git sees the link, never a file through it, so no ignore entry can match
+        print(f"  warn    .claude is a link to {claude.resolve()} and git cannot ignore a file through a link: "
+              "settings.local.json holds one person's allow rules, so keep it out of commits there")
+        return
     if git_ignores(root, mine):
         return
     ensure_ignored(root, mine)
@@ -425,6 +432,7 @@ def main() -> int:
     if len(sys.argv) < 2 or sys.argv[1] not in commands:
         print(__doc__.strip())
         return 2
+    warn_other_version(Path.cwd())
     return commands[sys.argv[1]](sys.argv[2:])
 
 

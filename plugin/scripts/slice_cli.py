@@ -526,14 +526,14 @@ def ci_word(pr: dict) -> str:
     return "ci-green" if "SUCCESS" in states else "ci-skipped"
 
 
-def slice_lines(config: dict, root: Path, remote: bool) -> tuple[list[str], str]:
-    """The status lines, and gh's error when GitHub was to be read and could not be."""
+def slice_lines(config: dict, root: Path, remote: bool) -> tuple[list[str], str, bool]:
+    """The status lines, gh's error when GitHub was to be read and could not be, and whether origin was
+    fetched."""
     main = main_root(root) or root
     prefix = prefix_of(config)
     default = default_branch(main)
     cap = review_cap(config)
-    if remote:
-        git_out(["fetch", "--quiet", "--prune", "origin"], main, timeout=120)
+    fetched = remote and git_out(["fetch", "--quiet", "--prune", "origin"], main, timeout=120)[0] == 0
     records = {r["branch"]: r for r in slices.all_records(config, main)}
     trees = worktrees(main)
     prs, unreadable = pull_requests(main) if remote else (None, "")
@@ -597,7 +597,7 @@ def slice_lines(config: dict, root: Path, remote: bool) -> tuple[list[str], str]
                 actions.append("worktree holds work that is nowhere else: do not remove it; resume or commit and push it")
         lines.append("- " + " | ".join(parts))
         lines.extend(f"    -> {action}" for action in actions)
-    return lines, unreadable or "; ".join(detail_errors)
+    return lines, unreadable or "; ".join(detail_errors), fetched
 
 
 def branch_exists(branch: str, root: Path) -> bool:
@@ -606,11 +606,80 @@ def branch_exists(branch: str, root: Path) -> bool:
                for ref in (f"refs/heads/{branch}", f"refs/remotes/origin/{branch}"))
 
 
+def state_freshness(root: Path, relative: str, text: str) -> str:
+    """One warning line when the local state file is not what the remote default branch has.
+
+    Judged from the refs already there, so that the session start waits for no fetch; `status` fetches
+    first. The local file is still the one printed: a coordinator's edits stay local until one state PR per
+    session, so they may be the only copy of the last session's state. A main checkout that is behind
+    (nothing pulls it) is told to update keeping those edits, never to prefer origin's copy.
+    No such ref: say nothing.
+    """
+    default = default_branch(root)
+    if git_out(["rev-parse", "--verify", "-q", f"origin/{default}"], root)[0] != 0:
+        return ""
+    code, remote_text = git_out(["show", f"origin/{default}:./{relative}"], root)
+    if code == 0 and remote_text == text.strip():
+        return ""
+    main = main_root(root) or root
+    code, behind = git_out(["rev-list", "--count", f"HEAD..origin/{default}"], main)
+    if code != 0:
+        return (f"WARNING: this {relative} differs from origin/{default}:{relative} and it is unknown whether "
+                f"the main checkout is behind; keep any local edits, they may be the only copy.")
+    if behind == "0":
+        return (f"WARNING: this {relative} has uncommitted or unmerged edits; trust it over "
+                f"origin/{default}:{relative}.")
+    lag = f"the main checkout's HEAD is {behind} commit(s) behind origin/{default}"
+    if git_out(["rev-list", "--count", f"origin/{default}..HEAD", "--", relative], root)[1] not in ("", "0"):
+        return (f"WARNING: this {relative} has commits not on origin/{default} and {lag}: run "
+                f"`git -C {main} merge origin/{default}` (keeps the commits; on a {relative} conflict keep both "
+                f"sides' content), then trust the local file.")
+    if git_out(["diff", "--quiet", "HEAD", "--", relative], root)[0] != 0:
+        return (f"WARNING: this {relative} has uncommitted edits and {lag}: run "
+                f"`git -C {main} checkout --merge --detach origin/{default}` (merges the edits in; on a conflict "
+                f"resolve the markers keeping both sides), then trust the local file.")
+    return f"WARNING: {lag}: run `git -C {main} checkout --detach origin/{default}`, then read {relative} again."
+
+
+def plugin_version() -> str:
+    manifest = Path(__file__).resolve().parent.parent / ".claude-plugin" / "plugin.json"
+    return str(json.loads(manifest.read_text(encoding="utf-8"))["version"])
+
+
+def hooks_version_file(config: dict, root: Path) -> Path:
+    """Where the hooks write their version, in the main checkout's scratch. Nothing is created here."""
+    return (main_root(root) or root) / slices.scratch_relative(config) / "nonslop" / "hooks-version"
+
+
+def record_hooks_version(config: dict, root: Path) -> None:
+    with contextlib.suppress(OSError, ValueError, KeyError):  # without a record the CLI says nothing
+        path, version = hooks_version_file(config, root), plugin_version()
+        if not path.is_file() or path.read_text(encoding="utf-8") != version:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(version, encoding="utf-8")
+
+
+def warn_other_version(cwd: Path) -> None:
+    """One line on stderr when the hooks of the project around `cwd` are another version than this CLI. No
+    record, or one that cannot be read, says nothing, and neither does a project whose config does not parse."""
+    with contextlib.suppress(OSError, ValueError, KeyError, ConfigError):
+        if loaded := load_config(cwd):
+            hooks, here = hooks_version_file(*loaded).read_text(encoding="utf-8").strip(), plugin_version()
+            if re.fullmatch(r"\d+(\.\d+)+", hooks) and hooks != here:
+                print(f"nonslop: warning: this `nonslop` is {here} and the project's hooks are {hooks}; "
+                      "run /reload-plugins", file=sys.stderr)
+
+
 def cmd_status(args: list[str]) -> int:
     if any(arg != "--no-remote" for arg in args):
         usage_error("usage: nonslop status [--no-remote]")
     config, root = project()
-    lines, unreadable = slice_lines(config, root, remote="--no-remote" not in args)
+    lines, unreadable, fetched = slice_lines(config, root, remote="--no-remote" not in args)
+    relative = config.get("state", {}).get("file")
+    if fetched and relative and (root / relative).is_file():  # offline: say nothing
+        text = (root / relative).read_text(encoding="utf-8", errors="replace")
+        if warning := state_freshness(root, relative, text):
+            print(warning)
     if unreadable:
         print(f"GitHub unreadable: {unreadable}")
     print("\n".join(lines) if lines else "no slices in flight")
