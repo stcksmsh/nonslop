@@ -523,3 +523,20 @@ fix.pl <gate file>` moved from the refused to the allowed commands: it runs a sc
 `selftest.py`: `reach_checks` commits a jest key and a `ruff.toml`, so its "refuse a new config"
 cases still have a config of the tool to refuse beside; new cases for a first `biome.json` and for
 each other rule change.
+
+## 2026-12-24: one shell reader for both hooks
+
+`shellcmd.py`:
+
+- `commands` returns every simple command a command runs, also those behind shell keywords, shells and
+  busybox, package runners (`uv run`, `npx`, `npm exec`, `pnpm exec|dlx`, `yarn exec`) and in a heredoc
+  fed to a shell. The lists and the unwrapping moved here from nonslop's `guard.py`, which now calls it.
+- A runner option it does not know is read both with and without a value. Past the deadline, or nested
+  too deeply, it raises `OutOfTime` rather than leave a part unread.
+
+`slop.py`: `bash_verdict` judges those commands, so `--no-verify` or a gate file write behind a runner,
+`fish -c`, `busybox sh -c` or `bash <<E` is refused, as is a command that cannot be read in time.
+
+`README.md`: which directories given to `git rm --cached` are caught.
+
+`selftest.py`: `reach_checks` has a case for each wrapper that was missed, and one nested too deeply.

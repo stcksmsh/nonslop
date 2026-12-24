@@ -132,7 +132,6 @@ SECRET_EXEMPT = re.compile("(" + "|".join(re.escape(e) for e in SECRET_EXEMPT_EN
 GLOB_CHARS = re.compile(r"[*?\[{]")
 VARIABLE = re.compile(r"\$(?:\{(\w+)\}|(\w+))")
 MAX_BRACES = 256
-KEYWORDS = {"do", "then", "else", "elif", "if", "while", "until", "!", "{", "time"}
 DECLARE = {"export", "declare", "typeset", "local", "readonly"}
 MAX_GLOB = 64  # longer globs are not walked (glob_secret)
 # programs whose first operand is a pattern or a program, not a file, unless one is given by option
@@ -168,9 +167,6 @@ SCAN_MAX = 2000  # entries a recursive search's tree is scanned for, at most (se
 SUBSTITUTION = re.compile(r"\$\([^()]*\)|`[^`]*`")
 SUBSTITUTED = "\x01"  # stands for a substitution's output in a word (substituted_secret)
 INTERPRETER = re.compile(r"python(3(\.\d+)?)?|node|deno|bun|ruby|perl|php|sh|bash|zsh|dash|fish")
-SHELLS = SH.SHELLS | {"fish"}
-BUSYBOX_SHELLS = {"sh", "ash", "hush"}  # `busybox sh ...` runs a shell
-STDIN = {"/dev/stdin", "/dev/fd/0", "-"}
 # a file name inside inline code: a quoted literal, or a word between shell separators
 CODE_NAME = re.compile(r"""'([^']+)'|"([^"]+)"|([^\s;&|<>'"`]+)""")
 # builtins that change the shell's own state (directory, variables, how `cd` resolves): a `&&` chain
@@ -185,34 +181,13 @@ EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 MAX_TRACKED = 16384
 CHECK_BUDGET = 60  # seconds; one more step's git or gh calls must still fit in the hook's 120 s
 CREATE_BRANCH = ("-c", "-C", "-b", "-B", "--create", "--force-create", "--orphan")
-# the shell's own words before a command; the command after them is the one that runs
-LEADING = {"if", "then", "elif", "else", "fi", "for", "select", "while", "until", "do", "done", "case", "esac",
-           "function", "{", "}", "!", "time"}
-# package-manager runners: (program, subcommand) -> their options that take a value
-RUNNERS = {
-    ("uv", "run"): {"--with", "-w", "--with-editable", "--with-requirements", "--python", "-p", "--project",
-                    "--directory", "--package", "--extra", "--group", "--only-group", "--env-file", "--index",
-                    "--index-url", "-i", "--extra-index-url", "--default-index"},
-    ("npx", ""): {"-p", "--package", "-w", "--workspace"},
-    ("npm", "exec"): {"-p", "--package", "-w", "--workspace"},
-    ("pnpm", "exec"): {"--filter", "-F", "--dir", "-C"},
-    ("pnpm", "dlx"): {"--package", "--dir", "-C"},
-    ("yarn", "exec"): set(),
-}
-# runner options known to take no value; any other option may take one, and both readings are judged
-RUNNER_FLAGS = {"-y", "--yes", "--no", "-q", "--quiet", "-v", "--verbose", "--frozen", "--locked", "--no-sync",
-                "--isolated", "--all-extras", "--no-dev", "--offline", "--active", "--no-project", "--exact",
-                "--recursive", "-r", "--parallel", "--silent", "-s"}
-# runner options that make the rest a shell script: `npx -c '<script>'`, `pnpm exec --shell-mode ...`
-RUNNER_SHELL = {"-c", "--call", "--shell-mode"}
-RUNNER_UNKNOWN = 16  # options of one runner call read both ways, at most
-HEREDOC = re.compile(r"""(?<!<)<<(?!<)(-?)[ \t]*((?:'[^'\n]*'|"[^"\n]*"|[^\s<>|;&()'"])*)""")
-# a delimiter whose quoting shlex removes as the shell does; any other is not trusted to end its body
-DELIMITER = re.compile(r"""(?:'[^']*'|"[^"\\$`]*"|\\[^\n]|[\w.@%+=:,/-])+""")
 # programs that only pass a heredoc's text on or store it: a body naming a secret is not read by them
 TEXT_ONLY = {"cat", "tee", "echo", "printf", "gh", "git", "cd", "pushd", "popd", "mkdir", "true", ":"}
-# `nonslop` as a word or a path's last part; not `.nonslop.toml`, `nonslop_config` or `tmp/nonslop/`
-NONSLOP = re.compile(r"(?<![\w.-])nonslop(?![\w./-])")
+# `nonslop` as a word or a path's last part; not `.nonslop.toml`, `nonslop_config`, `tmp/nonslop/` or an
+# agent's or skill's name
+NONSLOP = re.compile(r"(?<![\w.-])nonslop(?![\w./-]|:(?:builder|reviewer|coordinator|wire)\b)")
+# in a heredoc body: a path other than the CLI's, not called with `slice`
+NONSLOP_PATH = re.compile(r"(?<=/)(?<!bin/)(?<!cli/)" + NONSLOP.pattern + r"(?![\s,]+slice\b)")
 NONSLOP_PROG = re.compile(r"(?:.*/)?(?:bin|cli)/nonslop|nonslop")
 NONSLOP_WORD = re.compile(r"[^\s\"'`;&|()]*" + NONSLOP.pattern + r"[^\s\"'`;&|()]*")  # for the deny text
 # a GitHub repo slug or path given to gh (`--repo o/nonslop`, `repos/o/nonslop/pulls/5`, a URL), and a
@@ -222,8 +197,10 @@ GIT_URL = re.compile(r"(?:(?:https|ssh|git)://\w[\w.-]*(?::\d+)?/|\w[\w.-]*@\w[\
 REPO_CALLS = {"gh": {"pr", "issue", "api", "run", "workflow", "search", "label"},
               "git": {"clone", "fetch", "ls-remote", "pull", "remote"}}
 # the programs a subagent may name nonslop to: they only read, and run nothing they are given
-SEARCHERS = {"grep", "egrep", "fgrep", "cat", "head", "tail", "wc"}
+SEARCHERS = {"grep", "egrep", "fgrep", "cat", "head", "tail", "wc", "diff"}
 NOT_LITERAL = re.compile(r"[$`*?\[{]")  # a word the shell may expand into other words
+# folders of installed packages, full of links: walked only for a removal that may reach into them
+DEPENDENCIES = {"node_modules", ".venv", "venv"}
 SCAN_CAP = 200000  # entries the guard lists, once per command, to find a symlink in the project (project_link)
 TOO_MANY = "\0too many"  # project_link: the walk passed SCAN_CAP
 FILE_GIT = {"add", "diff", "log", "show", "blame", "status", "restore", "checkout"}
@@ -269,8 +246,6 @@ PLAIN_OPERATORS = {"&&", "||", ";", "|", "\n", "<", ">", ">>", ">&", "&>"}
 # an expansion other than `$name` or `${name}`, which the lexer may read otherwise than the shell, and the
 # names git reads from its environment
 ODD_WORDS = re.compile(r"GIT_|`|<<|\$(?!\w|\{\w+\})")
-MARK = "NONSLOP\x00MARK"  # a word no command holds, to see where the parser stands after a prefix
-MAX_NESTING = 8  # substitutions open around a `<<`, at most
 
 
 @dataclass(frozen=True)
@@ -283,64 +258,8 @@ class Place:
     tail: str = ""  # when unknown: the literal path the cds walked below that variable (`$D/tools` -> tools)
 
 
-class OutOfTime(Exception):
-    """The time budget ran out before the command was fully read."""
-
-
 class Unjudged(Exception):
     """A git call that judges a history rewrite failed or ran too long."""
-
-
-def unwrapped(command: str, depth: int, deadline: float, seen: dict | None = None) -> list:
-    """Every simple command in `command`, without the shell words before each (`else git push` is
-    `git push`), including those in substitutions and `bash -c`/`eval` scripts. A script already
-    read at this depth or above is not read again."""
-    seen = {} if seen is None else seen
-    if depth > SH.MAX_DEPTH or seen.get(command, depth + 1) <= depth:
-        return []
-    seen[command] = depth
-    if time.monotonic() > deadline:
-        raise OutOfTime
-    tokens, subs = SH._lex(command)
-    words, first, timed = [], True, False
-    for kind, text in tokens:
-        if kind == "w" and first and (text in LEADING or (timed and text == "-p")):
-            timed = text == "time"
-            continue
-        first, timed = kind == "o" and text in SH.SEPARATORS, False
-        words.append(shlex.quote(text) if kind == "w" else text)
-    simples = with_runners(SH.parse(" ".join(words)), deadline)
-    bodies = subs + [body for simple in simples if (body := shell_body(simple)) is not None]
-    return simples + [s for body in bodies for s in unwrapped(body, depth + 1, deadline, seen)]
-
-
-def shell_argv(simple) -> list[str] | None:
-    """The argv of a shell call (`bash ...`, `fish ...`, also `busybox sh ...`), None for any other."""
-    if simple.prog == "busybox" and simple.argv[1:2] and simple.argv[1] in BUSYBOX_SHELLS:
-        return simple.argv[1:]
-    return simple.argv if simple.prog in SHELLS else None
-
-
-def runs_stdin(simple) -> bool:
-    """Whether the shell runs what this command reads on stdin as a script: a shell, `eval` (of a
-    substitution that may print it), or `source`/`.` of stdin."""
-    if simple.prog in ("source", "."):
-        return len(simple.argv) < 2 or simple.argv[1] in STDIN
-    return simple.prog == "eval" or shell_argv(simple) is not None
-
-
-def shell_body(simple) -> str | None:
-    """The script of `bash -c '<script>'` or `eval <script>`."""
-    if simple.prog == "eval":
-        return " ".join(simple.argv[1:])
-    if (argv := shell_argv(simple)) is not None:
-        for i, arg in enumerate(argv[1:-1], start=1):
-            if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", arg):
-                script = i + 1
-                if argv[script] == "--" and script + 1 < len(argv):
-                    script += 1
-                return argv[script]
-    return None
 
 
 def raw_segments(command: str) -> list[list[str]] | None:
@@ -382,7 +301,7 @@ def runs_one_script(segments: list[list[str]] | None) -> bool:
         return False
     prog, *args = others[0]
     prog = prog.rsplit("/", 1)[-1]
-    if not INTERPRETER.fullmatch(prog) or prog in SHELLS:
+    if not INTERPRETER.fullmatch(prog) or prog in SH.SHELLS:
         return False
     if args[:1] in ([], ["-"]):
         return True
@@ -605,10 +524,6 @@ def reader_secret(simple, literal: frozenset = frozenset(), base: Path | None = 
     """A secret file a reading program is given, or one a redirection with no program reads
     (`$(< .env)`). A pattern or program operand, and a word in `literal` (its glob characters were
     quoted), is only checked as written, not as a glob."""
-    argv = list(simple.argv)
-    while argv and argv[0] in KEYWORDS:  # `do cat .env`, `then cat .env`
-        argv.pop(0)
-    simple = SH.Simple(argv, reads=simple.reads)
     if simple.prog not in READERS and simple.argv:
         return None
     operands = [a for a in simple.argv[1:] if not a.startswith("-")]
@@ -700,7 +615,7 @@ def substituted_secret(texts: list[str]) -> str | None:
             previous, masked = masked, SUBSTITUTION.sub(SUBSTITUTED, masked)
         if masked == text:
             continue
-        for simple in SH.parse(masked):
+        for simple in SH.parse(masked, keywords=True):
             argv = [list(w) for w in itertools.product(*(readings(a) for a in simple.argv))]
             for words in argv[:MAX_BRACES]:
                 if hit := reader_secret(SH.Simple(words, reads=[r.replace(SUBSTITUTED, "*") for r in simple.reads])):
@@ -853,9 +768,6 @@ def expanded_secret(simple, base: Path | None) -> str | None:
 def loop_words(argv: list[str], values: dict[str, list[str]], base: Path | None) -> tuple[str, list[str]] | None:
     """The variable of a `for` loop and the literal words it takes; a glob, a substitution or a public
     file among them adds none."""
-    argv = list(argv)
-    while argv and argv[0] in KEYWORDS:
-        argv.pop(0)
     if argv[:1] != ["for"] or argv[2:3] != ["in"]:
         return None
     words = [one for word in argv[3:] for [one] in readings([word], values)]
@@ -945,132 +857,6 @@ def interpreter_secret(args: list[str], base: Path | None = None, quoted: bool =
     return None
 
 
-def heredoc_operator(prefix: str) -> bool:
-    """Whether the shell reads a `<<` right after `prefix` as an operator: by the same quoting,
-    comment and heredoc-body rules as the command parser, also inside a substitution. Past
-    MAX_NESTING open substitutions the command is not read (OutOfTime)."""
-    for _ in range(MAX_NESTING):
-        tokens, subs = SH._lex(prefix + " " + MARK)
-        if tokens and tokens[-1] == ("w", MARK):
-            return True
-        if not (subs and subs[-1].endswith(" " + MARK)):
-            return False
-        prefix = subs[-1][:-len(MARK) - 1]
-    raise OutOfTime
-
-
-def heredocs(command: str, deadline: float) -> list[tuple[str, bool]]:
-    """(body, quoted delimiter) of each heredoc in `command`. A body whose delimiter cannot be told,
-    or that the command parser would end elsewhere, runs to the end: reading too much only adds checks."""
-    lines, out, i, offset = command.split("\n"), [], 0, 0
-    while i < len(lines):
-        line, start = lines[i], offset
-        offset += len(line) + 1
-        i += 1
-        for match in HEREDOC.finditer(line):
-            if time.monotonic() > deadline:
-                raise OutOfTime
-            if not heredoc_operator(command[:start + match.start()]):
-                continue
-            dash, word = match.groups()
-            delimiter = shlex.split(word)[0] if DELIMITER.fullmatch(word) else None
-            parsed = re.fullmatch(r"(['\"]?)([^\s'\"<>|;&()]+)\1", word)
-            if parsed is None or parsed[2].lstrip("\\") != delimiter:
-                delimiter = None
-            body = []
-            while i < len(lines) and (lines[i].lstrip("\t") if dash else lines[i]) != delimiter:
-                body.append(lines[i])
-                offset += len(lines[i]) + 1
-                i += 1
-            offset += len(lines[i]) + 1 if i < len(lines) else 0
-            i += 1
-            out.append(("\n".join(body), delimiter is not None and word != delimiter))
-    return out
-
-
-# the one shape whose heredoc body the guard need not search: plain commands, then `cat` into a file or
-# `python3`, with a quoted delimiter and nothing after it on the line
-FILE = r"[A-Za-z0-9_./=,:@%+-]+"
-# a plain character or an output redirect to a literal path; possessive, so a long line cannot backtrack
-PLAIN = rf"(?:[A-Za-z0-9_./=,:@%+ \t-]|>>?[ \t]*+{FILE})"
-SEPARATOR = r"(?:;|&&|\|\|)"
-PLAIN_LINE = re.compile(rf"(?:{PLAIN}|{SEPARATOR})*+")
-REDIRECT = re.compile(rf">>?[ \t]*({FILE})")
-QUOTED_OP = r"<<-?[ \t]*(?:'[A-Za-z0-9_]+'|\"[A-Za-z0-9_]+\")"
-DATA_HEREDOC = re.compile(
-    rf"(?:{PLAIN}*+{SEPARATOR})*+[ \t]*+(?:cat[ \t]*>>?[ \t]*{FILE}[ \t]*{QUOTED_OP}"
-    rf"|cat[ \t]*{QUOTED_OP}[ \t]*>>?[ \t]*{FILE}|python3?(?:[ \t]+-)?[ \t]*{QUOTED_OP})[ \t]*")
-
-
-def writes_stream(line: str) -> bool:
-    """Whether an output redirect in the plain `line` may be a terminal or pipe: under /dev/ or /proc/,
-    except /dev/null."""
-    return any(target != "/dev/null" and re.match(r"(\.\./|/)*(dev|proc)/", os.path.normpath(target))
-               for target in REDIRECT.findall(line))
-
-
-def expandable(text: str, deadline: float) -> str:
-    """`text` without the bodies the shell surely takes as written, which go to a file or to Python.
-    Only plain lines and earlier such heredocs may come before one, so no quote, bracket or other
-    heredoc can change where it starts; from the first other line on, everything is kept. A file
-    written so may be run later in the command: no new gap, as such a command without the outer
-    removal passes too."""
-    lines, kept, i = text.split("\n"), [], 0
-    while i < len(lines):
-        if time.monotonic() > deadline:
-            raise OutOfTime
-        line = lines[i]
-        if writes_stream(line):
-            break
-        if DATA_HEREDOC.fullmatch(line):
-            dash, word = re.search(r"<<(-?)[ \t]*.(\w+)", line).groups()
-            end = next((j for j in range(i + 1, len(lines))
-                        if (lines[j].lstrip("\t") if dash else lines[j]) == word), None)
-            if end is None:
-                break
-            kept += [line, word]
-            i = end + 1
-        elif PLAIN_LINE.fullmatch(line):
-            kept.append(line)
-            i += 1
-        else:
-            break
-    return "\n".join(kept + lines[i:])
-
-
-def substitutions(body: str, deadline: float) -> list[str]:
-    """The `$(...)` and backtick commands the shell runs in an unquoted heredoc body. Quotes around
-    them are text, so each one is read from where it starts; a backtick may open or close one."""
-    found = []
-    for i in range(len(body)):
-        if body.startswith("$(", i):
-            if time.monotonic() > deadline:
-                raise OutOfTime
-            found += SH._lex(body[i:])[1][:1]
-    ticks = [i for i, c in enumerate(body) if c == "`"]
-    return found + [body[a + 1:b] for a, b in itertools.pairwise(ticks)]
-
-
-def script_parts(command: str, deadline: float, depth: int = 0) -> tuple[list[tuple[str, bool]], list[str]]:
-    """The heredocs in `command` (body, quoted delimiter) and the scripts the shell runs from them:
-    the substitutions of an unquoted body, and all of a body fed to a shell, `source` or `eval`.
-    Each script is read the same way in turn; one nested deeper than SH.MAX_DEPTH is not read at all
-    (OutOfTime)."""
-    if time.monotonic() > deadline:
-        raise OutOfTime
-    docs = heredocs(command, deadline)
-    scripts = [sub for body, quoted in docs if not quoted for sub in substitutions(body, deadline)]
-    if any(runs_stdin(s) for s in with_runners(SH.parse(command), deadline)):
-        scripts += [body for body, _ in docs]
-    if scripts and depth >= SH.MAX_DEPTH:
-        raise OutOfTime
-    for script in list(scripts):
-        inner_docs, inner_scripts = script_parts(script, deadline, depth + 1)
-        docs += inner_docs
-        scripts += inner_scripts
-    return docs, scripts
-
-
 def body_secret(body: str, base: Path | None = None) -> str | None:
     """A secret file named in a heredoc body: also when an apostrophe in a comment pairs with one
     on another line, as in `# it's`."""
@@ -1100,76 +886,6 @@ def string_literals(code: str) -> list[str]:
     return found
 
 
-def option_ends(args: list[str], values: set[str]) -> set[int]:
-    """Where the wrapped command may start in a runner's arguments. An option not known to take no
-    value may take one, so both readings are kept. Past RUNNER_UNKNOWN such options the call is not
-    read at all (OutOfTime): the readings multiply through nested runners."""
-    todo, seen, found, unknown = [0], set(), set(), 0
-    while todo:
-        i = todo.pop()
-        if i in seen or i >= len(args):
-            continue
-        seen.add(i)
-        arg = args[i]
-        if arg == "--":
-            found.add(i + 1)
-        elif not arg.startswith("-") or arg == "-":
-            found.add(i)
-        elif arg in values:
-            todo.append(i + 2)
-        elif arg in RUNNER_FLAGS or arg.startswith("--") and "=" in arg:
-            todo.append(i + 1)
-        else:
-            unknown += 1
-            if unknown > RUNNER_UNKNOWN:
-                raise OutOfTime
-            todo += [i + 1, i + 2]
-    return {i for i in found if i < len(args)}
-
-
-def runner_reads(simple) -> list[list[str]]:
-    """The commands a package-manager runner (`uv run`, `npx`, `pnpm exec`, ...) may run, each as the
-    argv it would have if run directly."""
-    argv, reads = simple.argv, []
-    for (prog, sub), values in RUNNERS.items():
-        if simple.prog != prog:
-            continue
-        # the runner's own options before `sub` are not known, so `sub` may be any word equal to it
-        starts = [j + 1 for j in range(1, len(argv)) if argv[j] == sub] if sub else [1]
-        for args in (argv[j:] for j in starts):
-            reads += [args[i:] for i in sorted(option_ends(args, values))]
-            reads += [["sh", "-c", " ".join(args[k + 1:])] for k, a in enumerate(args) if a in RUNNER_SHELL]
-            reads += [["sh", "-c", a.partition("=")[2]] for a in args if a.startswith("--call=")]
-    return reads
-
-
-def with_runners(simples: list, deadline: float, seen: dict | None = None, depth: int = 0) -> list:
-    """`simples` plus, for each runner among them, the commands it runs (also inside `sh -c` bodies),
-    carrying the runner's environment and redirections. A command already read at this depth or
-    above is not read again: the readings of nested runners overlap, and reading each anew grows
-    exponentially."""
-    seen = {} if seen is None else seen
-    out = []
-    for simple in simples:
-        out.append(simple)
-        if depth >= SH.MAX_DEPTH:
-            continue
-        for argv in runner_reads(simple):
-            if time.monotonic() > deadline:
-                raise OutOfTime
-            key = (tuple(argv), tuple(simple.writes), tuple(simple.reads), tuple(sorted(simple.env.items())))
-            if seen.get(key, depth + 1) <= depth:
-                continue
-            seen[key] = depth
-            inner = SH.parse(shlex.join(argv))
-            if inner:
-                inner[0].env = {**simple.env, **inner[0].env}
-                inner[0].writes += simple.writes
-                inner[0].reads += simple.reads
-            out += with_runners(inner, deadline, seen, depth + 1)
-    return out
-
-
 def inside(path: Path, parent: Path | None) -> bool:
     return parent is not None and (path == parent or parent in path.parents)
 
@@ -1189,49 +905,9 @@ def dequoted(text: str) -> str:
     return re.sub(r"\\\n|[\"'\\]", "", text)
 
 
-def xargs_runs(argv: list[str], fed: dict, deadline: float, depth: int = 0) -> None:
-    """Record in `fed` the command xargs runs in this raw argv (also behind other wrappers and runners),
-    as the parser's argv for it -> whether xargs may replace any of its words (`-I`, `-i`, `--replace`).
-    The parser drops `xargs` like any wrapper, so it is looked for here before that."""
-    final = SH._unwrap(list(argv), {})
-    prefix = argv[:len(argv) - len(final)]
-    at = next((i for i in reversed(range(len(prefix))) if prefix[i].rsplit("/", 1)[-1] == "xargs"), None)
-    if at is not None and final:
-        replaces = any(re.fullmatch(r"-[iI].*|--replace(=.*)?", arg) for arg in prefix[at + 1:])
-        fed[tuple(final)] = fed.get(tuple(final), False) or replaces
-    if depth < SH.MAX_DEPTH:
-        for read in runner_reads(SH.Simple(argv=final)):
-            if time.monotonic() > deadline:
-                raise OutOfTime
-            xargs_runs(read, fed, deadline, depth + 1)
-
-
-def xargs_fed(text: str, deadline: float, fed: dict, depth: int = 0) -> dict:
-    """xargs_runs for every command in `text`, its substitutions and its `bash -c`/`eval` scripts.
-    Words are read as the parser reads them, so heredoc bodies and quoted text are not commands."""
-    if depth > SH.MAX_DEPTH:
-        return fed
-    if time.monotonic() > deadline:
-        raise OutOfTime
-    tokens, subs = SH._lex(text)
-    groups, argv, target = [], [], False
-    for kind, word in [*tokens, ("o", "\n")]:
-        if kind == "o":
-            if word in SH.SEPARATORS:
-                groups.append(argv)
-                argv = []
-            target = word not in SH.SEPARATORS  # a redirection: the next word is its target
-        elif target:
-            target = False
-        elif argv or not (SH.ASSIGN.match(word) or word in LEADING):
-            argv.append(word)
-    for argv in groups:
-        xargs_runs(argv, fed, deadline)
-        if (body := shell_body(SH.Simple(argv=SH._unwrap(list(argv), {})))) is not None:
-            xargs_fed(body, deadline, fed, depth + 1)
-    for sub in subs:
-        xargs_fed(sub, deadline, fed, depth + 1)
-    return fed
+def from_xargs(simple) -> bool:
+    """Whether xargs runs this command, with words this hook cannot see."""
+    return bool(simple.argv) and any(word.rsplit("/", 1)[-1] == "xargs" for word in simple.prefix)
 
 
 def messages(argv: list[str], command: str) -> list[str]:
@@ -1283,6 +959,26 @@ def file_call(argv: list[str]) -> bool:
     return argv[:1] in (["python"], ["python3"]) and argv[1:3] == ["-m", "py_compile"]
 
 
+def idle_mentions(command: str, simples: list, text_only: bool, deadline: float) -> int:
+    """How many `nonslop` words in the heredoc bodies of `command` nothing runs: all when its programs only
+    pass text on, or when `cat` writes the body to a text file that no program is given first; else
+    those that are a path (NONSLOP_PATH). None beside a shell or xargs, in a body the shell itself expands,
+    or with a line continuation, which could move where a body starts."""
+    if "\\\n" in command or not text_only and any(
+            s.prog in SH.SHELLS | {"source", ".", "eval"} or from_xargs(s) for s in simples):
+        return 0
+    count = 0
+    for body, quoted in SH.heredocs(command, deadline):
+        if not quoted and re.search(r"\$\(|`", body):
+            continue
+        written = [target for s in simples if s.prog == "cat" and body in s.heredocs
+                   for target in slop.write_targets(s, SH)]
+        idle = text_only or bool(written) and all(
+            target.endswith((".md", ".txt")) and not any(target in s.argv[:2] for s in simples) for target in written)
+        count += len((NONSLOP if idle else NONSLOP_PATH).findall(dequoted(body)))
+    return count
+
+
 def plain_mentions(argv: list[str], command: str, lone: bool) -> int:
     """The `nonslop` words in one top-level command that may stand: all of them in a plain call
     (`nonslop ...`, `cli/nonslop ...`, `python3 <path>/cli/nonslop ...` with literal words) or a search;
@@ -1292,11 +988,11 @@ def plain_mentions(argv: list[str], command: str, lone: bool) -> int:
     prog = words[1:2] if words[:1] in (["python"], ["python3"]) else words[:1]
     plain = bool(prog) and bool(NONSLOP_PROG.fullmatch(prog[0])) and not any(NOT_LITERAL.search(w) for w in words)
     named = sum(len(NONSLOP.findall(word)) for word in words)
-    if plain or (words and words[0].rsplit("/", 1)[-1] in SEARCHERS):
+    if plain or (words and (words[0].rsplit("/", 1)[-1] in SEARCHERS or slop.prints_lines(SH.Simple(words)))):
         return named
     if any(re.search(r"[$`]", word) for word in argv):
         return 0
-    if (lone and not HEREDOC.search(command)
+    if (lone and not SH.HEREDOC.search(command)
             and sum(len(NONSLOP.findall(dequoted(value))) for value in messages(argv, command)) == named):
         return named
     if lone and file_call(words) and sum(len(NONSLOP.findall(w)) for w in words[1:] if "/" in w) == named:
@@ -1326,14 +1022,25 @@ def repo_names(words: list[str]) -> int:
     return count
 
 
+def takes_path(before: list[str]) -> bool:
+    """Whether a word after `before` in a simple command is data: an argument of a program that only reads,
+    or of a script given to an interpreter."""
+    prog = before[0] if before else ""
+    return (prog in READ_PROGRAMS - {"echo"} or prog in ("test", "[")
+            or bool(INTERPRETER.fullmatch(prog)) and prog not in SH.SHELLS and len(before) > 1
+            and not before[1].startswith("-"))
+
+
 def without_directories(command: str) -> str:
     """`command` with its literal words that are a directory path ending in `nonslop` replaced one by
-    one at their own place, only as the argument of `cd`, `pushd` or `git -C` and not when it is an
-    existing non-directory. Any other word stays: a directory can be swapped for a script before it
-    runs. `nonslop`, `cli/nonslop` and `bin/nonslop` always count."""
+    one at their own place, only as the argument of `cd`, `pushd`, `git -C` or a program that takes it as
+    data (takes_path) and not when it is an existing non-directory. Any other word stays: a directory can
+    be swapped for a script before it runs. `nonslop`, `cli/nonslop` and `bin/nonslop` always count."""
     tokens, _ = SH._lex(command)
-    spans, pos, prev = [], 0, []
+    spans, pos, prev, own = [], 0, [], []
     for kind, raw in tokens:
+        if kind == "o":
+            own = [] if raw in SH.SEPARATORS else [""]  # past a redirection the program is not told
         at = command.find(raw, pos)
         if at < 0:
             continue
@@ -1345,8 +1052,9 @@ def without_directories(command: str) -> str:
                      and not NOT_LITERAL.search(word) and not re.search(r"[$`]", raw))
             cd_arg = before[-1:] in (["cd"], ["pushd"]) and prev[-1][0] == "w" or before == ["git", "-C"]
             # a relative path is read from this process's directory, not the call's, so only absolute ones are neutralised
-            if named and cd_arg and (os.path.isdir(word) or not os.path.exists(word)):
+            if named and (cd_arg or takes_path(own)) and (os.path.isdir(word) or not os.path.exists(word)):
                 spans.append((at, pos))
+            own.append(word)
         prev.append((kind, raw))
     for at, end in reversed(spans):
         command = command[:at] + "DIR" + command[end:]
@@ -1358,12 +1066,12 @@ def named_word(texts: list[str]) -> str | None:
     return next((hit.group() for text in texts if (hit := NONSLOP_WORD.search(dequoted(text)))), None)
 
 
-def hidden_nonslop(command: str, bodies: list[str]) -> str | None:
+def hidden_nonslop(command: str, idle: int) -> str | None:
     """The word where `command` names nonslop anywhere but in plain_mentions: in a substitution, a
     script, a wrapper's or another program's words, a redirection, a comment; None if it does not.
-    `bodies` are heredoc bodies read only as text, where it may be named."""
+    `idle` of its mentions are in heredoc bodies as text that nothing runs (see idle_mentions)."""
     command = without_directories(command)
-    named = len(NONSLOP.findall(dequoted(command))) - sum(len(NONSLOP.findall(dequoted(b))) for b in bodies)
+    named = len(NONSLOP.findall(dequoted(command))) - idle
     if named <= 0:
         return None
     tokens, subs = SH._lex(command)
@@ -1435,9 +1143,9 @@ def without_keywords(segment: list[tuple[str, str]]) -> tuple[list[tuple[str, st
     """A part without its leading shell keywords, and whether one of them starts or continues a compound
     command, whose parts may not run."""
     compound = False
-    while segment and segment[0][1] in LEADING:
+    while segment and segment[0][1] in SH.KEYWORDS | SH.HEADS:
         compound = compound or segment[0][1] not in ("!", "time")
-        segment = [] if segment[0][1] in ("for", "select", "case") else segment[1:]
+        segment = [] if segment[0][1] in SH.HEADS else segment[1:]
     return segment, compound
 
 
@@ -1602,7 +1310,7 @@ def rsync_deleted(simple) -> list[str] | str:
         return "`rsync` with `-L`/`--copy-links` and `--delete` copies through symlinks and deletes"
     if "K" in shorts or "--keep-dirlinks" in longs:
         return "`rsync` with `-K`/`--keep-dirlinks` and `--delete` deletes inside symlinked directories"
-    return [positional[-1].rstrip("/") + "/"] if len(positional) > 1 else []
+    return [SH.marked(positional[-1].rstrip("/") + "/", positional[-1])] if len(positional) > 1 else []
 
 
 def removed_paths(simple) -> list[str]:
@@ -1874,15 +1582,16 @@ class Guard:
         self.simples: list = []               # every part of the command being judged (see scratch_repo)
         self.index = 0                         # which of them is being judged
         self.sure = False                      # it runs in `self.cwd`, not only may (see walk)
+        self.placed = False                    # the walk is sure of some place where it runs
         self.config_writes: list = []         # the parts of it that change git config (see push_reason)
         # past this, refuse rather than check on: a long chain of git calls must not reach the hook's
         # 120 s timeout, where Claude Code would let the call through unchecked
         self.deadline = time.monotonic() + CHECK_BUDGET
-        self.project_symlinks: dict[bool, str] = {}  # project_link's answers, with and without .claude's dirs
+        self.links: dict[str, str] = {}  # find_link's answer for each directory it walked ("": the project)
+        self.apart: list[str] = []       # the directories the walk of the project left out
+        self.scanned = 0                 # entries listed for them so far
         self.literal: frozenset = frozenset()  # quoted glob words in a Bash command (quoted_globs)
-        self.fed: dict = {}                    # commands xargs runs in it (xargs_fed)
         self.texts: list[str] = []             # its text and the scripts it runs
-        self.expandable: list[str] = []        # `texts` as far as the shell expands them
         self.unknown = False                   # a `cd` in it went where this hook cannot tell (change_dir)
         self.lost = False                      # some move in it has no target that can be told
         self.one_script = False                # it runs one interpreter and nothing that changes a file
@@ -2019,8 +1728,7 @@ class Guard:
         expanded = [raw for raw in removed if self.non_literal(raw)]
         cd = self.unknown_cd(simple)
         named = [f"after `cd {cd}`"] * bool(cd) + [f"`{raw}`" for raw in expanded]
-        hidden = bool(cd) or any(self.reaches_claude(raw) for raw in expanded)
-        if named and (link := self.project_link(hidden)):
+        if named and (link := self.project_link([None] if cd else [self.reach(raw) for raw in expanded])):
             if link == TOO_MANY:
                 return (f"{what} {named[0]}, which the shell expands, in a project with more than {SCAN_CAP} "
                         "entries, too many to check for a symlink"), "".join(expanded[:1]), True
@@ -2047,31 +1755,24 @@ class Guard:
     def non_literal(self, raw: str) -> bool:
         """Whether the shell may expand `raw` into a path the guard cannot read off it: a glob or brace
         character or any `$` or backtick, quoted or not (quoting is not trusted here: a quote hidden
-        where the guard's split misreads it would make a pattern look literal), a `~user`, or any word of
-        a command with a substitution, which the parser leaves out of its words (`$(pwd)/x` reads `/x`).
-        A leading `~/` and $HOME are expanded here."""
+        where the guard's split misreads it would make a pattern look literal), a `~user`, or a word
+        that held a substitution. A leading `~/` and $HOME are expanded here."""
         path = expand_home(raw)
-        return bool(NOT_LITERAL.search(path) or path.startswith("~") or self.substituted())
+        return bool(NOT_LITERAL.search(path) or path.startswith("~") or isinstance(raw, SH.Expanded))
 
-    def substituted(self) -> bool:
-        return any(re.search(r"\$\(|`|[<>]\(", text) for text in self.expandable)
-
-    def reaches_claude(self, raw: str) -> bool:
-        """Whether the shell's expansion of `raw` may reach `.claude/`, whose scratch and worktrees the
-        project walk otherwise leaves out: its literal leading directories are an ancestor of `.claude`
-        or inside it, or what follows them may climb (a variable, a leading `.`, a `..`, a brace or bracket
-        holding a `.`)."""
+    def reach(self, raw: str) -> Path | None:
+        """The directory the shell's expansion of `raw` stays below: its literal leading ones. None when what
+        follows them may climb or go anywhere (a variable, a substitution, a leading `.`, a `..`, a brace
+        or bracket holding a `.` or a `/`)."""
         path = expand_home(raw)
         parts = Path(path).parts
         literal = list(itertools.takewhile(lambda part: not NOT_LITERAL.search(part), parts))
         rest = parts[len(literal):]
-        if (not rest or self.substituted() or path.startswith("~") or ".." in rest
-                or re.search(r"[$`]", rest[0]) or rest[0].startswith(".")
-                or ("." in rest[0] and re.search(r"[{\[]", rest[0]))):
-            return True
-        prefix = Path(os.path.normpath(Path(self.cwd).joinpath(*literal)))
-        claudes = [r / ".claude" for r in (self.main, self.top, Path(self.start)) if r is not None]
-        return any(inside(prefix, claude) or inside(claude, prefix) for claude in claudes)
+        if (not rest or isinstance(raw, SH.Expanded) or path.startswith("~") or ".." in rest
+                or any(re.search(r"[$`]|^\.", part) or "." in part and re.search(r"[{\[]", part) for part in rest)
+                or not literal and path.startswith("{") and "/" in path):
+            return None
+        return Path(os.path.normpath(Path(self.cwd).joinpath(*literal)))
 
     def cwd_link(self) -> str | None:
         """The symlink a `cd` earlier in the command went through to reach this part's directory: walked
@@ -2085,38 +1786,46 @@ class Guard:
             link = slices.symlink_on_way(Path("/"), cwd.parts[1:])
         return str(link) if link else None
 
-    def project_link(self, hidden: bool) -> str | None:
-        """The first symlink in the main checkout or the session's directory, leaving out `.git` and,
-        unless `hidden`, the scratch directory and `.claude/worktrees/` (a path that cannot reach them
-        has nothing there to follow); TOO_MANY past SCAN_CAP entries or the deadline. Found once per
-        command for each."""
-        if hidden not in self.project_symlinks:
-            self.project_symlinks[hidden] = self.find_project_link(hidden)
-        return self.project_symlinks[hidden] or None
+    def project_link(self, reaches: list[Path | None]) -> str | None:
+        """The first symlink in the main checkout or the session's directory; TOO_MANY past SCAN_CAP entries
+        or the deadline. Links under the scratch directory, `.claude/worktrees/` and DEPENDENCIES count only
+        when one of `reaches` (see reach) may lead there. Each directory is walked once per command."""
+        roots = [str(r) for r in (self.main, self.top, self.start) if r is not None]
+        if link := self.find_link("", roots):
+            return link
+        return next((link for apart in self.apart
+                     if any(r is None or inside(r, Path(apart)) or inside(Path(apart), r) for r in reaches)
+                     and (link := self.find_link(apart, [apart]))), None)
 
-    def find_project_link(self, hidden: bool) -> str:
-        roots = [r for r in (self.main, self.top, self.start) if r is not None]
-        skipped = set() if hidden else {str(r / part) for r in roots for part in (self.scratch, ".claude/worktrees")}
-        todo, seen, count = [str(r) for r in roots], set(), 0
+    def find_link(self, key: str, roots: list[str]) -> str:
+        """The first symlink below `roots`, leaving out `.git`; for the project (key ""), it also leaves out
+        the directories it collects in `self.apart`."""
+        if key in self.links:
+            return self.links[key]
+        apart = {os.path.join(r, part) for r in roots for part in (self.scratch, ".claude/worktrees")} if not key else set()
+        todo, seen = list(roots), set()
         while todo:
             directory = todo.pop()
-            if directory in seen or directory in skipped:
+            if directory in seen:
                 continue
             seen.add(directory)
+            if not key and (directory in apart or os.path.basename(directory) in DEPENDENCIES and directory not in roots):
+                self.apart.append(directory)
+                continue
             try:
                 with os.scandir(directory) as listing:
                     entries = list(listing)
             except OSError:
                 continue
             for entry in entries:
-                count += 1
-                if count > SCAN_CAP or time.monotonic() > self.deadline:
-                    return TOO_MANY
+                self.scanned += 1
+                if self.scanned > SCAN_CAP or time.monotonic() > self.deadline:
+                    return self.links.setdefault(key, TOO_MANY)
                 if entry.is_symlink():
-                    return entry.path
+                    return self.links.setdefault(key, entry.path)
                 if entry.name != ".git" and entry.is_dir(follow_symlinks=False):
                     todo.append(entry.path)
-        return ""
+        return self.links.setdefault(key, "")
 
     def literal_link(self, raw: str) -> str | None:
         """The symlink a removal of the literal path `raw` goes through: a parent directory of it, or
@@ -2190,7 +1899,9 @@ class Guard:
                     "Check `git status` and run it again as its own call.")
         if sub == "worktree" and positional[:1] == ["remove"]:
             return self.worktree_removal_reason(positional[1:], self.cwd / call.directory if call.directory else self.cwd)
-        return self.isolated_reason(sub, shorts, longs, positional) if isolated else None
+        if not isolated:
+            return None
+        return self.isolated_reason(sub, shorts, longs, positional) or self.wide_reason(call, shorts, longs, positional)
 
     def alias_reason(self, call, simple) -> str | None:
         """Why a git subcommand that is not a builtin is refused: it is an alias whose expansion is
@@ -2209,7 +1920,7 @@ class Guard:
         try:
             if value.startswith("!"):
                 # a shell alias runs at the top of the worktree with the call's arguments after it
-                expansion = SH.parse(" ".join([value[1:], *map(shlex.quote, call.args)]))
+                expansion = SH.parse(" ".join([value[1:], *map(shlex.quote, call.args)]), keywords=True)
                 here = worktree_root(where) or where
             else:
                 own = simple.argv[1:len(simple.argv) - len(call.args) - 1]
@@ -2243,6 +1954,59 @@ class Guard:
         if sub == "reset" and SH.has_long(longs, "--merge", 4):
             return "`git reset --merge` discards work. Revert the specific change, or report BLOCKED."
         return None
+
+    def wide_reason(self, call, shorts: set[str], longs: list[str], positional: list[str]) -> str | None:
+        """Why a git call that takes more than files by name is refused: one that discards the changes in a
+        directory, or one that adds everything. Not in a throwaway repository under scratch."""
+        sub, args = call.sub, call.args
+        if sub not in ("restore", "checkout", "add", "stage") or self.placed and not self.sure:
+            return None
+        # after `mkdir x && cd x`, x is not there yet, so nothing is sure (see walk): take the call to run in x
+        made = not self.placed and not self.final.exists() and {"mkdir", "cd"} <= {
+            other.prog for other in self.simples[:self.index]}
+        where = Path(os.path.normpath((self.final if made else self.cwd) / expand_home(call.directory or "")))
+        paths = args[args.index("--") + 1:] if "--" in args else positional
+        if sub in ("add", "stage"):
+            if "n" in shorts or "--dry-run" in longs:
+                return None
+            everything = "A" in shorts or SH.has_long(longs, "--all", 3) or SH.has_long(longs, "--no-ignore-removal", 6)
+            wide = "-A" if everything and not paths else next(
+                (p for p in paths if p == "*" or (path := self.pathspec(p, where)) is None or inside(where, path)), None)
+            why = f"`git {sub} {wide}` adds everything, also what is not yours. Add the files you changed by name."
+        else:
+            if sub == "restore" and ("S" in shorts or SH.has_long(longs, "--staged", 4)) and not (
+                    "W" in shorts or SH.has_long(longs, "--worktree", 3)):
+                return None
+            if sub == "checkout" and "--" not in args:
+                if shorts & {"b", "B"} or SH.has_long(longs, "--orphan", 4):
+                    return None
+                if paths and git_out(["rev-parse", "--verify", "-q", paths[0] + "^{commit}"], where)[0] == 0:
+                    paths = paths[1:]
+            wide = next((p for p in paths if (path := self.pathspec(p, where)) is None
+                         or path.is_dir() and not path.is_symlink()
+                         or re.search(r"[*?\[]", p) and not path.exists()), None)
+            why = f"`git {sub}` of `{wide}` discards every change in it. Restore the specific files by name."
+        return None if wide is None or self.throwaway(where) else why
+
+    @staticmethod
+    def pathspec(raw: str, where: Path) -> Path | None:
+        """The path a git pathspec names from `where`; None for one with magic other than "from the top"."""
+        top = re.match(r":(?:/|\(top\))", raw)
+        path = raw[top.end():] if top else raw
+        if path.startswith(":"):
+            return None
+        return Path(os.path.normpath((top and worktree_root(where) or where) / expand_home(path)))
+
+    def throwaway(self, where: Path) -> bool:
+        """Whether `where` is in a repository made under the scratch directory: not the project's, nor one
+        of its worktrees; or one that an earlier part of the command makes there."""
+        if not self.in_scratch(str(where), self.cwd):
+            return False
+        top = worktree_root(where) if where.is_dir() else None
+        mine, project = main_root(top) if top else None, main_root(self.root)
+        if top and self.in_scratch(str(top), self.cwd):
+            return mine is not None and project is not None and mine.resolve() != project.resolve()
+        return bool(self.earlier() & {"init", "clone"})
 
     def earlier(self) -> set[str]:
         """The git subcommands in the parts before this one, without a reset that moves no branch."""
@@ -2532,7 +2296,7 @@ class Guard:
         names .claude/worktrees: refused while any worktree there holds unsaved work."""
         if simple.prog not in REMOVERS or not any(".claude/worktrees" in text for text in self.texts):
             return None
-        if tuple(simple.argv) not in self.fed and not any("$" in raw for raw in removed_paths(simple)):
+        if not from_xargs(simple) and not any("$" in raw for raw in removed_paths(simple)):
             return None
         trees = worktrees_under(str((self.main or self.top) / ".claude" / "worktrees"), self.cwd)
         # `cd .../.claude/worktrees/wt && find . | xargs rm`: the only mention is the cd into the worktree
@@ -2981,13 +2745,11 @@ class Guard:
         # the parser reads `command -v gradle` as `gradle`; `type gradle` is the same lookup, and runs nothing
         lookups = machine.LOOKUP_COMMAND.sub("type", command)
         try:
-            _, scripts = script_parts(lookups, self.deadline)
-            simples = unwrapped(lookups, 0, self.deadline)
-            simples += [s for script in scripts for s in unwrapped(script, 1, self.deadline)]
+            simples = SH.commands(lookups, self.deadline)[0]
             # what `find -exec` runs, a `sh -c` script included
             simples += [s for simple in list(simples) for run in machine.find_runs(simple.argv)
-                        for s in unwrapped(shlex.join(run), 1, self.deadline)]
-        except OutOfTime:
+                        for s in SH.commands(shlex.join(run), self.deadline)[0]]
+        except SH.OutOfTime:
             return None  # bash_verdict already judged what could not be read in time
         # only names: the parsed argv has lost the shell's expansions, so it is no command to copy
         names = dict.fromkeys(machine.build_name(simple.argv) for simple in simples if machine.heavy_kind(simple.argv))
@@ -3015,9 +2777,8 @@ class Guard:
             return None
         deadline = min(self.deadline, time.monotonic() + polling.BUDGET)
         try:
-            _, scripts = script_parts(command, deadline)
-            hit = polling.reason(command, scripts, background, lambda text: unwrapped(text, 0, deadline),
-                                 shell_body, GH_API_VALUED, deadline)
+            hit = polling.reason(command, SH.commands(command, deadline)[2], background,
+                                 lambda text: SH.commands(text, deadline)[0], SH.shell_body, GH_API_VALUED, deadline)
         except Exception:  # fail open, unlike every other check: polling only saves tokens and protects nothing
             logging.getLogger("nonslop").exception("polling check skipped")
             return None
@@ -3031,10 +2792,8 @@ class Guard:
         except ConfigError:
             pass  # a malformed setting does not turn the rule off
         try:
-            docs, scripts = script_parts(command, self.deadline)
-            simples = with_runners(SH.parse(command), self.deadline)
-            simples += [s for script in scripts for s in with_runners(SH.parse(script), self.deadline)]
-        except OutOfTime:
+            simples = SH.commands(command, self.deadline)[0]
+        except SH.OutOfTime:
             return self.timeout_verdict()
         for simple in simples:
             if (recorded := recorded_text(simple)) is None:
@@ -3063,54 +2822,41 @@ class Guard:
         PUBLIC_OK, self.one_script = only_reads(segments), runs_one_script(segments)
         self.plain_tee = bool(PLAIN_TEE.fullmatch(command))
         try:
-            docs, scripts = script_parts(command, self.deadline)
-            everything = with_runners(SH.parse(command), self.deadline)
-            everything += [s for script in scripts for s in with_runners(SH.parse(script), self.deadline)]
-            fed = xargs_fed(command, self.deadline, {})
-            for script in scripts:
-                xargs_fed(script, self.deadline, fed)
-            self.fed, self.texts = fed, [command, *scripts]
-            self.expandable = [expandable(text, self.deadline) for text in self.texts]
-            # a simple with no words at all is the parser's, from text around a substitution
-            text_only = not fed and all(s.prog in TEXT_ONLY or not any(s.argv) for s in everything)
-            # a body read only as text runs nothing; a line continuation could move where a body starts
-            bodies = [] if not text_only or "\\\n" in command else [
-                body for body, quoted in heredocs(command, self.deadline) if quoted or not re.search(r"\$\(|`", body)]
-        except OutOfTime:
+            simples, docs, scripts = SH.commands(command, self.deadline)
+        except SH.OutOfTime:
+            return self.timeout_verdict()
+        self.texts = [command, *scripts]
+        # a simple with no words at all is the parser's, from text around a substitution
+        text_only = all(not any(s.argv) or s.prog in TEXT_ONLY and not from_xargs(s) for s in simples)
+        try:
+            idle = idle_mentions(command, simples, text_only, self.deadline) if self.subagent else 0
+        except SH.OutOfTime:
             return self.timeout_verdict()
         # a relative path is read from where the hook runs, unless the command moves
-        moves = any({"cd", "pushd", "popd"} & set(s.argv) for s in everything)
+        moves = any({"cd", "pushd", "popd"} & set(s.argv) for s in simples)
         start = None if moves else self.start
         if hit := (self.heredoc_secret(docs, text_only, start if self.one_script else None)
                    or (not text_only and self.heredoc_write(docs))):
             return hit
-        self.literal = quoted_globs([command, *scripts])
+        self.literal = quoted_globs(self.texts)
         if self.config.get("guard", {}).get("secret_read", True) and (
-                hit := assigned_secret([command, *scripts], start) or substituted_secret([command, *scripts])):
+                hit := assigned_secret(self.texts, start) or substituted_secret(self.texts)):
             return "secret-read", self.secret_message(hit)
-        if self.subagent and (word := hidden_nonslop(command, bodies)) and not data_only(command):
+        if self.subagent and (word := hidden_nonslop(command, idle)) and not data_only(command):
             return "slice-guard", (f"`{word}` is not a plain nonslop call. Run nonslop as its own plain command (`nonslop status`, "
                                    "`python3 cli/nonslop slice verify claude/x`) with literal words: not through "
                                    "xargs, a shell, `eval`, a substitution, a variable or another program, and not "
                                    "named in its words except to search for it (`grep -rn nonslop scripts/`).")
-        if self.git_config_env([command, *scripts], everything):
+        if self.git_config_env(self.texts, simples):
             return "destructive-git", ("GIT_CONFIG_* variables can make git push to the default branch or run an alias. Run the git "
                                        "command with no GIT_CONFIG_* set; put lasting settings in the repo's config in a call of their own.")
         if (not self.subagent and self.config.get("merge", {}).get("guard", True) is not False
-                and any(self.merged_pr(s) is not None for s in everything)
-                and any(records_slice(s) for s in everything)):
+                and any(self.merged_pr(s) is not None for s in simples)
+                and any(records_slice(s) for s in simples)):
             return "merge-guard", ("run `gh pr merge` as its own call, after the review/verify is recorded. "
                                    "In one call the merge is checked before the rest of the call has run.")
         if len(command) > MAX_TRACKED:
-            return self.judge_all(everything, [Place(self.start)])
-        try:
-            read: dict = {}
-            simples = unwrapped(command, 0, self.deadline, read)
-            simples += [s for script in scripts for s in unwrapped(script, 1, self.deadline, read)]
-        except OutOfTime:
-            return self.timeout_verdict()
-        seen = {repr(simple) for simple in simples}
-        simples += [simple for simple in everything if repr(simple) not in seen]
+            return self.judge_all(simples, [Place(self.start)])
         places = self.places(simples)
         chained = self.chained(command)
         if places is None or chained is None:
@@ -3199,7 +2945,7 @@ class Guard:
             if time.monotonic() > self.deadline:
                 return None
             first = segment[0][1] if segment and segment[0][0] == "w" else ""  # `<x cd ...` hides the program
-            if not first or first in LEADING or SH.ASSIGN.match(first) or re.search(r"[$`]", first):
+            if not first or first in SH.KEYWORDS | SH.HEADS or SH.ASSIGN.match(first) or re.search(r"[$`]", first):
                 break
             parsed = SH.parse(" ".join(shlex.quote(t) if k == "w" else t for k, t in segment))
             if not parsed or parsed[0].prog != first.rsplit("/", 1)[-1] or redirected(parsed[0]):
@@ -3266,7 +3012,7 @@ class Guard:
         if any(w.startswith(("-C", "-D", "--chdir")) for w in wrapper):
             return here  # `env -C <dir>`: it runs elsewhere
         ran.setdefault(repr(simple), []).append(here)
-        if (body := shell_body(simple)) is not None:
+        if (body := SH.shell_body(simple)) is not None:
             self.walk(body, here, ran, depth + 1)
         if simple.prog in ("cd", "pushd"):
             moved = None if doubtful else change_dir(simple, here)
@@ -3293,7 +3039,8 @@ class Guard:
                     continue  # it ran before the cd to a variable, where the hook can tell
                 if time.monotonic() > self.deadline:
                     return self.timeout_verdict()
-                self.index, self.sure = index, place in (ran or {}).get(key, [])
+                known = (ran or {}).get(key, [])
+                self.index, self.sure, self.placed = index, place in known, bool(known)
                 if hit := self.judge_at(simple, place):
                     return hit[0], hit[1] + (self.hint(simple, places)
                                              if not only and not self.sure and place is places[0] else "")
@@ -3377,7 +3124,7 @@ class Guard:
                     "enter the conversation. `gh auth status` shows who is logged in without it.")
         if reason := self.recursive_reason(simple):
             return reason
-        if (INTERPRETER.fullmatch(simple.prog) or shell_argv(simple)) and (
+        if (INTERPRETER.fullmatch(simple.prog) or SH.shell_argv(simple)) and (
                 hit := interpreter_secret(simple.argv[1:], base if self.one_script else None)):
             return self.secret_message(hit)
         return None

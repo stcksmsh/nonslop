@@ -1144,6 +1144,13 @@ def reach_checks(check, slop) -> None:
                                  ("find . -name conftest.py -exec grep -l x {} +", False),
                                  ("find . -name conftest.py -exec rm {} +", True),
                                  ("coproc N { git push --no-verify; }", True),
+                                 ('busybox sh -c "git push --no-verify"', True),
+                                 ('fish -c "git push --no-verify"', True), ("npx git push --no-verify", True),
+                                 ("uv run git push --no-verify", True), ("uv run git push", False),
+                                 ("uv run --new-option value git push --no-verify", True),
+                                 ("bash <<'E'\ngit push --no-verify\nE", True),
+                                 ("cat <<'E'\ngit push --no-verify\nE", False),
+                                 ("bash <<A\nbash <<B\nbash <<C\nbash <<D\nbash <<E\nls\nE\nD\nC\nB\nA", True),
                                  ("f=ruff.toml; if false; then f=/tmp/x; fi; sed -i s/a/b/ $f", True),
                                  ("cd .github; if false; then cd /tmp; fi; cd workflows; rm ci.yml", True),
                                  ("f=/tmp/x; sed -i s/a/b/ $f", False)):

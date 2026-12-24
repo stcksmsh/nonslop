@@ -2596,7 +2596,7 @@ def opaque_text(c, cmd: str, SH) -> str | None:
     if XARGS.search(cmd) and c.prog in MUTATE_ALL | MUTATE_LAST | {"sed", "perl", "dd"} and not prints_lines(c):
         return cmd
     code = c.prog in INLINE_CODE or re.fullmatch(r"python3(\.\d+)?", c.prog)
-    if not code and c.prog not in SH.SHELLS | {"fish"}:
+    if not code and c.prog not in SH.SHELLS:
         return None
     return interpreter_text(c.prog, args, cmd, bool(code))
 
@@ -2773,10 +2773,16 @@ def spellings(tok: str, last: dict[str, str], every: dict[str, list[str]]):
     for combination in itertools.product(*(every[n] for n in names)):
         yield expand(dict(zip(names, combination, strict=True)))
 
+READ_BUDGET = 30  # seconds; the hook has 60
+
 def bash_verdict(cmd: str, root: Path, cfg: dict, cwd: Path | None = None,
                  subagent: bool = False) -> tuple[str, str, str] | None:
     import shellcmd as SH
-    simples = SH.parse(cmd, keywords=True)
+    try:
+        simples = SH.commands(cmd, time.monotonic() + READ_BUDGET)[0]
+    except SH.OutOfTime:
+        return "gate-bypass", "", ("this command took too long to read, or nests too deeply, so it was not checked; "
+                                   "split it into smaller calls")
     # A command behind a keyword may not run. So the reading without keywords still counts, and the one
     # with them only adds directories and values to it.
     plain = SH.parse(cmd)
