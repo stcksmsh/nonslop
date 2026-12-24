@@ -1,6 +1,6 @@
 """Commit message format: `slice verify` fails a slice commit whose subject is empty, too long, ends in a period,
-starts in lower case or says nothing ("wip", "fixup! ..."), or that has no body besides trailers. Merge commits are
-skipped. `[commits] check`, `subject_max` and `body` tune it.
+starts in lower case (a type prefix such as `feat: ` and a word such as `iOS` aside) or says nothing ("wip",
+"fix: wip", "fixup! ..."), and with `body = true` one that has no body besides trailers. Merge commits are skipped. `[commits] check`, `subject_max` and `body` tune it.
 Run: python3 tests/test_commit_format.py"""
 import sys
 import time
@@ -51,7 +51,12 @@ def unit(work: Path) -> None:
              ("a capitalised Fixup! subject", ["Fixup! x", WHY], "says nothing"),
              ("a squash! subject", ["Squash! x", WHY], "says nothing"),
              ("no body", ["Add a thing"], "no body"),
-             ("a body of only trailers", ["Add a thing", TRAILER], "no body")]
+             ("a body of only trailers", ["Add a thing", TRAILER], "no body"),
+             ("add login", ["add login", WHY], "capital letter"),
+             ("a type prefix with nothing after it", ["feat:", WHY], "capital letter"),
+             ("fix: wip", ["fix: wip", WHY], "says nothing"),
+             ("fix: fix", ["fix: fix", WHY], "says nothing"),
+             ("a scoped fixup!", ["feat(api): fixup! x", WHY], "says nothing")]
     for word in ("wip", "fix", "fixes", "misc", "tmp", "temp", "test", "tests", "cleanup", "update", "updates", "changes",
                  "review fixes", "address review"):
         cases.append((f"the throwaway subject {word!r}", [word.capitalize(), WHY], "says nothing"))
@@ -70,6 +75,12 @@ def unit(work: Path) -> None:
           failures_of(repo, ["Add a thing", "Reviewed-by: a person", "And then the reason."]) == [])
     check("a mid-message Key: value paragraph followed by a trailer paragraph is a body",
           failures_of(repo, ["Add a thing", "Reviewed-by: a person", TRAILER]) == [])
+    for subject in ("feat: add login", "fix(api): handle a timeout", "npm: bump", "iOS: fix layout",
+                    "refactor(core)!: drop the old parser"):
+        result = failures_of(repo, [subject, WHY])
+        check(f"{subject!r} passes", result == [], result)
+    hint = failures_of(repo, ["add login", WHY])[-1]
+    check("the advice asks for no rewrite", "new branch from base" in hint and "rebase" not in hint, hint)
     check("a digit or backtick first character passes",
           failures_of(repo, ["2 is enough", WHY]) == [] and failures_of(repo, ["`nonslop` runs", WHY]) == [])
     check("a non-ASCII upper-case first letter passes", failures_of(repo, ["Ärger vermeiden", WHY]) == [])
@@ -85,7 +96,7 @@ def unit(work: Path) -> None:
     git(repo, "merge", "-q", "--no-ff", "-m", "merge main, bad subject", "main")
     check("a merge commit with a bad subject is skipped", commit_failures(repo, "base", "HEAD", 72, True) == [])
 
-    check("commit settings default to on, 72, body", commit_settings({}) == (True, 72, True))
+    check("commit settings default to on, 72, no body", commit_settings({}) == (True, 72, False))
     check("commit settings read the keys",
           commit_settings({"commits": {"check": False, "subject_max": 100, "body": False}}) == (False, 100, False))
     for bad in ({"check": "no"}, {"body": 1}, {"subject_max": "72"}, {"subject_max": 19}, {"subject_max": True}):
@@ -103,7 +114,8 @@ def verify(work: Path) -> None:
     out = result.stdout + result.stderr
     check("verify fails on a bad commit and prints the failure line",
           result.returncode == 1 and f'FAIL commit {shas[0][:9]}: subject says nothing about the change: "WIP"' in result.stdout, out)
-    check("verify prints the hint", "`git rebase -i`" in result.stdout and "`[commits] check = false`" in result.stdout, out)
+    check("verify prints the hint", "new branch from origin/main" in result.stdout
+          and "`[commits] check = false`" in result.stdout, out)
     check("verify does not name the good commit", f"commit {shas[1][:9]}" not in result.stdout, out)
 
     slice_branch(repo, "good", [GOOD])
@@ -124,6 +136,12 @@ def verify(work: Path) -> None:
     slice_branch(repo, "nobody", [["Add a thing"]])
     result = nonslop(repo, "slice", "verify", "claude/nobody")
     check("body = false passes a commit with no body", result.returncode == 0, result.stdout + result.stderr)
+
+    repo = make_repo(work, "body", CONFIG + "[commits]\nbody = true\n")
+    slice_branch(repo, "body", [["Add a thing"]])
+    result = nonslop(repo, "slice", "verify", "claude/body")
+    check("body = true fails a commit with no body", result.returncode == 1 and "no body" in result.stdout,
+          result.stdout + result.stderr)
 
     repo = make_repo(work, "typo", CONFIG + "[commits]\ncheck = 'no'\n")
     slice_branch(repo, "typo", [GOOD])

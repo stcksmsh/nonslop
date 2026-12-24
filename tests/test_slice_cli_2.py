@@ -1,6 +1,7 @@
 """Slice commands across a re-dispatch and under load: `slice new --force` keeps the review history,
 `slice verify` waits on the machine gate and fails cleanly on a mistyped config table, and the
-builder's hand-back check passes an owner-approved gate change, also before main is wired. Run: python3 tests/test_slice_cli_2.py
+builder's hand-back check passes an owner-approved gate change, also before main is wired; how a brief's scope paths are
+read, and the CI word of `status`. Run: python3 tests/test_slice_cli_2.py
 """
 import contextlib
 import importlib
@@ -77,14 +78,14 @@ def test_redispatch_keeps_reviews(work: Path) -> None:
     check("slice new --force, same scope: must-fix count, verify and dispatch count kept",
           slices.must_fix_rounds(record) == 2 and record.get("verify", {}).get("sha") == sha
           and record.get("dispatches") == 2, record)
-    again = cli(repo, "slice", "new", str(brief(repo, "re", "src/re.py src/re_helper.py")), "--force")
+    again = cli(repo, "slice", "new", str(brief(repo, "re", "src/re.py, src/re_helper.py")), "--force")
     record = slices.load(config, repo, "claude/re")
     check("slice new --force, new scope: reviews and must-fix count kept, verify cleared, scope replaced",
           again.returncode == 0 and "so its verify result is cleared" in again.stdout
           and slices.must_fix_rounds(record) == 2 and "verify" not in record and record.get("dispatches") == 3
           and record.get("scope_in") == ["src/re.py", "src/re_helper.py"], (again.stdout, record))
     slices.touch(config, repo, "claude/re", verify={"sha": sha, "ok": True, "failures": [], "notes": []})
-    gated = cli(repo, "slice", "new", str(brief(repo, "re", "src/re.py src/re_helper.py", gate_files="src/re.py")), "--force")
+    gated = cli(repo, "slice", "new", str(brief(repo, "re", "src/re.py, src/re_helper.py", gate_files="src/re.py")), "--force")
     check("slice new --force, new gate files only: verify cleared too", "so its verify result is cleared" in gated.stdout
           and "verify" not in slices.load(config, repo, "claude/re"), gated.stdout + gated.stderr)
     sha = commit(tree, "src/re.py", "print(3)\n")
@@ -218,7 +219,7 @@ def stop(session: str, cwd: Path) -> subprocess.CompletedProcess:
 
 def test_handback_approved_gate(work: Path) -> None:
     repo = make_repo(work)
-    cli(repo, "slice", "new", str(brief(repo, "gates", "src/gates.py .nonslop.toml .github/workflows/ci.yml",
+    cli(repo, "slice", "new", str(brief(repo, "gates", "src/gates.py, .nonslop.toml, .github/workflows/ci.yml",
                                         gate_files=".nonslop.toml")))
     config = slice_cli.load_config(repo)[0]
     check("the record holds the brief's gate files",
@@ -236,7 +237,7 @@ def test_handback_approved_gate(work: Path) -> None:
           result.returncode == 2 and ".github/workflows/ci.yml" in result.stderr, (result.returncode, result.stderr))
 
     # The approved file is the config itself: the branch's copy must not judge the rest of the branch.
-    cli(repo, "slice", "new", str(brief(repo, "selfjudge", "tests/test_m.py .nonslop.toml", gate_files=".nonslop.toml")),
+    cli(repo, "slice", "new", str(brief(repo, "selfjudge", "tests/test_m.py, .nonslop.toml", gate_files=".nonslop.toml")),
         "--force")
     judged = worktree(repo, "selfjudge")
     commit(judged, ".nonslop.toml", CONFIG + "[slop]\ndisable = ['test-deleted']\n", push=False)
@@ -249,7 +250,7 @@ def test_handback_approved_gate(work: Path) -> None:
 
 def test_handback_unwired_main(work: Path) -> None:
     repo = make_repo(work, None)  # main has no config yet; the checkout holds it uncommitted
-    cli(repo, "slice", "new", str(brief(repo, "wire", "src/wire.py .nonslop.toml", gate_files=".nonslop.toml")))
+    cli(repo, "slice", "new", str(brief(repo, "wire", "src/wire.py, .nonslop.toml", gate_files=".nonslop.toml")))
     tree = worktree(repo, "wire")
     commit(tree, ".nonslop.toml", CONFIG, push=False)
     result = stop("w1", tree)
@@ -264,7 +265,7 @@ def test_verify_notes_function_growth(work: Path) -> None:
     grown = "def one(x=0):\n    return " + " or ".join(f"x == {i}" for i in range(30)) + "\n"
     note = "note: function-growth: src/big.py:1 `one` is new with complexity 30"
     for slug, gate_files in (("big", ""), ("biggated", ".nonslop.toml")):
-        cli(repo, "slice", "new", str(brief(repo, slug, "src/big.py .nonslop.toml", gate_files=gate_files)), "--force")
+        cli(repo, "slice", "new", str(brief(repo, slug, "src/big.py, .nonslop.toml", gate_files=gate_files)), "--force")
         tree = worktree(repo, slug)
         if gate_files:
             commit(tree, ".nonslop.toml", CONFIG + "# approved\n", push=False)
@@ -278,9 +279,92 @@ def test_verify_notes_function_growth(work: Path) -> None:
               result.returncode == 1 and note in result.stdout, (result.stdout, result.stderr))
     check("the note is in the slice record",
           any("function-growth" in line for line in slices.load(config, repo, "claude/big")["verify"]["notes"]))
+    said = cli(repo, "slice", "new", str(brief(repo, "noted", "`src/New Comp/x.ts`")), "--force").stdout
+    check("slice new notes a backticked path with a space that names nothing",
+          "note: the backticked path `src/New Comp/x.ts` names nothing in the repository yet" in said, said)
+
+
+def parsed(work: Path, scope: str, heading: str = "## Done means",
+           notes: list[str] | None = None) -> tuple[list[str], str]:
+    """`Scope In` paths and problems of a brief whose scope line is `scope`, in a repository holding `work`'s files."""
+    fields, problems = slices.parse_brief(f"# x\n\n## Task\nt\n\n## Branch\nclaude/x\n\n## Scope\nIn: {scope}\n\n"
+                                          f"{heading}\n1. src/a.py prints x when run with python3\n", "claude/", work, notes)
+    return fields["scope_in"], "; ".join(problems)
+
+
+def test_scope_paths(work: Path) -> None:
+    for path in ("src/Old Name/a.ts", "Read Me.md", "src/a.py", "tests/t.py", "src/Old/o.ts", "lib/l.ts",
+                 "test/t.json", "docs/d.md", "app/x.ts"):
+        (work / path).parent.mkdir(parents=True, exist_ok=True)
+        (work / path).write_text("x", encoding="utf-8")
+    read = {
+        "`src/My Component/x.ts`": ["src/My Component/x.ts"],
+        "`./src/My Component/x.ts`, `app/(new file)`": ["src/My Component/x.ts", "app/(new file)"],
+        "src/Old Name/a.ts, Read Me.md": ["src/Old Name/a.ts", "Read Me.md"],
+        "app/(auth)/login/page.tsx": ["app/(auth)/login/page.tsx"],
+        "app/(auth), (shop)/cart/page.tsx": ["app/(auth)", "(shop)/cart/page.tsx"],
+        "app/feed/(..)(..)photo/page.tsx, app/@modal/(.)photo/x.tsx": ["app/feed/(..)(..)photo/page.tsx",
+                                                                       "app/@modal/(.)photo/x.tsx"],
+        "app/[id]/page.tsx, app/[...slug]/(group)/@modal/x.tsx": ["app/[id]/page.tsx", "app/[...slug]/(group)/@modal/x.tsx"],
+        "src/a.py (new file)": ["src/a.py"],
+        "src/a.py (New), `tests/t.py` (new files), src/b (NEW Directory), src/c (new folder).": ["src/a.py", "tests/t.py",
+                                                                                              "src/b", "src/c"],
+        "src/a.py (tests/t.py)": ["src/a.py", "tests/t.py"],
+        "src/a.py tests/t.py": ["src/a.py", "tests/t.py"],
+        "src/*.py tests/t.py": ["src/*.py", "tests/t.py"],
+    }
+    for scope, paths in read.items():
+        got, problems = parsed(work, scope)
+        check(f"scope `{scope}` is read", got == paths and not problems, (got, problems))
+    for scope in ("src/My Component/x.ts", "src/components/Foo Bar.tsx", "docs/Release Notes.md", "src/Old Name/x.ts",
+                  "src/My lib/new.ts", "src/My setup.py", "docs/notes.v2 final.md", "test Data/x.json",
+                  "src/new.py tests/new_test.py", "src/a.py src/new.py", "app/[a,b]/x", "src/[my dir]/x"):
+        got, problems = parsed(work, scope)
+        check(f"scope `{scope}` is refused with the backtick hint",
+              f"nor a list of paths that do: {scope};" in problems and "between backticks" in problems, (got, problems))
+    for scope in ("`a.py, b.py`", "`a.py b.py`", "`not the tests`", "`new dir/x.ts`", "`src/a.py, src/New Comp/x.ts`"):
+        got, problems = parsed(work, scope)
+        check(f"scope {scope} is refused, one path per pair of backticks",
+              f"not one path: {scope.strip('`')};" in problems and "one path per pair of backticks" in problems,
+              (got, problems))
+    for scope, noted in (("`src/New Comp/x.ts`", ["src/New Comp/x.ts"]), ("`src/[my dir]/x`", ["src/[my dir]/x"]),
+                         ("`Read Me.md`, `src/Old Name/*`, `src/new.ts`", [])):
+        notes: list[str] = []
+        got, problems = parsed(work, scope, notes=notes)
+        check(f"scope {scope} is read, noting {noted}", got and not problems and notes == noted, (got, problems, notes))
+    got, problems = parsed(work, "src/a.py " + "word " * 70)
+    check("a long remark is refused, not a traceback", "not paths: word" in problems, problems)
+    for remark in ("(only the parser)", "(new, small)", "(renewed)", "(new) src/b.py"):
+        got, problems = parsed(work, f"src/a.py {remark}")
+        check(f"remark `{remark}` is refused, pointing elsewhere",
+              "not paths" in problems and "remarks elsewhere in the brief" in problems, (got, problems))
+    got, problems = parsed(work, "src/a.py and more")
+    check("prose is still refused, naming backticks", "not paths: and, more" in problems and "backticks" in problems, problems)
+    got, problems = parsed(work, "src/a.py", "## Done Means:")
+    check("`## Done Means:` with a colon is found", got == ["src/a.py"] and not problems, problems)
+
+    for path, glob, inside in (("app/[id]/page.tsx", "app/[id]/page.tsx", True), ("app/[id]/page.tsx", "app/[id]", True),
+                               ("app/[id]/page.tsx", "app/[id]/*.tsx", True), ("app/[...slug]/a.ts", "app/[...slug]/*", True),
+                               ("app/(auth)/x.ts", "app/(auth)/*.ts", True), ("app/other/page.tsx", "app/[id]/*.tsx", False),
+                               ("src/a1.py", "src/a[12].py", True)):
+        check(f"in_scope: {path} {'is' if inside else 'is not'} in {glob}", slices.in_scope(path, [glob]) == inside)
+
+
+def test_ci_word() -> None:
+    cases = [([], "no-ci"), (["SUCCESS"], "ci-green"), (["SUCCESS", "SKIPPED", "NEUTRAL"], "ci-green"),
+             (["SKIPPED", "NEUTRAL"], "ci-skipped"), (["SKIPPED"], "ci-skipped")]
+    cases += [(["SUCCESS", state], "ci-failing") for state in ("FAILURE", "ACTION_REQUIRED", "STARTUP_FAILURE")]
+    cases += [(["SUCCESS", state], "ci-running") for state in ("PENDING", "WAITING", "STALE", "REQUESTED", "")]
+    for states, word in cases:
+        got = slice_cli.ci_word({"statusCheckRollup": [{"conclusion": state.lower()} for state in states]})
+        check(f"ci_word of {states} is {word}", got == word, got)
+    got = slice_cli.ci_word({"statusCheckRollup": [{"status": "waiting", "conclusion": None}]})
+    check("a waiting check run is running", got == "ci-running", got)
 
 
 def body(work: Path) -> None:
+    test_scope_paths(work / "paths")
+    test_ci_word()
     test_verify_notes_function_growth(work / "growth")
     test_redispatch_keeps_reviews(work / "redispatch")
     test_review_cap(work / "cap")
