@@ -80,11 +80,15 @@ nonslop init
   create  /tmp/qs/demo/.nonslop.toml
   warn    no gates in [verify].run or [done].run: slice verify proves only the slop checks; a project without CI also sets [merge] allow_no_ci = true
   create  /tmp/qs/demo/.claude/settings.json
+  create  /tmp/qs/demo/.claude/settings.local.json
   ignore  .claude/tmp/
+  ignore  .claude/settings.local.json
 
 Next: fill in [commands] in .nonslop.toml, review .claude/settings.json,
 then open a pull request with both so every worktree sees them once it is merged.
 ```
+
+`.claude/settings.json` is shared: it gets the deny rules and the plugin entry. The allow rules go into `.claude/settings.local.json`, which stays yours and out of git, so each teammate runs `nonslop init` for their own. When `init` cannot read or merge a file it would change, it names the file, exits 1 and writes nothing.
 
 The `warn` line goes away once you set `[verify].run` below. If your user settings already enable a nonslop plugin under another name, such as the claude.ai-synced `nonslop@synced`, `init` also prints a `skip` line and leaves `nonslop@nonslop` out of `.claude/settings.json`.
 
