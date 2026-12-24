@@ -605,7 +605,8 @@ def main() -> int:
         # The rules go out before any git call: a hook killed at its timeout keeps what it printed.
         rules = render_rules(config)
         print(rules, flush=True)
-        if not subagent and (notes := "\n".join(config_notes(config, root))):
+        # not for `nonslop rules` (--print): it asks for the rules, and `doctor` says the notes
+        if mode != "--print" and not subagent and (notes := "\n".join(config_notes(config, root))):
             print(notes, flush=True)
             rules += "\n" + notes  # for the budget below
         if mode != "--print" and not subagent and (warning := prepare_scratch(config, root, "")):
