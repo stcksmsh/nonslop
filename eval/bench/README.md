@@ -110,12 +110,14 @@ file, if it is there. Rotate the key then.
 **Price entry.** The pinned runner has **none for `claude-sonnet-5-6`** (its
 `configs/models/` stops at `sonnet-5`), so `run.py` writes one from `--price`. Its
 fourth number is the 5 minute cache write. `2,10,0.10,2.5` reproduces Claude
-Code's own totals for this model. The cost recorded per checkpoint is the figure
-Claude Code reports (`total_cost_usd`). A session that ends without one (the time
-limit) is priced from its transcripts under `agent/workspace/projects/`, subagents
-included, each message id once, all at `--price` whatever the model. A 1 hour
-cache write is priced at twice the input price. The stream is not used: its output
-token counts are placeholders. A request still unanswered when the session was
+Code's own totals for this model. The cost counted per checkpoint is the higher of
+two figures: the runner's, which is Claude Code's `total_cost_usd` when it reported
+one, and the price of the transcripts under `agent/workspace/projects/`, subagents
+included, each message id once, all at `--price` whatever the model. The second
+matters when a session ends without a total (the time limit), or reports one, keeps
+working and is then killed. A 1 hour cache write is priced at twice the input
+price. The stream's token counts alone are not trusted: its output counts are
+placeholders. A request still unanswered when the session was
 killed is in no transcript, so such a figure can be slightly low. With neither a
 reported total nor a transcript with usage, the spend is unknown and `run.py`
 stops, on this run and on every later one over the same `--out`, until you move
@@ -139,12 +141,25 @@ that used up its share is skipped with a message while the others go on. A
 `--max-session-usd` above an arm's share is refused. A problem cut short this way
 is not marked done, so choose caps that leave room for all checkpoints.
 
-**The cap is not exact.** Claude Code 2.1.354 stops a session after the request
-that crosses its budget, so a session can end above it by up to the cost of one
-request, and the total above the cap by that much. In stub runs, where a request
-costs 0.003 USD, budgets of 0.001, 0.005 and 0.01 ended at 0.003, 0.006 and 0.012.
-A real request can cost far more than that. The session ends with result subtype
-`error_max_budget_usd`, a `total_cost_usd` and exit code 1.
+**The cap is not exact**, in two ways.
+
+- Claude Code 2.1.354 stops a session after the request that crosses its budget. In
+  stub runs, with one request at a time at 0.003 USD each, budgets of 0.001, 0.005
+  and 0.01 ended at 0.003, 0.006 and 0.012: above by less than one request. With
+  subagents or background work, several requests can be in flight when the budget
+  is crossed, and each can add to the overshoot; this was not measured. The session
+  ends with result subtype `error_max_budget_usd`, a `total_cost_usd` and exit
+  code 1.
+- If Claude Code dies with no result event and no time limit (out of memory, say),
+  the pinned runner goes by its own figure from the stream, which is too low, and
+  starts the next checkpoint. The total can pass the cap by the difference. The
+  next problem and arm do see the transcript's figure.
+
+One request at the model's limits, 1,000,000 tokens of context all written to the 5
+minute cache and 128,000 tokens of output, is 3.78 USD at `2,10,0.10,2.5`. This is
+calculated, not measured. Set `--max-cost-usd` below the money you have by 3.78 USD
+for each problem and arm still to run, counting every repeat: 7.56 USD for the
+pilot.
 
 **Stopping half way.** Run the same command again. A problem and arm whose
 checkpoints all ran has a `done` file and is not run or paid for again. Any other

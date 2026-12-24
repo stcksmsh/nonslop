@@ -214,15 +214,19 @@ def transcript_cost(directory, price):
 def checkpoint_cost(directory, price):
     """USD spent on one started checkpoint. Exits rather than guess."""
     stream = directory / "agent" / "stdout.jsonl"
+    recorded = None
+    try:
+        recorded = json.loads((directory / "inference_result.json").read_text())["usage"]["cost"]
+    except (OSError, ValueError, KeyError):
+        pass
+    # Without Claude Code's own total, the runner's figure is only its sum over the stream.
+    reported = stream.exists() and '"total_cost_usd"' in stream.read_text(errors="ignore")
+    transcript = transcript_cost(directory, price)
+    # A total can predate the end of a session that went on working and was killed, so
+    # the higher figure counts.
     cost = None
-    # Without Claude Code's own total, the runner's figure is its sum over the stream.
-    if stream.exists() and '"total_cost_usd"' in stream.read_text(errors="ignore"):
-        try:
-            cost = json.loads((directory / "inference_result.json").read_text())["usage"]["cost"]
-        except (OSError, ValueError, KeyError):
-            pass
-    if cost is None:
-        cost = transcript_cost(directory, price)
+    if transcript is not None or (reported and recorded is not None):
+        cost = max(recorded or 0, transcript or 0)
     if cost is None:
         sys.exit(f"spend unknown for {directory}: no cost from Claude Code and no token usage "
                  "in a session transcript. Stopping. Look up the spend in the Anthropic console, "

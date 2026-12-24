@@ -169,6 +169,15 @@ class Runs(unittest.TestCase):
         self.assertIn("ended by the time limit", self.printed.getvalue())
         self.assertNotIn("session budget", self.printed.getvalue())
 
+    def test_a_total_from_before_the_time_limit_does_not_hide_later_work(self):
+        runner = FakeRunner(
+            [0.5], error=True, say='{"type":"result","total_cost_usd":0.4}',
+            failure="AgentError: Claude Code process timed out after 3600s.",
+            transcript=[("-workspace/a.jsonl",
+                         [transcript_line(1, {"output_tokens": 1_000_000})])])
+        self.go(runner)
+        self.assertEqual(self.spent(), 10)
+
     def test_a_cost_without_a_reported_total_comes_from_the_transcripts(self):
         usage = {"input_tokens": 1_000_000, "output_tokens": 1, "cache_read_input_tokens": 1_000_000,
                  "cache_creation_input_tokens": 3_000_000,
