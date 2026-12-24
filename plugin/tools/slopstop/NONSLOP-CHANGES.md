@@ -513,10 +513,13 @@ fix.pl <gate file>` moved from the refused to the allowed commands: it runs a sc
   a parent or a directory below. A lint, typecheck or test script in `package.json` counts configs of
   the tools it runs only when the base has them or they sit above. `new_gate_passes` stays the one path
   for the write hook and the diff check. This replaces "no `gate-tampered`" for a new CI or lint file in
-  a repository without commits, above: it is now advisory, or blocks beside a rival config.
-- `git rm --cached`, `git restore --staged` and `git checkout|restore <default branch> --` of a gate
-  file pass, and so do `sed -n <range>p`, `os` calls that only read, and an awk comparison.
+  a repository without commits, above: it is now advisory, or blocks beside a rival config. An
+  existing gate file that git ignores is not a new one. A manifest the base has gains no gate settings.
+- `git restore --staged` and `git checkout|restore <default branch> --` of a gate file pass, `git rm
+  --cached` only when neither HEAD nor the base has the file, and so do `sed -n <range>p`, `os` calls
+  that only read, and an awk comparison (not in a program with `#` or a quote between slashes).
 - A link with a gate's name is refused under that name.
 
 `selftest.py`: `reach_checks` commits a jest key and a `ruff.toml`, so its "refuse a new config"
-cases still have a config of the tool to refuse beside; new case for a first `ruff.toml`.
+cases still have a config of the tool to refuse beside; new cases for a first `biome.json` and for
+each other rule change.

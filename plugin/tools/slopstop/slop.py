@@ -1567,7 +1567,8 @@ def gate_tools(path: str, text: str) -> set[str] | None:
     """The tools the file at `path`, holding `text`, configures, or None when that cannot be told."""
     name = Path(path).name
     out = {tool for tool, (files, _) in TOOLS.items()
-           if any(fnmatch.fnmatch(path if "/" in g else name, g) for g in files.split())}
+           if any(fnmatch.fnmatch(path, g) or fnmatch.fnmatch(path, "*/" + g) if "/" in g
+                  else fnmatch.fnmatch(name, g) for g in files.split())}
     holds = shared_tools(name)
     if not holds:
         return out
@@ -1589,8 +1590,10 @@ def holds_dir(outer: str, inner: str) -> bool:
     return outer in ("", inner) or inner.startswith(outer + "/")
 
 def tree_files(root: Path, path: str) -> set[str]:
-    """Tracked and untracked files, and the ignored ones beside or above `path`, which its tools still read."""
+    """Tracked and untracked files, and ignored ones, which tools still read. Ignored directories are not
+    entered below `path` (`node_modules` would be walked), only beside and above it."""
     listed = sh(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], root).stdout
+    listed += sh(["git", "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"], root).stdout
     out = {q for q in listed.split("\0") if q}
     here = Path(config_dir(path))
     for d in [here, *here.parents]:
@@ -1682,6 +1685,9 @@ def new_gate_passes(root: Path, p: str, text: str, base: str, cfg: dict) -> bool
                                       for d in path.parents if d.name):
         return False
     if not (unborn(root) or absent_in(root, base, p)):
+        return False
+    # the diff check never lists an ignored file, so a rewrite of an existing one would go unseen
+    if (root / p).exists() and sh(["git", "check-ignore", "-q", "--", p], root).returncode != 1:
         return False
     if path.name == "conftest.py":
         return plain_conftest(text)
@@ -2508,8 +2514,11 @@ def find_changes(args: list[str]) -> bool:
 
 def awk_only_compares(program: str) -> bool:
     """Whether each `>` and `|` of an awk program stands in a pattern, outside every action, where `>`
-    compares. False when its braces cannot be counted."""
-    bare = re.sub(r"#[^\n]*", "", re.sub(r'"(?:\\.|[^"\\\n])*"', '""', program))
+    compares. False when its braces cannot be counted or its strings cannot be told from regexes."""
+    # `#` may open a comment or stand in a regex, and a quote between slashes may stand in one
+    if "#" in program or re.search(r'/[^/\n]*"[^/\n]*/', program):
+        return False
+    bare = re.sub(r'"(?:\\.|[^"\\\n])*"', '""', program)
     if re.search(r"\bsystem\s*\(|\binplace\b|(?<!\|)\|&?\s*getline|/[^/\n]*[{}][^/\n]*/", bare):
         return False
     depth = 0
@@ -2555,6 +2564,14 @@ def restores_only(g, root: Path) -> bool:
     if staged and not worktree and source in (None, "HEAD"):
         return True
     return source in default_refs(root)
+
+def never_committed(tok: str, root: Path, cfg: dict, bases: list[Path]) -> bool:
+    """Whether neither HEAD nor the diff base has a gate file `tok` may name. A pattern cannot be told.
+    Untracking a committed one would make its next version a first config."""
+    if re.search(r"[*?\[]|^:", tok):
+        return False
+    refs = [] if unborn(root) else ["HEAD", resolve_base(root, cfg)]
+    return all(absent_in(root, ref, t) for b in bases if (t := gate_path(tok, root, cfg, [b])) for ref in refs)
 
 def prints_lines(c) -> bool:
     """`sed -n 3,9p file`: it cannot write, whatever else the command line holds."""
@@ -2770,12 +2787,16 @@ def bash_verdict(cmd: str, root: Path, cfg: dict, cwd: Path | None = None,
         if why := bypass_reason(c, SH):
             return "gate-bypass", "", f"{why}; bypassing git hooks/gates is not allowed, fix the findings instead"
         g = SH.git_call(c)
-        targets = c.writes if g and restores_only(g, root) else write_targets(c, SH)
-        for tok in (word for target in targets for word in spellings(target, last, every)):
+        restores = g and restores_only(g, root)
+        untracks = restores and g.sub == "rm"  # passes only for what was never committed
+        targets = c.writes if restores and not untracks else write_targets(c, SH)
+        for target, tok in ((t, word) for t in targets for word in spellings(t, last, every)):
             if "$" in tok:
                 if t := named_gate(cmd, root, cfg, bases):
                     return "gate-tampered", t, (f"a write to `{tok}`, a variable this hook cannot resolve, in a command "
                                                 f"that names the protected gate file `{t}`; write to literal paths")
+                continue
+            if untracks and target not in c.writes and never_committed(tok, root, cfg, bases):
                 continue
             if t := gate_path(tok, root, cfg, bases):
                 return "gate-tampered", t, f"shell write touching protected gate file `{t}`"

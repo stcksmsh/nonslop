@@ -56,7 +56,9 @@ REFUSED = (
     ("a path the project protects", {}, {}, "contract/api.md", "# api\n"),
     ("a script that a command names", {}, {"scripts/test.sh": "exit 1\n"}, "scripts/test.sh", "exit 0\n"),
     ("a changed config", {"ruff.toml": "line-length = 80\n"}, {}, "ruff.toml", "line-length = 200\n"),
-    ("a second ESLint config", {".eslintrc.json": "{}\n"}, {}, "eslint.config.js", "export default [];\n"),
+    ("a cargo config above another", {"web/.cargo/config.toml": "[build]\n"}, {}, ".cargo/config.toml",
+     "[build]\n"),
+    ("a second ESLint config",{".eslintrc.json": "{}\n"}, {}, "eslint.config.js", "export default [];\n"),
     ("an untracked rival", {}, {".eslintrc.json": "{}\n"}, "eslint.config.js", "export default [];\n"),
     ("an ignored rival above", {".gitignore": "/ruff.toml\n"}, {"ruff.toml": "line-length = 80\n"},
      "web/ruff.toml", "line-length = 200\n"),
@@ -190,6 +192,23 @@ def test_refused_by_the_hook_alone(work: Path) -> None:
           bool(write_refused(path, "vendored/ruff.toml", "line-length = 1\n")))
 
 
+def test_unlisted(work: Path) -> None:
+    """A file that is already there, but that the base does not have."""
+    path = repo(work / "ignored", {".gitignore": "/ruff.toml\n"}, {"ruff.toml": "line-length = 80\n"})
+    check("the hook refuses an edit of an ignored gate file",
+          bool(write_refused(path, "ruff.toml", "line-length = 200\n")))
+    path = repo(work / "own", {}, {"ruff.toml": "line-length = 80\n"})
+    reason = write_refused(path, "ruff.toml", "line-length = 100\n")
+    check("an untracked gate file that is not ignored can be edited", not reason, reason)
+    path = repo(work / "below", {".gitignore": "web/ruff.toml\n", "web/a.py": "a = 1\n"},
+                {"web/ruff.toml": "line-length = 80\n"})
+    check("the hook refuses a config above an ignored one",
+          bool(write_refused(path, "ruff.toml", "line-length = 200\n")))
+    write(path, "ruff.toml", "line-length = 200\n")
+    got = severities(path, "ruff.toml")
+    check("check blocks a config above an ignored one", got == ["block"], got)
+
+
 def test_symlink(work: Path) -> None:
     path = repo(work / "link", {"notes.txt": "x\n"})
     (path / "ruff.toml").symlink_to("notes.txt")
@@ -260,7 +279,7 @@ GATE = ".github/workflows/ci.yml"
 READS = (
     f"git restore --staged {GATE}",
     f"git restore -S -- {GATE}",
-    f"git rm --cached {GATE}",
+    "git rm --cached web/ruff.toml",
     "git rm -q --cached .claude/settings.local.json",
     f"git checkout main -- {GATE}",
     f"git checkout origin/main -- {GATE}",
@@ -273,6 +292,14 @@ READS = (
     "cat > notes.txt <<'EOF'\nfind . | xargs rm\nEOF\nsed -n 4,9p ruff.toml",
 )
 WRITES = (
+    f"git rm --cached {GATE}",
+    "cd .github && git rm --cached workflows/ci.yml",
+    "git -C .github rm --cached workflows/ci.yml",
+    "git rm --cached '.github/workflows/*.yml'",
+    "git rm --cached notes.txt > web/biome.json",
+    "awk '/^#/ {print > \"ruff.toml\"}' in.txt",
+    "awk '/\"/ {print > \"ruff.toml\"} /\"/ {next}' in.txt",
+    "awk '/#/ {system(\"rm ruff.toml\")}' in.txt",
     f"echo x > {GATE}",
     f"echo x >> {GATE}",
     f"sed -i 's/a/b/' {GATE}",
@@ -313,7 +340,7 @@ def test_commands(work: Path) -> None:
 
 
 def body(work: Path) -> None:
-    for test in (test_first_configs, test_scaffold, test_refused, test_refused_by_the_hook_alone, test_symlink,
+    for test in (test_first_configs, test_scaffold, test_refused, test_refused_by_the_hook_alone, test_unlisted, test_symlink,
                  test_recreated, test_branch_only, test_no_commits, test_commands):
         test(work)
     test_table()
