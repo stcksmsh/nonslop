@@ -44,7 +44,7 @@ import sys
 import time
 import urllib.parse
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -112,19 +112,12 @@ PUBLIC_OK = True
 PLAIN_READERS = frozenset({"cat", "head", "tail", "grep", "egrep", "fgrep", "rg", "cut", "strings", "od", "hexdump",
                            "base64", "nl", "tac", "paste", "column", "fold", "rev", "join", "comm", "expand",
                            "unexpand", "fmt", "pr", "cmp", "jq", "ls", "wc", "echo"})
-# wrappers, and their options that run a command in another directory (moved_by_wrapper)
-CHDIR_WRAPPERS = (("env", re.compile(r"\s-(?:[\w-]*[CD]|-c)")), ("sudo", re.compile(r"\s-(?:[\w-]*[CDRi]|-[cl])")))
 # text the lexer may read otherwise than the shell does: `$'...'`, and a heredoc whose delimiter is not one plain
 # or quoted word, as it can hide lines
 UNSURE_LEX = re.compile(r"""\$'|(?<!<)<<(?!<)(?!-?[ \t]*(?:\\?[\w.-]+|'[\w.-]+'|"[\w.-]+")(?:[\s|;&<>)]|$))""")
-# a word that may stand for a file it does not name: a glob, a brace list, a substitution, a positional parameter, `$_`
-UNSEEN_NAME = re.compile(r"[*?\[\x01]|\{[^\s,]*,|\$\{?(?:[\d@*!]|_(?!\w))")
-# programs that take such names from their input; the parser drops `xargs`
-LIST_READERS = {"read", "mapfile", "readarray"}
-# programs that print or write their words but read no file those name
-WORDS_ONLY = {"echo", "printf", "tee", "cd", "mkdir", "touch", "test", "[", "true", "set", "chmod"}
-# what stands before the file name in a word: a short option, `--out=`, a folder, curl's `@`, `host:`
-BEFORE_NAME = re.compile(r"^-\w|[=/@:,]")
+# the one call whose `tee` targets are excused, as it is a single write and nothing else: literal words only
+LITERAL_WORD = r"""(?:[ \t]+(?:[\w./=:,@%+-]|'[^']*'|"(?:[^"$`\\]|\\\w)*")+)"""
+PLAIN_TEE = re.compile(rf"\s*(?:(?:echo|printf){LITERAL_WORD}*[ \t]*\|[ \t]*)?tee{LITERAL_WORD}+\s*")
 # strings in source code (string_literals): what opens one, and the inside of a quoted one, which ends with its line
 STRING_OPEN = re.compile(r'"""|\'\'\'|["\'`]')
 STRING_INSIDE = {quote: re.compile(rf"(?:\\.|[^{quote}\\\n])*+", re.DOTALL) for quote in "\"'"}
@@ -350,12 +343,11 @@ def shell_body(simple) -> str | None:
     return None
 
 
-def only_reads(command: str) -> bool:
-    """Whether nothing in the call can change a file or the directory: every command in it is a plain
-    reader, with no substitution and no redirect to a file. A file is judged before the call runs, so
-    only then is it the file that gets read."""
+def raw_segments(command: str) -> list[list[str]] | None:
+    """The words of each command as written, wrappers and keywords included. None when one holds a
+    substitution or a redirect to a file, or when the lexer may read the text otherwise than the shell."""
     if "`" in command or "$(" in command or UNSURE_LEX.search(command):
-        return False
+        return None
     tokens, subs = SH._lex(command)
     segments: list[list[str]] = [[]]
     operator = ""
@@ -363,7 +355,7 @@ def only_reads(command: str) -> bool:
         if kind == "w" and operator:  # the target of a redirection
             harmless = text == "/dev/null" or (operator == ">&" and (text.isdigit() or text == "-"))
             if ">" in operator and not harmless:
-                return False
+                return None
             operator = ""
         elif kind == "w":
             segments[-1].append(text)
@@ -372,7 +364,35 @@ def only_reads(command: str) -> bool:
             operator = ""
         else:
             operator = text
-    return not subs and all(plain_read(words) for words in map(in_loop, segments) if words)
+    return None if subs else [words for words in segments if words]
+
+
+def only_reads(segments: list[list[str]] | None) -> bool:
+    """Whether nothing in the call can change a file or the directory: every command in it is a plain
+    reader. A file is judged before the call runs, so only then is it the file that gets read."""
+    return segments is not None and all(plain_read(words) for words in map(in_loop, segments) if words)
+
+
+def runs_one_script(segments: list[list[str]] | None) -> bool:
+    """Whether the call is one interpreter beside plain readers and `cd`, so that nothing before it can
+    make a file. Its script or its inline code must come first: an option in front, or one after the
+    code, may set the directory it reads from."""
+    others = [words for words in segments or [] if words[0] != "cd" and not plain_read(words)]
+    if len(others) != 1:
+        return False
+    prog, *args = others[0]
+    prog = prog.rsplit("/", 1)[-1]
+    if not INTERPRETER.fullmatch(prog) or prog in SHELLS:
+        return False
+    if args[:1] in ([], ["-"]):
+        return True
+    if args[0] in ("-c", "-e", "-p"):
+        operands = args[2:]
+    elif "." in args[0] or "/" in args[0]:
+        operands = args[:1]
+    else:
+        return False  # a subcommand (`bun run`), whose options may follow
+    return all(PATH_LIKE.fullmatch(word) and word[0] != "-" for word in operands)
 
 
 def in_loop(words: list[str]) -> list[str]:
@@ -392,52 +412,6 @@ def plain_read(words: list[str]) -> bool:
     if words[0] == "rg" and any(word.startswith(("--pre", "--hostname-bin")) for word in words):
         return False  # these run a program
     return words[0] in PLAIN_READERS
-
-
-def moved_by_wrapper(text: str) -> bool:
-    """`env -C dir cmd` and the like: the parser drops the wrapper, so the text is looked at, as the shell
-    joins and unquotes it. Any such option after the wrapper counts, also one of another command: a move
-    too many only gives the verdict of a place that is not known."""
-    text = re.sub(r"[\"'$\\]", "", text.replace("\\\n", ""))
-    for name, option in CHDIR_WRAPPERS:
-        wrapper = re.search(rf"\b{name}\b", text)
-        if wrapper and option.search(text, wrapper.end()):
-            return True
-    return False
-
-
-def written_only(script: str) -> frozenset:
-    """The words a shell script only writes to, as a redirection or `tee` target: each time the text holds
-    one, it is there as a target."""
-    if may_reread(script):
-        return frozenset()
-    simples = SH.parse(script, keywords=True)
-    written = Counter(word for s in simples for word in s.writes + (s.argv[1:] if s.prog == "tee" else []))
-    read = [word for s in simples if s.prog != "tee" for word in [*s.argv, *s.env.values()]]
-    read += [word for s in simples for word in s.reads + s.heredocs]
-    return frozenset(word for word, count in written.items()
-                     if script.count(word) == count and not any(word in other for other in read))
-
-
-def may_reread(text: str) -> bool:
-    """Whether a file the shell text writes may also be read by a command that does not name it (`$1`,
-    `$_`, `*`), so that a write target cannot be passed over."""
-    if "<>" in text or re.search(r"\bxargs\b", text) or UNSURE_LEX.search(text):
-        return True
-    for simple in SH.parse(masked(text), keywords=True):
-        operands = simple.argv[1:] if simple.prog not in WORDS_ONLY else []
-        if simple.prog in LIST_READERS or any(
-                UNSEEN_NAME.search(word) for word in [*simple.reads, *simple.env.values(), *operands]):
-            return True
-    return False
-
-
-def masked(text: str) -> str:
-    """`text` with SUBSTITUTED in place of each command substitution."""
-    previous = None
-    while text != previous:
-        previous, text = text, SUBSTITUTION.sub(SUBSTITUTED, text)
-    return text
 
 
 def is_secret(path: str, base: Path | None = None) -> bool:
@@ -644,8 +618,6 @@ def reader_secret(simple, literal: frozenset = frozenset(), base: Path | None = 
         operands = operands[:-1]  # the last one is where it copies to
     elif simple.prog == "dd":
         operands = [a[3:] for a in simple.argv[1:] if a.startswith("if=")]
-    elif simple.prog == "tee":
-        operands = []  # it writes them; what it reads comes on stdin
     return next((a for a in operands + simple.reads
                  if (is_secret if a in literal else names_secret)(a, base)), None)
 
@@ -723,9 +695,12 @@ def substituted_secret(texts: list[str]) -> str | None:
         return [word.replace(SUBSTITUTED, "*"), dotted.replace(SUBSTITUTED, "*")]
 
     for text in texts:
-        if (replaced := masked(text)) == text:
+        masked, previous = text, None
+        while masked != previous:
+            previous, masked = masked, SUBSTITUTION.sub(SUBSTITUTED, masked)
+        if masked == text:
             continue
-        for simple in SH.parse(replaced):
+        for simple in SH.parse(masked):
             argv = [list(w) for w in itertools.product(*(readings(a) for a in simple.argv))]
             for words in argv[:MAX_BRACES]:
                 if hit := reader_secret(SH.Simple(words, reads=[r.replace(SUBSTITUTED, "*") for r in simple.reads])):
@@ -948,27 +923,24 @@ def revision_secret(call) -> str | None:
                  and not a.lower().endswith(PEM_ENDS) and is_secret(a.rsplit(":", 1)[1])), None)
 
 
-def interpreter_secret(args: list[str], base: Path | None = None, quoted: bool = False,
-                       skip: frozenset = frozenset(), made: Callable[[str], bool] = lambda _: False) -> str | None:
+def interpreter_secret(args: list[str], base: Path | None = None, quoted: bool = False) -> str | None:
     """A secret file named anywhere in an interpreter's arguments: a script argument, or a name
     inside inline code. A script that opens the file without naming it here cannot be seen. With the
     directory `base` known, a `.pem` or `.key` word that is no file there, has no `/` and stands in no
-    quotes is code (`item.key`), and an output option's value that is no file there is not read, unless
-    another command of the call may have `made` the file or be given it."""
+    quotes is code, not a file, and an output option's value that is no file there is not read."""
     previous = ""
     for arg in args:
         names = [(arg, quoted)] + [(next(g for g in m.groups() if g), quoted or m[3] is None)
                                    for m in CODE_NAME.finditer(arg)]
         output, previous = previous in OUTPUT_OPTIONS, arg
         for name, in_quotes in names:
-            if name in skip or not (PATH_LIKE.fullmatch(name) and is_secret(name, base)):
+            if not (PATH_LIKE.fullmatch(name) and is_secret(name, base)):
                 continue
-            path = os.path.join(base or "", expand_home(name))
-            if not os.path.isabs(path) or os.path.exists(path):
+            if base is None or os.path.exists(os.path.join(base, expand_home(name))):
                 return name
-            if output and name == arg and not made(name):
+            if output and name == arg:
                 continue
-            if "/" in name or in_quotes or not name.lower().endswith(PEM_ENDS) or made(name):
+            if "/" in name or in_quotes or not name.lower().endswith(PEM_ENDS):
                 return name
     return None
 
@@ -1913,10 +1885,8 @@ class Guard:
         self.expandable: list[str] = []        # `texts` as far as the shell expands them
         self.unknown = False                   # a `cd` in it went where this hook cannot tell (change_dir)
         self.lost = False                      # some move in it has no target that can be told
-        self.reread: bool | None = None        # a file it writes may be read by a word that does not name it
-        self.parsed: list = []                 # its commands, each as often as it holds them
-        self.named: Counter | None = None      # how many of them are given each file name (uses)
-        self.written: set[str] = set()         # the file names they write
+        self.one_script = False                # it runs one interpreter and nothing that changes a file
+        self.plain_tee = False                 # it is one plain write by `tee` (PLAIN_TEE)
         self.tail = ""                         # the literal path walked below that cd (Place.tail)
         self.piped: Counter | None = None      # the words of each command in it that reads a pipe (piped_argvs)
         self.searches: Counter = Counter()     # how often each command's words occur among self.simples
@@ -3089,12 +3059,13 @@ class Guard:
 
     def bash_verdict(self, command: str) -> tuple[str, str] | None:
         global PUBLIC_OK
-        PUBLIC_OK = only_reads(command)
+        segments = raw_segments(command)
+        PUBLIC_OK, self.one_script = only_reads(segments), runs_one_script(segments)
+        self.plain_tee = bool(PLAIN_TEE.fullmatch(command))
         try:
             docs, scripts = script_parts(command, self.deadline)
             everything = with_runners(SH.parse(command), self.deadline)
             everything += [s for script in scripts for s in with_runners(SH.parse(script), self.deadline)]
-            self.parsed = everything
             fed = xargs_fed(command, self.deadline, {})
             for script in scripts:
                 xargs_fed(script, self.deadline, fed)
@@ -3108,10 +3079,9 @@ class Guard:
         except OutOfTime:
             return self.timeout_verdict()
         # a relative path is read from where the hook runs, unless the command moves
-        moves = moved_by_wrapper(command) or any({"cd", "pushd", "popd"} & set(s.argv) for s in everything)
+        moves = any({"cd", "pushd", "popd"} & set(s.argv) for s in everything)
         start = None if moves else self.start
-        interpreted = all(s.prog in TEXT_ONLY or INTERPRETER.fullmatch(s.prog) or not any(s.argv) for s in everything)
-        if hit := (self.heredoc_secret(docs, text_only, start if interpreted else None)
+        if hit := (self.heredoc_secret(docs, text_only, start if self.one_script else None)
                    or (not text_only and self.heredoc_write(docs))):
             return hit
         self.literal = quoted_globs([command, *scripts])
@@ -3311,7 +3281,7 @@ class Guard:
         self.simples = simples
         # after a move to a place that cannot be told, a relative path is not looked at on disk
         self.lost = any(s.prog == "popd" or (s.prog in ("cd", "pushd") and change_dir(s, Place(self.start)) is None)
-                        for s in simples) or any(moved_by_wrapper(text) for text in self.texts)
+                        for s in simples)
         self.final = places[-1].cwd if places else self.start
         self.config_writes = [simple for simple in simples if config_write(simple)]
         counts = Counter(repr(simple) for simple in simples)
@@ -3391,47 +3361,26 @@ class Guard:
     def secret_reason(self, simple, call) -> str | None:
         """Why `simple` (its git call `call`, if any) would put a secret into the conversation."""
         base = None if self.unknown or self.lost else self.cwd
-        if simple.prog == "tee" and (hit := next((a for a in simple.argv[1:] if names_secret(a, base)), None)):
-            if self.reread is None:  # found once per call, only when it holds such a `tee`
-                self.reread = any(map(may_reread, self.texts))
-            if self.reread or self.uses(hit):
-                return self.secret_message(hit)
-        if hit := reader_secret(simple, self.literal, base) or revision_secret(call):
+        hit = None if self.plain_tee else reader_secret(simple, self.literal, base)
+        if hit := hit or revision_secret(call):
             return self.secret_message(hit)
-        if call and call.sub == "diff" and "--no-index" in call.args:
-            there = base / (call.directory or "") if base else None
-            if hit := next((a for a in call.args if not a.startswith("-") and names_secret(a, there)), None):
-                return self.secret_message(hit)
+        if call and call.sub == "diff" and "--no-index" in call.args and (
+                hit := next((a for a in call.args if not a.startswith("-") and names_secret(a)), None)):
+            return self.secret_message(hit)
+        # `exec 3>>.env` keeps the file open for the commands after it; the parser drops the `exec`
+        if not simple.argv and any("exec" in text for text in self.texts) and (
+                hit := next(filter(names_secret, simple.writes), None)):
+            return self.secret_message(hit)
         if simple.prog == "gh" and simple.argv[1:2] == ["auth"] and (
                 simple.argv[2:3] == ["token"] or {"-t", "--show-token"} & set(simple.argv[3:])):
             return ("`gh auth token` and `gh auth status --show-token` print the GitHub token, a secret; it must not "
                     "enter the conversation. `gh auth status` shows who is logged in without it.")
         if reason := self.recursive_reason(simple):
             return reason
-        if INTERPRETER.fullmatch(simple.prog) or shell_argv(simple):
-            args, script = simple.argv[1:], shell_body(simple)
-            if script is not None:  # what the script writes is not read; its arguments may be
-                args.remove(script)
-            if hit := (interpreter_secret(args, base, made=self.made)
-                       or script and interpreter_secret([script], base, skip=written_only(script), made=self.made)):
-                return self.secret_message(hit)
+        if (INTERPRETER.fullmatch(simple.prog) or shell_argv(simple)) and (
+                hit := interpreter_secret(simple.argv[1:], base if self.one_script else None)):
+            return self.secret_message(hit)
         return None
-
-    def made(self, name: str) -> bool:
-        """Whether a command of the call writes a file called `name`, or two of them are given one."""
-        return self.uses(name) > 1 or BEFORE_NAME.split(name)[-1] in self.written
-
-    def uses(self, name: str) -> int:
-        """How many commands of the call are given a file called `name` that they may read."""
-        if self.named is None:
-            self.named = Counter()
-            seen = set(map(repr, self.parsed))  # self.simples may hold a command inside `sh -c` twice
-            for s in self.parsed + [s for s in self.simples if repr(s) not in seen]:
-                given = [*s.reads, *s.env.values(), *(s.argv[1:] if s.prog not in WORDS_ONLY else [])]
-                self.named.update({BEFORE_NAME.split(word)[-1] for word in given})
-                written = s.writes + (s.argv[1:] if s.prog == "tee" else [])
-                self.written.update(BEFORE_NAME.split(word)[-1] for word in written)
-        return self.named[BEFORE_NAME.split(name)[-1]]
 
     def recursive_reason(self, simple) -> str | None:
         """A recursive search over a directory that holds a secret file it does not leave out. rg and ag

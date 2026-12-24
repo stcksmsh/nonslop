@@ -243,9 +243,8 @@ def test_secret_names(repo: Path) -> None:
         # a quote on an earlier line does not put a later word in quotes
         "python3 - <<'PY'\nprint('a')\nk = item.key\nprint('b')\nPY",
         "python3 - <<'PY'\n# it's\nk = item.key\n# it's\nPY",
-        # out of a revision a `.pem` or `.key` name stays as it was, and a target inside `sh -c` is a write
-        "git show HEAD:pub/ca.pem", "git show HEAD:locales/en.key", "sh -c 'echo x > terraform.tfvars'",
-        "bash -c 'echo x >> config/secrets.yml'", "sh -c 'echo x | tee -a .env'"])
+        # out of a revision a `.pem` or `.key` name stays as it was
+        "git show HEAD:pub/ca.pem", "git show HEAD:locales/en.key"])
     judge("Read", "file_path", [], [str(repo / name) for name in ("pub/ca.pem", "pub/req.pem", "pub/public.key")])
 
     # a key file that is not there, holds a private key, or cannot be told to be public
@@ -312,8 +311,8 @@ def test_secret_names(repo: Path) -> None:
 
 
 def test_secret_places(repo: Path) -> None:
-    """A word is excused only at the place where it is written, and only where the guard can read the
-    command with certainty; elsewhere the verdict is the one a secret name gets."""
+    """A written secret file is excused only in a call that is one plain write, and a missing key file only
+    beside one interpreter; elsewhere the verdict is the one a secret name gets."""
     def pem(label: str) -> str:
         return f"-----BEGIN {label}-----\nAAAA\n-----END {label}-----\n"
 
@@ -323,6 +322,34 @@ def test_secret_places(repo: Path) -> None:
         (repo / name).write_text(text, encoding="utf-8")
 
     denied = [
+        # one plain write with anything beside it
+        "echo x | tee -a .env && npm test", "echo x | tee -a .env; ls", "npm test; echo x | tee -a .env",
+        "echo x | tee -a .env &", "echo x | tee -a .env | cat", "echo x | tee -a .env > copy.txt",
+        "echo x | tee .env 2>&1", "echo a > b | tee .env", "tee -a .env < in.txt", "tee .env <<< x",
+        "tee -a .env <<'EOF'\nA=1\nEOF", "cat <<EOF | tee -a .env\nA=$A\nEOF", "curl localhost | tee .env",
+        "echo x | sudo tee .env", "env A=1 tee .env", "A=1 tee .env", "echo x\ntee .env", "echo x # | tee .env\ncat .env",
+        "echo x | tee -a .env && chmod 600 .env && echo wrote .env",
+        # or a word in it that is not literal
+        "echo \"$K\" | tee -a .env", "echo $K | tee .env", "echo \"K=$(openssl rand -hex 32)\" | tee -a .env",
+        "echo `date` | tee .env", "echo * | tee .env", "echo x | tee .en{v,}", "echo $'a' | tee .env",
+        "echo x | tee .env >(cat)", "cd \"$D\" && echo \"$K\" | tee -a .env > /dev/null",
+        # or inside a shell
+        "sh -c 'echo x > .env'", "sh -c 'echo x > terraform.tfvars'", "bash -c 'echo x >> config/secrets.yml'",
+        "sh -c 'echo x | tee -a .env'", "sh -c 'echo \"K=$K\" >> .env'", "sh -c 'echo x > .env' _ out.txt",
+        "bash -c 'mkdir -p a && echo x > .env; cat a.txt'",
+        # the file is read back under a name the command does not hold
+        "f=.env sh -c 'cat \"$f\"; echo > .env'", "env f=.env sh -c 'cat \"$f\"; echo > .env'",
+        "sh -c 'cat \".en${f:-v}\"; echo > .env'", "cat \".en${f:-v}\"; echo x | tee .env",
+        "f=x.env sh -c 'cat \"${f#x}\"; echo > .env'", "f=x.env; cat \"${f#x}\"; echo x | tee .env",
+        "sh -c 'echo x >> .env; find . -type f -exec cat {} +'", "echo x | tee -a .env; find . -type f -exec cat {} +",
+        "exec 3>>.env; cat /proc/self/fd/3", "sh -c 'exec 3>>.env; cat /proc/self/fd/3'", "exec 3<>.env; cat <&3",
+        # an interpreter that may read from another directory, or that something in front of it sets up
+        "ruby -C certs show.rb server.key", "ruby -Ccerts show.rb server.key",
+        "ruby -Ccerts -e 'puts File.read(ARGV[0])' server.key", "ruby -e 'puts File.read(ARGV[0])' -C certs server.key",
+        "ruby -e 'puts File.read(ARGV[0])' $C server.key", "bun run --cwd certs show server.key",
+        "ruby \"-C\" certs show.rb server.key", "env A=1 python3 x.py server.key", "sh -c 'python3 x.py server.key'",
+        "python3 gen.py --out server.key && chmod 600 server.key", "python3 gen.py --out server.key && python3 x.py",
+        "python3 x.py server.key > out.txt",
         # the written name is also an argument the script reads
         "sh -c 'cat \"$1\"; echo > .env' _ .env", "sh -c 'cat \"$0\"; echo > .env' .env",
         "sh -c 'cat \"$@\"; echo > .env' _ .env", "sh -c 'cat $*; echo > .env' _ .env",
@@ -359,12 +386,14 @@ def test_secret_places(repo: Path) -> None:
     allowed = [
         "for f in pub/ca.pem; do [ -f $f ] && cat $f; done", "for f in pub/ca.pem; do test -f $f && cat $f; done",
         "for f in pub/ca.pem; do printf '%s\\n' $f; cat $f; done", "for f in a pub/ca.pem; do python3 show.py $f; done",
-        "sh -c 'echo \"K=$K\" >> .env'", "sh -c 'echo x > .env' _ out.txt", "bash -c 'mkdir -p a && echo x > .env; cat a.txt'",
-        "echo \"K=$(openssl rand -hex 32)\" | tee -a .env", "cd \"$D\" && echo \"$K\" | tee -a .env > /dev/null",
-        "curl -H \"X: $K\" localhost | tee .env", "env A=1 python3 x.py server.key",
-        "tee -a .env <<'EOF'\nA=1\nEOF", "cat <<EOF | tee -a .env\nA=$A\nEOF", "echo 'read *' | tee -a .env",
-        "echo x | tee -a .env && chmod 600 .env && echo wrote .env", "python3 gen.py --out server.key && chmod 600 server.key",
-        "python3 gen.py --out server.key && python3 x.py", "sh -c 'python3 x.py server.key'"]
+        # one plain write
+        "echo x | tee .env", "tee -a .env", "echo 'read *' | tee -a .env", "printf 'A=%s\\n' 1 | tee -a .env",
+        "printf \"A=1\\n\" | tee -a config/secrets.yml", "echo x > .env", "echo 'a b' >> .env",
+        # one interpreter, also beside commands that only read
+        "python3 x.py server.key", "python3 gen.py --out server.key", "ruby show.rb server.key",
+        "ruby -e 'puts item.key' data.json", "node -e 'console.log(item.key)' | head -n 5",
+        "cd config && python3 x.py server.key 2>&1 | tail -n 3", "cat data.json | python3 -c 'x = row.key'",
+        "exec 3>>notes.txt; cat a.txt"]
     for command in denied:
         out = t.guard(repo, "Bash", {"command": command})
         check(f"guard denies secret at its place `{command}`", '"deny"' in out and "secret" in out, out)
