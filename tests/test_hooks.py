@@ -1269,7 +1269,7 @@ def test_merge_policy(work: Path) -> None:
         return nonslop(project, "rules").stdout
 
     auto, absent, ask, bad = rules("auto"), rules(None), rules("ask"), rules("yes")
-    merges = "the coordinator merges after verify passes, the separate review is clean or minor at the head, and CI is green"
+    merges = "the coordinator merges after verify passes, the separate review is clean or minor and holds for the head, and CI is green"
     check("auto or absent: session start says the coordinator merges after verify, review and CI",
           all(merges in text and "WARNING" not in text for text in (auto, absent)), absent[-400:])
     check("ask: merges wait for the owner",
