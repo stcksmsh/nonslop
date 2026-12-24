@@ -612,7 +612,8 @@ def slice_lines(config: dict, root: Path, remote: bool) -> tuple[list[str], str,
             verify, review = record.get("verify") or {}, slices.last_review(record)
             parts.append("verify " + ("none" if not verify else ("stale" if verify.get("sha") != head else
                                                                  "ok" if verify.get("ok") else "FAILED")))
-            parts.append("review " + ("none" if not review else (review["verdict"] if slices.review_holds(main, record, head) else "stale")))
+            parts.append("review " + ("none" if not review else
+                                      review["verdict"] if slices.review_holds(main, record, head) else "stale"))
             if slices.must_fix_rounds(record) >= cap:
                 actions.append(f"{slices.must_fix_rounds(record)} must-fix rounds: " + decide_text(branch))
         if tree := trees.get(branch):

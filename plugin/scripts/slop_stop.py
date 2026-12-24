@@ -466,6 +466,7 @@ def note_release(config: dict, cwd: Path, branch: str) -> None:
     head = git_out(["rev-parse", "HEAD"], cwd)[1]
     if not released or released.get("sha") != head:
         return
+
     def change(record: dict) -> dict | None:
         held = record.get("slop_released") or {}
         verify = record.get("verify") or {}
