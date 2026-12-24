@@ -28,7 +28,7 @@ No progress reports, no summaries of merged PRs beyond one line at Done.
 - A refusal that says no worktree was found for a branch means the report names a branch no worktree here has checked out: the clone was judged instead. Have the builder fix its `branch:` line or check the branch out.
 
 ## Merging
-- Merge your own PRs after a clean/minor review at head and green CI, gate files included (the owner's rule).
+- Merge your own PRs after a clean/minor review that holds for the head (a clean merge of the base branch keeps it) and green CI at the head, gate files included (the owner's rule).
 - If the merge guard blocks you, fix the cause it names and retry. Report only a deny you cannot resolve; don't work around it.
 - Tags, releases, Store submissions, repo description/topics and anything public need the owner's explicit yes.
 

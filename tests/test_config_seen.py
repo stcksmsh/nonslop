@@ -222,7 +222,24 @@ def switches() -> None:
         check(f"{quiet} is not", say({"slop": quiet}) == "", say({"slop": quiet}))
 
 
+def cleaning(work: Path) -> None:
+    top = repo(work, "cleans", '[commands]\ntest = "pytest -q"\nclean = "make tidy"\n'
+                               '[done]\nrun = ["test"]\nauto_clean = true\n')
+    lines = said(session(top))
+    check("the clean command and the run command are both named",
+          len(lines) == 1 and "`make tidy`" in lines[0] and "`pytest -q`" in lines[0], lines)
+    say = nonslop_config.config_effects
+    line = say({"commands": {"clean": "make tidy"}, "done": {"auto_clean": True}})
+    check("auto_clean alone names the clean command", "`make tidy`" in line, line)
+    for name, config in (("no clean command", {"done": {"auto_clean": True}}),
+                         ("an empty clean command", {"commands": {"clean": ""}, "done": {"auto_clean": True}}),
+                         ("auto_clean false", {"commands": {"clean": "make tidy"}, "done": {"auto_clean": False}}),
+                         ("auto_clean absent", {"commands": {"clean": "make tidy"}})):
+        check(f"{name} says nothing about cleaning", say(config) == "", say(config))
+
+
 def run_tests(work: Path) -> None:
+    cleaning(work)
     buried(work)
     crowded(work)
     switches()

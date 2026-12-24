@@ -9,6 +9,12 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.123
+
+The session start line about `.nonslop.toml` now also names `[commands] clean` when `[done] auto_clean = true` runs it. Two new session rules: an unclear instruction to delete, overwrite or reset is read the way that destroys nothing, and a new check script is tried on small cases under a time limit. The reviewer marks an item that depends on state over time, cleanup or order as `unverified` when no test runs it. The coordinator compares each brief with the request before `slice new`, and dispatches a fresh builder for one that ended `BLOCKED` without a commit. The merge policy line, the cloud coordinator brief, the workflow reference, the builder's commit rules and the benchmark README are corrected.
+
+The benchmark runner (`eval/bench/run.py`) now needs both `--max-cost-usd` and `--max-session-usd` for a paid run. Each session gets its own budget, each arm an equal share of the cap, and a session without a reported total is priced from its transcripts.
+
 ## 0.2.122
 
 An agent may now create a tool's first lint, typecheck, test or CI config, including `package.json` scripts and manifest sections. `slop check` reports it as advisory. Changing or deleting one that the default branch (or the slice's base) already has is still refused, and so is a link with a gate file's name. `git restore --staged`, `git checkout <default branch> -- <file>`, `git rm --cached` of a never-committed gate file and more read-only commands may name a gate file.

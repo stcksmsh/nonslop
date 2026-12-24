@@ -150,16 +150,17 @@ is not marked done, so choose caps that leave room for all checkpoints.
   is crossed, and each can add to the overshoot; this was not measured. The session
   ends with result subtype `error_max_budget_usd`, a `total_cost_usd` and exit
   code 1.
-- If Claude Code dies with no result event and no time limit (out of memory, say),
-  the pinned runner goes by its own figure from the stream, which is too low, and
-  starts the next checkpoint. The total can pass the cap by the difference. The
-  next problem and arm do see the transcript's figure.
+- If Claude Code dies with no time limit (out of memory, say), with no result event
+  or after a successful one, the pinned runner goes by its own figure from the
+  stream, which is too low, and starts the next checkpoint. The total can pass the
+  cap by the difference. The next problem and arm do see the transcript's figure.
 
 One request at the model's limits, 1,000,000 tokens of context all written to the 5
 minute cache and 128,000 tokens of output, is 3.78 USD at `2,10,0.10,2.5`. This is
 calculated, not measured. Set `--max-cost-usd` below the money you have by 3.78 USD
 for each problem and arm still to run, counting every repeat: 7.56 USD for the
-pilot.
+pilot. That margin allows for one request in flight, so it is no bound for an arm
+with subagents.
 
 **Stopping half way.** Run the same command again. A problem and arm whose
 checkpoints all ran has a `done` file and is not run or paid for again. Any other

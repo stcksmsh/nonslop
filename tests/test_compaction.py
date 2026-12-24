@@ -33,7 +33,7 @@ MAIN_TAIL = """\
 ## This project
 - Slice branches are named `claude/<slice>`; only those are checked as finished slices at Stop.
 - Scratch: `.claude/tmp/<agent id>/` in the main checkout (`main/` for the main session), not home or `/tmp`. Only what can be deleted at any time without loss; what must survive goes in the repo or the state file.
-- Merge policy: the coordinator merges after verify passes, the separate review is clean or minor at the head, and CI is green. Subagents never merge.
+- Merge policy: the coordinator merges after verify passes, the separate review is clean or minor and holds for the head, and CI is green. Subagents never merge.
 
 ## Current state (docs/STATE.md)
 # State 2026-12-02
