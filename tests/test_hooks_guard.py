@@ -562,8 +562,9 @@ def test_scratch_and_symlinks(repo: Path) -> None:
 
 
 def quoted_heredocs_next_to_a_removal(bash) -> None:
-    """The shell expands nothing in a heredoc body with a quoted delimiter, so a backtick or `$(` there
-    does not make a literal `rm` beside it one the guard cannot read. Run while the project holds links."""
+    """A backtick or `$(` in a heredoc body, or in another word of the command, does not make a literal `rm`
+    beside it one the guard cannot read; one in the removal's own words does. Run while the project holds
+    links."""
     write = "rm -f .claude/tmp.py; cat > x.py "
     body = "\nprint('`a` $(b) <(c)')\n"
     for name, command in [
@@ -589,6 +590,15 @@ def quoted_heredocs_next_to_a_removal(bash) -> None:
         check(f"guard allows a literal rm beside a quoted heredoc ({name})", '"deny"' not in out, out)
     for name, command in [
             ("a substitution outside the body", f"rm -f a $(echo b); cat <<'E'{body}E"),
+            ("a body bash runs", "bash <<'E'\nrm -f $(x)\nE"),
+            ("a body piped to sh", "cat <<'E' | sh\nrm -f $(x)\nE"),
+            ("a variable beside it", f"rm -f $x; cat <<'E'{body}E"),
+            ("a glob beside it", f"rm -f l*/keep; cat <<'E'{body}E"),
+            *((f"a body run by `{word} bash`", f"{word} bash <<'E'\nrm -f $(x)\nE")
+              for word in ["if true; then", "while true; do", "{", "!", "coproc"])]:
+        out = bash(command)
+        check(f"guard still denies an rm beside a heredoc: {name}", '"deny"' in out, out)
+    for name, command in [
             ("a backtick outside the body", f"echo `date`; rm -f a; cat <<'E'{body}E"),
             ("a substitution after the body", f"cat <<'E'\nhi\nE\nrm -f a; echo $(date)"),
             ("an unquoted body", f"{write}<<E{body}E"),
@@ -596,10 +606,6 @@ def quoted_heredocs_next_to_a_removal(bash) -> None:
             ("an unquoted body before a quoted one", f"rm -f a; cat <<A <<'B'{body}A\nhi\nB"),
             ("no end line", f"{write}<<'E'{body}"),
             ("a delimiter that cannot be read", f'{write}<<"$E"{body}$E'),
-            ("a body bash runs", "bash <<'E'\nrm -f $(x)\nE"),
-            ("a body piped to sh", "cat <<'E' | sh\nrm -f $(x)\nE"),
-            ("a variable beside it", f"rm -f $x; cat <<'E'{body}E"),
-            ("a glob beside it", f"rm -f l*/keep; cat <<'E'{body}E"),
             ("`<<` in quotes", "echo '<<E'\nrm -f a; echo $(date)\nE"),
             ("`<<` in a comment", "true # <<'E'\nrm -f a; echo $(date)\nE"),
             ("a line continuation that hides a body's end",
@@ -617,7 +623,7 @@ def quoted_heredocs_next_to_a_removal(bash) -> None:
             ("a pipe before it", f"rm -f a | tee y; cat > x <<'E'{body}E"),
             ("a background job before it", f"rm -f a & cat > x <<'E'{body}E")]:
         out = bash(command)
-        check(f"guard still denies an rm beside a heredoc: {name}", '"deny"' in out, out)
+        check(f"guard allows a literal rm beside a substitution that is not its own: {name}", '"deny"' not in out, out)
     run = "\n$(date)\nE"
     for command in [
             *(f"{word} bash <<'E'{run}" for word in ["if true; then", "while true; do", "{", "!", "coproc"]),
@@ -630,7 +636,7 @@ def quoted_heredocs_next_to_a_removal(bash) -> None:
             f"[[ a =~ (<<'E') ]]{run}", "echo $'a\\'b <<\"E\" '\necho $(date)\nE",
             "echo `\ncat > x <<'E'\n`; echo $(date)\nE"]:
         out = bash(f"rm -f a; {command}")
-        check(f"guard searches the body in `{command}`", '"deny"' in out, out)
+        check(f"guard allows a literal rm before `{command}`", '"deny"' not in out, out)
     # about 20 KB that almost match, which a backtracking pattern would not finish
     for name, line in [("redirects", "a >b " * 4000), ("separators", "a || " * 4000), ("one word", ">" + "a" * 20000)]:
         start = time.monotonic()

@@ -523,3 +523,27 @@ fix.pl <gate file>` moved from the refused to the allowed commands: it runs a sc
 `selftest.py`: `reach_checks` commits a jest key and a `ruff.toml`, so its "refuse a new config"
 cases still have a config of the tool to refuse beside; new cases for a first `biome.json` and for
 each other rule change.
+
+## 2026-12-24: one shell reader for both hooks
+
+`shellcmd.py`:
+
+- `commands` returns every simple command a command runs, also those behind shell keywords, shells and
+  busybox, package runners (`uv run`, `npx`, `npm exec`, `pnpm exec|dlx`, `yarn exec`) and in a heredoc
+  fed to a shell. The lists and the unwrapping moved here from nonslop's `guard.py`, which now calls it.
+- A runner option it does not know is read both with and without a value. Past the deadline, or nested
+  too deeply (heredocs, `eval`, substitutions or runners), it raises `OutOfTime` rather than leave a
+  part unread.
+- With a shell elsewhere in the command, a heredoc is read as a script unless it is given to a known
+  command that is no shell and no file that command names is used again (`used_again`: its name, its
+  directory, or a glob, variable or substitution that may give it). So text written to a note passes.
+
+`slop.py`: `bash_verdict` judges those commands, so `--no-verify` or a gate file write behind a runner,
+`fish -c`, `busybox sh -c` or `bash <<E` is refused, as is a command that cannot be read in time. The
+time budget covers judging the commands too, and the searches of the whole text (`xargs`, code that
+writes) and the gate patterns run once, not once per command, so a long script stays fast.
+
+`README.md`: which directories given to `git rm --cached` are caught.
+
+`selftest.py`: `reach_checks` has a case for each wrapper that was missed, for one nested too deeply,
+for a heredoc written to a file beside a shell, and for a script of 8000 lines.
