@@ -56,11 +56,8 @@ def test_cap(work: Path) -> None:
         check(f"H1 {source}: exits 0", result.returncode == 0, result.stderr)
         check(f"H1 {source}: core rules printed", has_rules(out), out[:200])
         check(f"H1 {source}: output within {MAX_BYTES} bytes", len(out.encode()) <= MAX_BYTES, len(out.encode()))
-        last = out.rstrip("\n").splitlines()[-1]
-        check(f"H1 {source}: ends saying the state was cut and where to read it",
-              "nonslop status" in last and "docs/STATE.md" in last, last)
-        kept = [line for line in out.splitlines() if line.startswith("- line ")]
-        check(f"H1 {source}: cut at a line boundary", bool(kept) and kept[-1] in lines, kept[-1:])
+        check(f"H1 {source}: the state's path is printed", str(repo / "docs" / "STATE.md") in out, out[-300:])
+        check(f"H1 {source}: none of the state's lines are printed", "- line " not in out, out[-300:])
     small = make_repo(work, "small", "# State\n## Next\nShip it.\n")
     out = hook({"cwd": str(small), "session_id": "c2", "source": "startup"}).stdout
     check("H1: a state under the cap is printed whole", "## Next\nShip it.\n" in out and "cut to fit" not in out,
@@ -68,6 +65,31 @@ def test_cap(work: Path) -> None:
     out = hook({}, "--print", cwd=repo).stdout
     check("H1: `nonslop rules` still prints the first 80 state lines", lines[-2] in out and "cut to fit" not in out,
           out[-300:])
+
+
+def test_cap_edge(work: Path) -> None:
+    """A state near the limit, with open slices after it, is printed whole or as its path, never cut."""
+    repo = make_repo(work, "edge", "# State\n")
+    records = repo / ".claude" / "tmp" / "nonslop" / "slices"
+    records.mkdir(parents=True)
+    for n in range(3):
+        record = {"branch": f"claude/edge-{n}", "status": "open", "scope_in": [], "done": []}
+        (records / f"claude_edge_{n}.json").write_text(json.dumps(record), encoding="utf-8")
+    sent = {"cwd": str(repo), "session_id": "e1", "source": "startup"}
+    room = MAX_BYTES - len(hook(sent).stdout.split("## Current state")[0].encode())
+    state = repo / "docs" / "STATE.md"
+    seen, broken = set(), []
+    for size in range(room - 200, room + 20, 7):
+        body = "x" * (size - 60) + "\nlast line\n"
+        state.write_text("# State\n" + body, encoding="utf-8")
+        out = hook(sent).stdout
+        whole = body in out
+        path_only = f"Too long to print here: read `{state}`." in out and "xxxx" not in out
+        seen.add((whole, path_only))
+        if not (whole or path_only) or len(out.encode()) > MAX_BYTES:
+            broken.append(size)
+    check("H1: a state around the limit is whole or a path, with slices after it",
+          not broken and seen == {(True, False), (False, True)}, (room, broken, seen))
 
 
 def test_cap_many_slices(work: Path) -> None:
@@ -85,6 +107,12 @@ def test_cap_many_slices(work: Path) -> None:
         last = out.rstrip("\n").splitlines()[-1]
         check(f"H1 40 slices {source}: ends with the cut note", "cut to fit" in last and "nonslop status" in last
               and "docs/STATE.md" in last, last)
+    (repo / "docs" / "STATE.md").write_text("# State\n" + "- line of an oversized state\n" * 90, encoding="utf-8")
+    for source in ("startup", "clear"):
+        out = hook({"cwd": str(repo), "session_id": "m2", "source": source}).stdout
+        check(f"H1 40 slices, oversized state, {source}: within {MAX_BYTES} bytes and the path printed",
+              len(out.encode()) <= MAX_BYTES and str(repo / "docs" / "STATE.md") in out and "- line of" not in out,
+              (len(out.encode()), out[-300:]))
 
 
 def test_unwritable_scratch(work: Path) -> None:
@@ -261,6 +289,7 @@ def run_tests(work: Path) -> None:
     test_remote_once(work)
     test_cloud_marker(work)
     test_cap(work)
+    test_cap_edge(work)
     test_cap_many_slices(work)
     test_unwritable_scratch(work)
     test_scratch_blocked_by_file(work)

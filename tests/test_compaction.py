@@ -78,6 +78,11 @@ def hook(script: str, payload: dict, *args: str) -> tuple[int, str]:
     return result.returncode, result.stdout
 
 
+def cli(*args: str, cwd: Path) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, str(PLUGIN / "cli" / "nonslop"), *args], cwd=cwd, capture_output=True,
+                          text=True, check=False)
+
+
 def clone(work: Path, origin: Path, name: str) -> Path:
     repo = work / name
     git(work, "clone", "-q", str(origin), str(repo))
@@ -349,6 +354,14 @@ def test_freshness(work: Path, origin: Path, repo: Path) -> None:
     (other / "docs" / "STATE.md").write_text(STATE + "## Next\nNewer.\n", encoding="utf-8")
     git(other, "commit", "-qam", "newer state")
     git(other, "push", "-q", "origin", "main")
+    known = git(repo, "rev-parse", "origin/main")
+    out = start_up()
+    check("session start fetches nothing: a push it has not fetched is not reported and the ref stays",
+          WARNING not in out and git(repo, "rev-parse", "origin/main") == known, out[-600:])
+    status = cli("status", cwd=repo).stdout
+    check("status fetches and prints the WARNING for a main checkout that is behind",
+          f"WARNING: the main checkout's HEAD is 1 commit(s) behind origin/main: run `git -C {repo} checkout "
+          "--detach origin/main`" in status and git(repo, "rev-parse", "origin/main") != known, status[-600:])
     lag = "the main checkout's HEAD is 1 commit(s) behind origin/main"
     out = start_up()
     check("behind, no local edits: detach to origin",
@@ -371,7 +384,28 @@ def test_freshness(work: Path, origin: Path, repo: Path) -> None:
     git(repo, "update-ref", "refs/remotes/origin/main", git(repo, "rev-parse", "HEAD"))
     state.write_text(STATE + "edited offline\n", encoding="utf-8")
     out = start_up()
-    check("fetch fails: no warning, state still printed", WARNING not in out and "edited offline" in out, out[-400:])
+    check("origin unreachable: the warning comes from the refs there, state still printed",
+          "uncommitted or unmerged edits" in out and "edited offline" in out, out[-600:])
+    status = cli("status", cwd=repo).stdout
+    check("status offline says nothing about the state file", WARNING not in status and status, status[-600:])
+    git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+    out = start_up()
+    check("no origin/main ref: no warning", WARNING not in out and "edited offline" in out, out[-400:])
+
+
+def test_long_state(repo: Path) -> None:
+    state = repo / "docs" / "STATE.md"
+    sent = {"cwd": str(repo), "session_id": "l", "source": "startup"}
+    for name, text in (("more than 80 lines", "# State\n" + "- long line\n" * 90),
+                       ("more bytes than the hook output holds", "# State\n" + ("- long line " + "x" * 400 + "\n") * 30)):
+        state.write_text(text, encoding="utf-8")
+        out = hook("session_start.py", sent)[1]
+        check(f"state of {name}: its path and none of its text",
+              f"Too long to print here: read `{state}`." in out and "long line" not in out, out[-600:])
+    state.write_text("# State\n" + "- kept line\n" * 20, encoding="utf-8")
+    out = hook("session_start.py", sent)[1]
+    check("a state that fits is printed whole", out.count("- kept line") == 20 and "Too long" not in out, out[-600:])
+    state.write_text(STATE, encoding="utf-8")
 
 
 def test_not_wired(work: Path) -> None:
@@ -394,6 +428,7 @@ def run_tests(work: Path) -> None:
     test_compact_robust(work, repo)
     test_compact_git_cost(work, repo)
     test_state_subheadings(work, repo)
+    test_long_state(repo)
     test_freshness(work, origin, repo)
     test_not_wired(work)
 

@@ -39,7 +39,7 @@ A usage error, which includes an argument the table does not list, prints the co
 | `nonslop slice close <branch> <merged\|closed>` | 0 record closed, whether or not the worktree could be removed; 1 no record for the branch; 2 usage error | `slice_cli.py` `cmd_close` | stable |
 | `nonslop slice show <branch>` | 0 record printed; 1 no record; 2 usage error | `slice_cli.py` `cmd_show` | stable |
 | `nonslop slice` (no or unknown subcommand) | 2, with the subcommand usage | `slice_cli.py` `cmd_slice` | stable |
-| `nonslop status [--no-remote]` | 0; 2 any other argument. `--no-remote` skips fetching and GitHub | `slice_cli.py` `cmd_status` | stable |
+| `nonslop status [--no-remote]` | 0; 2 any other argument. `--no-remote` skips fetching and GitHub. After a fetch that succeeded it prints a WARNING when the state file is not what the default branch on origin has | `slice_cli.py` `cmd_status` | stable |
 | `nonslop clean [--apply]` | 0; 1 GitHub unreadable: the REST pulls list (`gh api repos/{owner}/{repo}/pulls`) failed or gh is missing (no worktree removed); 2 usage error. Also lists (removes, with `--apply`) the scratch of finished agents | `slice_cli.py` `cmd_clean` | stable |
 | `nonslop scratch rm <path>...` | 0 every path removed, or nothing to remove at a missing one; 1 a path refused (outside the scratch directory, the root, `<scratch>/nonslop`, a symlink on the way or in the tree: nothing deleted) or a delete failed; 2 usage error | `slice_cli.py` `cmd_scratch` | stable |
 | `nonslop docs <word> [<word>...]` | 0 something matched: first one line `<path>  <Covers sentence>` per indexed doc whose index row holds every word, then each other indexed doc whose text holds every word as `<path>` followed by up to 3 lines `  <line>: <text, cut at 160 characters>`; ranked by match count, then path; at most 10 docs; words are literal substrings, any case; reads the working tree; 1 `no doc matches: <words>`; 2 no index in the working tree or no word | [scripts/docs_check.py](../../plugin/scripts/docs_check.py) `cmd_docs` | **experimental**: new; its output is meant for people and agents, and its layout may still change |
@@ -173,11 +173,11 @@ The hooks come from the plugin itself, [hooks/hooks.json](../../plugin/hooks/hoo
 | `SessionStart` | `resume` | `scripts/session_start.py --resume` | stable |
 | `PreCompact` | `auto\|manual` | `scripts/pre_compact.py` | stable |
 | `SubagentStart` | `^nonslop:(builder\|reviewer)$` | `scripts/session_start.py --subagent` | stable |
-| `PreToolUse` | `Edit\|Write\|MultiEdit\|NotebookEdit\|Bash` | `tools/slopstop/slop.py hook pre` | stable |
-| `PreToolUse` | `Edit\|Write\|MultiEdit\|NotebookEdit\|Bash\|Read\|Grep` | `scripts/guard.py` | stable |
+| `PreToolUse` | `Edit\|Write\|MultiEdit\|NotebookEdit\|Bash` | `scripts/launch.py tools/slopstop/slop.py hook pre` | stable |
+| `PreToolUse` | `Edit\|Write\|MultiEdit\|NotebookEdit\|Bash\|Read\|Grep` | `scripts/launch.py scripts/guard.py` | stable |
 | `PreToolUse` | `^SubagentHandback$` | `scripts/slop_stop.py` | stable |
 | `PreToolUse` | `^SubagentHandback$` | `scripts/done_check.py` | stable |
-| `PostToolUse` | `Edit\|Write\|MultiEdit\|NotebookEdit` | `tools/slopstop/slop.py hook post` | stable |
+| `PostToolUse` | `Edit\|Write\|MultiEdit\|NotebookEdit` | `scripts/launch.py tools/slopstop/slop.py hook post` | stable |
 | `PostToolUse` | `^Bash$` | `scripts/log_event.py worktree-owner` | stable |
 | `PostToolUse` | (any) | `scripts/session_start.py --late` | **experimental**: works around cloud sessions that start before the repository is cloned; tied to how cloud sessions behave today |
 | `PostToolBatch` | (any) | `scripts/context_budget.py` | stable |
