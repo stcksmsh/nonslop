@@ -142,8 +142,10 @@ OTHER_HOSTS = ("gitlab.com", "bitbucket.org", "codeberg.org", "git.sr.ht", "dev.
 
 
 def non_github_origin(cwd: Path) -> str:
-    """What origin is when its URL alone shows it is not on GitHub, else "" (also without an origin)."""
-    code, url = git_out(["remote", "get-url", "origin"], cwd)
+    """What origin is when its URL alone shows it is not on GitHub, else "" (also without an origin).
+
+    The URL is read as configured: `url.*.insteadOf` rewrites where git connects, not which forge is named."""
+    code, url = git_out(["config", "--get", "remote.origin.url"], cwd)
     if code != 0:
         return ""
     if "://" in url:

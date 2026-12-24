@@ -237,6 +237,9 @@ def base_slice(work: Path) -> None:
     slices.save({}, project.repo, record)
 
     git(tree, "branch", "-q", f"--set-upstream-to=origin/{BASE}")
+    # a github.com URL, so the pull request check runs; git still talks to the bare repository
+    git(project.repo, "remote", "set-url", "origin", "https://github.com/o/r.git")
+    git(project.repo, "config", f"url.{project.origin}.insteadOf", "https://github.com/o/r.git")
     with mock.patch.dict(os.environ, {"PATH": project.env["PATH"]}):
         found = done_check.collect_failures({"done": {"require": ["pr"]}}, tree, work, "claude/based")
     check("a branch tracking its base is not taken to have the base's own pull request",

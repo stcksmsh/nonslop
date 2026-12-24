@@ -98,6 +98,10 @@ def hosts_by_url(work: Path) -> None:
         if bool(done_check.non_github_origin(repo)) != expected:
             wrong.append(url)
     check("only a URL that shows the origin is not on GitHub skips the pull request check", not wrong, wrong)
+    git(repo, "config", "url.https://gitlab.com/.insteadOf", "gh:")
+    git(repo, "remote", "set-url", "origin", "gh:o/r")
+    check("a shorthand is judged as written, an unknown host, not by what insteadOf rewrites it to",
+          done_check.non_github_origin(repo) == "")
 
 
 def body(work: Path) -> None:

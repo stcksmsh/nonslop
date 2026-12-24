@@ -105,6 +105,9 @@ def test_handback_worktree(work: Path) -> None:
                                         encoding="utf-8")
     t.git(repo, "commit", "-qam", "require a PR")
     t.git(repo, "push", "-q")
+    # a github.com URL, so the pull request check runs; git still talks to the bare repository
+    t.git(repo, "remote", "set-url", "origin", "https://github.com/o/r.git")
+    t.git(repo, "config", f"url.{base / 'origin.git'}.insteadOf", "https://github.com/o/r.git")
     bin_dir = base / "fake-bin"
     bin_dir.mkdir()
     (bin_dir / "gh").write_text(f"#!{sys.executable}\n" + t.FAKE_GH_PR, encoding="utf-8")

@@ -27,6 +27,12 @@ else:
 """
 
 
+def github_origin(repo: Path, bare: Path) -> None:
+    """origin reads as a github.com URL, so the pull request check runs; git still talks to `bare`."""
+    git(repo, "remote", "set-url", "origin", "https://github.com/o/r.git")
+    git(repo, "config", f"url.{bare}.insteadOf", "https://github.com/o/r.git")
+
+
 def upstream_pr(work: Path) -> None:
     """The pull request is looked up by the branch's upstream, then by its local name."""
     repo = make_repo(work / "up")
@@ -34,6 +40,7 @@ def upstream_pr(work: Path) -> None:
                                         encoding="utf-8")
     git(repo, "commit", "-qam", "require a PR")
     git(repo, "push", "-q")
+    github_origin(repo, work / "up" / "origin.git")
     bin_dir = work / "up" / "fake-bin"
     bin_dir.mkdir()
     (bin_dir / "gh").write_text(f"#!{sys.executable}\n" + FAKE_GH, encoding="utf-8")
