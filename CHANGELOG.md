@@ -9,6 +9,24 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.121
+
+The secret-read guard judges files by what they are. `credentials*.json`, `client_secret*.json`, `secrets.yml`, `secrets.yaml`, `*.tfvars` and the files directly in `~/.ssh` (not `*.pub`, `known_hosts*`, `authorized_keys` or `config`) are now refused, and so are reads out of a git revision (`git show HEAD:.env`) and through a `for` loop over literal words.
+
+These are no longer refused: a `jq` `--arg` value or a filter such as `.foo.key`; a `.pem` or `.key` file that holds only certificates and public keys, read by Read, Grep or a Bash call that only reads; and, in a call that runs one interpreter with its script or code first and otherwise only reads, a bare `.key` or `.pem` word that names no file and the value of `--out` that does not exist yet.
+
+Writing a secret file with `tee` is allowed only as one plain write with literal words (`echo A=1 | tee -a .env`). With anything beside it, such as a variable, `&& npm test` or `sh -c`, it is refused as before. `exec 3>>.env`, which keeps the file open for later commands, is now refused.
+
+A Stop block now asks the agent to give its full final report again, so the report is not replaced by a note about the finding. The finish check and `slice verify` fail and name the fix (`git remote set-head origin -a`) when the default branch cannot be found, instead of checking nothing. A gate stopped at its time limit, by Ctrl-C or by SIGTERM no longer leaves child processes running. A crash of the slop-stop hook no longer shows a traceback: the session stops with one line saying the check did not run. `slice verify` removes leftover worktrees of earlier heads as well as of the current one.
+
+Slop checks no longer block ordinary names such as `onUpdated` or `apiV1` when there is nothing they could be a variant of, test files moved with only imports and relative paths changed, `console.log` in node command-line and build scripts, `--- title ---` prints, mid-sentence "fixed version" and "updated version", digit placeholders like `XXX-XXX-XXXX`, TODOs that name an issue (now advisory), AWS's example key or `sk-` class names. `check` works in a repository without commits, and `++`/`--` lines no longer confuse the diff reader.
+
+`slice verify` runs `[verify].setup` in its fresh worktree before the gates. A shell operator, or a newline between commands, in a gate or setup command is a config error; a plain session refuses only that gate, says so once and still checks the rest. The `ok` line says when no gate ran and which slop tools were missing. A stopped gate gets 5 seconds to clean up, and a shallow clone is told to `git fetch --unshallow`.
+
+`slice verify` asks for a commit body only with `[commits] body = true` and accepts ordinary subjects such as Conventional Commits. A brief's scope may name an existing path with a space or mark a path as new; a scope that could be read two ways is refused. `status` no longer reports `ci-green` for checks that need action, wait, are stale or were all skipped.
+
+Upgrade: a command that `[done].run` or `[verify].run` names and that holds an unquoted `&&`, `|`, `;`, `<` or `>` must go into a script or `bash -c '...'`; commands were never run through a shell.
+
 ## 0.2.120
 
 Heavy builds can start on a small machine. Without a value in `machine.toml`, the Gradle size is now min(14G, MemTotal/2), the cargo and default sizes min(4G, MemTotal/4), and `all-in` keeps min(3G, MemTotal/8) free; from 28 GB up nothing changes. A job that can never start says which key to lower, in which file, or which profile to leave. Gradle and Maven calls that only report (`./gradlew tasks`, `dependencies`, `mvn dependency:tree`) are no longer heavy builds.
