@@ -473,6 +473,75 @@ def test_python310(repo: Path, work: Path) -> None:
           (result.stdout, result.stderr[-300:]))
 
 
+def record(repo: Path, branch: str, status: str) -> None:
+    slices = repo / ".claude" / "tmp" / "nonslop" / "slices"
+    slices.mkdir(parents=True, exist_ok=True)
+    (slices / f"{branch.replace('/', '_')}.json").write_text(json.dumps({"branch": branch, "status": status}),
+                                                              encoding="utf-8")
+
+
+def test_builder_work(work: Path) -> None:
+    """The main session may not lose an open slice's commits, push over its branch or remove the records."""
+    work.mkdir()
+    repo = clone(work)
+    for branch in ("claude/w1", "claude/merged", "claude/norecord", "claude/pushed", "claude/mine"):
+        git(repo, "switch", "-q", "-c", branch, "main")
+        git(repo, "commit", "-q", "--allow-empty", "-m", branch)  # one commit each
+    git(repo, "push", "-q", "origin", "claude/pushed")
+    git(repo, "switch", "-q", "main")
+    record(repo, "claude/w1", "open")
+    record(repo, "claude/pushed", "open")
+    record(repo, "claude/merged", "merged")
+    spellings = ["git branch -D {}", "git branch -d -f {}", "git branch --delete --force {}", "git branch -f {} main",
+                 "git branch -M claude/mine {}", "git checkout -B {} main", "git switch -C {} main",
+                 "git switch --force-create={} main", "git update-ref refs/heads/{} main",
+                 "git update-ref -d refs/heads/{}"]
+    for spelling in spellings:
+        command = spelling.format("claude/w1")
+        out = guard(repo, command, agent="")
+        verdict(f"`{command}` with unpushed commits", out, True)
+        check(f"`{command}` names the branch, the count and the push",
+              "1 of its commits" in out and "git push origin claude/w1" in out, out)
+        for branch in ("claude/pushed", "claude/merged", "claude/norecord"):
+            command = spelling.format(branch)
+            verdict(f"`{command}`", guard(repo, command, agent=""), False)
+    verdict("a delete that names an unpushed open branch second",
+            guard(repo, "git branch -D claude/norecord claude/w1", agent=""), True)
+    verdict("`git -C` from outside the repository", guard(repo, f"git -C {repo} branch -D claude/w1", agent=""), True)
+    verdict("listing branches", guard(repo, "git branch --contains claude/w1", agent=""), False)
+    git(repo, "switch", "-q", "claude/w1")
+    verdict("resetting the branch checked out here", guard(repo, "git checkout -B claude/w1 main", agent=""), False)
+    verdict("pushing HEAD to its own name", guard(repo, "git push origin HEAD:claude/w1", agent=""), False)
+    git(repo, "switch", "-q", "claude/mine")
+    for command in ("git push origin claude/mine:claude/w1", "git push origin HEAD:claude/pushed",
+                    "git push origin claude/mine:refs/heads/claude/w1"):
+        verdict(f"`{command}` over another open slice", guard(repo, command, agent=""), True)
+    for command in ("git push origin claude/w1", "git push origin claude/w1:claude/w1",
+                    "git push origin refs/heads/claude/w1:claude/w1", "git push origin claude/mine:claude/merged",
+                    "git push -u origin claude/mine"):
+        verdict(f"`{command}`", guard(repo, command, agent=""), False)
+
+    (repo / ".claude" / "tmp" / "other").mkdir()
+    parents = ["rm -r .claude/tmp", "rm -rf .claude", "rm -r .claude/tmp/*", "mv .claude/tmp elsewhere"]
+    for command in parents + ["rm -r .claude/tmp/nonslop/slices", "rm -r .claude/tmp/nonslop"]:
+        out = guard(repo, command, agent="")
+        verdict(f"`{command}` with an open record", out, True)
+        check(f"`{command}` names the commands to use", "nonslop scratch rm" in out and "nonslop clean" in out, out)
+    verdict("removing another folder in scratch", guard(repo, "rm -r .claude/tmp/other", agent=""), False)
+    record(repo, "claude/w1", "merged")
+    record(repo, "claude/pushed", "closed")
+    for command in parents:
+        verdict(f"`{command}` with no open record", guard(repo, command, agent=""), False)
+
+    nested = repo / ".claude" / "tmp" / "other" / "nested"
+    git(work, "init", "-q", str(nested))
+    (nested / "src").mkdir()
+    for command in (f"git -C {nested} add src tests", "git -C .claude/tmp/other/nested add src",
+                    "cd .claude/tmp/other/nested && git add src"):
+        verdict(f"`{command}` in a repository nested in scratch", guard(repo, command), False)
+    verdict("adding the project's own scratch path", guard(repo, "git add .claude/tmp/other"), True)
+
+
 def body(work: Path) -> None:
     repo = clone(work)
     test_config(repo)
@@ -485,6 +554,7 @@ def body(work: Path) -> None:
     test_worktree_removal(repo)
     test_old_python(repo, work)
     test_old_syntax()
+    test_builder_work(work / "builder")
     test_python310(repo, work)
 
 

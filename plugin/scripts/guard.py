@@ -7,6 +7,9 @@ Denies, in a project wired with .nonslop.toml:
   - git that destroys or rewrites: force push, push to the default branch, amending or rebasing
     pushed commits, `add -f`, `git add`/`git commit` of a file in the scratch directory; and inside
     a subagent or a linked worktree also `reset --hard`, `clean`, `stash`, whole-tree `checkout`/`restore`; removing a worktree that holds unsaved work;
+  - deleting or moving the local branch of an open slice that has commits on no remote (not the branch
+    checked out here), pushing another branch over an open slice's, and removing (`rm -r`, `mv`) the
+    folder of slice records, or a parent of it, while a slice is open;
   - an edit that leaves the worktree for the main checkout, or touches nonslop's own state
     (`<scratch>/nonslop/`), the installed plugin or the machine owner's machine.toml;
   - a heavy build (machine.heavy_kind) run without `nonslop heavy`, unless machine.toml says `enforce = false`;
@@ -55,7 +58,7 @@ sys.path.insert(0, str(PLUGIN_ROOT / "tools" / "slopstop"))
 
 from nonslop_config import (TOO_OLD, ConfigError, attribution_lines, attribution_problem,  # noqa: E402
                             branch_pulls_path, ci_polling, default_branch, find_config, git_out, load_config, main_root,
-                            no_attribution, pull_from_rest, read_hook_input, start_dir, wired_elsewhere, worktree_root)
+                            no_attribution, pull_from_rest, read_hook_input, scratch_dir, start_dir, wired_elsewhere, worktree_root)
 
 if TOO_OLD and __name__ == "__main__":  # the modules below may not load on this Python; only a wired project gets here
     print(json.dumps({"hookSpecificOutput": {
@@ -1411,6 +1414,41 @@ def created_branch(args: list[str]) -> str | None:
     return None
 
 
+def forced_branch(args: list[str], letter: str) -> str | None:
+    """The branch `git checkout -B <name>` or `git switch -C <name>` resets, in any spelling."""
+    for i, arg in enumerate(args):
+        if arg == "--":
+            break
+        name, _, value = arg.partition("=")
+        long = letter == "C" and name.startswith("--force-c") and "--force-create".startswith(name)
+        short = re.fullmatch(rf"-[^-bBcC]*{letter}(.*)", arg)
+        if short or long:
+            attached = short[1] if short else value
+            return attached or (args[i + 1] if i + 1 < len(args) else None)
+    return None
+
+
+def overwritten_branches(sub: str, args: list[str]) -> list[str]:
+    """The local branches a git call deletes, moves or overwrites by force."""
+    if sub in ("checkout", "switch"):
+        name = forced_branch(args, "B" if sub == "checkout" else "C")
+        return [name] if name else []
+    if sub == "update-ref":
+        ref = SH.options(args, "m")[2][:1]
+        return [ref[0].removeprefix("refs/heads/")] if ref and ref[0].startswith("refs/heads/") else []
+    if sub != "branch":
+        return []
+    shorts, longs, positional = SH.options(args, "u", ("--set-upstream-to", "--sort", "--format", "--points-at"))
+    if "r" in shorts or "--remotes" in longs:
+        return []
+    force = "f" in shorts or "--force" in longs
+    if "D" in shorts or force and ("d" in shorts or SH.has_long(longs, "--delete", 5)):
+        return positional
+    if {"M", "C"} & shorts or force and ({"m", "c"} & shorts or {"--move", "--copy"} & set(longs)):
+        return positional[-1:]  # the name renamed or copied onto
+    return positional[:1] if force else []
+
+
 def remote_urls(repo: Path) -> list[str]:
     """Every fetch and push URL of the repository's remotes."""
     code, out = git_out(["remote", "-v"], repo)
@@ -1669,6 +1707,8 @@ class Guard:
     def scratch_git_reason(self, call, shorts: set[str], longs: list[str], positional: list[str]) -> str | None:
         """Why a `git add` or `git commit` is refused: it takes a file under the scratch directory into git."""
         where = self.cwd / call.directory if call.directory else self.cwd
+        if self.throwaway(where):  # git adds to that repository, never to the project's
+            return None
         top = worktree_root(where) or where
         named = [(p.removeprefix(":/"), top if p.startswith(":/") else where) for p in positional]
         if call.sub == "commit":  # what is staged goes in too, and with -a every tracked change
@@ -1682,6 +1722,55 @@ class Guard:
         return (f"`{hit}` is in the scratch directory `{self.scratch}/`, which never goes into git. Scratch holds only "
                 "what can be deleted at any time: keep what must survive in the repo or the state file, unstage "
                 "the file (`git restore --staged <path>`), and delete scratch with `nonslop scratch rm <path>`.")
+
+    def records_dir(self) -> Path | None:
+        """The folder of the project's slice records, None when there is none."""
+        if self.main is None:
+            return None
+        path = scratch_dir(self.config, self.main) / "slices"  # scratch_dir is already nonslop's own
+        return path if path.is_dir() else None
+
+    def open_slice(self, where: Path, branch: str) -> bool:
+        """Whether `branch` of the repository at `where` is the branch of an open slice of this project."""
+        if not self.records_dir() or not where.is_dir():
+            return False
+        mine = main_root(where)
+        if mine is None or mine.resolve() != self.main.resolve():
+            return False  # another repository: the records say nothing about its branches
+        record = slices.load(self.config, where, branch)
+        return record.get("branch") == branch and record.get("status") in slices.OPEN
+
+    def branch_loss_reason(self, call) -> str | None:
+        """Why a git call is refused that deletes or moves a slice branch whose commits are only here."""
+        where = self.cwd / call.directory if call.directory else self.cwd
+        for branch in overwritten_branches(call.sub, call.args):
+            if not self.open_slice(where, branch) or branch == self.branch(call.directory):
+                continue
+            code, count = git_out(["rev-list", "--count", f"refs/heads/{branch}", "--not", "--remotes"], where)
+            if code == 0 and count != "0":
+                return (f"`{branch}` is the branch of an open slice and {count} of its commits are on no remote; "
+                        f"`git {call.sub}` here would lose them. Save them first, as its own call: "
+                        f"`git push origin {branch}`.")
+        return None
+
+    def records_removal_reason(self, simple) -> str | None:
+        """Why `rm -r` or `mv` is refused that takes the slice records away while a slice is open."""
+        shorts, longs, _ = SH.options(simple.argv[1:])
+        recursive = {"r", "R"} & shorts or SH.has_long(longs, "--recursive", 3)
+        if not (simple.prog == "mv" or simple.prog == "rm" and recursive) or not (records := self.records_dir()):
+            return None
+        for raw in removed_paths(simple):
+            full = str(self.cwd / expand_home(raw))
+            for name in glob.glob(full) or [full]:
+                path = Path(name)
+                if path.is_symlink() and not raw.endswith("/"):
+                    continue  # the link goes, not what it points at
+                if inside(records.resolve(), path.resolve()) and any(
+                        r.get("status") in slices.OPEN for r in slices.all_records(self.config, self.main)):
+                    return (f"`{raw}` holds nonslop's slice records, and a slice is still open. Delete what you "
+                            "made in scratch with `nonslop scratch rm <path>`, and finished slices' leftovers "
+                            "with `nonslop clean`.")
+        return None
 
     def symlink_reason(self, simple) -> str | None:
         """Why a call is refused that makes a symlink in the scratch directory, or deletes through a symlink."""
@@ -1887,6 +1976,8 @@ class Guard:
             return ("the remote's HEAD tells the hooks which branch is the default; it is not yours to move. "
                     "Report BLOCKED if it is wrong.")
         if sub == "push" and (reason := self.push_reason(call, simple, shorts, longs, positional)):
+            return reason
+        if reason := self.branch_loss_reason(call):
             return reason
         if sub in ("add", "commit") and (reason := self.scratch_git_reason(call, shorts, longs, positional)):
             return reason
@@ -2156,6 +2247,10 @@ class Guard:
                         "Name the destination: `git push origin HEAD:<your branch>`.")
             if name == default:
                 return f"`{refspec}` writes to the default branch `{default}`. Push your slice branch and open a pull request."
+            source = current if src in ("HEAD", "@") else src.removeprefix("refs/").removeprefix("heads/")
+            if src and name != source and self.open_slice(self.cwd / directory if directory else self.cwd, name):
+                return (f"`{refspec}` writes over `{name}`, the branch of another open slice. Push your branch "
+                        "under its own name: `git push -u origin <branch>`.")
         return None
 
     def implied_reason(self, directory: str | None, default: str, current: str) -> str | None:
@@ -3088,6 +3183,8 @@ class Guard:
                 return "destructive-git", reason
         if reason := self.hidden_removal_reason(simple):
             return "destructive-git", reason
+        if reason := self.records_removal_reason(simple):
+            return "path-guard", reason
         if reason := self.symlink_reason(simple):
             return "symlink-guard", reason
         for target in slop.write_targets(simple, SH) + target_dirs(simple):
