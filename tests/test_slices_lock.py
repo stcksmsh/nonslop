@@ -1,4 +1,4 @@
-"""Slice records under two writers: no update is lost, a killed lock holder blocks nobody, a long one is
+"""Slice records under two writers: no update is lost, a rescope leaves no old verify, a killed lock holder blocks nobody, a long one is
 waited for only so long. Run: python3 tests/test_slices_lock.py
 """
 import contextlib
@@ -13,6 +13,9 @@ from harness import PLUGIN, run
 
 sys.path.insert(0, str(PLUGIN / "scripts"))
 slices = importlib.import_module("slices")
+config = importlib.import_module("nonslop_config")
+slice_2 = importlib.import_module("test_slice_cli_2")  # a wired repo, its worktrees, briefs and the CLI
+read_json, write_json = config.read_json, config.write_json
 
 BRANCH = "claude/x"
 passed = failed = 0
@@ -32,12 +35,17 @@ for i in range(60):
 print(lost)
 """
 
-OTHER = """
+# Says when it asks for the lock, so the test acts while it is held there; it waits longer than any test holds it.
+AT_LOCK = """
 import sys
-from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-import slices
-slices.touch({}, Path(sys.argv[2]), "claude/x", done_check={"ok": True}, status="released")
+import slices, slice_cli
+wait = slices._wait_for
+def said(handle, path):
+    print("at lock", flush=True)
+    wait(handle, path)
+slices._wait_for, slices.LOCK_WAIT_S = said, 60
+sys.exit(slice_cli.cmd_slice(sys.argv[2:]))
 """
 
 HOLDER = """
@@ -86,26 +94,58 @@ def test_two_writers(work: Path) -> None:
           [r["branch"] for _, r in slices.record_files({}, tree)] == [BRANCH], slices.record_files({}, tree))
 
 
-def test_save_keeps_the_other_writers_fields(work: Path) -> None:
-    slices.touch({}, work, BRANCH, verify={"ok": True}, gate_files=["a"])
-    record = slices.load({}, work, BRANCH)
-    subprocess.run([sys.executable, "-c", OTHER, str(PLUGIN / "scripts"), str(work)], check=True, timeout=60)
-    record["reviews"] = [{"verdict": "clean"}]
-    del record["gate_files"]
-    slices.save({}, work, record)
-    got = slices.load({}, work, BRANCH)
-    check("save keeps what another process wrote since the load",
-          got.get("done_check") == {"ok": True} and got.get("status") == "released", got)
-    check("save writes what its caller changed and drops what it removed",
-          got.get("reviews") == [{"verdict": "clean"}] and "gate_files" not in got and got.get("verify") == {"ok": True}, got)
-    # `slice new` builds its record from the one it loaded and saves a different dict
-    rescoped = {**got, "scope_in": ["src"]}
-    del rescoped["verify"]
-    slices.touch({}, work, BRANCH, slop_released={"sha": "1"})
-    slices.save({}, work, rescoped)
-    got = slices.load({}, work, BRANCH)
-    check("a rebuilt record is saved the same way",
-          got.get("scope_in") == ["src"] and "verify" not in got and got.get("slop_released") == {"sha": "1"}, got)
+def held_at_lock(repo_: Path, *args: str) -> subprocess.Popen:
+    """A slice command in its own process, returned once it waits for the record's lock."""
+    child = subprocess.Popen([sys.executable, "-c", AT_LOCK, str(PLUGIN / "scripts"), *args], cwd=repo_, text=True,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    said = []
+    for line in child.stdout:
+        said.append(line)
+        if line == "at lock\n":
+            return child
+    raise AssertionError("never reached the lock: " + "".join(said))
+
+
+def finish(child: subprocess.Popen) -> str:
+    return child.communicate(timeout=120)[0]
+
+
+def test_two_reviews(work: Path) -> None:
+    repo_ = slice_2.make_repo(work)
+    tree = slice_2.worktree(repo_, "x")
+    first = slice_2.commit(tree, "src/x.py", "A = 1\n")
+    with slices.locked(slices.record_path({}, repo_, BRANCH)):
+        one = held_at_lock(repo_, "review", BRANCH, "must-fix", "--sha", first)
+        second = slice_2.commit(tree, "src/x.py", "A = 2\n")
+        two = held_at_lock(repo_, "review", BRANCH, "must-fix", "--sha", second)
+    said = finish(one) + finish(two)
+    record = slices.load({}, repo_, BRANCH)
+    check("two overlapping reviews keep both verdicts",
+          sorted(r["sha"] for r in record.get("reviews", [])) == sorted([first, second]), (record, said))
+
+
+def test_rescope_and_verify(work: Path) -> None:
+    repo_ = slice_2.make_repo(work)
+    tree = slice_2.worktree(repo_, "x")
+    slice_2.commit(tree, "src/x.py", "A = 1\n")
+    said = slice_2.cli(repo_, "slice", "new", str(slice_2.brief(repo_, "x", "src/x.py"))).stdout
+    path = slices.record_path({}, repo_, BRANCH)
+    wider = str(slice_2.brief(repo_, "x", "src/x.py, src/y.py"))
+    with slices.locked(path):
+        child = held_at_lock(repo_, "new", wider, "--force")
+        write_json(path, {**read_json(path), "verify": {"ok": True}})
+    said += finish(child)
+    record = slices.load({}, repo_, BRANCH)
+    check("a rescope drops a verify written after it read the record",
+          record["scope_in"] == ["src/x.py", "src/y.py"] and "verify" not in record, (record, said))
+
+    with slices.locked(path):
+        child = held_at_lock(repo_, "verify", BRANCH)
+        write_json(path, {**read_json(path), "scope_in": ["src/x.py"]})
+    said = finish(child)
+    record = slices.load({}, repo_, BRANCH)
+    check("a verify of a slice rescoped while it ran is not recorded",
+          child.returncode == 1 and "rescoped while verify ran" in said and "verify" not in record, (record, said))
 
 
 def test_killed_holder(work: Path) -> None:
@@ -139,7 +179,9 @@ def test_long_holder(work: Path) -> None:
 
 def body(work: Path) -> None:
     test_two_writers(work / "two")
-    for test in (test_save_keeps_the_other_writers_fields, test_killed_holder, test_long_holder):
+    test_two_reviews(work / "two-reviews")
+    test_rescope_and_verify(work / "rescope-verify")
+    for test in (test_killed_holder, test_long_holder):
         test(repo(work / test.__name__))
 
 

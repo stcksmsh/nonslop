@@ -101,6 +101,21 @@ def decide_text(ref: str) -> str:
             "or one more round")
 
 
+def dispatched(existing: dict, fields: dict, brief: str) -> dict:
+    """The record of a slice dispatched with the brief's `fields`, over what its branch held before."""
+    record = {**fields, "status": "open", "brief": brief, "created": int(time.time()),
+              "reviews": [], "dispatches": existing.get("dispatches", 0) + 1 if existing else 1}
+    if existing.get("status") not in slices.OPEN:
+        return record
+    # A re-dispatch or rescope of the same slice: its review history must survive, or the
+    # must-fix cap that escalates a slice that is not converging never fires.
+    record = {**existing, **fields, "brief": brief, "dispatches": record["dispatches"],
+              "status": "open" if existing["status"] == "blocked" else existing["status"]}
+    if slices.rescoped(existing, fields):  # a verify judged the old scope and gate files
+        record.pop("verify", None)
+    return record
+
+
 def cmd_new(args: list[str]) -> int:
     force = "--force" in args
     paths = [a for a in args if not a.startswith("--")]
@@ -156,21 +171,18 @@ def cmd_new(args: list[str]) -> int:
         if not force:
             print(f"Split it into vertical slices of {slices.MAX_SCOPE_FILES} files or fewer, or pass --force if one behaviour truly needs this many.")
             return 1
-    record = {**fields, "status": "open", "brief": str(Path(paths[0]).resolve()), "created": int(time.time()),
-              "reviews": [], "dispatches": existing.get("dispatches", 0) + 1 if existing else 1}
-    if existing and existing.get("status") in slices.OPEN:
-        # A re-dispatch or rescope of the same slice: its review history must survive, or the
-        # must-fix cap that escalates a slice that is not converging never fires.
-        record = {**existing, **fields, "brief": record["brief"], "dispatches": record["dispatches"],
-                  "status": "open" if existing["status"] == "blocked" else existing["status"]}
-        # A verify judged the old scope and gate files: it says nothing about the new ones.
-        rescoped = any((existing.get(key) or []) != (fields.get(key) or []) for key in ("scope_in", "gate_files", "base"))
-        if rescoped:
-            record.pop("verify", None)
-        print(f"note: kept {len(existing.get('reviews') or [])} review(s) ({slices.must_fix_rounds(existing)} must-fix "
-              f"round(s)){'' if rescoped else ' and the verify result'} of the open record; replaced its title, "
-              f"scope, done items and gate files{', so its verify result is cleared' if rescoped else ''}")
-    slices.save(config, root, record)
+    brief, previous = str(Path(paths[0]).resolve()), {}
+
+    def change(current: dict) -> dict:
+        previous.update(current)
+        return dispatched(current, fields, brief)
+
+    record = slices.update(config, root, fields["branch"], change)
+    if previous.get("status") in slices.OPEN:
+        cleared = slices.rescoped(previous, fields)
+        print(f"note: kept {len(previous.get('reviews') or [])} review(s) ({slices.must_fix_rounds(previous)} must-fix "
+              f"round(s)){'' if cleared else ' and the verify result'} of the open record; replaced its title, "
+              f"scope, done items and gate files{', so its verify result is cleared' if cleared else ''}")
     print(f"ok  {record['branch']}: {len(record['done'])} done item(s), scope {', '.join(record['scope_in'])}")
     return 0
 
@@ -346,12 +358,10 @@ def cmd_verify(args: list[str]) -> int:
             notes.append("no gates configured in [done].run or [verify].run: only slop checks and scope were verified")
     finally:
         git_out(["worktree", "remove", "--force", str(tree)], main)
+    verdict = {"sha": head, "base": against, "ok": not failures, "failures": failures, "notes": notes,
+               "ts": int(time.time())}
+    record_verify(config, main, record, verdict)
     ok = not failures
-    fields: dict = {"verify": {"sha": head, "base": against, "ok": ok, "failures": failures, "notes": notes, "ts": int(time.time())}}
-    record = slices.load(config, main, branch)
-    if ok and record.get("status") == "released":
-        fields["status"] = "open"  # what was let go unresolved has since been proven
-    slices.touch(config, main, branch, **fields)
     for line in notes:
         print(f"note: {line}")
     for failure in failures:
@@ -362,6 +372,21 @@ def cmd_verify(args: list[str]) -> int:
         print(f"FAIL {branch} at {head[:9]}: {len(failures)} failure(s)")
     print(json.dumps({"type": "verdict", "slice": branch, "sha": head, "ok": ok, "failures": len(failures)}))
     return 0 if ok else 1
+
+
+def record_verify(config: dict, main: Path, judged: dict, verdict: dict) -> None:
+    """Put `verdict` in the record, unless the slice was rescoped since `judged`, the record it was reached by:
+    then it says nothing about the slice, and `verdict["failures"]` says so."""
+    def change(current: dict) -> dict:
+        if slices.rescoped(judged, current):
+            verdict["failures"].append("the slice was rescoped while verify ran: verify again")
+            return current
+        current["verify"] = verdict
+        if verdict["ok"] and current.get("status") == "released":
+            current["status"] = "open"  # what was let go unresolved has since been proven
+        return current
+
+    slices.update(config, main, judged["branch"], change)
 
 
 # ---------------------------------------------------------------- review / close / show
@@ -385,11 +410,13 @@ def cmd_review(args: list[str]) -> int:
         print(f"nonslop: the reviewer judged {sha[:9]} but `{branch}` is now at {head[:9]}. "
               "That verdict is stale: review the new head.")
         return 1
-    record = slices.load(config, main, branch) or {"branch": branch, "status": "open", "scope_in": [], "done": []}
-    reviews = [r for r in record.get("reviews", []) if r.get("sha") != head]
-    reviews.append({"sha": head, "verdict": verdict, "ts": int(time.time())})
-    record["reviews"] = reviews
-    slices.save(config, main, record)
+    def change(record: dict) -> dict:
+        record = record or {"branch": branch, "status": "open", "scope_in": [], "done": []}
+        reviews = [r for r in record.get("reviews", []) if r.get("sha") != head]
+        record["reviews"] = [*reviews, {"sha": head, "verdict": verdict, "ts": int(time.time())}]
+        return record
+
+    record = slices.update(config, main, branch, change)
     rounds = slices.must_fix_rounds(record)
     print(f"ok  {branch} at {head[:9]}: {verdict} (must-fix rounds so far: {rounds})")
     if verdict == "must-fix" and rounds >= review_cap(config):

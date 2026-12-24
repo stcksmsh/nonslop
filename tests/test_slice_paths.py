@@ -39,11 +39,17 @@ def body(root: Path) -> None:
     }.items():
         got, problems = parsed(root, scope)
         check(f"scope `{scope}` is read", got == paths and not problems, (got, problems))
+    got, problems = parsed(root, "(parser, lexer)")
+    check("round brackets on their own holding words are refused, not cut",
+          "words that are not paths: parser, lexer;" in problems, (got, problems))
+    got, problems = parsed(root, "src/a.py, `Dockerfile`")
+    check("an untracked root file is refused with how to write it", "`./Dockerfile`" in problems, (got, problems))
     for word in ("parse_brief", "LICENCE", "the"):
         got, problems = parsed(root, f"src/a.py, `{word}`")
         check(f"a backticked `{word}` is refused", f"words that are not paths: {word};" in problems, (got, problems))
     for cut in ("src/(lib, docs)", "src/(lib docs)/x.ts", "(lib, docs)/x.ts", "src/(lib,", "src/{a,b}.ts",
-                "src/{a, b}.ts", "{src/a.py, lib/l.py}", "app/(auth)/{a,b}"):
+                "src/{a, b}.ts", "{src/a.py, lib/l.py}", "app/(auth)/{a,b}", "[src/a.py, lib/l.py]", "[a.ts, b.ts]",
+                "[a.ts b.ts]", "[a.ts,", "[`a.ts`, b.ts]"):
         got, problems = parsed(root, cut)
         check(f"scope `{cut}` is refused, naming backticks, not cut",
               f"nor a list of paths that do: {cut.rstrip(',')}" in problems and "between backticks" in problems,
