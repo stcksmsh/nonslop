@@ -961,7 +961,7 @@ def file_call(argv: list[str]) -> bool:
 
 def idle_mentions(command: str, simples: list, text_only: bool, deadline: float) -> int:
     """How many `nonslop` words in the heredoc bodies of `command` nothing runs: all when its programs only
-    pass text on, or when `cat` writes the body to a text file that no program is given first; else
+    pass text on, or when `cat` writes the body to a text file that nothing else in it uses; else
     those that are a path (NONSLOP_PATH). None beside a shell or xargs, in a body the shell itself expands,
     or with a line continuation, which could move where a body starts."""
     if "\\\n" in command or not text_only and any(
@@ -971,10 +971,11 @@ def idle_mentions(command: str, simples: list, text_only: bool, deadline: float)
     for body, quoted in SH.heredocs(command, deadline):
         if not quoted and re.search(r"\$\(|`", body):
             continue
-        written = [target for s in simples if s.prog == "cat" and body in s.heredocs
+        written = [(s, target) for s in simples if s.prog == "cat" and body in s.heredocs
                    for target in slop.write_targets(s, SH)]
         idle = text_only or bool(written) and all(
-            target.endswith((".md", ".txt")) and not any(target in s.argv[:2] for s in simples) for target in written)
+            target.endswith((".md", ".txt")) and not SH.used_again(target, writer, simples, deadline)
+            for writer, target in written)
         count += len((NONSLOP if idle else NONSLOP_PATH).findall(dequoted(body)))
     return count
 
@@ -1926,7 +1927,7 @@ class Guard:
                 own = simple.argv[1:len(simple.argv) - len(call.args) - 1]
                 expansion = [SH.Simple(argv=["git", *own, *shlex.split(value), *call.args], env=dict(simple.env))]
                 here = self.cwd
-        except ValueError:
+        except (ValueError, SH.OutOfTime):
             return unreadable
         saved = self.cwd
         self.alias_depth += 1
@@ -1966,12 +1967,13 @@ class Guard:
             other.prog for other in self.simples[:self.index]}
         where = Path(os.path.normpath((self.final if made else self.cwd) / expand_home(call.directory or "")))
         paths = args[args.index("--") + 1:] if "--" in args else positional
+        told = [p for p in paths if not isinstance(p, SH.Expanded)]  # a substitution may name anything
         if sub in ("add", "stage"):
             if "n" in shorts or "--dry-run" in longs:
                 return None
             everything = "A" in shorts or SH.has_long(longs, "--all", 3) or SH.has_long(longs, "--no-ignore-removal", 6)
             wide = "-A" if everything and not paths else next(
-                (p for p in paths if p == "*" or (path := self.pathspec(p, where)) is None or inside(where, path)), None)
+                (p for p in told if p == "*" or (path := self.pathspec(p, where)) is None or inside(where, path)), None)
             why = f"`git {sub} {wide}` adds everything, also what is not yours. Add the files you changed by name."
         else:
             if sub == "restore" and ("S" in shorts or SH.has_long(longs, "--staged", 4)) and not (
@@ -1980,9 +1982,9 @@ class Guard:
             if sub == "checkout" and "--" not in args:
                 if shorts & {"b", "B"} or SH.has_long(longs, "--orphan", 4):
                     return None
-                if paths and git_out(["rev-parse", "--verify", "-q", paths[0] + "^{commit}"], where)[0] == 0:
-                    paths = paths[1:]
-            wide = next((p for p in paths if (path := self.pathspec(p, where)) is None
+                if told[:1] == paths[:1] and paths and git_out(["rev-parse", "--verify", "-q", paths[0] + "^{commit}"], where)[0] == 0:
+                    told = [p for p in paths[1:] if p in told]
+            wide = next((p for p in told if (path := self.pathspec(p, where)) is None
                          or path.is_dir() and not path.is_symlink()
                          or re.search(r"[*?\[]", p) and not path.exists()), None)
             why = f"`git {sub}` of `{wide}` discards every change in it. Restore the specific files by name."
@@ -2733,8 +2735,11 @@ class Guard:
         command = tool_input.get("command", "")
         if not isinstance(command, str):
             raise TypeError("command is not a string")
-        return (self.bash_verdict(command) or self.attribution_verdict(command) or self.heavy_verdict(command)
-                or self.polling_verdict(command, bool(tool_input.get("run_in_background"))))
+        try:
+            return (self.bash_verdict(command) or self.attribution_verdict(command) or self.heavy_verdict(command)
+                    or self.polling_verdict(command, bool(tool_input.get("run_in_background"))))
+        except SH.OutOfTime:
+            return self.timeout_verdict()
 
     def heavy_verdict(self, command: str) -> tuple[str, str] | None:
         """A heavy build run without `nonslop heavy`, on Linux, unless machine.toml says `enforce = false`.
@@ -2744,13 +2749,10 @@ class Guard:
             return None
         # the parser reads `command -v gradle` as `gradle`; `type gradle` is the same lookup, and runs nothing
         lookups = machine.LOOKUP_COMMAND.sub("type", command)
-        try:
-            simples = SH.commands(lookups, self.deadline)[0]
-            # what `find -exec` runs, a `sh -c` script included
-            simples += [s for simple in list(simples) for run in machine.find_runs(simple.argv)
-                        for s in SH.commands(shlex.join(run), self.deadline)[0]]
-        except SH.OutOfTime:
-            return None  # bash_verdict already judged what could not be read in time
+        simples = SH.commands(lookups, self.deadline)[0]
+        # what `find -exec` runs, a `sh -c` script included
+        simples += [s for simple in list(simples) for run in machine.find_runs(simple.argv)
+                    for s in SH.commands(shlex.join(run), self.deadline)[0]]
         # only names: the parsed argv has lost the shell's expansions, so it is no command to copy
         names = dict.fromkeys(machine.build_name(simple.argv) for simple in simples if machine.heavy_kind(simple.argv))
         if not names:
@@ -2791,11 +2793,7 @@ class Guard:
                 return None
         except ConfigError:
             pass  # a malformed setting does not turn the rule off
-        try:
-            simples = SH.commands(command, self.deadline)[0]
-        except SH.OutOfTime:
-            return self.timeout_verdict()
-        for simple in simples:
+        for simple in SH.commands(command, self.deadline)[0]:
             if (recorded := recorded_text(simple)) is None:
                 continue
             texts, paths = recorded
@@ -2821,17 +2819,11 @@ class Guard:
         segments = raw_segments(command)
         PUBLIC_OK, self.one_script = only_reads(segments), runs_one_script(segments)
         self.plain_tee = bool(PLAIN_TEE.fullmatch(command))
-        try:
-            simples, docs, scripts = SH.commands(command, self.deadline)
-        except SH.OutOfTime:
-            return self.timeout_verdict()
+        simples, docs, scripts = SH.commands(command, self.deadline)
         self.texts = [command, *scripts]
         # a simple with no words at all is the parser's, from text around a substitution
         text_only = all(not any(s.argv) or s.prog in TEXT_ONLY and not from_xargs(s) for s in simples)
-        try:
-            idle = idle_mentions(command, simples, text_only, self.deadline) if self.subagent else 0
-        except SH.OutOfTime:
-            return self.timeout_verdict()
+        idle = idle_mentions(command, simples, text_only, self.deadline) if self.subagent else 0
         # a relative path is read from where the hook runs, unless the command moves
         moves = any({"cd", "pushd", "popd"} & set(s.argv) for s in simples)
         start = None if moves else self.start

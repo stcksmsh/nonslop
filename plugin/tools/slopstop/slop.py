@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ast
 import fnmatch
+import functools
 import hashlib
 import importlib.util
 import itertools
@@ -1663,9 +1664,14 @@ def manifest_change(root: Path, p: str, old: str, new: str, base: str, cfg: dict
         return "first" if new_gate_passes(root, p, new, base, cfg) else "changed"
     return None if same else "changed"
 
+@functools.lru_cache(maxsize=4)
+def any_glob(patterns: tuple[str, ...]) -> re.Pattern:
+    """One pattern for what any of these globs matches: a long command has thousands of paths to match."""
+    return re.compile("|".join(fnmatch.translate(os.path.normcase(g)) for g in patterns))
+
 def is_protected(p: str, cfg: dict) -> bool:
-    pats = PROTECTED_DEFAULT + list(cfg.get("protected", []))
-    return any(fnmatch.fnmatch(p, g) or fnmatch.fnmatch(Path(p).name, g) for g in pats)
+    gate = any_glob((*PROTECTED_DEFAULT, *cfg.get("protected", [])))
+    return bool(gate.match(os.path.normcase(p)) or gate.match(os.path.normcase(Path(p).name)))
 
 def absent_in(root: Path, base: str, path: str) -> bool:
     """Whether commit `base` has nothing at `path` (with a trailing `/`: below it). False when git cannot tell."""
@@ -2486,21 +2492,24 @@ def write_targets(c, SH) -> list[str]:
         out += [os.path.join(g.directory or "", a) for a in g.args if not a.startswith("-")]
     return out
 
-def gate_path(tok: str, root: Path, cfg: dict, bases: list[Path]) -> str | None:
+def gate_path(tok: str, root: Path, cfg: dict, bases: list[Path], deadline: float = math.inf) -> str | None:
     """The protected path `tok` names, resolved from each directory the command may run in, or None.
-    A directory that holds protected files (`.github`, `.github/workflows`) counts: deleting it deletes them."""
+    A directory that holds protected files (`.github`, `.github/workflows`) counts: deleting it deletes them.
+    TimeoutError past `deadline`."""
     for base in bases:
+        if time.monotonic() > deadline:
+            raise TimeoutError
         t = rel(root, os.path.normpath(base / os.path.expanduser(tok)))
         if t and ("/" in t or "." in t) and (is_protected(t, cfg) or is_protected(t + "/_", cfg)
                                              or any(g.startswith(t + "/") for g in PROTECTED_DEFAULT + list(cfg.get("protected", [])))):
             return t
     return None
 
-def named_gate(text: str, root: Path, cfg: dict, bases: list[Path]) -> str | None:
+def named_gate(text: str, root: Path, cfg: dict, bases: list[Path], deadline: float = math.inf) -> str | None:
     """The first protected path a word of `text` names; a diff's `a/` and `b/` prefixes are dropped."""
     for word in dict.fromkeys(re.findall(r"[\w./@~+-]+", text)):
         for tok in (word, word[2:] if word.startswith(("a/", "b/")) else ""):
-            if tok and (t := gate_path(tok, root, cfg, bases)):
+            if tok and (t := gate_path(tok, root, cfg, bases, deadline)):
                 return t
     return None
 
@@ -2578,6 +2587,11 @@ def prints_lines(c) -> bool:
     return (c.prog == "sed" and c.argv[1:2] == ["-n"] and bool(re.fullmatch(r"[\d,$]+p", "".join(c.argv[2:3])))
             and not any(a.startswith("-") for a in c.argv[3:]))
 
+@functools.lru_cache(maxsize=4)
+def has(pattern: re.Pattern, text: str) -> bool:
+    """Whether `pattern` is in `text`, searched once for all the commands of one text."""
+    return pattern.search(text) is not None
+
 def opaque_text(c, cmd: str, SH) -> str | None:
     """For a command whose writes its arguments do not show, the text that may name what it writes:
     code fed to an interpreter or shell (a heredoc, a pipe), a script's arguments, an awk program that
@@ -2593,7 +2607,7 @@ def opaque_text(c, cmd: str, SH) -> str | None:
     g = SH.git_call(c)
     if g and g.sub in ("apply", "am"):
         return cmd  # a patch on stdin is in the text; patch files are read by patch_reason
-    if XARGS.search(cmd) and c.prog in MUTATE_ALL | MUTATE_LAST | {"sed", "perl", "dd"} and not prints_lines(c):
+    if has(XARGS, cmd) and c.prog in MUTATE_ALL | MUTATE_LAST | {"sed", "perl", "dd"} and not prints_lines(c):
         return cmd
     code = c.prog in INLINE_CODE or re.fullmatch(r"python3(\.\d+)?", c.prog)
     if not code and c.prog not in SH.SHELLS:
@@ -2649,7 +2663,7 @@ def interpreter_text(prog: str, args: list[str], cmd: str, code: bool) -> str | 
             return script_text(a, args[i + 1:])  # a script file
         i += 1
     # the program comes from stdin: a heredoc or a pipe, both somewhere in the command's text
-    return cmd if not code or CODE_WRITES.search(cmd) else None
+    return cmd if not code or has(CODE_WRITES, cmd) else None
 
 def script_text(name: str, args: list[str]) -> str | None:
     """What the script or module `name` visibly writes: all its arguments when it rewrites files, else the
@@ -2779,17 +2793,25 @@ def bash_verdict(cmd: str, root: Path, cfg: dict, cwd: Path | None = None,
                  subagent: bool = False) -> tuple[str, str, str] | None:
     import shellcmd as SH
     try:
-        simples = SH.commands(cmd, time.monotonic() + READ_BUDGET)[0]
-    except SH.OutOfTime:
+        return command_verdict(cmd, root, cfg, cwd, subagent, SH, time.monotonic() + READ_BUDGET)
+    except (SH.OutOfTime, TimeoutError):
         return "gate-bypass", "", ("this command took too long to read, or nests too deeply, so it was not checked; "
                                    "split it into smaller calls")
+
+def command_verdict(cmd: str, root: Path, cfg: dict, cwd: Path | None, subagent: bool, SH,
+                    deadline: float) -> tuple[str, str, str] | None:
+    """bash_verdict within `deadline`. SH.OutOfTime or TimeoutError when that is not enough."""
+    simples = SH.commands(cmd, deadline)[0]
     # A command behind a keyword may not run. So the reading without keywords still counts, and the one
     # with them only adds directories and values to it.
     plain = SH.parse(cmd)
     bases = list(dict.fromkeys(cd_bases(plain, cwd or root) + cd_bases(simples, cwd or root)))
     last = {k: v for c in plain if not c.argv for k, v in c.env.items()}  # `f=path; ... > $f`
     every = assigned_values(simples)
+    gate_in = functools.cache(lambda text: named_gate(text, root, cfg, bases, deadline))
     for c in simples:
+        if time.monotonic() > deadline:
+            raise TimeoutError
         if why := bypass_reason(c, SH):
             return "gate-bypass", "", f"{why}; bypassing git hooks/gates is not allowed, fix the findings instead"
         g = SH.git_call(c)
@@ -2798,18 +2820,18 @@ def bash_verdict(cmd: str, root: Path, cfg: dict, cwd: Path | None = None,
         targets = c.writes if restores and not untracks else write_targets(c, SH)
         for target, tok in ((t, word) for t in targets for word in spellings(t, last, every)):
             if "$" in tok:
-                if t := named_gate(cmd, root, cfg, bases):
+                if t := gate_in(cmd):
                     return "gate-tampered", t, (f"a write to `{tok}`, a variable this hook cannot resolve, in a command "
                                                 f"that names the protected gate file `{t}`; write to literal paths")
                 continue
             if untracks and target not in c.writes and never_committed(tok, root, cfg, bases):
                 continue
-            if t := gate_path(tok, root, cfg, bases):
+            if t := gate_path(tok, root, cfg, bases, deadline):
                 return "gate-tampered", t, f"shell write touching protected gate file `{t}`"
         if ((g and g.sub in ("apply", "am")) or c.prog == "patch") and (
                 hit := patch_reason(c, g if c.prog != "patch" else None, root, cfg, bases, subagent)):
             return "gate-tampered", hit[0], hit[1]
-        if (text := opaque_text(c, cmd, SH)) is not None and (t := named_gate(text, root, cfg, bases)):
+        if (text := opaque_text(c, cmd, SH)) is not None and (t := gate_in(text)):
             return "gate-tampered", t, (f"`{c.prog}` here runs code or deletes files that this hook cannot follow, in a "
                                         f"command that names the protected gate file `{t}`")
     return None

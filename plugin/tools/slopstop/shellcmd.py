@@ -10,6 +10,7 @@ shell run; both hooks call it. What it cannot see (variables, globs, a program s
 """
 from __future__ import annotations
 
+import fnmatch
 import itertools
 import os
 import re
@@ -89,6 +90,30 @@ class Simple:
         return self.argv[0].rsplit("/", 1)[-1] if self.argv else ""
 
 
+def matching_paren(text: str, start: int) -> int:
+    """Where the `)` stands that closes the `(` before `start`, else the end of `text`."""
+    depth, j, quote = 1, start, ""
+    while j < len(text):
+        c = text[j]
+        if quote:
+            if c == "\\" and quote == '"':
+                j += 1
+            elif c == quote:
+                quote = ""
+        elif c in "'\"":
+            quote = c
+        elif c == "\\":
+            j += 1
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return j
+        j += 1
+    return len(text)
+
+
 def _lex(text: str, bodies: list[tuple[int, str]] | None = None) -> tuple[list[tuple[str, str]], list[str]]:
     """Tokens as (kind, text) with kind 'w' (word) or 'o' (operator), plus the bodies of command
     substitutions found on the way. Each heredoc body goes to `bodies`, when given, with the index of
@@ -108,33 +133,11 @@ def _lex(text: str, bodies: list[tuple[int, str]] | None = None) -> tuple[list[t
             word.clear()
             in_word, expanded = False, outside
 
-    def matching_paren(start: int) -> int:
-        depth, j, quote = 1, start, ""
-        while j < n:
-            c = text[j]
-            if quote:
-                if c == "\\" and quote == '"':
-                    j += 1
-                elif c == quote:
-                    quote = ""
-            elif c in "'\"":
-                quote = c
-            elif c == "\\":
-                j += 1
-            elif c == "(":
-                depth += 1
-            elif c == ")":
-                depth -= 1
-                if depth == 0:
-                    return j
-            j += 1
-        return n
-
     def substitution(j: int) -> int:
         """`text[j]` is the `(` of `$(`; record the body, return the index after the `)`."""
         nonlocal expanded
         expanded = True
-        end = matching_paren(j + 1)
+        end = matching_paren(text, j + 1)
         subs.append(text[j + 1:end])
         return end + 1
 
@@ -286,9 +289,12 @@ def _past_keywords(argv: list[str], env: dict[str, str]) -> list[str]:
 
 def parse(command: str, _depth: int = 0, keywords: bool = False) -> list[Simple]:
     """Every simple command in `command`, including those in substitutions and `sh -c` bodies, after
-    those around them. `keywords` reads each command from behind the shell keywords in front of it."""
-    if _depth > 2 * MAX_DEPTH or not isinstance(command, str):
+    those around them. `keywords` reads each command from behind the shell keywords in front of it.
+    Raises OutOfTime for a script nested too deeply, rather than leave it unread."""
+    if not isinstance(command, str):
         return []
+    if _depth > 2 * MAX_DEPTH:
+        raise OutOfTime
     bodies: list[tuple[int, str]] = []
     tokens, subs = _lex(command, bodies)
     fed = {}  # token index -> heredoc bodies given to the command that token is in
@@ -421,7 +427,7 @@ def substitutions(body: str, deadline: float) -> list[str]:
         if body.startswith("$(", i):
             if time.monotonic() > deadline:
                 raise OutOfTime
-            found += _lex(body[i:])[1][:1]
+            found.append(body[i + 2:matching_paren(body, i + 2)])
     ticks = [i for i, c in enumerate(body) if c == "`"]
     return found + [body[a + 1:b] for a, b in itertools.pairwise(ticks)]
 
@@ -473,13 +479,11 @@ def with_runners(simples: list[Simple], deadline: float, seen: dict | None = Non
     """`simples` plus, for each runner among them, the commands it runs (also inside `sh -c` bodies),
     carrying the runner's environment and redirections. A command already read at this depth or
     above is not read again: the readings of nested runners overlap, and reading each anew grows
-    exponentially."""
+    exponentially. One not read yet past MAX_DEPTH runners raises OutOfTime."""
     seen = {} if seen is None else seen
     out = []
     for simple in simples:
         out.append(simple)
-        if depth >= MAX_DEPTH:
-            continue
         for argv in runner_reads(simple):
             if time.monotonic() > deadline:
                 raise OutOfTime
@@ -487,6 +491,8 @@ def with_runners(simples: list[Simple], deadline: float, seen: dict | None = Non
                    tuple(sorted(simple.env.items())))
             if seen.get(key, depth + 1) <= depth:
                 continue
+            if depth >= MAX_DEPTH:
+                raise OutOfTime
             seen[key] = depth
             read = _unwrapped(Simple(argv, dict(simple.env), list(simple.writes), list(simple.reads)), True)
             body = shell_body(read)
@@ -495,19 +501,82 @@ def with_runners(simples: list[Simple], deadline: float, seen: dict | None = Non
     return out
 
 
+def waits_for_script(simple: Simple) -> bool:
+    """Whether a shell call (see runs_stdin) may run text that its words do not name: from a pipe, a
+    substitution, a variable, a glob or xargs. Not `bash t.sh`, nor `bash <<E`, whose text is its own."""
+    words = (shell_argv(simple) or simple.argv)[1:]
+    if any(isinstance(w, Expanded) or re.search(r"[$`*?\[{]", w) for w in [*words, *simple.reads]):
+        return shell_body(simple) is None or any(isinstance(w, Expanded) or re.search(r"[$`]", w) for w in words)
+    if "xargs" in (w.rsplit("/", 1)[-1] for w in simple.prefix):
+        return True
+    named = shell_body(simple) is not None or any(
+        not w.startswith(("-", "+", "/dev/", "/proc/")) for w in words) and not {"-s", "-"} & set(words)
+    return not (named or simple.reads or simple.heredocs)
+
+
+def used_again(target: str, writer: Simple, simples: list[Simple], deadline: float) -> bool:
+    """Whether a file that `writer` writes may be used by another command: its name stands in one of
+    their words, sources or heredocs, or a glob, a variable, a substitution, xargs or its directory may
+    give it. Only a plain literal `target` can be told."""
+    if isinstance(target, Expanded) or re.search(r"[$`*?\[{]", target) or target.startswith(("/dev/", "/proc/")):
+        return target != "/dev/null"
+    path = os.path.normpath(target)
+    name = os.path.basename(path)
+    for other in simples:
+        if time.monotonic() > deadline:
+            raise OutOfTime
+        if other is writer:
+            continue
+        if any(name in text for text in [*other.argv, *other.reads, *other.env.values(), *other.heredocs]):
+            return True
+        if any(w.rsplit("/", 1)[-1] == "xargs" for w in other.prefix):
+            return True
+        if other.prog in ("cd", "pushd", "mkdir", "echo", "printf"):
+            continue
+        for word in [*other.argv, *other.reads]:
+            if (isinstance(word, Expanded) or re.search(r"[$`{]", word) or word in (".", "./", "..", "/")
+                    or path.startswith(os.path.normpath(word or "-") + "/")
+                    or any(fnmatch.fnmatchcase(name, part) for part in re.split(r"[\s/=:,'\"]+", word)
+                           if re.search(r"[*?\[]", part))):
+                return True
+    return False
+
+
+def scripts_fed(docs: list[tuple[str, bool]], simples: list[Simple], deadline: float) -> list[str]:
+    """The heredoc bodies of `docs` that a shell among `simples` runs, or may run. A body is only text
+    when no shell waits for a script from elsewhere, the command it is given to is known and names no
+    shell, and no file that command names is used again."""
+    shells = [simple for simple in simples if runs_stdin(simple)]
+    if not shells:
+        return []
+    if any(map(waits_for_script, shells)):
+        return [body for body, _ in docs]
+    given: dict[str, list[Simple]] = {}
+    for simple in simples:
+        for body in simple.heredocs:
+            given.setdefault(body, []).append(simple)
+
+    def text(simple: Simple) -> bool:
+        return (bool(simple.prog) and not runs_stdin(simple)
+                and not any(w.rsplit("/", 1)[-1] in SHELLS for w in [*simple.argv, *simple.prefix])
+                and not any(used_again(target, simple, simples, deadline) for target in
+                            [*simple.writes, *(w for w in simple.argv[1:] if not w.startswith("-"))]))
+
+    return [body for body, _ in docs if not (body in given and all(map(text, given[body])))]
+
+
 def commands(command: str, deadline: float, depth: int = 0) -> tuple[list[Simple], list[tuple[str, bool]], list[str]]:
     """What a shell runs for `command`, as one reader for every hook: every simple command, each from
     behind the shell keywords and runners in front of it; the heredocs (body, quoted delimiter); and the
     scripts run from those, already read into the commands: the substitutions of an unquoted body, and
-    all of a body fed to a shell, `source` or `eval`. Raises OutOfTime past `deadline`, or for a script
-    nested deeper than MAX_DEPTH, rather than leave some of it unread."""
+    all of a body fed to a shell, `source` or `eval` (see scripts_fed). Raises OutOfTime past
+    `deadline`, or for a script nested deeper than MAX_DEPTH, rather than leave some of it unread."""
     if time.monotonic() > deadline:
         raise OutOfTime
     simples = with_runners(parse(command, keywords=True), deadline)
     docs = heredocs(command, deadline)
     scripts = [sub for body, quoted in docs if not quoted for sub in substitutions(body, deadline)]
-    if any(map(runs_stdin, simples)):
-        scripts += [body for body, _ in docs]
+    scripts += scripts_fed(docs, simples, deadline)
     if scripts and depth >= MAX_DEPTH:
         raise OutOfTime
     for script in list(scripts):

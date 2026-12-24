@@ -532,11 +532,18 @@ each other rule change.
   busybox, package runners (`uv run`, `npx`, `npm exec`, `pnpm exec|dlx`, `yarn exec`) and in a heredoc
   fed to a shell. The lists and the unwrapping moved here from nonslop's `guard.py`, which now calls it.
 - A runner option it does not know is read both with and without a value. Past the deadline, or nested
-  too deeply, it raises `OutOfTime` rather than leave a part unread.
+  too deeply (heredocs, `eval`, substitutions or runners), it raises `OutOfTime` rather than leave a
+  part unread.
+- With a shell elsewhere in the command, a heredoc is read as a script unless it is given to a known
+  command that is no shell and no file that command names is used again (`used_again`: its name, its
+  directory, or a glob, variable or substitution that may give it). So text written to a note passes.
 
 `slop.py`: `bash_verdict` judges those commands, so `--no-verify` or a gate file write behind a runner,
-`fish -c`, `busybox sh -c` or `bash <<E` is refused, as is a command that cannot be read in time.
+`fish -c`, `busybox sh -c` or `bash <<E` is refused, as is a command that cannot be read in time. The
+time budget covers judging the commands too, and the searches of the whole text (`xargs`, code that
+writes) and the gate patterns run once, not once per command, so a long script stays fast.
 
 `README.md`: which directories given to `git rm --cached` are caught.
 
-`selftest.py`: `reach_checks` has a case for each wrapper that was missed, and one nested too deeply.
+`selftest.py`: `reach_checks` has a case for each wrapper that was missed, for one nested too deeply,
+for a heredoc written to a file beside a shell, and for a script of 8000 lines.

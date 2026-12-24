@@ -1151,11 +1151,20 @@ def reach_checks(check, slop) -> None:
                                  ("bash <<'E'\ngit push --no-verify\nE", True),
                                  ("cat <<'E'\ngit push --no-verify\nE", False),
                                  ("bash <<A\nbash <<B\nbash <<C\nbash <<D\nbash <<E\nls\nE\nD\nC\nB\nA", True),
+                                 ("npx npx npx npx git push --no-verify", True),
+                                 ("$(" * 8 + "git push --no-verify" + ")" * 8, True),
+                                 ("cat > n.md <<'E'\ngit push --no-verify\nE\nbash t.sh", False),
+                                 ("cat > n.sh <<'E'\ngit push --no-verify\nE\nbash n.sh", True),
+                                 ("cat > n.sh <<'E'\ngit push --no-verify\nE\nbash *.sh", True),
                                  ("f=ruff.toml; if false; then f=/tmp/x; fi; sed -i s/a/b/ $f", True),
                                  ("cd .github; if false; then cd /tmp; fi; cd workflows; rm ci.yml", True),
                                  ("f=/tmp/x; sed -i s/a/b/ $f", False)):
             hit = slop.bash_verdict(command, root, cfg)
             check(f"{'refuses' if refused else 'passes'} `{command}`", bool(hit) == refused, hit)
+        began = time.process_time()
+        hit = slop.bash_verdict("bash <<'E'\n" + "\n".join(f"echo line {i}" for i in range(8000)) + "\nE", root, cfg)
+        spent = time.process_time() - began
+        check("reads 8000 lines on a shell's stdin in under 8 s", not hit and spent < 8, f"{spent:.1f} s {hit}")
         cases = (("new/conftest.py", "import os\n", "warn"),
                  ("hook/conftest.py", "def pytest_runtest_call():\n    pass\n", "block"),
                  ("new/jest.config.js", "1;\n", "warn"), ("app/jest.config.js", "1;\n", "block"),

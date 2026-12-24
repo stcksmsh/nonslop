@@ -1,6 +1,7 @@
 """The one shell reader both hooks use (shellcmd.commands): a command behind any wrapper it knows is judged by
 the guard and by slopstop alike, and a word that nothing runs, or another part's links, refuses nothing.
 """
+import shlex
 import sys
 import time
 from pathlib import Path
@@ -82,6 +83,56 @@ def test_limits(repo: Path) -> None:
     except SH.OutOfTime:
         raised = True
     check("the reader stops at its deadline", raised)
+    cfg = slop.load_config(repo)
+    for name, wrap in [("eval", lambda text: f"eval {shlex.quote(text)}"), ("$( )", lambda text: f"echo $({text})"),
+                       ("npx", lambda text: f"npx {text}")]:
+        for times in range(1, 10):
+            ours, theirs = GUARD_REFUSES, SLOP_REFUSES
+            for _ in range(times):
+                ours, theirs = wrap(ours), wrap(theirs)
+            check(f"slopstop refuses --no-verify behind {times} {name}", bool(slop.bash_verdict(theirs, repo, cfg)))
+            check(f"guard refuses a force push behind {times} {name}", judge(repo, ours) != "")
+    check("both hooks still read a command behind three runners",
+          judge(repo, "npx npx npx tsc") == "" and not slop.bash_verdict("npx npx npx tsc", repo, cfg))
+
+
+def test_long_heredoc(repo: Path) -> None:
+    """A script on a shell's stdin takes time in proportion to its length, and slopstop's budget ends its check."""
+    cfg = slop.load_config(repo)
+    for line in ("echo line {}", "python3 -", "sed -n 1,3p f{}"):
+        script = "bash <<'E'\n" + "\n".join(line.format(i) for i in range(8000)) + "\nE"
+        for name, verdict in [("guard", lambda: judge(repo, script)), ("slopstop", lambda: slop.bash_verdict(script, repo, cfg))]:
+            began = time.process_time()
+            hit = verdict()
+            spent = time.process_time() - began
+            check(f"{name} reads 8000 lines of `{line}` in under 8 s", not hit and spent < 8, f"{spent:.1f} s {hit}")
+    budget, slop.READ_BUDGET = slop.READ_BUDGET, 0.5
+    try:
+        found = slop.bash_verdict("bash <<'E'\n" + "\n".join(f"cd d{i}; rm f{i}" for i in range(1500)) + "\nE", repo, cfg)
+    finally:
+        slop.READ_BUDGET = budget
+    check("slopstop refuses what its budget does not cover", bool(found) and "too long to read" in found[2], found)
+
+
+def test_written_heredoc(repo: Path) -> None:
+    """slopstop reads a heredoc as a script when a shell may run it, not when one runs elsewhere."""
+    cfg = slop.load_config(repo)
+    body = f"<<'E'\n{SLOP_REFUSES} skips hooks\nE\n"
+    for command in [f"cat > docs/n.md {body}bash docs/t.sh", f"mkdir -p docs && cat > docs/n.md {body}sh -c 'make x'",
+                    f"tee docs/n.md {body}bash docs/t.sh arg", f"bash t.sh; python3 - {body}",
+                    f"cat > n.md {body}bash <<'F'\nmake x\nF"]:
+        found = slop.bash_verdict(command, repo, cfg)
+        check(f"slopstop allows `{command}`", not found, found)
+    for command in [f"cat > s.sh {body}bash s.sh", f"cat > s.sh {body}bash < s.sh", f"tee s.sh {body}bash ./s.sh",
+                    f"cat > s.sh {body}cat s.sh | bash", f"cat > s.sh {body}bash *.sh", f"cat > s.sh {body}bash $f",
+                    f"cat > s.sh {body}cp s.sh t.sh; bash t.sh", f"cat > d/s.sh {body}cat d/* | bash -s",
+                    f"cat > d/s.sh {body}cd d; bash s.sh", f"cat > $f {body}bash t.sh", f"cat > s.sh {body}ls | xargs bash",
+                    f"cat > s.sh {body}bash $(ls)", f"cat > s.sh {body}cp -r . /x; bash /x/t.sh", f"bash {body}",
+                    f"cat {body.replace(chr(10), ' | bash' + chr(10), 1)}", f"{{ cat; bash t.sh; }} {body}",
+                    f"cat {body.replace(chr(10), ' | tee x | bash' + chr(10), 1)}", f"cat > s.sh {body}bash -c '. ./s.sh'",
+                    f"cat > >(bash) {body}", f"ssh host bash {body}bash t.sh"]:
+        found = slop.bash_verdict(command, repo, cfg)
+        check(f"slopstop refuses `{command}`", bool(found) and found[0] == "gate-bypass", found)
 
 
 def test_mentions(repo: Path) -> None:
@@ -97,14 +148,20 @@ def test_mentions(repo: Path) -> None:
                     "echo nonslop:builder; python3 t.py", "python3 t.py --agent nonslop:reviewer",
                     "git add src/a.py && git commit -m 'nonslop:builder x'",
                     "cat > t.py <<'E'\nP = 'x/nonslop'\nE\npython3 t.py", "python3 - <<'E'\nP = 'x/nonslop'\nE",
-                    f"cat > n.md {body}python3 t.py"]:
+                    f"cat > n.md {body}python3 t.py", f"mkdir -p d && cat > d/n.md {body}cd d && python3 t.py",
+                    f"cat > n.md {body}python3 t.py *.py"]:
         hit = judge(repo, command, "a1")
         check(f"guard allows a subagent `{command}`", hit == "", hit)
     for command in ["sed -i s/a/b/ plugin/cli/nonslop", "sed -n -i 1,2p plugin/cli/nonslop",
                     "sed -n '1,2w x' plugin/cli/nonslop", "nonslop:x; python3 t.py", "xargs /srv/nonslop < f",
                     "parallel /srv/nonslop", "echo /srv/nonslop slice new | sh", "python3 -m x /srv/nonslop",
                     f"cat > s.sh {body}sh s.sh", f"cat > s.md {body}. s.md", f"cat > s.md {body}python3 s.md",
-                    f"cat > s.sh {body}chmod +x s.sh && ./s.sh", "cat <<'E' | sh\nnonslop slice new\nE", "bash <<'E'\n/srv/nonslop status\nE",
+                    f"cat > s.sh {body}chmod +x s.sh && ./s.sh",
+                    *(f"cat > d/s.txt {body}{run}" for run in (
+                        "chmod +x d/s.txt && ./d/s.txt", "python3 -u d/s.txt", "python3 < d/s.txt", "python3 d/*", "python3 d/s.???",
+                        "cd d; python3 *.txt", "python3 $f", "python3 $(ls d/*)", "python3 d", "python3 -m x .", "cp d/s.txt x; python3 x",
+                        "f=d/s.txt; python3 $f", "perl -e 'do \"./d/s.txt\"'", "python3 <<'F'\nopen('d/s.txt')\nF")),
+                    f"cat > $f {body}python3 t.py", "cat <<'E' | sh\nnonslop slice new\nE", "bash <<'E'\n/srv/nonslop status\nE",
                     "python3 - <<'E'\nrun(['nonslop', 'slice', 'close', 'x'])\nE",
                     "python3 - <<'E'\nrun(['/srv/nonslop', 'slice', 'close', 'x'])\nE",
                     "python3 - <<'E'\nrun(['plugin/cli/nonslop', 'status'])\nE",
@@ -149,7 +206,9 @@ def test_git_by_name(repo: Path) -> None:
                "git restore -- src/a.py src", "git checkout -- src", "git checkout HEAD -- src", "git checkout HEAD src",
                "git checkout src", "cd src && git restore ../src", "git -C src checkout -- ../src", "uv run git restore src",
                "git add -A", "git add --all", "git add --al", "git add .", "git add ./", "git add :/", "git add -- .",
-               "git add -A .", "git add *", "git stage -A", "cd src && git add -A", "cd src && git add ..", "git -C src add ."]
+               "git add -A .", "git add *", "git stage -A", "cd src && git add -A", "cd src && git add ..", "git -C src add .",
+               "git add ':!docs'", "git add -u .", "git add $(cat l) .", "git restore $(cat l) src",
+               "git checkout $(git rev-parse HEAD) src"]
     for command in refused:
         hit = judge(tree, command, "a1")
         check(f"guard refuses a builder `{command}`", hit.startswith("destructive-git"), hit)
@@ -160,7 +219,13 @@ def test_git_by_name(repo: Path) -> None:
                     "git checkout HEAD -- src/a.py", "git checkout HEAD src/a.py", "git restore 'src/*'",
                     "git restore --staged src/a.py", "git restore --staged src", "git checkout -b src",
                     "git checkout claude/names", "git add src/a.py", "git add src", "git add -A src/a.py", "git add -u",
-                    "git add -n .", "git -C src add a.py"]:
+                    "git add -n .", "git -C src add a.py",
+                    # what a substitution prints is not known: this rule is for slips, not a sandbox
+                    "git add $(git diff --name-only)", "git add $(cat list.txt)", "git add -A $(cat list.txt)", "git add `cat l`",
+                    "git restore $(git diff --name-only)", "git restore --source $(git rev-parse HEAD) src/a.py",
+                    "git checkout -q $(git rev-parse HEAD)", "git checkout $(git rev-parse HEAD) -- src/a.py",
+                    "git checkout -- $(git diff --name-only)", 'git add "$(git rev-parse --show-toplevel)"',
+                    'git restore "$(pwd)/src"']:
         hit = judge(tree, command, "a1")
         check(f"guard allows a builder `{command}`", hit == "", hit)
     fixture = tree / ".claude" / "tmp" / "fixture"
@@ -191,6 +256,8 @@ def run_tests(work: Path):
     test_git_by_name(repo)
     test_removals(repo, outside)
     test_limits(repo)
+    test_long_heredoc(repo)
+    test_written_heredoc(repo)
 
 
 def main():
