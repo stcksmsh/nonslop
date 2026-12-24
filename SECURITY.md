@@ -14,4 +14,4 @@ The hooks see the built-in tools they are registered for (`Bash`, `Edit`, `Write
 
 ## Cloned repositories
 
-A `.nonslop.toml` in a repository you clone can run commands (`[commands]`, run as gates) and switch checks off. A line at session start names some of what it does, not all of it. Read the file, and the repository's `.claude/settings.json`, before you start Claude Code there with the plugin enabled.
+A `.nonslop.toml` in a repository you clone can run commands (`[commands]`: the gates and the clean command) and switch checks off. A line at session start names some of what it does, not all of it. Read the file, and the repository's `.claude/settings.json`, before you start Claude Code there with the plugin enabled.

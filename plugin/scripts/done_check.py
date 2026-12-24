@@ -16,7 +16,7 @@ They share PLAIN_BUDGET_S, a gate that does not end in it never blocks and is no
 started again, one set of failing gates blocks once per session and never while
 stop_hook_active is set. It writes no slice record.
 
-When origin's URL shows it is not on GitHub (a local path, `file://`, or a known other
+When every remote's URL shows it is not on GitHub (a local path, `file://`, or a known other
 host), there is no pull request to look up: that check is skipped with a note. An unknown
 host, which may be GitHub Enterprise, is checked as GitHub.
 
@@ -141,13 +141,8 @@ def upstream_branch(cwd: Path, base: str = "") -> str:
 OTHER_HOSTS = ("gitlab.com", "bitbucket.org", "codeberg.org", "git.sr.ht", "dev.azure.com", "ssh.dev.azure.com")
 
 
-def non_github_origin(cwd: Path) -> str:
-    """What origin is when its URL alone shows it is not on GitHub, else "" (also without an origin).
-
-    The URL is read as configured: `url.*.insteadOf` rewrites where git connects, not which forge is named."""
-    code, url = git_out(["config", "--get", "remote.origin.url"], cwd)
-    if code != 0:
-        return ""
+def off_github(url: str) -> str:
+    """What `url` is when it alone shows it is not on GitHub, else ""."""
     if "://" in url:
         try:
             parts = urlsplit(url)
@@ -156,13 +151,25 @@ def non_github_origin(cwd: Path) -> str:
             return ""
         if parts.scheme == "file":
             return "a local path"
+    elif url.startswith(("/", "./", "../", "~")) or re.match(r"[A-Za-z]:[\\/]", url):
+        return "a local path"
     else:
-        # `[user@]host:path` is ssh; without a colon before the first slash it is a path, as is a drive letter
+        # `[user@]host:path` is ssh; any other form, an `insteadOf` shorthand included, may be GitHub
         head, colon, _ = url.split("/", 1)[0].partition(":")
-        if not colon or len(head) == 1:
-            return "a local path"
-        host = head.rsplit("@", 1)[-1].lower()
+        host = head.rsplit("@", 1)[-1].lower() if colon else ""
     return f"on {host}" if host in OTHER_HOSTS or host.startswith("gitlab.") else ""
+
+
+def non_github_origin(cwd: Path) -> str:
+    """What origin is when there is one and every remote's URL shows it is not on GitHub, else "".
+
+    URLs are read as configured: `url.*.insteadOf` rewrites where git connects, not which forge is named. Any
+    remote or push URL can be where the pull request is opened, so one that may be GitHub keeps the check."""
+    out = git_out(["config", "--get-regexp", r"^remote\..*\.(url|pushurl)$"], cwd)[1]
+    urls = [line.partition(" ") for line in out.splitlines()]
+    found = [off_github(url) for _, _, url in urls]
+    origin = [what for (key, _, _), what in zip(urls, found) if key == "remote.origin.url"]
+    return origin[0] if origin and all(found) else ""
 
 
 def check_pr(cwd: Path, branch: str, base: str = "") -> tuple[str | None, bool]:

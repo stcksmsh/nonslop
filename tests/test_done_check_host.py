@@ -85,11 +85,12 @@ def hosts_by_url(work: Path) -> None:
     git(work, "init", "-q", str(repo))
     check("without an origin nothing is decided", done_check.non_github_origin(repo) == "")
     git(repo, "remote", "add", "origin", "x")
-    skipped = ("/srv/git/r.git", "../r.git", "r.git", "file:///srv/r.git", "C:/git/r.git", "git@gitlab.com:o/r.git",
+    skipped = ("/srv/git/r.git", "../r.git", "./r.git", "~/r.git", "file:///srv/r.git", "C:/git/r.git",
+               "C:\\git\\r.git", "git@gitlab.com:o/r.git",
                "ssh://git@bitbucket.org/o/r.git", "https://codeberg.org/o/r", "https://git.sr.ht/~o/r",
                "https://me@dev.azure.com/o/p/_git/r", "git@ssh.dev.azure.com:v3/o/p/r", "https://GitLab.example.org/o/r",
                "gitlab.example.org:o/r.git")
-    kept = ("https://github.com/o/r.git", "git@github.com:o/r.git", "ssh://git@ssh.github.com:443/o/r.git",
+    kept = ("r.git", "gh/o/r", "g:o/r", "https://github.com/o/r.git", "git@github.com:o/r.git", "ssh://git@ssh.github.com:443/o/r.git",
             "https://github.example.com/o/r", "git@work-alias:o/r.git", "https://git.example.org/gitlab.com/r",
             "https://notgitlab.com/o/r", "http://[broken/r")
     wrong = []
@@ -104,11 +105,39 @@ def hosts_by_url(work: Path) -> None:
           done_check.non_github_origin(repo) == "")
 
 
+def every_url_counts(work: Path) -> None:
+    repo = work / "remotes"
+    git(work, "init", "-q", str(repo))
+    github, gitlab, local = "https://github.com/o/r.git", "https://gitlab.com/o/r.git", "/srv/git/r.git"
+    cases = {
+        "a second origin url on gitlab.com": ([("remote.origin.url", github), ("remote.origin.url", gitlab)], False),
+        "a one-letter ssh alias": ([("remote.origin.url", "g:o/r")], False),
+        "a shorthand with a slash": ([("remote.origin.url", "gh/o/r"),
+                                      ("url.https://github.com/.insteadOf", "gh/")], False),
+        "a local origin with a github.com pushurl": ([("remote.origin.url", local),
+                                                      ("remote.origin.pushurl", github)], False),
+        "a gitlab.com origin beside a github.com remote": ([("remote.origin.url", gitlab),
+                                                            ("remote.up.url", github)], False),
+        "no origin": ([("remote.up.url", gitlab)], False),
+        "a local origin alone": ([("remote.origin.url", local)], True),
+        "a gitlab.com origin alone": ([("remote.origin.url", gitlab)], True),
+    }
+    config = repo / ".git" / "config"
+    empty = config.read_text(encoding="utf-8")
+    for name, (entries, skipped) in cases.items():
+        config.write_text(empty, encoding="utf-8")
+        for key, value in entries:
+            git(repo, "config", "--add", key, value)
+        where = done_check.non_github_origin(repo)
+        check(f"the pull request check is {'skipped' if skipped else 'run'} for {name}", bool(where) == skipped, where)
+
+
 def body(work: Path) -> None:
     env = fake_tools(work)
     skips_without_github(work, env)
     github_still_refused(work, env)
     hosts_by_url(work)
+    every_url_counts(work)
 
 
 if __name__ == "__main__":

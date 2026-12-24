@@ -95,7 +95,7 @@ Every table and key the code reads. This is the reference; [docs/workflow.md, Co
 | `[slice]` | `max_in_flight` | `1` | Most open slices; `slice new` refuses another | stable |
 | `[slice]` | `max_review_rounds` | `2` | Must-fix review rounds before `slice review` prints `ESCALATE:` and `status` asks for an owner decision | stable |
 | `[done]` | `branch_prefix` | `"claude/"` | Branches the finish checks and the merge guard treat as slices | stable |
-| `[done]` | `require` | `["clean_tree", "pushed", "pr"]` | Finish checks a slice must pass; `pr` is skipped when the URL of `origin` shows it is not on GitHub ([workflow](workflow.md#hooks)) | stable |
+| `[done]` | `require` | `["clean_tree", "pushed", "pr"]` | Finish checks a slice must pass; `pr` is skipped when the URL of every remote shows it is not on GitHub ([workflow](workflow.md#hooks)) | stable |
 | `[done]` | `run` | `[]` | `[commands]` keys run as gates before a slice may end | stable |
 | `[done]` | `gate_timeout_s` | `1800` | Seconds one gate may run; all the gates of one run share a 1800 s deadline, so a gate gets less when less is left | stable |
 | `[done]` | `auto_clean` | `false` | Run `[commands] clean` once a slice passes | stable |

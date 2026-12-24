@@ -28,7 +28,7 @@ Agents commit and push by themselves. A builder pushes its branch and opens the 
 - Python 3.11 or newer (`tomllib`) and git.
 - Developed and tested on Linux; `heavy`, `machine` and `gate` limit nothing elsewhere, and macOS and Windows are untested.
 - `gh`, authenticated, for anything that reads pull requests or CI: the PR and CI columns of `nonslop status`, the `pr` finish check, the merge guard, `nonslop clean`.
-- A GitHub repository, for the coordinator workflow. With another `origin` (GitLab, Bitbucket, Codeberg, a local path) use the rules, the guard, the slop checks and your gates: the finish checks skip the pull request check, and `nonslop doctor` says so. The host is read from the URL alone, so a host it does not know is checked as GitHub (Enterprise); on such a self-hosted forge set `[done] require = ["clean_tree", "pushed"]`.
+- A GitHub repository, for the coordinator workflow. With another `origin` (GitLab, Bitbucket, Codeberg, a local path) use the rules, the guard, the slop checks and your gates: the finish checks skip the pull request check, and `nonslop doctor` says so. All remotes count: the check is skipped only when every remote and push URL, as configured, shows it is not on GitHub. A URL it does not recognise is checked as GitHub (Enterprise); on such a self-hosted forge set `[done] require = ["clean_tree", "pushed"]`.
 - Optional checkers, used when present and skipped silently otherwise: `ast-grep` (`pip install ast-grep-cli`), `ruff`, `jscpd`, `gitleaks`, `shellcheck`, and each language's own linter. `nonslop doctor` lists which ones it found. Without `ast-grep` some rules do not run; for example a test with no assertion is not flagged.
 
 ## Install
@@ -87,7 +87,7 @@ nonslop check                   # what an agent would be told about the current 
 
 Then start Claude Code in the repository, run `/nonslop:coordinator`, and tell it what you want built.
 
-`init` puts the deny rules and the plugin entry in `.claude/settings.json`, which you commit, and the allow rules in `.claude/settings.local.json`, which stays yours: each teammate runs `nonslop init` for their own. A `.nonslop.toml` in a repository you clone can run commands and switch checks off. A line at session start names the commands it runs at Stop and the slop, guard and merge-guard switches it turns off; it does not name `[verify] run`, `[done] require` or `[merge] require`, so read the file before you run agents in that repository.
+`init` puts the deny rules and the plugin entry in `.claude/settings.json`, which you commit, and the allow rules in `.claude/settings.local.json`, which stays yours: each teammate runs `nonslop init` for their own. A `.nonslop.toml` in a repository you clone can run commands and switch checks off. A line at session start names some of that: the `[done].run` commands run at Stop and the plain-session, slop, guard and merge-guard switches it turns off. It leaves out other things, among them `[commands] clean` (run at finish with `[done] auto_clean = true`), `[verify] run` and `setup`, `[done] require` and `[merge] require`, so read the file before you run agents in that repository.
 
 Two things trip people up. Commit `.nonslop.toml` and `.claude/settings.json` before you run `nonslop check`: until then they count as a changed gate and show as `gate-tampered`. And ignore build output (`__pycache__/`, `target/`, `node_modules/`) in `.gitignore`, or `nonslop status` reports the checkout `DIRTY`.
 
