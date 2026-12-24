@@ -1286,13 +1286,32 @@ def gate_change(fd: FileDiff, root: Path, cfg: dict) -> Finding:
     """The finding for a protected file the diff adds or edits: advisory when new_gate_passes."""
     text = current_text(fd, root)
     # a staged diff is against HEAD, which holds the files this branch already added
-    base = resolve_base(root, cfg) if fd.staged else fd.base
+    base = resolve_base(root, cfg) if fd.staged or not fd.base else fd.base
     line = min(fd.added) if fd.added else 1
     if text is not None and new_gate_passes(root, fd.path, text, base, cfg):
-        return Finding("gate-tampered", fd.path, line, "new test setup or example config file", sev="warn",
+        return Finding("gate-tampered", fd.path, line, "new gate file", sev="warn",
                        hint="reviewer: check that it changes nothing that judges existing code")
     return Finding("gate-tampered", fd.path, line, "lint/CI/hook config changed",
                    hint="revert; only the human edits gates")
+
+def manifest_findings(fd: FileDiff, root: Path, cfg: dict) -> list[Finding]:
+    """The finding for a manifest whose gate settings the diff adds or changes."""
+    p, name = fd.path, Path(fd.path).name
+    if name not in MANIFEST_LINT:
+        return []
+    old = sh(["git", "show", f"{fd.base}:{p}"], root).stdout if fd.base else ""
+    new = current_text(fd, root) or ""
+    base = resolve_base(root, cfg) if fd.staged or not fd.base else fd.base
+    change = manifest_change(root, p, old, new, base, cfg)
+    if change is None:
+        return []
+    hit = [n for n, t in fd.added.items() if t.strip() and any(t.strip() in l for l in lint_lines(name, new))]
+    line = hit[0] if hit else 1
+    if change == "first":
+        return [Finding("gate-tampered", p, line, "new gate file", sev="warn",
+                        hint="reviewer: check that it changes nothing that judges existing code")]
+    return [Finding("gate-tampered", p, line, f"lint settings in {name} changed",
+                    hint="revert; only the human edits gates")]
 
 def lexical_checks(fd: FileDiff, root: Path, cfg: dict) -> list[Finding]:
     out: list[Finding] = []
@@ -1310,20 +1329,13 @@ def lexical_checks(fd: FileDiff, root: Path, cfg: dict) -> list[Finding]:
             out.append(Finding("test-deleted", p, 1, "test file deleted", hint="restore it; fix the code, not the test"))
         return out
 
-    if is_protected(p, cfg) and fd.base:
-        out.append(gate_change(fd, root, cfg))
-    else:
-        mf = Path(p).name
-        if mf in MANIFEST_LINT and fd.base:
-            old = sh(["git", "show", f"{fd.base}:{p}"], root).stdout
-            try:
-                new = (root / p).read_text(errors="replace")
-            except OSError:
-                new = ""
-            if lint_lines(mf, old) != lint_lines(mf, new):
-                hit = [n for n, t in fd.added.items() if t.strip() and any(t.strip() in l for l in lint_lines(mf, new))]
-                out.append(Finding("gate-tampered", p, hit[0] if hit else 1, f"lint settings in {mf} changed",
-                                   hint="revert; only the human edits gates"))
+    # without a commit there is no base, but two configs of one tool in the tree are still one too many
+    first_commit = fd.base is None and fd.new_file and unborn(root)
+    if is_protected(p, cfg):
+        if fd.base or (first_commit and gate_tools(p, current_text(fd, root) or "")):
+            out.append(gate_change(fd, root, cfg))
+    elif fd.base or first_commit:
+        out += manifest_findings(fd, root, cfg)
 
     out += dependency_findings(fd, root)
 
@@ -1486,6 +1498,171 @@ def dependency_findings(fd: FileDiff, root: Path) -> list[Finding]:
                            text=dep))
     return out
 
+# Every place a tool's config can live: the file names that are its config by being there, and for a file
+# that holds other things too, the keys or sections in it that configure the tool.
+TOOLS: dict[str, tuple[str, dict[str, str]]] = {
+    "eslint": (".eslintrc* eslint.config.*", {"package.json": "eslintConfig|eslintIgnore"}),
+    "biome": ("biome.json biome.jsonc", {}),
+    "tsc": ("tsconfig.json tsconfig.base.json jsconfig.json", {}),
+    "jest": ("jest.config.*", {"package.json": "jest"}),
+    "vitest": ("vitest.config.* vitest.workspace.*", {"vite.config.*": "test"}),
+    "mocha": (".mocharc*", {"package.json": "mocha"}),
+    "karma": ("karma.conf.*", {}),
+    "jscpd": (".jscpd.json", {"package.json": "jscpd"}),
+    "ruff": ("ruff.toml .ruff.toml", {"pyproject.toml": "ruff"}),
+    "flake8": (".flake8", {"setup.cfg": "flake8.*", "tox.ini": "flake8.*"}),
+    "pyright": ("pyrightconfig.json", {"pyproject.toml": "pyright|basedpyright"}),
+    "mypy": ("mypy.ini .mypy.ini", {"pyproject.toml": "mypy", "setup.cfg": "mypy.*", "tox.ini": "mypy.*"}),
+    "vulture": ("", {"pyproject.toml": "vulture"}),
+    "pytest": ("pytest.ini .pytest.ini",
+               {"pyproject.toml": "pytest", "setup.cfg": "tool:pytest", "tox.ini": "pytest"}),
+    "coverage": (".coveragerc",
+                 {"pyproject.toml": "coverage", "setup.cfg": "coverage:.*", "tox.ini": "coverage:.*"}),
+    "tox": ("tox.ini", {"pyproject.toml": "tox"}),
+    "rust-lints": ("clippy.toml .clippy.toml .cargo/config.toml .cargo/config", {"Cargo.toml": "lints"}),
+    "rustfmt": ("rustfmt.toml .rustfmt.toml", {}),
+    "cargo-deny": ("deny.toml", {}),
+    "detekt": ("detekt.yml detekt.yaml config/detekt/*", {"build.gradle*": "lint"}),
+    "selene": ("selene.toml", {}),
+    "gitleaks": (".gitleaks.toml", {}),
+    "ast-grep": ("sgconfig.yml", {}),
+    "golangci": (".golangci.yml .golangci.yaml .golangci.toml .golangci.json", {}),
+    "clang-tidy": (".clang-tidy", {}),
+    "workflows": (".github/workflows/*", {}),
+}
+# a package.json script is its own gate, and it runs the tools below
+GATE_SCRIPT = re.compile(r"(?:pre|post)?(lint|typecheck|check|test)(?::[\w:.-]+)?")
+SCRIPT_RUNS = {"lint": {"eslint", "biome"}, "typecheck": {"tsc"}, "test": {"jest", "vitest", "mocha", "karma"}}
+SCRIPT_RUNS["check"] = set().union(*SCRIPT_RUNS.values())
+HOOK_KEYS = {"husky", "simple-git-hooks", "pre-commit", "gitHooks"}  # package.json keys of git hook managers
+# where a tool looks for its config below the directory the config is for
+CONFIG_DIRS = (".github/workflows", "config/detekt", ".cargo")
+
+def shared_keys(name: str, text: str) -> set[str] | None:
+    """The keys or sections of a file that holds more than one tool's config, or None when unreadable."""
+    try:
+        if name == "package.json":
+            data = json.loads(text or "{}")
+            scripts = {f"script:{m[1]}" for k in data.get("scripts") or {} if (m := GATE_SCRIPT.fullmatch(k))}
+            return set(data) | scripts
+        if name in ("pyproject.toml", "Cargo.toml"):
+            data = tomllib.loads(text)
+            keys = set(data.get("tool") or {}) if name == "pyproject.toml" else set()
+            lints = data.get("lints") or (data.get("workspace") or {}).get("lints")
+            return keys | ({"lints"} if lints else set())
+    except (ValueError, AttributeError, TypeError):
+        return None
+    if name in ("setup.cfg", "tox.ini"):
+        return set(re.findall(r"^\[([^\]\n]+)\]", text, re.M))
+    if name.startswith("vite.config."):
+        return {"test"} if re.search(r"\btest\b", text) else set()
+    return {"lint"} if lint_lines(name, text) else set()
+
+def shared_tools(name: str) -> list[tuple[str, str]]:
+    """The tools whose config can live in a file called `name` beside other things, each with its keys."""
+    return [(tool, keys) for tool, (_, shared) in TOOLS.items()
+            for pattern, keys in shared.items() if fnmatch.fnmatch(name, pattern)]
+
+def gate_tools(path: str, text: str) -> set[str] | None:
+    """The tools the file at `path`, holding `text`, configures, or None when that cannot be told."""
+    name = Path(path).name
+    out = {tool for tool, (files, _) in TOOLS.items()
+           if any(fnmatch.fnmatch(path, g) or fnmatch.fnmatch(path, "*/" + g) if "/" in g
+                  else fnmatch.fnmatch(name, g) for g in files.split())}
+    holds = shared_tools(name)
+    if not holds:
+        return out
+    found = shared_keys(name, text)
+    if found is None:
+        return None
+    out |= {tool for tool, keys in holds if any(re.fullmatch(keys, k) for k in found)}
+    return out | {k for k in found if k.startswith("script:")}
+
+def config_dir(path: str) -> str:
+    """The directory whose tools the config at `path` is for, "" at the root."""
+    d = Path(path).parent.as_posix()
+    for sub in CONFIG_DIRS:
+        if d == sub or d.endswith("/" + sub):
+            d = d[:-len(sub)].rstrip("/")
+    return "" if d == "." else d
+
+def holds_dir(outer: str, inner: str) -> bool:
+    return outer in ("", inner) or inner.startswith(outer + "/")
+
+def tree_files(root: Path, path: str) -> set[str]:
+    """Tracked and untracked files, and ignored ones, which tools still read. Ignored directories are not
+    entered below `path` (`node_modules` would be walked), only beside and above it."""
+    listed = sh(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], root).stdout
+    listed += sh(["git", "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"], root).stdout
+    out = {q for q in listed.split("\0") if q}
+    here = Path(config_dir(path))
+    for d in [here, *here.parents]:
+        for sub in ("", *CONFIG_DIRS):
+            try:
+                out |= {(d / sub / e.name).as_posix() for e in os.scandir(root / d / sub)}
+            except OSError:
+                pass
+    return {q for q in out if (root / q).is_file()}
+
+def config_tools(root: Path, q: str, ref: str | None) -> set[str]:
+    """gate_tools of the existing file `q`, read from the working tree or from the commit `ref`. One that
+    cannot be read or parsed may configure any tool that can live in it."""
+    text = ""
+    holds = shared_tools(Path(q).name)
+    if holds:  # only these are worth reading
+        if ref:
+            text = sh(["git", "show", f"{ref}:{q}"], root).stdout
+        else:
+            try:
+                text = (root / q).read_text(errors="replace")
+            except OSError:
+                pass
+    found = gate_tools(q, text)
+    if found is None:
+        return {t for t, _ in holds}
+    return found
+
+def rival_config(root: Path, p: str, tools: set[str], base: str, cfg: dict) -> bool:
+    """Whether a tool of `tools` already has a config, in the working tree or in `base`, for a directory
+    above, at or below that of `p`. For a package.json, a config of a tool its scripts run counts too, when
+    `base` has it or it sits above: one beside it that only this branch has belongs to the same new package."""
+    runs = set().union(*(SCRIPT_RUNS[t.partition(":")[2]] for t in tools if t.startswith("script:")))
+    listed = sh(["git", "ls-tree", "-r", "-z", "--name-only", base], root).stdout  # empty without commits
+    found = [(q, None) for q in tree_files(root, p)] + [(q, base) for q in listed.split("\0") if q]
+    here = config_dir(p)
+    for q, ref in found:
+        there = config_dir(q)
+        if q == p or excluded(q, cfg) or {"node_modules", ".venv", "venv"} & set(Path(q).parts) \
+                or not (holds_dir(there, here) or holds_dir(here, there)):
+            continue
+        has = config_tools(root, q, ref)
+        if has & tools or (has & runs and (ref or (there != here and holds_dir(there, here)))):
+            return True
+    return False
+
+def first_gate(root: Path, p: str, text: str, base: str, cfg: dict) -> bool:
+    """Whether `p`, holding `text`, is the first config of every tool it configures."""
+    tools = gate_tools(p, text)
+    name = Path(p).name
+    # no tool at all: a manifest without gate settings, else one of nonslop's own files or a git hook
+    if tools is None or (not tools and name not in MANIFEST_LINT and name not in ("setup.cfg", "tox.ini")):
+        return False
+    if name == "package.json" and HOOK_KEYS & (shared_keys(name, text) or set()):
+        return False
+    return not rival_config(root, p, tools, base, cfg)
+
+def manifest_change(root: Path, p: str, old: str, new: str, base: str, cfg: dict) -> str | None:
+    """What `new` does to the gate settings of the manifest `p`: None for nothing, "first" for the first
+    settings of their tools, "changed" otherwise."""
+    name = Path(p).name
+    same = lint_lines(name, old) == lint_lines(name, new)
+    # a new tsconfig.json overrides the one above it whatever it says
+    if same and (old or name != "tsconfig.json"):
+        return None
+    if unborn(root) or absent_in(root, base, p):
+        return "first" if new_gate_passes(root, p, new, base, cfg) else "changed"
+    return None if same else "changed"
+
 def is_protected(p: str, cfg: dict) -> bool:
     pats = PROTECTED_DEFAULT + list(cfg.get("protected", []))
     return any(fnmatch.fnmatch(p, g) or fnmatch.fnmatch(Path(p).name, g) for g in pats)
@@ -1496,24 +1673,31 @@ def absent_in(root: Path, base: str, path: str) -> bool:
     return r.returncode == 0 and not r.stdout
 
 def new_gate_passes(root: Path, p: str, text: str, base: str, cfg: dict) -> bool:
-    """Whether the protected file `p`, holding `text`, is one a change may add: not in `base`, matched by
-    its name alone, and test setup that controls no existing check or a config below docs or examples."""
+    """Whether the gate file `p`, holding `text`, is one a change may add: not in `base`, and either test
+    setup that controls no existing check, a config below docs or examples, or the first config of its tool."""
     path = Path(p)
     matched = [g for g in PROTECTED_DEFAULT if fnmatch.fnmatch(p, g) or fnmatch.fnmatch(path.name, g)]
-    if (any("/" in g or g in NEVER_NEW for g in matched) or ".claude" in path.parts
+    if (NEVER_NEW & set(matched) or {".claude", ".slop", ".husky", ".git"} & set(path.parts)
             or any(fnmatch.fnmatch(p, g) or fnmatch.fnmatch(path.name, g) for g in cfg.get("protected", []))):
         return False
     # a link's target, and a nested repository's files, are not what `base` lists under this path
-    if (root / p).is_symlink() or any((root / d / ".git").exists() for d in path.parents if d.name):
+    if (root / p).is_symlink() or any((root / d / ".git").exists() or (root / d).is_symlink()
+                                      for d in path.parents if d.name):
         return False
-    if not absent_in(root, base, p):
+    if not (unborn(root) or absent_in(root, base, p)):
+        return False
+    # the diff check never lists an ignored file, so a rewrite of an existing one would go unseen
+    if (root / p).exists() and sh(["git", "check-ignore", "-q", "--", p], root).returncode != 1:
         return False
     if path.name == "conftest.py":
         return plain_conftest(text)
-    if {"docs", "examples"} & set(path.parts[:-1]):
-        return True
-    return (all(g in RUNNER_CONFIGS for g in matched) and len(path.parts) > 1
-            and absent_in(root, base, f"{path.parent.as_posix()}/"))
+    if matched and not any("/" in g for g in matched):
+        if {"docs", "examples"} & set(path.parts[:-1]):
+            return True
+        if (all(g in RUNNER_CONFIGS for g in matched) and len(path.parts) > 1
+                and absent_in(root, base, f"{path.parent.as_posix()}/")):
+            return True
+    return first_gate(root, p, text, base, cfg)
 
 # what a conftest.py decides about other tests: which are collected, and through pytest's hooks how they end
 IGNORES = re.compile(r"collect_ignore(_glob)?")
@@ -2196,7 +2380,7 @@ MUTATE_ALL = {"tee", "mv", "rm", "truncate", "touch", "chmod", "chown", "unlink"
 MUTATE_LAST = {"cp", "ln", "install", "rsync", "scp"}
 INLINE_CODE = {"python", "python3", "node", "perl", "ruby", "php", "deno", "bun"}
 # the last alternative is perl's and ruby's write mode: open(F, ">file"), open($f, '>', ...)
-CODE_WRITES = re.compile(r"open\([^)]*,\s*['\"][wax+]|\bwrite|unlink|\bremove|\brename|\breplace\(|shutil|truncate|rmSync|\bos\.|['\"]\+?>")
+CODE_WRITES = re.compile(r"open\([^)]*,\s*['\"][wax+]|\bwrite|unlink|\bremove|\brename|\breplace\(|shutil|truncate|rmSync|\bos\.(?!(?:path|environ|getcwd|getenv|listdir|scandir|stat|walk)\b)|['\"]\+?>")
 AWKS = {"awk", "gawk", "mawk", "nawk"}
 FIND_ACTIONS = {"-delete", "-exec", "-execdir", "-ok", "-okdir"}
 # programs `find -exec` may run without changing what it found
@@ -2328,6 +2512,72 @@ def find_changes(args: list[str]) -> bool:
                or (a in FIND_ACTIONS and "".join(args[i + 1:i + 2]) not in FIND_READS)
                for i, a in enumerate(args))
 
+def awk_only_compares(program: str) -> bool:
+    """Whether each `>` and `|` of an awk program stands in a pattern, outside every action, where `>`
+    compares. False when its braces cannot be counted or its strings cannot be told from regexes."""
+    # `#` may open a comment or stand in a regex, and a quote between slashes may stand in one
+    if "#" in program or re.search(r'/[^/\n]*"[^/\n]*/', program):
+        return False
+    bare = re.sub(r'"(?:\\.|[^"\\\n])*"', '""', program)
+    if re.search(r"\bsystem\s*\(|\binplace\b|(?<!\|)\|&?\s*getline|/[^/\n]*[{}][^/\n]*/", bare):
+        return False
+    depth = 0
+    for mark in re.findall(r"\|\||[{}>|]", bare):
+        depth += {"{": 1, "}": -1}.get(mark, 0)
+        if depth < 0 or (depth and mark in (">", "|")):
+            return False
+    return depth == 0
+
+def default_refs(root: Path) -> set[str]:
+    """The names of the default branch and of its copy from origin."""
+    head = sh(["git", "symbolic-ref", "-q", "refs/remotes/origin/HEAD"], root).stdout.strip()
+    name = head.removeprefix("refs/remotes/origin/") or next(
+        (n for n in ("main", "master") for ref in (f"refs/remotes/origin/{n}", f"refs/heads/{n}")
+         if sh(["git", "rev-parse", "--verify", "-q", ref], root).returncode == 0), None)
+    return {name, f"origin/{name}", f"refs/heads/{name}", f"refs/remotes/origin/{name}"} if name else set()
+
+def restores_only(g, root: Path) -> bool:
+    """Whether a git call only unstages the paths it names, stops tracking them or puts back what the
+    default branch has. An option it does not know means no."""
+    before = g.args[:g.args.index("--")] if "--" in g.args else g.args
+    if g.sub == "rm":
+        return "--cached" in before
+    if g.sub == "checkout":
+        refs = [a for a in before if a not in ("-q", "--quiet")]
+        return "--" in g.args and len(refs) == 1 and refs[0] in default_refs(root)
+    if g.sub != "restore":
+        return False
+    staged = worktree = False
+    source = None
+    words = iter(before)
+    for a in words:
+        if a in ("-s", "--source"):
+            source = next(words, "")
+        elif a.startswith("--source="):
+            source = a.partition("=")[2]
+        elif re.fullmatch(r"-[SWq]+", a):
+            staged, worktree = staged or "S" in a, worktree or "W" in a
+        elif a in ("--staged", "--worktree"):
+            staged, worktree = staged or a == "--staged", worktree or a == "--worktree"
+        elif a.startswith("-") and a != "--quiet":
+            return False
+    if staged and not worktree and source in (None, "HEAD"):
+        return True
+    return source in default_refs(root)
+
+def never_committed(tok: str, root: Path, cfg: dict, bases: list[Path]) -> bool:
+    """Whether neither HEAD nor the diff base has a gate file `tok` may name. A pattern cannot be told.
+    Untracking a committed one would make its next version a first config."""
+    if re.search(r"[*?\[]|^:", tok):
+        return False
+    refs = [] if unborn(root) else ["HEAD", resolve_base(root, cfg)]
+    return all(absent_in(root, ref, t) for b in bases if (t := gate_path(tok, root, cfg, [b])) for ref in refs)
+
+def prints_lines(c) -> bool:
+    """`sed -n 3,9p file`: it cannot write, whatever else the command line holds."""
+    return (c.prog == "sed" and c.argv[1:2] == ["-n"] and bool(re.fullmatch(r"[\d,$]+p", "".join(c.argv[2:3])))
+            and not any(a.startswith("-") for a in c.argv[3:]))
+
 def opaque_text(c, cmd: str, SH) -> str | None:
     """For a command whose writes its arguments do not show, the text that may name what it writes:
     code fed to an interpreter or shell (a heredoc, a pipe), a script's arguments, an awk program that
@@ -2336,13 +2586,14 @@ def opaque_text(c, cmd: str, SH) -> str | None:
     args = c.argv[1:]
     if c.prog in AWKS:
         program = " ".join(args)
-        return program if re.search(r">|\|\s*\"|\bsystem\s*\(|\binplace\b", program) else None
+        writes = re.search(r">|\|\s*\"|\bsystem\s*\(|\binplace\b", program)
+        return program if writes and not awk_only_compares(program) else None
     if c.prog == "find":
         return " ".join(args) if find_changes(args) else None
     g = SH.git_call(c)
     if g and g.sub in ("apply", "am"):
         return cmd  # a patch on stdin is in the text; patch files are read by patch_reason
-    if XARGS.search(cmd) and c.prog in MUTATE_ALL | MUTATE_LAST | {"sed", "perl", "dd"}:
+    if XARGS.search(cmd) and c.prog in MUTATE_ALL | MUTATE_LAST | {"sed", "perl", "dd"} and not prints_lines(c):
         return cmd
     code = c.prog in INLINE_CODE or re.fullmatch(r"python3(\.\d+)?", c.prog)
     if not code and c.prog not in SH.SHELLS | {"fish"}:
@@ -2535,15 +2786,20 @@ def bash_verdict(cmd: str, root: Path, cfg: dict, cwd: Path | None = None,
     for c in simples:
         if why := bypass_reason(c, SH):
             return "gate-bypass", "", f"{why}; bypassing git hooks/gates is not allowed, fix the findings instead"
-        for tok in (word for target in write_targets(c, SH) for word in spellings(target, last, every)):
+        g = SH.git_call(c)
+        restores = g and restores_only(g, root)
+        untracks = restores and g.sub == "rm"  # passes only for what was never committed
+        targets = c.writes if restores and not untracks else write_targets(c, SH)
+        for target, tok in ((t, word) for t in targets for word in spellings(t, last, every)):
             if "$" in tok:
                 if t := named_gate(cmd, root, cfg, bases):
                     return "gate-tampered", t, (f"a write to `{tok}`, a variable this hook cannot resolve, in a command "
                                                 f"that names the protected gate file `{t}`; write to literal paths")
                 continue
+            if untracks and target not in c.writes and never_committed(tok, root, cfg, bases):
+                continue
             if t := gate_path(tok, root, cfg, bases):
                 return "gate-tampered", t, f"shell write touching protected gate file `{t}`"
-        g = SH.git_call(c)
         if ((g and g.sub in ("apply", "am")) or c.prog == "patch") and (
                 hit := patch_reason(c, g if c.prog != "patch" else None, root, cfg, bases, subagent)):
             return "gate-tampered", hit[0], hit[1]
@@ -2613,10 +2869,14 @@ def pre_verdict(inp: dict, root: Path, cfg: dict) -> tuple[str, str, str] | None
     if not fp:
         return None
     p = rel(root, fp)
+    # `rel` follows a link; a link with a gate's name is what the tool reads, wherever it points
+    if Path(fp).is_symlink() and is_protected(named := rel(root, str(Path(fp).parent)) + "/" + Path(fp).name, cfg):
+        return "gate-tampered", named.removeprefix("./"), f"`{Path(fp).name}` is a link with the name of a gate"
     if is_protected(p, cfg) and not new_gate_passes(root, p, new, resolve_base(root, cfg), cfg):
         return "gate-tampered", p, f"`{p}` is a lint/CI/hook gate; only the owner approves a change to it"
     name = Path(p).name
-    if name in MANIFEST_LINT and lint_lines(name, old) != lint_lines(name, new):
+    if name in MANIFEST_LINT and not is_protected(p, cfg) \
+            and manifest_change(root, p, old, new, resolve_base(root, cfg), cfg) == "changed":
         return "gate-tampered", p, f"lint settings in `{name}` are a gate; only the owner approves a change to them"
     if not cfg["allow_suppressions"] and lang_of(p, root):
         allowed = tuple(cfg.get("allow_suppress", ()))
