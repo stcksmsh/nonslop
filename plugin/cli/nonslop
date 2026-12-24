@@ -155,12 +155,20 @@ def read_settings(target: Path) -> dict:
 
 
 def check_targets(root: Path) -> None:
-    """Exits before `init` writes anything when a file it may change is in the way of that."""
-    claude = root / ".claude"
-    if claude.exists() and not claude.is_dir():
-        refuse(claude, " is not a directory")
-    for target in (claude / "settings.json", claude / "settings.local.json", root / ".gitignore"):
-        if target.exists() and not (target.is_file() and os.access(target, os.R_OK | os.W_OK)):
+    """Exits before `init` writes anything when a path it may write is in the way of that."""
+    claude, config = root / ".claude", root / ".nonslop.toml"
+    for target in (config, claude, claude / "settings.json", claude / "settings.local.json", root / ".gitignore"):
+        if target.is_symlink() and not target.exists():  # writing would follow it, or fail half way
+            refuse(target, " is a symlink to nothing")
+        if target == claude:
+            if target.exists() and not (target.is_dir() and os.access(target, os.X_OK)):
+                refuse(target, " is not a directory that can be entered")
+        elif not target.exists():
+            folder = target.parent if target.parent.exists() else root
+            if not os.access(folder, os.W_OK | os.X_OK):
+                refuse(folder, " is a directory that cannot be written")
+        # an existing .nonslop.toml is kept, so it need not be readable or writable here
+        elif not (target.is_file() and (target == config or os.access(target, os.R_OK | os.W_OK))):
             refuse(target, " is not a file that can be read and written")
     for name in SETTINGS_SHAPE:
         read_settings(claude / name)
@@ -314,7 +322,7 @@ def cmd_doctor(args: list[str]) -> int:
     root = project_root()
     config = load_project(root)
     print(f"project   {root}")
-    for line in config_notes(config, root):
+    for line in config_notes(config, root, full=True):
         print(line)
     if error := config_error(config):
         print(f"nonslop: {error}", file=sys.stderr)

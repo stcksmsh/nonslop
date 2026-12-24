@@ -171,7 +171,61 @@ def compacted(work: Path) -> None:
     check("and stays within the hook output cap", len(out.encode()) <= 9000, len(out.encode()))
 
 
+def buried(work: Path) -> None:
+    """Config text at any length stands below the notes, so it cannot push them out of the part Claude Code
+    keeps of a long hook output."""
+    long = "y" * 12000
+    toml = LOUD + f'[rules]\nnotes = ["{long}"]\n[merge]\ncoordinator = "{long}"\n'
+    top = repo(work, "buried", toml)
+    late = session(top, "--late", session_id="buried-late", hook_event_name="UserPromptSubmit")
+    transcript = work / "buried.jsonl"
+    transcript.write_text(json.dumps({"type": "user", "message": {
+        "content": "<command-name>/nonslop:coordinator</command-name>"}}) + "\n", encoding="utf-8")
+    for name, out in (("start", session(top)),
+                      ("late start", json.loads(late)["hookSpecificOutput"]["additionalContext"]),
+                      ("compaction", session(top, source="compact", transcript_path=str(transcript)))):
+        at = out.find("nonslop: .nonslop.toml runs at Stop")
+        check(f"the {name} says it before the config's text", 0 <= at < min(1500, out.find("y" * 100)), at)
+
+
+def crowded(work: Path) -> None:
+    """Every list at its worst: the notes stay short, every switch keeps its key, doctor prints it all."""
+    names = [f"{number:02}" + "r" * 100 for number in range(20)]
+    lists = json.dumps(names)
+    toml = ("[commands]\n" + "".join(f'c{n} = "{n:02}{"x" * 88}"\n' for n in range(20))
+            + f"[done]\nrun = {json.dumps([f'c{n}' for n in range(20)])}\nplain = false\n"
+            + f"[slop]\ndisable = {lists}\nwarn = {lists}\nallow_suppress = {lists}\nallow_suppressions = true\n"
+            + 'exclude = ["**"]\n[guard]\nsecret_read = false\n[merge]\nguard = false\n'
+            + "".join(f"[{name}]\n" for name in names))
+    top = repo(work, "crowded", toml, sub="deep/" + "d" * 200)
+    lines = said(session(top))
+    total = len("\n".join(lines))
+    check("the notes take about 1000 characters at most", len(lines) == 3 and total <= 1000, (len(lines), total))
+    effect = lines[-1] if lines else ""
+    for key in ("runs at Stop: `00", "[done].plain", "[slop].disable = 00", "[slop].warn = 00",
+                "[slop].allow_suppressions", "[slop].allow_suppress = 00", "[slop].exclude = **",
+                "[guard].secret_read", "[merge].guard", "and 19 more"):
+        check(f"a crowded config still names {key!r}", key in effect, effect)
+    full = doctor(top)
+    check("doctor prints every value in full", all(part in full for part in (names[19], "19" + "x" * 88)), full)
+
+
+def switches() -> None:
+    say = nonslop_config.config_effects
+    line = say({"slop": {"warn": ["debug-print"], "allow_suppress": ["noqa"]}})
+    check("warn and allow_suppress are named",
+          "[slop].warn = debug-print" in line and "[slop].allow_suppress = noqa" in line, line)
+    for every in (["*"], ["**"], ["**/*"], "vendor/**"):
+        line = say({"slop": {"exclude": every}})
+        check(f"exclude = {every!r} is named", "[slop].exclude = " in line, line)
+    for quiet in ({"exclude": ["vendor/**", "*.min.js"]}, {"exclude": [], "warn": [], "allow_suppress": []}):
+        check(f"{quiet} is not", say({"slop": quiet}) == "", say({"slop": quiet}))
+
+
 def run_tests(work: Path) -> None:
+    buried(work)
+    crowded(work)
+    switches()
     effects(work)
     unknown(work)
     every_key_known()

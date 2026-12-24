@@ -102,6 +102,32 @@ def refusals(work: Path, source: Path, home: Path) -> None:
         result = init(repo, source, home)
         assert result.returncode == 1 and "Traceback" not in result.stderr and contents(repo) == before, result.stderr
 
+    # Paths that are missing and cannot be made: the run would fail after writing the files before them.
+    nowhere = work / "nowhere" / "file"
+    for number, relative in enumerate((".nonslop.toml", ".claude", ".claude/settings.json",
+                                       ".claude/settings.local.json", ".gitignore")):
+        repo = fresh(work, f"dangling-{number}", {})
+        (repo / relative).parent.mkdir(parents=True, exist_ok=True)
+        (repo / relative).symlink_to(nowhere)
+        before = contents(repo)
+        result = init(repo, source, home)
+        assert result.returncode == 1 and "is a symlink to nothing" in result.stderr \
+            and str(repo / relative) in result.stderr, (relative, result.stderr)
+        assert contents(repo) == before and not nowhere.parent.exists(), (relative, sorted(contents(repo)))
+    for number, (locked, files) in enumerate(((".claude", {".claude/settings.json": b"{}"}), (".", {}))):
+        if os.geteuid() == 0:  # root writes to it anyway
+            break
+        repo = fresh(work, f"locked-{number}", files)
+        before = contents(repo)
+        (repo / locked).chmod(0o555)
+        try:
+            result = init(repo, source, home)
+        finally:
+            (repo / locked).chmod(0o755)
+        assert result.returncode == 1 and "cannot be written" in result.stderr and "Traceback" not in result.stderr, \
+            (locked, result.stderr)
+        assert contents(repo) == before, (locked, sorted(contents(repo)))
+
     latin = fresh(work, "latin1", {".gitignore": b"caf\xe9/\r\nbuild"})
     result = init(latin, source, home)
     assert result.returncode == 0, result.stderr

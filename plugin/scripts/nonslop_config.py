@@ -194,18 +194,29 @@ KNOWN_KEYS: dict[str, frozenset[str] | None] = {name: None if keys is None else 
     "rules": "notes self_fix no_attribution ci_polling",
 }.items()}
 TEXT_LIMIT = 80  # characters of one string out of the file
-NAMES_SHOWN = 20  # a cloned file must not be able to push the rules out of the context
+NAMES_SHOWN = 20
+NOTES_LIMIT = 1000  # of all the notes at a session start: a cloned file must not push the rules out of it
+ROOMS = (400, 200, 100, 50, 20)  # characters for one list of them, tried in this order until the notes fit
 
 
-def _one_line(value: object, limit: int = TEXT_LIMIT) -> str:
-    """`value` from a file that may not be the user's, as a short piece of one line."""
+def _one_line(value: object, limit: int | None = TEXT_LIMIT) -> str:
+    """`value` from a file that may not be the user's, as a piece of one line, cut at `limit` characters."""
     text = " ".join("".join(c if c.isprintable() else " " for c in str(value)).split()).replace("`", "'")
-    return text if len(text) <= limit else text[:limit - 3] + "..."
+    return text if limit is None or len(text) <= limit else text[:limit - 3] + "..."
 
 
-def _some(names: list[str]) -> str:
-    more = len(names) - NAMES_SHOWN
-    return ", ".join(names[:NAMES_SHOWN]) + (f" and {more} more" if more > 0 else "")
+def _some(values: list, room: int | None, show: str = "{}") -> str:
+    """`values` on one line. With `room`, about that many characters of them, never less than the first
+    one, then "and N more"; without, all of them in full."""
+    shown, used = [], 0
+    for value in values:
+        text = _one_line(value, None if room is None else min(room, TEXT_LIMIT))
+        used += len(text) + 2
+        if room is not None and shown and (used > room or len(shown) == NAMES_SHOWN):
+            break
+        shown.append(show.format(text))
+    more = len(values) - len(shown)
+    return ", ".join(shown) + (f" and {more} more" if more else "")
 
 
 def _table(config: dict, name: str) -> dict:
@@ -217,11 +228,10 @@ def _unknown_in(tables: dict, profile: str = "") -> list[str]:
     found = []
     for name, value in tables.items():
         if name not in KNOWN_KEYS:
-            shown = _one_line(name)
-            found.append(f"{profile}.{shown}" if profile else f"[{shown}]" if isinstance(value, dict) else shown)
+            found.append(f"{profile}.{name}" if profile else f"[{name}]" if isinstance(value, dict) else name)
         elif (known := KNOWN_KEYS[name]) is not None and isinstance(value, dict):
             table = f"{profile}.{name}." if profile else f"[{name}]."
-            found.extend(table + _one_line(key) for key in value if key not in known)
+            found.extend(table + key for key in value if key not in known)
     return found
 
 
@@ -236,24 +246,37 @@ def unknown_keys(path: Path) -> list[str]:
         if side_name in SIDES and isinstance(tables, dict):
             found += _unknown_in(tables, f"[profile.{side_name}]")
         else:
-            found.append(f"[profile.{_one_line(side_name)}]")
+            found.append(f"[profile.{side_name}]")
     return found
 
 
-def config_effects(config: dict) -> str:
-    """One line saying what the config runs at Stop and what it switches off, or "" when it does neither."""
+def _values(value: object) -> list:
+    return value if isinstance(value, list) else [value]
+
+
+def config_effects(config: dict, room: int | None = ROOMS[0]) -> str:
+    """One line saying what the config runs at Stop and what it switches off, or "" when it does neither.
+    Every switch is named by its key however little `room` its values get."""
     commands, done, slop = _table(config, "commands"), _table(config, "done"), _table(config, "slop")
     parts = []
     if isinstance(run := done.get("run"), list) and run:
-        parts.append("runs at Stop: " + _some([f"`{_one_line(commands.get(str(name)) or name)}`" for name in run]))
+        parts.append("runs at Stop: " + _some([commands.get(str(name)) or name for name in run], room, "`{}`"))
     off = []
     if done.get("plain", True) is not True:
         off.append("[done].plain = false")
-    if disabled := slop.get("disable"):
-        rules = disabled if isinstance(disabled, list) else [disabled]
-        off.append(f"[slop].disable = {_some([_one_line(rule) for rule in rules])}")
+    for key in ("disable", "warn"):
+        if value := slop.get(key):
+            off.append(f"[slop].{key} = {_some(_values(value), room)}")
     if slop.get("allow_suppressions"):
         off.append("[slop].allow_suppressions = true")
+    if value := slop.get("allow_suppress"):
+        off.append(f"[slop].allow_suppress = {_some(_values(value), room)}")
+    # Only what leaves nothing to check: excluding a vendored folder is ordinary. The list is read as
+    # slop.py reads it, where a string counts as its characters, so "vendor/**" holds "*".
+    exclude = slop.get("exclude")
+    entries = list(exclude) if isinstance(exclude, (str, list, dict)) else []
+    if every := [entry for entry in entries if entry in ("*", "**", "**/*")]:
+        off.append(f"[slop].exclude = {_some(every, room)}")
     if not _table(config, "guard").get("secret_read", True):
         off.append("[guard].secret_read = false")
     if _table(config, "merge").get("guard", True) is False:
@@ -263,26 +286,36 @@ def config_effects(config: dict) -> str:
     return f"nonslop: {CONFIG_NAME} " + ". It ".join(parts) if parts else ""
 
 
-def misplaced_config(root: Path) -> str:
+def _path(path: Path, room: int | None) -> str:
+    """A path cut at the front, where it says least."""
+    text = _one_line(path, None)
+    limit = None if room is None else max(room, 60)
+    return text if limit is None or len(text) <= limit else "..." + text[3 - limit:]
+
+
+def misplaced_config(root: Path, room: int | None = ROOMS[0]) -> str:
     """A warning when the config's folder is below the git root, where only part of nonslop finds it."""
     top = next((d for d in (root, *root.parents) if (d / ".git").exists()), None)  # a file in a linked worktree
     if top is None or top == root:
         return ""
-    return (f"WARNING: nonslop: {_one_line(root / CONFIG_NAME, 200)} is below the git root, so parts of nonslop "
-            f"are off: move it to the git root, {_one_line(top, 200)}.")
+    return (f"WARNING: nonslop: {_path(root / CONFIG_NAME, room)} is below the git root, so parts of nonslop "
+            f"are off: move it to the git root, {_path(top, room)}.")
 
 
-def config_notes(config: dict, root: Path) -> list[str]:
+def config_notes(config: dict, root: Path, full: bool = False) -> list[str]:
     """What the main session and `doctor` say about the config in `root`: one line each, none for a config
-    with nothing to say."""
+    with nothing to say. Together they stay within NOTES_LIMIT characters unless `full`."""
     unknown = unknown_keys(root / CONFIG_NAME)
-    lines = [
-        misplaced_config(root),
-        f"WARNING: nonslop: {CONFIG_NAME} has unknown tables or keys, which do nothing: {_some(unknown)}."
-        if unknown else "",
-        config_effects(config),
-    ]
-    return [line for line in lines if line]
+    for room in (None,) if full else ROOMS:
+        lines = [line for line in (
+            misplaced_config(root, room),
+            f"WARNING: nonslop: {CONFIG_NAME} has unknown tables or keys, which do nothing: {_some(unknown, room)}."
+            if unknown else "",
+            config_effects(config, room),
+        ) if line]
+        if len("\n".join(lines)) <= NOTES_LIMIT:
+            break
+    return lines
 
 
 def parse_config(path: Path) -> dict:

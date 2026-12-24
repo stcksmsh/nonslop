@@ -374,10 +374,10 @@ def print_compact(config: dict, root: Path) -> None:
     # Printed before the state, which is the part cut to fit: a coordinator that lost the merge rule
     # to a compaction would merge without the owner's word.
     merge_line = merge_policy_line(config)
-    print(merge_line, flush=True)
     notes = "\n".join(config_notes(config, root))
-    if notes:
+    if notes:  # above the merge line, which can quote the config at any length
         print(notes, flush=True)
+    print(merge_line, flush=True)
     relative = config.get("state", {}).get("file")
     pointer = ("Full rules, project commands and project rules: run `nonslop rules`."
                + (f" State file: {relative}." if relative else ""))
@@ -403,10 +403,14 @@ def coordinator_compacted(config: dict, root: Path, hook_input: dict) -> bool:
     return ran_coordinator(hook_input.get("transcript_path", ""), marker)
 
 
-def render_rules(config: dict) -> str:
-    """The rules part of the start context. No git call: it is printed before any."""
+def render_rules(config: dict, notes: str = "") -> str:
+    """The rules part of the start context. No git call: it is printed before any.
+
+    `notes` (config_notes) go above every string taken from the config: Claude Code keeps only the start
+    of a long hook output, and a cloned file must not be able to push them past it."""
     parts = [
         "# nonslop",
+        notes,
         (PLUGIN_ROOT / "rules" / "core.md").read_text(encoding="utf-8"),
         render_commands(config),
         render_project_rules(config),
@@ -438,9 +442,10 @@ def tail_budget(rules: str) -> int:
     return MAX_BYTES - len(rules.encode()) - 2  # the newline joining rules and tail, and print's own
 
 
-def render(config: dict, root: Path, with_state: bool, hook_input: dict | None = None, extra: str = "") -> str:
+def render(config: dict, root: Path, with_state: bool, hook_input: dict | None = None, extra: str = "",
+           notes: str = "") -> str:
     """The rules, then `extra`, then the tail: the tail is what gets cut to fit, so `extra` never is."""
-    rules = "\n".join(part for part in (render_rules(config), extra) if part)
+    rules = "\n".join(part for part in (render_rules(config, notes), extra) if part)
     tail = render_tail(config, root, with_state, hook_input or {}, tail_budget(rules))
     return "\n".join(part for part in (rules, tail) if part)
 
@@ -540,7 +545,7 @@ def late_start(config: dict, root: Path, hook_input: dict) -> int:
     except OSError:  # no scratch to record the start in: this runs on every call, so it cannot add them once
         return 0
     notes = "\n".join(config_notes(config, root))
-    text = "\n".join(filter(None, (render(config, root, with_state=True, hook_input=hook_input, extra=notes),
+    text = "\n".join(filter(None, (render(config, root, with_state=True, hook_input=hook_input, notes=notes),
                                     prepare_scratch(config, root, ""))))
     # printed before the start is recorded: a run killed in between leaves the next call to print them
     print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}), flush=True)
@@ -603,12 +608,9 @@ def main() -> int:
         record_session_start(config, root, start_dir(hook_input), hook_input.get("session_id", ""))
     else:
         # The rules go out before any git call: a hook killed at its timeout keeps what it printed.
-        rules = render_rules(config)
+        # no notes for `nonslop rules` (--print): it asks for the rules, and `doctor` says the notes
+        rules = render_rules(config, "" if mode == "--print" or subagent else "\n".join(config_notes(config, root)))
         print(rules, flush=True)
-        # not for `nonslop rules` (--print): it asks for the rules, and `doctor` says the notes
-        if mode != "--print" and not subagent and (notes := "\n".join(config_notes(config, root))):
-            print(notes, flush=True)
-            rules += "\n" + notes  # for the budget below
         if mode != "--print" and not subagent and (warning := prepare_scratch(config, root, "")):
             print(warning, flush=True)
             rules += "\n" + warning  # for the budget below
