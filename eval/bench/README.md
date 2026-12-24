@@ -89,19 +89,17 @@ ref.
 ### The paid pilot
 
 The approved pilot is one problem, `plain` against `nonslop`, six sessions, capped
-at 15 USD. Put the key in the environment variable `ANTHROPIC_API_KEY`, and fill in
+at 15 USD. A paid run needs both `--max-cost-usd` and `--max-session-usd`. Put the key in the environment variable `ANTHROPIC_API_KEY`, and fill in
 the four prices in USD per million tokens from Anthropic's pricing page. A paid run
 must name `--out`, because the default directory is scratch.
 
 ```sh
 read -rs ANTHROPIC_API_KEY && export ANTHROPIC_API_KEY
 python3 eval/bench/run.py --arms plain,nonslop --problems dag_execution \
-  --max-cost-usd 15 --price INPUT,OUTPUT,CACHE_READ,CACHE_WRITE --out "$HOME/scb-results"
+  --max-cost-usd 15 --max-session-usd 2.5 \
+  --price INPUT,OUTPUT,CACHE_READ,CACHE_WRITE --out "$HOME/scb-results"
 python3 eval/bench/snapshot_check.py "$HOME/scb-results"
 ```
-
-**The cap is checked between checkpoints**, so the checkpoint that is running can
-take the total past it.
 
 **The key.** `run.py` writes it to no file, but the runner passes it on the
 `docker exec` command line, where other users of the machine can see it, and the
@@ -110,17 +108,58 @@ paid run `run.py` searches that problem's results for the key and stops, naming 
 file, if it is there. Rotate the key then.
 
 **Price entry.** The pinned runner has **none for `claude-sonnet-5-6`** (its
-`configs/models/` stops at `sonnet-5`), so `run.py` writes one from `--price`.
-The cost recorded per checkpoint is the figure Claude Code reports
-(`total_cost_usd`). A session that ends without one (the time limit) is counted
-from the token usage in its stream at `--price`; treat that as a lower bound. If
-there is no usage either, the spend is unknown and `run.py` stops, on this run and
-on every later one over the same `--out`, until you move that attempt directory out
-and lower the cap by what the Anthropic console shows.
+`configs/models/` stops at `sonnet-5`), so `run.py` writes one from `--price`. Its
+fourth number is the 5 minute cache write. `2,10,0.10,2.5` reproduces Claude
+Code's own totals for this model. The cost counted per checkpoint is the higher of
+two figures: the runner's, which is Claude Code's `total_cost_usd` when it reported
+one, and the price of the transcripts under `agent/workspace/projects/`, subagents
+included, each message id once, all at `--price` whatever the model. The second
+matters when a session ends without a total (the time limit), or reports one, keeps
+working and is then killed. A 1 hour cache write is priced at twice the input
+price. The stream's token counts alone are not trusted: its output counts are
+placeholders. A request still unanswered when the session was
+killed is in no transcript, so such a figure can be slightly low. With neither a
+reported total nor a transcript with usage, the spend is unknown and `run.py`
+stops, on this run and on every later one over the same `--out`, until you move
+that attempt directory out and lower the cap by what the Anthropic console shows.
 
-**Cost cap.** `--max-cost-usd` counts every recorded checkpoint under `--out`,
-earlier invocations included. No checkpoint starts once it is reached. Problems are
-the outer loop, so a cap stops all arms at about the same place.
+**Cost cap.** Two options:
+
+- `--max-session-usd` goes to every session of every arm, unchanged, as Claude
+  Code's `--max-budget-usd`. A session it ends is recorded with its cost, reported
+  as ended by the session budget, and its problem and arm are not marked done. The
+  others go on, and `run.py` exits non-zero.
+- `--max-cost-usd` is split evenly over the arms named in the call. What is left
+  for a problem and arm is the smaller of the arm's share minus what that arm has
+  recorded under `--out`, and the whole cap minus everything recorded there,
+  earlier invocations included.
+
+A problem and arm start only when at least one session budget is left, and the
+runner is told to start no further checkpoint once it has spent what is left minus
+one session budget. So a session that starts has a full budget of room, and an arm
+that used up its share is skipped with a message while the others go on. A
+`--max-session-usd` above an arm's share is refused. A problem cut short this way
+is not marked done, so choose caps that leave room for all checkpoints.
+
+**The cap is not exact**, in two ways.
+
+- Claude Code 2.1.354 stops a session after the request that crosses its budget. In
+  stub runs, with one request at a time at 0.003 USD each, budgets of 0.001, 0.005
+  and 0.01 ended at 0.003, 0.006 and 0.012: above by less than one request. With
+  subagents or background work, several requests can be in flight when the budget
+  is crossed, and each can add to the overshoot; this was not measured. The session
+  ends with result subtype `error_max_budget_usd`, a `total_cost_usd` and exit
+  code 1.
+- If Claude Code dies with no result event and no time limit (out of memory, say),
+  the pinned runner goes by its own figure from the stream, which is too low, and
+  starts the next checkpoint. The total can pass the cap by the difference. The
+  next problem and arm do see the transcript's figure.
+
+One request at the model's limits, 1,000,000 tokens of context all written to the 5
+minute cache and 128,000 tokens of output, is 3.78 USD at `2,10,0.10,2.5`. This is
+calculated, not measured. Set `--max-cost-usd` below the money you have by 3.78 USD
+for each problem and arm still to run, counting every repeat: 7.56 USD for the
+pilot.
 
 **Stopping half way.** Run the same command again. A problem and arm whose
 checkpoints all ran has a `done` file and is not run or paid for again. Any other
@@ -130,8 +169,8 @@ repeat that pair.
 
 **Failed and stuck sessions.** Claude Code 2.1.354 ends a session after a Stop hook
 has blocked it 8 times in a row. A checkpoint is limited to 200 turns and 3600 s. A
-problem that ends in state `error` is not marked done and `run.py` exits non-zero.
-If the model had answered (a limit), it goes on with the next one; if nothing came
+problem that ends in state `error` is not marked done and `run.py` exits non-zero,
+saying so when the time limit ended a session. If the model had answered (a limit), it goes on with the next one; if nothing came
 back (a rejected key, an outage), it stops there.
 
 ### Results
@@ -217,11 +256,18 @@ use Bash with command git clean -n has been denied.": the deny rules from `init`
 
 Also seen on stub runs through the runner:
 
-- `--arms plain --max-cost-usd 0.05`: the third checkpoint crossed the cap, the
+- `--arms plain --max-cost-usd 0.05` without a session budget (possible only with
+  `--stub`): the third checkpoint crossed the cap, the
   runner reported `hit_rate_limited` with all three `ran`, and the pair was marked
   done. At `0.03` it reported `checkpoint_3: skipped`.
-- A 25 s limit with a stub that waits 10 s per answer: one attempt,
-  `checkpoint_1: error`, cost 0.0022 from two answers, not marked done.
+- A 25 s limit with a stub that waits 8 s per answer: `checkpoint_1: error`,
+  reported as the time limit, not marked done. No `total_cost_usd`; the four
+  answers in the transcript make 0.0044 at the stub price, where the runner's own
+  figure from the stream was 0.0033.
+- `--arms plain,nonslop --max-cost-usd 0.05 --max-session-usd 0.005`: each arm's
+  first session ended on the session budget at 0.006, 0.012 recorded in all.
+- `--arms plain,nonslop --max-cost-usd 0.08 --max-session-usd 0.02`: each arm ran
+  two checkpoints of 0.018 and was cut short, 0.072 recorded in all.
 - A stub that answers 401: Claude Code retries for about four minutes, then
   `run.py` stops before the next arm with "nothing came back from the model".
 
@@ -257,6 +303,6 @@ textdrop 6, trajectory_api 5, xjq 5.
 
 ## Checks on these files
 
-`python3 eval/bench/test_bench.py`: the cost cap, spend accounting, resume, error
+`python3 eval/bench/test_bench.py`: the session budget and cost cap, spend accounting, resume, error
 handling and the fairness rules, against a fake runner; the rules-only hooks and
 the snapshot ignore list, from the files. No Docker.
