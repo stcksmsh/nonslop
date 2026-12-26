@@ -73,7 +73,7 @@ These are printed on stdout. Other lines around them are for people and may chan
 
 ### `.nonslop.toml`
 
-Every table and key the code reads. This is the reference; [docs/workflow.md, Configuration](workflow.md#configuration) points here. The default is what the code uses when the key is missing; [templates/nonslop.toml](../../plugin/templates/nonslop.toml), which `nonslop init` copies, sets some keys to other values and leaves some out. `[slop]` defaults are `DEFAULTS` in [tools/slopstop/slop.py](../../plugin/tools/slopstop/slop.py). Removing or renaming a stable key, or changing what a value means, is a breaking change. A key `<name>` means the project names the keys itself.
+Every table and key the code reads. This is the reference; [docs/workflow.md, Configuration](workflow.md#configuration) points here. The default is what the code uses when the key is missing; [templates/nonslop.toml](../../plugin/templates/nonslop.toml), which `nonslop init` copies, sets some keys to other values and leaves some out; [templates/nonslop.reference.toml](../../plugin/templates/nonslop.reference.toml) has the same values and explains them. `[slop]` defaults are `DEFAULTS` in [tools/slopstop/slop.py](../../plugin/tools/slopstop/slop.py). Removing or renaming a stable key, or changing what a value means, is a breaking change. A key `<name>` means the project names the keys itself.
 
 | Table | Key | Default | Meaning | Status |
 |---|---|---|---|---|

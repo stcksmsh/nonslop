@@ -371,12 +371,12 @@ A list such as `[rules].notes` in a profile replaces the whole list. nonslop's o
 
 ## Configuration
 
-`nonslop init` copies [templates/nonslop.toml](../../plugin/templates/nonslop.toml), which documents the keys, most of them commented out, with a `[profile.cloud]` example (see [Cloud and laptop](#cloud-and-laptop)). All `[slop]` keys and their defaults are `DEFAULTS` in [tools/slopstop/slop.py](../../plugin/tools/slopstop/slop.py). The reference, with every key, its default and whether it is stable or experimental, is [docs/compatibility.md](compatibility.md#nonsloptoml). In short:
+`nonslop init` copies [templates/nonslop.toml](../../plugin/templates/nonslop.toml), a short file with the values in use, because agents read it in every session. [templates/nonslop.reference.toml](../../plugin/templates/nonslop.reference.toml) holds the same values and explains the keys, most of them commented out, with a `[profile.cloud]` example (see [Cloud and laptop](#cloud-and-laptop)); the first lines of the generated file link to it. All `[slop]` keys and their defaults are `DEFAULTS` in [tools/slopstop/slop.py](../../plugin/tools/slopstop/slop.py). The reference, with every key, its default and whether it is stable or experimental, is [docs/compatibility.md](compatibility.md#nonsloptoml). In short:
 
 | Table | What it sets |
 |---|---|
 | `[commands]` | The exact commands agents must use; every non-empty one is shown to them. Run without a shell |
-| `[slop]` | slopstop tuning; the template shows `exclude`, `warn`, `block`, `disable`, `protected`, `allow_suppress`, `stop_retries` |
+| `[slop]` | slopstop tuning; the reference file shows `exclude`, `warn`, `block`, `disable`, `protected`, `allow_suppress`, `stop_retries` |
 | `[slice]` | `max_in_flight`, the most open slices (default 1); `max_review_rounds`, must-fix rounds before the owner decides (default 2) |
 | `[done]` | Finish checks: `branch_prefix`, `require`, `run`, `gate_timeout_s`, `auto_clean`, `min_free_gb`, `stop_retries`, `plain` (the [plain session](#plain-sessions) check) |
 | `[done.expect]` | A pattern a gate's output must contain, so a command that exits 0 having run nothing fails |
