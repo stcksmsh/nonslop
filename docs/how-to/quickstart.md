@@ -273,7 +273,7 @@ slopstop: 6 blocking, 2 advisory
   src/calc.py:12  [py-forwarding-wrapper] (advisory) Function only forwards its arguments to another call  -> call the target directly
 ```
 
-The `ruff:` line appears only where `ruff` is installed, and the advisory lines (which do not fail the check) only where `ast-grep` is; the other five blocking lines come from slopstop itself. In Claude Code a builder hears about this while it works: an edit that adds the `@unittest.skip` is denied before it lands, findings on an edited file are fed back after each edit, and the full check runs again when the builder tries to finish.
+The `ruff:` line appears only where `ruff` is installed, and the advisory lines (which do not fail the check) only where `ast-grep` is; the other five blocking lines come from slopstop itself. In Claude Code a builder hears about this while it works: an edit that adds the `@unittest.skip` is denied before it lands, findings on an edited file are fed back after each edit (an advisory once per session), and the full check runs again when the builder tries to finish.
 
 `nonslop slice verify` is what the coordinator runs on the pushed commit. It checks out that commit in a fresh worktree and runs the slop checks, the `[verify].run` gates, the scope from the brief, and whether the branch contains the current default branch. What the builder said it ran is not consulted.
 

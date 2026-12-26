@@ -571,3 +571,17 @@ directives where nothing but the comment sign precedes them. An early `return` c
 brace and, in Python, in a test function or a method of a test class. `check` reports a skip whose guard
 was deleted.
 
+
+## 2026-12-26: each advisory once after an edit
+
+`slop.py`: the `PostToolUse` hook shows an advisory once per session and file, and says nothing when that
+leaves no finding. Blocking findings are shown after every edit, ahead of the advisories. The header
+says Stop will block only for findings that block. The hit log records the findings printed, no longer
+the ones cut at `max_findings`, which come with a later edit instead. What was shown is kept in
+`advised.json` beside Stop's state; state that cannot be used only shows an advisory again. A file's
+`file-too-large` counts as one advisory however its line and length change.
+Any other advisory is identified by its rule and the first line it matched, so an edit inside a
+multi-line match does not repeat it.
+
+`README.md`: the hook table. The cases are in nonslop's `tests/test_quiet_warnings.py`; `selftest.py` is
+unchanged, as no rule changed.
