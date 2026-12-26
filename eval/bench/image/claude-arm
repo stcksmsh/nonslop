@@ -40,6 +40,10 @@ case $arm in
     start_work_branch
     plugin=(--plugin-dir "/opt/plugins/$arm")
     ;;
+  style-only)
+    # No workspace preparation: the arm is plain plus one text.
+    plugin=(--plugin-dir /opt/plugins/style-only)
+    ;;
   ponytail)
     plugin=(--plugin-dir /opt/plugins/ponytail)
     ;;
