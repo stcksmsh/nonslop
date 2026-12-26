@@ -744,7 +744,7 @@ BLOCK_CLOSES = {"}", "fi", "done"}
 def piped_parts(tokens: list, heredocs: set[int]) -> Iterator[tuple[list[str], str, bool]]:
     """(words, the separator after them, whether something is fed to their stdin) of each part of a
     command. `heredocs` holds the token index after each `<<`."""
-    words, start, target, fed, piped = [], 0, False, False, False
+    words, start, target, fed, piped, last = [], 0, False, False, False, ""
     for index, (kind, word) in enumerate([*tokens, ("o", "\n")]):
         if kind == "w" or word not in SH.SEPARATORS:
             if kind == "o":
@@ -753,21 +753,26 @@ def piped_parts(tokens: list, heredocs: set[int]) -> Iterator[tuple[list[str], s
                 words.append(word)
             target = kind == "o"
             continue
+        if word == "\n" and not words and last in ("|", "|&", "&&", "||"):  # the list goes on
+            continue
         yield words, word, fed or piped or any(start <= at <= index for at in heredocs)
-        # a newline right after `|` continues the pipeline
-        piped = word in ("|", "|&") or (piped and word == "\n" and start == index)
+        piped, last = word in ("|", "|&"), word
         words, start, target, fed = [], index + 1, False, False
 
 
 def past_blocks(words: list[str]) -> tuple[int, list[str]]:
     """How many compound commands the leading keywords of `words` open (negative: close), and the
     words of the command behind them."""
-    depth = 0
-    while words and (words[0] in SH.KEYWORDS | BLOCK_OPENS or SH.ASSIGN.match(words[0])):
-        head, words = words[0], words[1:]
+    depth, at = 0, 0
+    # `function` and `coproc` stay: the word after them may be a name, and a coproc reads a pipe
+    while at < len(words) and words[at] not in ("function", "coproc") and (
+            words[at] in SH.KEYWORDS | BLOCK_OPENS or SH.ASSIGN.match(words[at])):
+        head = words[at]
+        at += 1
         depth += (head in BLOCK_OPENS) - (head in BLOCK_CLOSES)
         if head in ("for", "select", "[["):  # what follows is no command
-            return depth - ("]]" in words), []
+            return depth - ("]]" in words[at:]), []
+    words = words[at:]
     if words[:1] in (["function"], ["coproc"]):
         return depth + ("{" in words), words[:2]
     return depth - ("]]" in words), words
@@ -790,7 +795,7 @@ def waiting_cat(command: str) -> bool:
         depth += change
         head = words[0] if words else ""
         # `case` patterns unbalance the parentheses; `exec <` feeds what follows; `cat` may be a function
-        if (head == "case" or head == "exec" and fed or head in ("function", "coproc") and words[1:] == ["cat"]
+        if (head == "case" or head == "exec" and fed or head == "function" and words[1:] == ["cat"]
                 or head == "cat" and separator == "("):
             return False
         if head in ("cat", "/bin/cat") and not depth and not fed:

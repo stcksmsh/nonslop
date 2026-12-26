@@ -1,9 +1,9 @@
 """The guard refuses a `cat` whose standard input never ends: the call would hang until it times out."""
-import shutil
-import tempfile
+import sys
 from pathlib import Path
 
 import test_hooks as t
+from harness import run
 from test_hooks import check, make_repo
 
 # The calls that each hung for 120 s in paid benchmark sessions, shortened.
@@ -33,6 +33,7 @@ ALLOWED = (
     "function f { cat; }; f < h", "f()\n{\n  cat\n}\nx | f", "if true; then cat; fi <<< x",
     "case $x in a) cat ;; esac < f", "bash -c 'cat' < f", "ssh host 'cat > f' < g", "exec < f; cat",
     "exec <<< x\ncat > f", "cat() { echo; }; cat", "cat > f &", "cat | wc -l &", "true && cat > f & wait",
+    "coproc cat", "coproc P { true; cat; }", "cat |\nwc -l &", "cat &&\ntrue &",
 )
 
 DATA = (
@@ -59,9 +60,9 @@ def test_stdin_wait(repo: Path) -> None:
     check("allows a background cat", out.strip() == "", out)
 
 
+def body(work: Path) -> None:
+    test_stdin_wait(make_repo(work))
+
+
 if __name__ == "__main__":
-    work = Path(tempfile.mkdtemp())
-    try:
-        test_stdin_wait(make_repo(work))
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
+    sys.exit(run("guard-stdin-", body, lambda: (t.passed, t.failed)))
