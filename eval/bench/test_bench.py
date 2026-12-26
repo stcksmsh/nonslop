@@ -2,7 +2,9 @@
 
 import io
 import json
+import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -152,6 +154,16 @@ class Runs(unittest.TestCase):
                       str(self.out / "work"), "--out", str(self.out), "--max-session-usd", "0.5"])
         self.assertEqual([config["agent"]["extra_args"] for config in configs],
                          [["--max-budget-usd", "0.5"]] * 2)
+
+    def test_the_style_only_arm_is_run(self):
+        with mock.patch.object(run.subprocess, "run", FakeRunner([1])), \
+                mock.patch.object(run, "write_model"), mock.patch("stub.Stub") as stub, \
+                mock.patch.object(run, "image_commit", return_value="a" * 40), \
+                mock.patch.object(run, "entry_of"), mock.patch.object(sys, "stdout", io.StringIO()):
+            stub.return_value.__enter__.return_value.url = "http://127.0.0.1:1"
+            run.main(["--stub", "--arms", "style-only", "--problems", "p", "--work",
+                      str(self.out / "work"), "--out", str(self.out)])
+        self.assertTrue(self.done("style-only"))
 
     def test_a_session_the_budget_ended_is_failed_and_the_grid_goes_on(self):
         # "completed" is what the runner says when a success came before the budget ran out.
@@ -304,7 +316,105 @@ class RulesOnly(unittest.TestCase):
             run.rules_only({"hooks": hooks})
 
 
+STYLE = "**Style**\n- Be terse.\n- Least code.\n"
+
+
+class StyleOnly(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(dir=HERE)
+        self.addCleanup(directory.cleanup)
+        self.work = Path(directory.name)
+        self.plugins = self.work / "plugins"
+        self.core = self.plugins / "nonslop" / "rules" / "core.md"
+        self.core.parent.mkdir(parents=True)
+
+    def printed(self, rules):
+        """What the derived plugin's only hook prints, run as Claude Code runs it."""
+        self.core.write_text(rules, encoding="utf-8")
+        run.add_style_only(self.plugins)
+        root = self.plugins / "style-only"
+        hooks = json.loads((root / "hooks" / "hooks.json").read_text())["hooks"]
+        self.assertEqual(list(hooks), ["SessionStart"])
+        [entry] = hooks["SessionStart"]
+        [hook] = entry["hooks"]
+        return subprocess.run(["bash", "-c", hook["command"]], cwd=self.work, check=True,
+                              capture_output=True, text=True, encoding="utf-8",
+                              env={"PATH": os.environ["PATH"], "CLAUDE_PLUGIN_ROOT": str(root)}).stdout
+
+    def test_the_plugin_prints_the_style_block_and_holds_nothing_else(self):
+        rules = (run.REPO / "plugin" / "rules" / "core.md").read_text(encoding="utf-8")
+        start = rules.index("**Style**\n")
+        self.assertEqual(self.printed(rules),
+                         rules[start:rules.index("**When unsure**\n")].rstrip() + "\n")
+        root = self.plugins / "style-only"
+        self.assertEqual(
+            sorted(str(path.relative_to(root)) for path in root.rglob("*") if path.is_file()),
+            [".claude-plugin/plugin.json", "hooks/hooks.json", "style.md"])
+
+    def test_a_style_block_at_the_end_of_the_file_is_whole(self):
+        self.assertEqual(self.printed("**Git**\n- x\n\n" + STYLE), STYLE)
+
+    def test_setup_fails_without_a_style_block(self):
+        def export(source, ref, target, subdir=""):
+            rules = target / "plugin" / "rules"
+            rules.mkdir(parents=True)
+            (rules / "core.md").write_text("**Git**\n- a **Style** of its own\n")
+            shutil.copytree(run.REPO / "plugin" / "hooks", target / "plugin" / "hooks")
+
+        commit = mock.Mock(stdout="a" * 40)
+        with mock.patch.object(run, "clone"), mock.patch.object(run, "export", export), \
+                mock.patch.object(run.subprocess, "run", return_value=commit), \
+                self.assertRaisesRegex(SystemExit, "no \\*\\*Style\\*\\* block"):
+            run.setup(self.work / "bench", None)
+
+    def test_the_workspace_is_left_as_for_plain_and_the_plugin_is_passed(self):
+        manifest = self.plugins / "style-only" / ".claude-plugin" / "plugin.json"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text("{}")
+        script = self.work / "claude-arm"
+        script.write_text((HERE / "image" / "claude-arm").read_text()
+                          .replace("/opt/plugins", str(self.plugins)))
+        claude = self.work / "bin" / "claude"
+        claude.parent.mkdir()
+        claude.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+        claude.chmod(0o755)
+        passed = {}
+        for arm in ("plain", "style-only"):
+            workspace = self.work / arm
+            workspace.mkdir()
+            passed[arm] = subprocess.run(
+                ["bash", script, arm, "--print"], cwd=workspace, check=True, capture_output=True,
+                text=True, env={"PATH": f"{claude.parent}:{os.environ['PATH']}"}).stdout.split()
+            self.assertEqual(list(workspace.iterdir()), [])
+        self.assertEqual(passed["plain"], ["--print"])
+        self.assertEqual(passed["style-only"],
+                         ["--plugin-dir", str(self.plugins / "style-only"), "--print"])
+
+
 class Probe(unittest.TestCase):
+    def style_only(self, hooks, plugin="style-only"):
+        events = [{"subtype": "init", "plugins": [{"name": plugin}]}, {"type": "result"}]
+        events += [{"subtype": "hook_response", "hook_event": event, "output": output}
+                   for event, output in hooks]
+        with tempfile.TemporaryDirectory(dir=HERE) as work, \
+                mock.patch.object(probe, "session", return_value=(0, events, "")), \
+                mock.patch.object(probe, "Stub"), mock.patch.object(sys, "stdout", io.StringIO()):
+            found = probe.probe("image", "style-only", Path(work), True, False)
+        return [line.split(": ", 1)[1] for line in found if "session 1" in line]
+
+    def test_style_only_fails_without_the_style_text_or_with_another_hook(self):
+        style = ("SessionStart", STYLE)
+        self.assertEqual(self.style_only([style]), [])
+        self.assertEqual(self.style_only([("SessionStart", "")]),
+                         ["its rules were not loaded", "another SessionStart hook ran"])
+        self.assertEqual(self.style_only([]), ["its rules were not loaded", "no SessionStart hook ran"])
+        for other in ("", "# rules\n" + STYLE):
+            self.assertEqual(self.style_only([style, ("SessionStart", other)]),
+                             ["another SessionStart hook ran"])
+        for event in ("UserPromptSubmit", "PreToolUse", "Stop"):
+            self.assertEqual(self.style_only([style, (event, "")]), [f"a {event} hook ran"])
+        self.assertEqual(self.style_only([style], plugin="other"), ["plugin not loaded"])
+
     def test_a_tool_or_finish_hook_in_rules_only_fails(self):
         for event in ("PreToolUse", "PostToolUse", "Stop"):
             events = [{"subtype": "init", "plugins": [{"name": "nonslop"}]}, {"type": "result"}]

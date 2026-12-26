@@ -5,7 +5,7 @@
 [SlopCodeBench](https://arxiv.org/abs/2603.24755) gives an agent one problem in
 several checkpoints. Each checkpoint is a new session in a new container, and only
 the working directory carries over. It scores hidden tests, verbosity and
-structural erosion. These files run it once per setup, six setups in all:
+structural erosion. These files run it once per setup, seven setups in all:
 
 | Arm | What differs |
 |---|---|
@@ -15,6 +15,7 @@ structural erosion. These files run it once per setup, six setups in all:
 | `caveman` | the plugin, with `CAVEMAN_DEFAULT_MODE=caveman`: under `claude -p` it otherwise loads no rules |
 | `md-handover` | a short `CLAUDE.md` of rules and a `HANDOVER.md`, read first and updated last |
 | `rules-only` | as `nonslop`, with the plugin's hooks cut down to the ones that inject the rules |
+| `style-only` | a plugin with one `SessionStart` hook that prints the Style block of nonslop's rules |
 
 Model, effort, base prompt, Claude Code version, tools, limits and image are the
 same: `run.py --check` fails when an arm is missing or differs in anything but
@@ -49,6 +50,30 @@ hook can deny or block.
   agent may behave as if they did.
 
 It is for the main run and is not part of the approved pilot.
+
+## The style-only arm
+
+It tells how much of a `nonslop` result, its lower verbosity in particular, the
+Style text alone gives. `--setup` takes the block from the exported plugin's
+`rules/core.md`, the same commit as `nonslop`: from the `**Style**` line to the
+next bold heading or the end of the file. `--setup` fails if there is no such
+block. The derived plugin is that text and one `SessionStart` hook that prints it:
+no other hook, skill, agent or command. The workspace is prepared as for `plain`.
+
+- **Against `plain`** the only difference is the text (and the plugin that carries
+  it), so it shows what the Style block does when added by itself.
+- **Against `nonslop`** it shows whether the text alone reaches the same scores. A
+  gap cannot be put down to one part: the other rule blocks, the hooks, the git
+  workspace, `nonslop init`'s files, the skills and agents all differ at once. Nor
+  do parts have to add up, since the text may act differently beside the others.
+- The block is taken whole, so it keeps lines about tests, commits and attribution.
+  The arm does not say which line of it matters.
+- The text is that of the image's nonslop commit (see Pins); another commit can have
+  another Style block.
+
+`probe.py` has not yet been run for this arm inside the image, so the evidence
+below does not cover it. It is for the main run and is not part of the approved
+pilot.
 
 ## Pins
 
@@ -284,7 +309,7 @@ Also seen on stub runs through the runner:
 - Languages other than Python.
 - Anything a person does between sessions.
 - Isolation between setups: every container holds all three plugins, the
-  rules-only copy and the wrapper, and has network access and Bash, so an agent could fetch the public
+  rules-only and style-only copies and the wrapper, and has network access and Bash, so an agent could fetch the public
   problems repository. Check the streams before trusting a surprising score.
 - One run of one problem is a pilot, not a result: use more problems and repeat
   runs before claiming a difference.
@@ -305,5 +330,5 @@ textdrop 6, trajectory_api 5, xjq 5.
 ## Checks on these files
 
 `python3 eval/bench/test_bench.py`: the session budget and cost cap, spend accounting, resume, error
-handling and the fairness rules, against a fake runner; the rules-only hooks and
-the snapshot ignore list, from the files. No Docker.
+handling and the fairness rules, against a fake runner; the rules-only hooks, the
+style-only plugin and setup, and the snapshot ignore list, from the files. No Docker.
