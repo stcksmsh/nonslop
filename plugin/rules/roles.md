@@ -19,7 +19,7 @@
 
 **Context**
 - Read files over ~300 lines with offset/limit or grep, not whole.
-- Never print lockfiles or binary listings into the conversation.
+- Never print build logs, lockfiles or binary listings into the conversation.
 - Do not re-read what a handover or state file already states. Give a subagent the path of a large file, not its text.
 - Run a check script you wrote on a few small cases first, with a time limit of about a minute; raise it only once you know why.
 
