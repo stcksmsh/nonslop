@@ -117,8 +117,8 @@ def unknown(work: Path) -> None:
 
 
 def every_key_known() -> None:
-    """Uncomments every table and key the template shows, so a commented example is covered too."""
-    template = (PLUGIN / "templates" / "nonslop.toml").read_text(encoding="utf-8")
+    """Uncomments every table and key the reference shows, so a commented example is covered too."""
+    template = (PLUGIN / "templates" / "nonslop.reference.toml").read_text(encoding="utf-8")
     table, shown = "", {}
     for line in template.splitlines():
         if header := re.match(r"(?:# )?\[([a-z_.]+)\]$", line):
@@ -136,7 +136,10 @@ def every_key_known() -> None:
             missing.append(table)
         elif not sub and known[top] is not None:
             missing += [f"{table}.{key}" for key in keys if key not in known[top]]
-    check("every key in the template is known", not missing, missing)
+    check("every key in the reference is known", not missing, missing)
+    values = [tomllib.loads((PLUGIN / "templates" / name).read_text(encoding="utf-8"))
+              for name in ("nonslop.toml", "nonslop.reference.toml")]
+    check("the generated config and the reference hold the same values", values[0] == values[1], values)
     slop = importlib.import_module("slop")
     check("the [slop] keys are slop.py's DEFAULTS", known["slop"] == set(slop.DEFAULTS), known["slop"] ^ set(slop.DEFAULTS))
     for path in (ROOT / ".nonslop.toml", *(ROOT / "examples").glob("*.toml")):

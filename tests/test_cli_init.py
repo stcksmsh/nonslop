@@ -135,6 +135,21 @@ def refusals(work: Path, source: Path, home: Path) -> None:
         b"caf\xe9/\r\nbuild\n.claude/tmp/\n.claude/settings.local.json\n", (latin / ".gitignore").read_bytes()
 
 
+def generated_config(work: Path, home: Path) -> None:
+    """Every session reads the generated file, so it stays short and points to the full one by URL: a wired
+    project does not hold nonslop's source."""
+    repo = fresh(work, "generated", {})
+    result = subprocess.run([sys.executable, str(BIN), "init"], cwd=repo, capture_output=True, text=True,
+                            check=False, env=env_of(home))
+    assert result.returncode == 0, result.stderr
+    data = (repo / ".nonslop.toml").read_bytes()
+    assert len(data) <= 2000, len(data)
+    head = " ".join(data.decode().splitlines()[:3])
+    assert "Every key is explained in # https://github.com/stcksmsh/nonslop/blob/main/" in head, head
+    assert (ROOT / head.split("/blob/main/")[1].split()[0]).is_file(), head
+    assert 'require = ["clean_tree", "pushed", "pr"]' in data.decode().splitlines(), "eval/bench seds this line"
+
+
 def main() -> None:
     scratch_root = ROOT / ".claude" / "tmp"
     scratch_root.mkdir(parents=True, exist_ok=True)
@@ -142,6 +157,7 @@ def main() -> None:
     try:
         home = work / "home"
         home.mkdir()
+        generated_config(work, home)
         settings_split(work, PLUGIN / "templates" / "nonslop.toml", home)
         refusals(work, PLUGIN / "templates" / "nonslop.toml", home)
 

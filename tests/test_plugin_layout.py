@@ -22,6 +22,7 @@ internal = re.compile(r"^(eval/|tests/|tools/cloud/|docs/STATE\.md$|docs/history
 failures += [f"plugin/{f} is a repository internal and would be installed" for f in files if internal.match(f)]
 
 for required in (".claude-plugin/plugin.json", "hooks/hooks.json", "cli/nonslop", "rules/core.md", "rules/roles.md", "templates/nonslop.toml",
+                 "templates/nonslop.reference.toml",
                  "examples/kabl.nonslop.toml", "LICENSE-MIT", "LICENSE-APACHE", "THIRD_PARTY.md"):
     if required not in files:
         failures.append(f"plugin/{required} is missing")

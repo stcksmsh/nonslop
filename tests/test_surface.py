@@ -174,7 +174,7 @@ slop = parse(PLUGIN / "tools" / "slopstop" / "slop.py")
 defaults = next(n.value for n in slop.body if isinstance(n, ast.Assign)
                 and any(isinstance(t, ast.Name) and t.id == "DEFAULTS" for t in n.targets))
 code_keys |= {("", "slop")} | {("slop", k.value) for k in defaults.keys}
-template_text = (PLUGIN / "templates" / "nonslop.toml").read_text(encoding="utf-8")
+template_text = (PLUGIN / "templates" / "nonslop.reference.toml").read_text(encoding="utf-8")
 template = tomllib.loads(template_text)
 code_keys |= {("", table) for table in template}
 code_keys |= {(table, key) for table, keys in template.items() for key in keys}
@@ -242,7 +242,7 @@ for line in template_text.splitlines():
     elif (commented := re.match(r"#\s*([a-z_]+)\s*=", line)) and current == "slop":
         template_slop.add(commented.group(1))
 for key in sorted({k.value for k in defaults.keys} - set(INTERNAL_DEFAULTS) - template_slop):
-    failures.append(f"slopstop DEFAULTS key {key} is not in templates/nonslop.toml (a commented line counts)")
+    failures.append(f"slopstop DEFAULTS key {key} is not in templates/nonslop.reference.toml (a commented line counts)")
 
 for line in failures:
     print(f"FAIL  {line}")

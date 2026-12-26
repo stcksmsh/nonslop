@@ -21,7 +21,7 @@ NONSLOP: this skill's base directory (given when it loaded) is `<plugin>/skills/
 
 ## 2. Draft
 
-Write `<repo>/.claude/tmp/wire/draft.toml` (not named `.nonslop.toml`) from `templates/nonslop.toml` plus findings. Take keys only from that template and `examples/kabl.nonslop.toml` in the plugin dir. Do not invent keys.
+Write `<repo>/.claude/tmp/wire/draft.toml` (not named `.nonslop.toml`) from `templates/nonslop.toml` plus findings. Take keys only from `templates/nonslop.reference.toml` (every key, explained) and `examples/kabl.nonslop.toml` in the plugin dir. Do not invent keys.
 
 - `[commands]`: from step 1. No shell syntax; wrap complex ones in a script.
 - `[verify].setup`: the `[commands]` keys a fresh checkout needs before the gates can run (`npm ci`, a venv install, code generation), as CI does them.

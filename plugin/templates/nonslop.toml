@@ -1,149 +1,50 @@
-# nonslop per-project wiring. Copied to <project>/.nonslop.toml by `nonslop init`.
-# A project without this file gets no nonslop behaviour at all.
+# nonslop wiring for this project. Every key is explained in
+# https://github.com/stcksmsh/nonslop/blob/main/plugin/templates/nonslop.reference.toml
 # Agents are blocked from editing this file; only the owner changes it.
 
 [commands]
-# The exact commands agents must use. Add or rename keys freely; every non-empty one is shown to agents.
-# No shell syntax (pipes, &&, VAR=x): commands are run without a shell. Wrap anything complex in a script.
+# Run without a shell. [verify].run or [done].run names the ones that are gates.
 test = ""
 lint = ""
 clean = ""
 
 [slop]
-# Static slop checks (tools/slopstop). All keys are optional; these are the common ones.
-# base = "auto"                                     # what `check` diffs against: auto, HEAD or a ref
-# max_findings = 8                                  # most findings shown at once
-# large_file_lines = 1500                           # line count at which file-too-large fires
-# clone_min_lines = 8                               # fewest lines of an added block near-duplicate-code matches
-# jscpd_min_tokens = 50                             # smallest clone jscpd reports
-# allow_suppressions = false                        # true: agents may add any lint suppression
-# allow_suppress = ["clippy::too_many_arguments"]   # suppressions agents may still add
-# exclude = ["docs/**"]                             # extends the built-in excludes
-# warn = ["file-too-large"]                         # downgrade a rule to advisory
-# block = ["dependency-added"]                      # upgrade a rule to blocking
-# protected = ["scripts/ci/**"]                     # more files agents may not edit
-# disable = []                                      # drop a rule
-# stop_retries = 2
 
 [slice]
-# Most slices open at once; `nonslop slice new` refuses another. Lower it where builds are heavy
-# (two builds at once can exhaust memory). Default 1.
-# max_in_flight = 1
-# Must-fix review rounds before the coordinator brings the owner a merge-or-one-more-round decision. Default 2.
-# max_review_rounds = 2
 
 [done]
-# Checked when an agent on a matching branch tries to finish.
 branch_prefix = "claude/"
 require = ["clean_tree", "pushed", "pr"]
-# Keys of [commands] to run as gates before a slice may end. Leave empty when CI already
-# runs them on every pull request; fill in only for projects without CI. Gates belong in
-# `slice verify` ([verify] run) and CI; here they would run a third time.
 run = []
 gate_timeout_s = 1800
-# A session without the coordinator is checked too, when a main session that is on no slice has
-# changed the project and stops: the `run` gates run (120 s for all of them), and the slop checks
-# judge the files the session itself changed (60 s). A failing set of either keeps it working once.
-# false turns both off.
-# plain = false
-# Run [commands].clean automatically once a slice passes.
 auto_clean = false
-# Refuse to finish below this much free disk. 0 disables.
 min_free_gb = 0
-# Times the same failures may come back before the agent is let go. That is recorded as
-# `released` in the slice record, not as done.
 stop_retries = 2
 
-# [done.expect]
-# A pattern a gate's output must contain, so a command that exits 0 having run nothing fails.
-# test = "[1-9][0-9]* passed"
-
 [verify]
-# Gates `nonslop slice verify` runs on a slice's pushed head in a fresh worktree. Empty: [done].run.
-# List the [commands] keys to run here (e.g. run = ["test"]) or in [done].run: a command that is
-# only filled in under [commands] never runs as a gate.
 run = []
-# [commands] keys `slice verify` runs in the fresh worktree before the gates. It holds no ignored files
-# (node_modules, .venv, generated code): install or generate them here, e.g. setup = ["install"].
 setup = []
 
 [merge]
-# Before the coordinator may run `gh pr merge` on a slice branch, a hook checks that the slice is
-# proven at its current head. The owner merging by hand is never checked.
 guard = true
 require = ["verify", "review", "ci"]
-# A pull request with no CI checks at all is refused unless this is true.
 allow_no_ci = false
-# Who merges. "auto" (default): the coordinator merges itself once verify, review and CI pass (the
-# guard above still checks). "ask": it merges only when the owner says "merge <n>". Subagents never
-# merge. Anything else counts as "ask".
 coordinator = "auto"
 
 [guard]
-# Deny reading secret files (.env, .secrets, private keys) into the conversation.
 secret_read = true
 
 [context]
-# Main-session context budget in tokens, read from the transcript after every tool batch and prompt.
-# At or over it, nonslop tells the session once to update the state file and keep working (auto-compaction follows). 0 = off.
-# Unset, it is three quarters of the model's context window, capped at 200000 (200000 when Claude Code
-# does not send the window). Auto-compaction triggers about 33k under the auto-compact window, so this
-# fires first on windows over 132k while the auto-compact window is the default; a lower /autocompact
-# compacts earlier, and the hook cannot see that.
-# Subagents are not counted: builders and reviewers set autoCompactWindow in their frontmatter.
-# NONSLOP_BUDGET_TOKENS in the environment replaces this value (for example to test the hook).
-# In a cloud session (CLAUDE_CODE_REMOTE=true) the budget, from either source, is clamped to 90% of the host's
-# auto-compaction point, (CLAUDE_CODE_AUTO_COMPACT_WINDOW - 20000) * CLAUDE_AUTOCOMPACT_PCT_OVERRIDE / 100,
-# when the window is set (an unset percentage counts as 100); with 500000 and 80 that is 345600.
-# budget_tokens = 200000
-# A cloud session has no transcript to read, so the hook estimates: this base plus a quarter of the characters
-# of prompts and tool calls since the start. A fresh Duet cloud thread measured about 226k (2026-12-11); the
-# default 150000 is deliberately below that, so the note errs early rather than never.
-# cloud_base_tokens = 150000
 
 [state]
-# The single handover file the coordinator keeps. Printed at every session start.
 file = "docs/STATE.md"
 
 [env]
-# Project-relative scratch root. Hook logs go to <scratch>/nonslop/. Must be git-ignored.
 scratch = ".claude/tmp"
-# Null sink for agents, when they must never use the default audio output.
-# audio_sink = ""
 
 [docs]
-# `slice verify` reads the index's Code column (path globs per doc) from the slice's head: a changed file a
-# doc's globs cover needs that doc changed too, or a commit trailer `Docs-unchanged: <doc>: <reason>` with a
-# reason of three words or more. Dead globs and broken links in the index fail. No index file: skipped.
-# It also fails a doc under the index's folder the index does not list, an indexed doc whose first line after
-# its H1 is not `> **Covers:** <its Covers cell> **Read when:** <its Read when cell>`, and a broken relative
-# link in a doc the slice changed. Exempt from the header: [state].file, docs under plugin/ or outside the repo,
-# and the header_exempt globs. `nonslop docs uncovered` lists the files no Code glob matches (advisory).
-# index = "docs/INDEX.md"
-# check = false
-# header_exempt = ["CHANGELOG.md", "THIRD_PARTY.md"]
-# uncovered_ignore = []
 
 [commits]
-# `slice verify` checks every commit message of a slice: a subject that starts with a capital letter, a type prefix
-# (`feat: `, `fix(api): `) or a word such as `iOS`, without a trailing period, at most subject_max characters and
-# not "wip" or "fix". `body = true` also asks for a body that says why. Defaults: true, 72, false.
-# check = false
-# subject_max = 72
-# body = true
 
 [rules]
-# Extra one-line rules for this project, shown to every agent.
 notes = []
-# Commits on a slice branch and the pull request title and body may not credit Claude (a Co-Authored-By
-# trailer naming Claude or noreply@anthropic.com, or a "Generated with Claude Code" line): `slice verify`
-# fails on such a commit and the merge guard refuses such a pull request. Default true.
-# no_attribution = false
-# The Bash guard denies hand-written CI waits: `gh pr checks --watch`, a foreground `gh run watch`, a loop that
-# sleeps between CI reads, and a foreground `sleep` over 5 seconds beside a CI read or on its own. Default true.
-# ci_polling = false
-
-# [profile.cloud]
-# EXPERIMENTAL: tables laid over the rest of this file, key by key, in a cloud session; [profile.laptop]
-# is the same elsewhere. Example: a lighter test command in the cloud.
-# commands.test = "make test-fast"
