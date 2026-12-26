@@ -14,7 +14,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
-ARMS = ("plain", "nonslop", "ponytail", "caveman", "md-handover", "rules-only")
+ARMS = ("plain", "nonslop", "ponytail", "caveman", "md-handover", "rules-only", "style-only")
 PLUGINS = ("nonslop", "ponytail", "caveman")
 MARKERS = ("slopcode", "slop-code", "slop_code", "scbench", "scb-problems", "2603.24755")
 SLACK = 1e-9  # USD; float sums of costs and shares are not exact
@@ -118,6 +118,31 @@ def add_rules_only(plugins):
     path.write_text(json.dumps(rules_only(json.loads(path.read_text())), indent=2) + "\n")
 
 
+def style_block(rules):
+    """core.md from its `**Style**` line to the next bold heading or the end."""
+    found = re.search(r"^\*\*Style\*\*\n.*?(?=^\*\*[^*\n]+\*\*$|\Z)", rules, re.MULTILINE | re.DOTALL)
+    if not found:
+        sys.exit("plugin/rules/core.md has no **Style** block: the style-only arm would have no text")
+    return found[0].rstrip() + "\n"
+
+
+def add_style_only(plugins):
+    """A plugin that only prints the exported nonslop's Style block, so both are one commit."""
+    block = style_block((plugins / "nonslop" / "rules" / "core.md").read_text(encoding="utf-8"))
+    # `cat` needs neither python packages nor a project config.
+    hook = {"type": "command", "command": 'cat "${CLAUDE_PLUGIN_ROOT}"/style.md', "timeout": 10}
+    hooks = {"SessionStart": [{"matcher": "startup|clear|compact", "hooks": [hook]}]}
+    files = {
+        ".claude-plugin/plugin.json": json.dumps({"name": "style-only", "version": "1.0.0"}) + "\n",
+        "hooks/hooks.json": json.dumps({"hooks": hooks}, indent=2) + "\n",
+        "style.md": block,
+    }
+    for name, text in files.items():
+        path = plugins / "style-only" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+
 def agent_image(version):
     return f"slop-code:claude_code-{version}-python3.12"
 
@@ -138,6 +163,7 @@ def setup(work, nonslop_ref):
     (plugins / "_repo" / "plugin").rename(plugins / "nonslop")
     (plugins / "_repo").rmdir()
     add_rules_only(plugins)
+    add_style_only(plugins)
     for name in ("ponytail", "caveman"):
         export(clones[name], pins[name]["commit"], plugins / name)
     shutil.copytree(HERE / "image", context / "setup", ignore=shutil.ignore_patterns("Dockerfile"))
