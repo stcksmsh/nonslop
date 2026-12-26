@@ -9,12 +9,17 @@
                                 file's working sections. Claude Code shows only a 2 KB preview of
                                 hook output above its inline cap, so the full rules would push all
                                 of that out of the context.
-  session_start.py --subagent   SubagentStart hook: the same rules as additionalContext JSON, so
-                                builders and reviewers start with them. No state file: a subagent
-                                gets its task from its prompt.
+                                The rules are only those for a session that does the owner's task
+                                itself (rules/core.md); a coordinator session that starts again
+                                without that handover (/clear, --late) gets the full ones.
+  session_start.py --subagent   SubagentStart hook: the full rules (core.md and roles.md) as
+                                additionalContext JSON, so builders and reviewers start with them.
+                                No state file: a subagent gets its task from its prompt.
   session_start.py --resume     SessionStart hook on resume: puts this version's `nonslop` on PATH and takes
                                 anew what slop-stop compares a plain session's changes with. Prints nothing.
-  session_start.py --print      Plain text for a human (`nonslop rules`).
+  session_start.py --print      The full rules as plain text (`nonslop rules`), for a human or a
+                                session that becomes the coordinator. Only names the state file:
+                                Claude Code shows just a preview of long command output.
   session_start.py --subagent-stop
                                 SubagentStop hook: marks the agent's scratch directory finished, for
                                 `nonslop clean --apply` to remove. Prints nothing.
@@ -118,7 +123,6 @@ def merge_policy_line(config: dict) -> str:
 
 
 def render_project_rules(config: dict) -> str:
-    env = config.get("env", {})
     prefix = config.get("done", {}).get("branch_prefix", "claude/")
     lines = [f"- Slice branches are named `{prefix}<slice>`; only those are checked as finished slices at Stop."]
     scratch = slices.scratch_relative(config)
@@ -126,14 +130,32 @@ def render_project_rules(config: dict) -> str:
         f"- Scratch: `{scratch}/<agent id>/` in the main checkout (`main/` for the main session), not home or `/tmp`. "
         "Only what can be deleted at any time without loss; what must survive goes in the repo or the state file."
     )
-    if sink := env.get("audio_sink"):
+    lines.append(merge_policy_line(config))
+    return section("This project", "\n".join(lines + project_extras(config)))
+
+
+def project_extras(config: dict) -> list[str]:
+    """The lines a project adds to the rules of every agent: its audio sink and its notes."""
+    lines = []
+    if sink := config.get("env", {}).get("audio_sink"):
         lines.append(
             f"- Never play audio on the default output. Run anything that makes sound with "
             f"`env PIPEWIRE_NODE={sink} PULSE_SINK={sink} ...` and prefer offline renders."
         )
-    lines.append(merge_policy_line(config))
     lines.extend(f"- {note}" for note in config.get("rules", {}).get("notes", []))
-    return section("This project", "\n".join(lines))
+    return lines
+
+
+def render_main_rules(config: dict) -> str:
+    """"This project" for a main session that does the owner's task itself. Its scratch directory is named
+    once it is made (prepare_scratch); what only slices need is in the full rules."""
+    role = ("- Do the owner's task yourself. Coordinating, building or reviewing slices needs the full rules: "
+            "run `nonslop rules`. Only the coordinator or owner merges.")
+    lines = [
+        role,
+        "- No need to open `.nonslop.toml`: the commands and settings that matter are here.",
+    ]
+    return section("This project", "\n".join(lines + project_extras(config)))
 
 
 def cut(text: str, budget: int, note: str) -> str:
@@ -144,9 +166,9 @@ def cut(text: str, budget: int, note: str) -> str:
     return kept[:kept.rfind("\n") + 1] + note + "\n"
 
 
-def render_state(config: dict, root: Path, check_fresh: bool = False, budget: int | None = None) -> str:
-    """The state file as the start context carries it. With a `budget` in bytes, a file that does not fit
-    whole gives its path and no part of its text: a few lines of it tell an agent nothing."""
+def render_state(config: dict, root: Path, budget: int) -> str:
+    """The state file as the start context carries it. A file that does not fit whole in `budget` bytes gives
+    its path and no part of its text: a few lines of it tell an agent nothing."""
     relative = config.get("state", {}).get("file")
     if not relative:
         return ""
@@ -155,14 +177,11 @@ def render_state(config: dict, root: Path, check_fresh: bool = False, budget: in
         return ""
     text = path.read_text(encoding="utf-8", errors="replace")
     lines = text.splitlines()
-    body = "\n".join(lines[:STATE_MAX_LINES])
-    if len(lines) > STATE_MAX_LINES:
-        body += f"\n[truncated: {len(lines) - STATE_MAX_LINES} more lines in {relative}]"
-    warning = state_freshness(root, relative, text) if check_fresh else ""
+    warning = state_freshness(root, relative, text)
     warning = f"{warning}\n" if warning else ""
     title = f"Current state ({relative})"
-    whole = section(title, warning + body)
-    if budget is not None and (len(lines) > STATE_MAX_LINES or len(whole.encode()) > budget):
+    whole = section(title, warning + "\n".join(lines))
+    if len(lines) > STATE_MAX_LINES or len(whole.encode()) > budget:
         return section(title, f"{warning}Too long to print here: read `{path}`.")
     return whole
 
@@ -373,10 +392,10 @@ def print_compact(config: dict, root: Path) -> None:
     print(pointer)
 
 
-def coordinator_compacted(config: dict, root: Path, hook_input: dict) -> bool:
-    # A subagent's own compaction may carry its parent's session id and transcript; it is not the
+def coordinator_session(config: dict, root: Path, hook_input: dict) -> bool:
+    # A subagent's hooks may carry its parent's session id and transcript; it is not the
     # coordinator. `agent_id` marks hooks fired inside a subagent.
-    if hook_input.get("source") != "compact" or hook_input.get("agent_id"):
+    if hook_input.get("agent_id"):
         return False
     try:
         marker = session_file(config, root, hook_input.get("session_id", ""), ".coord")
@@ -385,8 +404,9 @@ def coordinator_compacted(config: dict, root: Path, hook_input: dict) -> bool:
     return ran_coordinator(hook_input.get("transcript_path", ""), marker)
 
 
-def render_rules(config: dict, notes: str = "") -> str:
-    """The rules part of the start context. No git call: it is printed before any.
+def render_rules(config: dict, notes: str = "", full: bool = True) -> str:
+    """The rules part of the start context. No git call: it is printed before any. `full` False leaves out
+    what only a coordinator, builder or reviewer needs.
 
     `notes` (config_notes) go above every string taken from the config: Claude Code keeps only the start
     of a long hook output, and a cloned file must not be able to push them past it."""
@@ -394,45 +414,38 @@ def render_rules(config: dict, notes: str = "") -> str:
         "# nonslop",
         notes,
         (PLUGIN_ROOT / "rules" / "core.md").read_text(encoding="utf-8"),
+        (PLUGIN_ROOT / "rules" / "roles.md").read_text(encoding="utf-8") if full else "",
         render_commands(config),
-        render_project_rules(config),
+        render_project_rules(config) if full else render_main_rules(config),
     ]
     return "\n".join(part for part in parts if part)
 
 
-def render_tail(config: dict, root: Path, with_state: bool, hook_input: dict, budget: int | None) -> str:
-    """What follows the rules. `hook_input` is the SessionStart payload; without one (subagent, `nonslop
-    rules`) the state file is not compared with origin. With a `budget`, the tail is cut at a line to stay
-    within it in bytes, and its last line then says where to read the rest. `with_state` False (a subagent)
-    gives no tail."""
-    if not with_state:
-        return ""
+def render_tail(config: dict, root: Path, hook_input: dict, budget: int) -> str:
+    """What follows a main session's rules. It is cut at a line to stay within `budget` bytes, and its last
+    line then says where to read the rest."""
     relative = config.get("state", {}).get("file")
     note = ("[cut to fit the hook output: run `nonslop status`"
             + (f" or read {relative}" if relative else "") + " for the rest]")
     # what `cut` keeps when the parts after the state overflow: a state printed whole must fit in that too
-    room = None if budget is None else budget - len(note.encode()) - 1
+    room = budget - len(note.encode()) - 1
     parts = (
-        render_state(config, root, check_fresh=bool(hook_input), budget=room),
+        render_state(config, root, room),
         render_slices(config, root),
         render_disk(config, root) if hook_input.get("source") in ("startup", "clear") else "",
     )
-    tail = "\n".join(part for part in parts if part)
-    if budget is None:
-        return tail
-    return cut(tail, budget, note)
+    return cut("\n".join(part for part in parts if part), budget, note)
 
 
 def tail_budget(rules: str) -> int:
     return MAX_BYTES - len(rules.encode()) - 2  # the newline joining rules and tail, and print's own
 
 
-def render(config: dict, root: Path, with_state: bool, hook_input: dict | None = None, extra: str = "",
-           notes: str = "") -> str:
-    """The rules, then `extra`, then the tail: the tail is what gets cut to fit, so `extra` never is."""
-    rules = "\n".join(part for part in (render_rules(config, notes), extra) if part)
-    tail = render_tail(config, root, with_state, hook_input or {}, tail_budget(rules))
-    return "\n".join(part for part in (rules, tail) if part)
+def rules_pointer(config: dict, root: Path) -> str:
+    """The last line of `nonslop rules`: where the state and the slices are, which it does not print."""
+    relative = config.get("state", {}).get("file")
+    state = f"State file: `{root / relative}`. " if relative else ""
+    return f"{state}Open slices, pull requests and CI: run `nonslop status`."
 
 
 CLI_DIR = Path(__file__).resolve().parent.parent / "cli"
@@ -472,9 +485,18 @@ def exclude_scratch(root: Path, relative: str) -> None:
         handle.write(("\n" if text and not text.endswith("\n") else "") + entry + "\n")
 
 
-def prepare_scratch(config: dict, root: Path, agent_id: str) -> str:
+def scratch_name(scratch: Path, cwd: Path) -> str:
+    """The path as a session in `cwd` can use it: relative when it is below `cwd`, else absolute (from a
+    linked worktree or a subdirectory)."""
+    for base in (cwd, cwd.resolve()):
+        if scratch.is_relative_to(base):
+            return str(scratch.relative_to(base))
+    return str(scratch)
+
+
+def prepare_scratch(config: dict, root: Path, agent_id: str, cwd: Path | None = None) -> str:
     """Make this agent's scratch directory (the main session's without an agent id) and keep the scratch
-    root out of git. Returns what the start context says about it: for the main session only a warning."""
+    root out of git. Returns what the start context says about it. `cwd` is where the main session runs."""
     relative = slices.scratch_relative(config)
     try:
         scratch = slices.agent_scratch(config, root, agent_id)
@@ -487,13 +509,23 @@ def prepare_scratch(config: dict, root: Path, agent_id: str) -> str:
         checkout = scratch.parent.parents[len(Path(relative).parts) - 1]  # scratch.parent is the scratch root
         link = slices.linked_root(checkout, relative)
     except OSError as error:  # an unwritable scratch must not cost the session its rules
-        return f"Could not prepare the scratch directory: {error}"
-    # the main session's path is in the rules; only a subagent, whose id it cannot know, is told
-    line = f"Your scratch directory: `{scratch}`." if agent_id else ""
+        place = "" if agent_id else f"\nIt belongs at `{relative}/main/` in the main checkout."
+        return f"Could not prepare the scratch directory: {error}{place}"
+    if agent_id:
+        line = f"Your scratch directory: `{scratch}`."
+    else:
+        line = (f"`{scratch_name(scratch, cwd or root)}/` already exists: put temporary files there, not in home "
+                "or `/tmp`. Only what can be deleted without loss.")
     if link:
         line += (f"\nWARNING: the scratch directory goes through the symlink `{link}`, so `nonslop scratch rm` "
                  "refuses every path in it and `nonslop clean` keeps every scratch. Make it a real directory.")
-    return line.strip()
+    return line
+
+
+def main_scratch(config: dict, root: Path, hook_input: dict) -> str:
+    # the session's own folder, not the wired repository below it that start_dir may pick
+    cwd = Path(hook_input.get("cwd") or os.getcwd())
+    return section("Scratch", prepare_scratch(config, root, "", cwd))
 
 
 def mark_finished(config: dict, root: Path, agent_id: str) -> None:
@@ -532,8 +564,9 @@ def late_start(config: dict, root: Path, hook_input: dict) -> int:
     except OSError:  # no scratch to record the start in: this runs on every call, so it cannot add them once
         return 0
     notes = "\n".join(config_notes(config, root))
-    text = "\n".join(filter(None, (render(config, root, with_state=True, hook_input=hook_input, notes=notes),
-                                    prepare_scratch(config, root, ""))))
+    rules = render_rules(config, notes, full=coordinator_session(config, root, hook_input))
+    rules += "\n" + main_scratch(config, root, hook_input)
+    text = "\n".join(filter(None, (rules, render_tail(config, root, hook_input, tail_budget(rules)))))
     # printed before the start is recorded: a run killed in between leaves the next call to print them
     print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}), flush=True)
     record_session_start(config, root, start_dir(hook_input), session_id)
@@ -599,24 +632,27 @@ def emit(mode: str, hook_input: dict, config: dict, root: Path) -> int:
     if mode == "--subagent":
         agent_id = hook_input.get("agent_id", "")
         scratch = prepare_scratch(config, root, agent_id) if agent_id else ""
-        text = render(config, root, with_state=False, extra=section("Your scratch", scratch) if scratch else "")
+        text = render_rules(config) + ("\n" + section("Your scratch", scratch) if scratch else "")
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "SubagentStart", "additionalContext": text}}))
-    elif mode != "--print" and coordinator_compacted(config, root, hook_input):
+    elif mode == "--print":
+        # no config notes: it asks for the rules, and `doctor` says the notes
+        print(render_rules(config), rules_pointer(config, root), sep="\n")
+    elif subagent:
+        print(render_rules(config))
+    elif hook_input.get("source") == "compact" and coordinator_session(config, root, hook_input):
         print_compact(config, root)
         record_session_start(config, root, start_dir(hook_input), hook_input.get("session_id", ""))
     else:
         # The rules go out before any git call: a hook killed at its timeout keeps what it printed.
-        # no notes for `nonslop rules` (--print): it asks for the rules, and `doctor` says the notes
-        rules = render_rules(config, "" if mode == "--print" or subagent else "\n".join(config_notes(config, root)))
+        # A session that ran the coordinator skill still coordinates after a /clear that keeps its id.
+        full = hook_input.get("source") == "clear" and coordinator_session(config, root, hook_input)
+        rules = render_rules(config, "\n".join(config_notes(config, root)), full)
         print(rules, flush=True)
-        if mode != "--print" and not subagent and (warning := prepare_scratch(config, root, "")):
-            print(warning, flush=True)
-            rules += "\n" + warning  # for the budget below
-        budget = None if mode == "--print" else tail_budget(rules)
-        if tail := render_tail(config, root, not subagent, hook_input, budget):
+        scratch = main_scratch(config, root, hook_input)  # after the rules: it asks git for the main checkout
+        print(scratch, flush=True)
+        if tail := render_tail(config, root, hook_input, tail_budget(rules + "\n" + scratch)):
             print(tail, flush=True)
-        if mode != "--print" and not subagent:
-            record_session_start(config, root, start_dir(hook_input), hook_input.get("session_id", ""))
+        record_session_start(config, root, start_dir(hook_input), hook_input.get("session_id", ""))
     return 0
 
 

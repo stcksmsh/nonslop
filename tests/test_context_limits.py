@@ -10,7 +10,7 @@ CASES = [
     ("plugin/agents/reviewer.md", "`file:line <rule broken> <input that shows it>`"),
     ("plugin/agents/reviewer.md", "Never cut a must-fix finding"),
     ("plugin/agents/reviewer.md", "`+N minor findings not listed`"),
-    ("plugin/rules/core.md", "Read files over ~300 lines with offset/limit or grep"),
+    ("plugin/rules/roles.md", "Read files over ~300 lines with offset/limit or grep"),
     ("plugin/rules/core.md", "read the tail or the failing part"),
     ("plugin/rules/core.md", "do not grow an existing function around it"),
     ("plugin/rules/core.md", "go through the task's requirements and examples one by one"),

@@ -123,7 +123,7 @@ nonslop doctor           # what is wired, which checkers are active, installed p
 nonslop check            # slop checks on the diff, then the [done].run gates: what an agent would be told now
 nonslop check --all      # whole repository, legacy code included (a one-off audit, not a gate)
 nonslop gates            # run the project's gates ([verify].run, else [done].run), as CI and `slice verify` do
-nonslop rules            # the rules and project wiring agents receive
+nonslop rules            # the full rules and project wiring, as builders and reviewers receive them
 nonslop slop selftest    # slopstop's own test on seeded slop
 
 nonslop slice new <brief.md>                          # lint a brief, refuse overlapping scope, write the slice record
@@ -178,6 +178,7 @@ plugin/                   what the marketplace installs, and nothing else
   scripts/                hook entry points, the guard, the gate runner, slice records, stats (stdlib Python)
   tools/slopstop/         static slop checks and the shell-command reader, self-contained (see NONSLOP-CHANGES.md)
   rules/core.md           the shared rules every agent receives
+  rules/roles.md          the rules for coordinating, building and reviewing slices
   agents/                 builder, reviewer
   skills/                 coordinator, wire
   hooks/hooks.json        Claude Code hook wiring
