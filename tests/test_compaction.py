@@ -187,8 +187,8 @@ def test_session_start_compact(work: Path, repo: Path) -> None:
           "claude/old" not in out and "claude/clean" not in out, out)
     check("compact, Skill tool coordinator: handover", start(repo, paths["skill"]).startswith(RESUME))
     out = start(repo, paths["builder"])
-    check("compact, builder transcript: full rules, no resume line", RESUME not in out and "# nonslop" in out
-          and "**Roles**" in out, out[:200])
+    check("compact, builder transcript: the main session's rules, no resume line", RESUME not in out
+          and out.startswith("# nonslop\n" + CORE) and "**Roles**" not in out, out[:200])
     check("compact, no transcript: no resume line", RESUME not in start(repo, ""))
     check("compact, unreadable transcript: no resume line", RESUME not in start(repo, str(work / "missing.jsonl")))
     out = start(repo, paths["typed"], agent_id="a1")
@@ -327,13 +327,23 @@ def test_owner_only_heading(work: Path, repo: Path) -> None:
 
 def test_other_starts_unchanged(repo: Path) -> None:
     head = git(repo, "rev-parse", "origin/claude/widget")[:9]
-    expected = "# nonslop\n" + CORE + "\n" + MAIN_TAIL.format(head=head)
+    roles = (PLUGIN / "rules" / "roles.md").read_text(encoding="utf-8")
+    full_project, state = MAIN_TAIL.format(head=head).split("\n## Current state")
+    project = ("## This project\n"
+               "- Do the owner's task yourself. Coordinating, building or reviewing slices needs the full rules: run `nonslop rules`. Only the coordinator or owner merges.\n"
+               '- No need to open `.nonslop.toml`: the commands and settings that matter are here.\n'
+               '\n'
+               '## Scratch\n'
+               '`.claude/tmp/main/` already exists: put temporary files there, not in home or `/tmp`. Only what can be deleted without loss.\n'
+               '\n')
+    expected = "# nonslop\n" + CORE + "\n" + project + "## Current state" + state
     for source in ("startup", "clear"):
         out = hook("session_start.py", {"cwd": str(repo), "session_id": "u", "source": source})[1]
-        check(f"{source}: byte-identical to main's render", out == expected, out[len(CORE):])
+        check(f"{source}: byte-identical to the expected start", out == expected, out[len(CORE):])
     code, out = hook("session_start.py", {"cwd": str(repo), "session_id": "u"}, "--subagent")
     context = json.loads(out)["hookSpecificOutput"]["additionalContext"] if code == 0 and out else ""
-    check("--subagent: byte-identical to main's render", context == expected.split("\n## Current state")[0], context[-400:])
+    check("--subagent: the full rules and nothing after them",
+          context == "# nonslop\n" + CORE + "\n" + roles + "\n" + full_project, context[-400:])
 
 
 def test_freshness(work: Path, origin: Path, repo: Path) -> None:

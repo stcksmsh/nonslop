@@ -16,6 +16,8 @@ from harness import PLUGIN, run
 
 SCRIPT = PLUGIN / "scripts" / "session_start.py"
 CORE = (PLUGIN / "rules" / "core.md").read_text(encoding="utf-8")
+ROLES = (PLUGIN / "rules" / "roles.md").read_text(encoding="utf-8")
+MAIN_MAX_BYTES = 4800  # what a main session's start may cost in a freshly wired project
 CONFIG = '[state]\nfile = "docs/STATE.md"\n\n[env]\nscratch = ".claude/tmp"\n'
 MAX_BYTES = 9000  # session_start.MAX_BYTES
 HOOK_TIMEOUT_S = 10  # hooks.json gives SessionStart and the --late hooks ten seconds
@@ -44,6 +46,81 @@ def make_repo(work: Path, name: str, state: str) -> Path:
 
 def has_rules(out: str) -> bool:
     return out.startswith("# nonslop\n" + CORE)
+
+
+def start_text(cwd: Path, session: str = "s", source: str = "startup") -> str:
+    return hook({"cwd": str(cwd), "session_id": session, "source": source}).stdout
+
+
+def subagent_text(cwd: Path) -> str:
+    out = hook({"cwd": str(cwd), "agent_id": "a1"}, "--subagent").stdout
+    return json.loads(out)["hookSpecificOutput"]["additionalContext"]
+
+
+def test_main_rules(work: Path) -> None:
+    """A main session gets the rules for doing the owner's task; the rest is in `nonslop rules`."""
+    repo = make_repo(work, "fresh", "")
+    (repo / "docs" / "STATE.md").unlink()
+    template = (PLUGIN / "templates" / "nonslop.toml").read_text(encoding="utf-8")
+    (repo / ".nonslop.toml").write_text(template, encoding="utf-8")
+    out = start_text(repo)
+    check(f"lean: a fresh project's start is within {MAIN_MAX_BYTES} bytes",
+          has_rules(out) and len(out.encode()) <= MAIN_MAX_BYTES, len(out.encode()))
+    check("lean: it says who needs the full rules and how to get them",
+          "Coordinating, building or reviewing slices needs the full rules: run `nonslop rules`." in out, out[-600:])
+    check("lean: it says there is no need to open the config", "No need to open `.nonslop.toml`" in out, out[-600:])
+    check("lean: no BLOCKED report format, no roles", "`tried:`" not in out and "**Roles**" not in out, out)
+    late = hook({"cwd": str(repo), "session_id": "late", "hook_event_name": "UserPromptSubmit"}, "--late").stdout
+    late = json.loads(late)["hookSpecificOutput"]["additionalContext"]
+    check("lean: a late start prints the same text", late.strip() == out.strip(), late[-600:])
+    full = {"--subagent": subagent_text(repo), "nonslop rules": hook({}, "--print", cwd=repo).stdout}
+    for name, text in full.items():
+        check(f"full: {name} has both rule files", has_rules(text) and ROLES in text, text[:200])
+        for rule in ("Subagents never merge; the coordinator merges only as the merge policy says.",
+                     "Never stack pull requests.", "One writer per worktree.",
+                     'A slice is its numbered "Done means" items and its `Scope In` paths, nothing more.',
+                     "A builder's `BLOCKED` report carries `tried:`"):
+            check(f"full: {name} says: {rule[:40]}", rule in text)
+    accept = "accept an input with one obvious meaning even if the spec does not list it, unless the spec says to reject it"
+    for name, text in {"main session": out, **full}.items():
+        check(f"{name}: least code is not least input", accept in text and "Never at a trust boundary." in text)
+        check(f"{name}: test, add, commit and push go in one call",
+              "chain the last test run, `git add <files>`, commit and push with `&&` in one call." in text
+              and "Do not look at git again after it succeeded." in text and "Otherwise prefer plain commands" in text)
+    (repo / ".nonslop.toml").write_text('[commands]\ntest = "make check"\n[rules]\nnotes = ["Ask Ana first."]\n',
+                                        encoding="utf-8")
+    out = start_text(repo)
+    check("lean: the project's commands and notes are shown", "- test: `make check`" in out and "- Ask Ana first." in out,
+          out[-600:])
+
+
+def test_main_scratch(work: Path) -> None:
+    """The main session's scratch is one path, right from where the session runs, and claimed only when made."""
+    repo = make_repo(work, "scratch", "# State\n")
+    exists = "`{}/` already exists"
+    check("scratch: the default path", exists.format(".claude/tmp/main") in start_text(repo)
+          and (repo / ".claude/tmp/main").is_dir())
+    absolute = exists.format(repo.resolve() / ".claude/tmp/main")
+    check("scratch: absolute from a subdirectory", absolute in start_text(repo / "docs"))
+    subprocess.run(["git", "-C", str(repo), "add", ".nonslop.toml"], check=True)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "base"],
+                   check=True)
+    tree = work / "scratch-tree"
+    subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "-b", "side", str(tree)], check=True)
+    out = start_text(tree)
+    check("scratch: the main checkout's from a linked worktree", absolute in out and not (tree / ".claude/tmp/main").exists(),
+          out[-400:])
+    custom = make_repo(work, "custom", "# State\n")
+    (custom / ".nonslop.toml").write_text('[env]\nscratch = "var/scratch"\n', encoding="utf-8")
+    out = start_text(custom)
+    check("scratch: a custom one is named", exists.format("var/scratch/main") in out and ".claude/tmp" not in out
+          and (custom / "var/scratch/main").is_dir(), out[-400:])
+    blocked = make_repo(work, "no-scratch", "# State\n")
+    (blocked / ".claude").write_text("", encoding="utf-8")
+    out = start_text(blocked)
+    check("scratch: one that cannot be made is a warning, not a claim",
+          "Could not prepare the scratch directory: [Errno" in out
+          and "It belongs at `.claude/tmp/main/` in the main checkout." in out and "already exists" not in out, out[-400:])
 
 
 def test_cap(work: Path) -> None:
@@ -96,21 +173,21 @@ def test_cap_many_slices(work: Path) -> None:
     repo = make_repo(work, "slices", "# State\n## Next\nShip it.\n")
     records = repo / ".claude" / "tmp" / "nonslop" / "slices"
     records.mkdir(parents=True)
-    for n in range(40):
+    for n in range(80):
         record = {"branch": f"claude/slice-with-a-long-name-{n}", "status": "open", "scope_in": [], "done": []}
         (records / f"claude_slice_{n}.json").write_text(json.dumps(record), encoding="utf-8")
     for source in ("startup", "clear"):
         out = hook({"cwd": str(repo), "session_id": "m1", "source": source}).stdout
-        check(f"H1 40 slices {source}: core rules printed", has_rules(out), out[:200])
-        check(f"H1 40 slices {source}: output within {MAX_BYTES} bytes", len(out.encode()) <= MAX_BYTES,
+        check(f"H1 80 slices {source}: core rules printed", has_rules(out), out[:200])
+        check(f"H1 80 slices {source}: output within {MAX_BYTES} bytes", len(out.encode()) <= MAX_BYTES,
               len(out.encode()))
         last = out.rstrip("\n").splitlines()[-1]
-        check(f"H1 40 slices {source}: ends with the cut note", "cut to fit" in last and "nonslop status" in last
+        check(f"H1 80 slices {source}: ends with the cut note", "cut to fit" in last and "nonslop status" in last
               and "docs/STATE.md" in last, last)
     (repo / "docs" / "STATE.md").write_text("# State\n" + "- line of an oversized state\n" * 90, encoding="utf-8")
     for source in ("startup", "clear"):
         out = hook({"cwd": str(repo), "session_id": "m2", "source": source}).stdout
-        check(f"H1 40 slices, oversized state, {source}: within {MAX_BYTES} bytes and the path printed",
+        check(f"H1 80 slices, oversized state, {source}: within {MAX_BYTES} bytes and the path printed",
               len(out.encode()) <= MAX_BYTES and str(repo / "docs" / "STATE.md") in out and "- line of" not in out,
               (len(out.encode()), out[-300:]))
 
@@ -288,6 +365,8 @@ def test_remote_once(work: Path) -> None:
 def run_tests(work: Path) -> None:
     test_remote_once(work)
     test_cloud_marker(work)
+    test_main_rules(work)
+    test_main_scratch(work)
     test_cap(work)
     test_cap_edge(work)
     test_cap_many_slices(work)

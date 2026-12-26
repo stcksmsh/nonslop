@@ -44,14 +44,14 @@ def frontmatter_problems() -> list[str]:
 
 def merge_text_problems() -> list[str]:
     stale = re.compile(r"never merge a pull request|you decide and merge|the owner merges|owner merges it|ACTION: merge", re.I)
-    return [f"{rel}: says the coordinator never merges" for rel in ("plugin/rules/core.md", "plugin/skills/coordinator/SKILL.md")
+    return [f"{rel}: says the coordinator never merges" for rel in ("plugin/rules/core.md", "plugin/rules/roles.md", "plugin/skills/coordinator/SKILL.md")
             if stale.search((ROOT / rel).read_text())]
 
 
 def no_stop_text_problems() -> list[str]:
     stale = re.compile(r"give the owner `ACTION: decide` with the open findings|stop and give the owner|ACTION: mark|stop and report Blocked|or ask the owner|escalate to the owner", re.I)
     return [f"{rel}: stops on a problem the coordinator should handle" for rel in
-            ("plugin/rules/core.md", "plugin/skills/coordinator/SKILL.md", "docs/how-to/cloud-coordinator.md") if stale.search((ROOT / rel).read_text())]
+            ("plugin/rules/core.md", "plugin/rules/roles.md", "plugin/skills/coordinator/SKILL.md", "docs/how-to/cloud-coordinator.md") if stale.search((ROOT / rel).read_text())]
 
 
 def defaults_text_problems() -> list[str]:
@@ -84,14 +84,16 @@ def lows_text_problems() -> list[str]:
         problems.append("skills/coordinator/SKILL.md: Start asks the owner what is needed from them")
     if "Infer whether the project has a user interface" not in wire:
         problems.append("skills/wire/SKILL.md: step 4.4 does not infer the user interface")
-    if "report `BLOCKED`" not in (PLUGIN / "rules/core.md").read_text():
-        problems.append("rules/core.md: no longer tells builders to report BLOCKED")
+    if "report `BLOCKED`" not in (PLUGIN / "rules/roles.md").read_text():
+        problems.append("rules/roles.md: no longer tells builders to report BLOCKED")
     return problems
 
 
 def texts_setup_problems() -> list[str]:
     problems = []
     skill = (PLUGIN / "skills/coordinator/SKILL.md").read_text()
+    if "1. Run `NONSLOP rules` once" not in skill:
+        problems.append("skills/coordinator/SKILL.md: Start does not get the full rules with `NONSLOP rules`")
     if "run `NONSLOP status`; stop only if the project has no `.nonslop.toml`" not in skill:
         problems.append("skills/coordinator/SKILL.md: Start stops when # nonslop is missing instead of running `NONSLOP status`")
     if "`git -C <dead worktree> push -u origin <branch>`. Then send a builder" not in skill:
@@ -156,13 +158,13 @@ def fix_first_text_problems() -> list[str]:
 
 def role_scope_text_problems() -> list[str]:
     """Only the coordinator is held to its edit limit; a plain main session does the owner's task itself."""
-    roles = (PLUGIN / "rules/core.md").read_text().split("**Git**")[0]
+    roles = (PLUGIN / "rules/roles.md").read_text().split("**Git**")[0]
     lines = {"The coordinator is a session running the coordinator skill (`/nonslop:coordinator`, typed or invoked).":
              "does not define the coordinator as a session running the coordinator skill",
              "Any other main session does the owner's task itself, under every other rule.":
              "does not tell a plain session to do the task itself, under every other rule",
              "It implements nothing beyond at most three small edits in one file.": "lost the coordinator's three-edit limit"}
-    return [f"rules/core.md: Roles {problem}" for line, problem in lines.items() if line not in roles]
+    return [f"rules/roles.md: Roles {problem}" for line, problem in lines.items() if line not in roles]
 
 
 def mixed_request_text_problems() -> list[str]:
