@@ -735,6 +735,70 @@ def piped_argvs(texts: list[str]) -> Counter:
     return found
 
 
+# `cat` options that leave it reading stdin; `--help` and `--version` are not among them
+CAT_READS = re.compile(r"-[A-Za-z]*|--(number|number-nonblank|squeeze-blank|show-(all|ends|tabs|nonprinting))?")
+BLOCK_OPENS = {"{", "if", "while", "until", "for", "select", "[["}
+BLOCK_CLOSES = {"}", "fi", "done"}
+
+
+def waiting_cat(command: str) -> bool:
+    """A `cat` at the top level of `command` with no file and nothing feeding its stdin, so the call
+    hangs until it times out. Only the top level is judged: a group, substitution or `sh -c` body may
+    get its input from around it. False wherever that cannot be told."""
+    if UNSURE_LEX.search(command):
+        return False
+    heredocs: list[tuple[int, str]] = []
+    try:
+        # the added newline records a heredoc whose operator ends the command
+        tokens, subs = SH._lex(command + "\n", heredocs)
+    except ValueError:
+        return False
+    if any("<<" in text for text in subs):  # a `)` in such a body ends the substitution early
+        return False
+    fed = {at for at, _ in heredocs}
+    depth, piped, waiting = 0, False, False
+    words, start, target, redirected_in = [], 0, False, False
+    for index, (kind, word) in enumerate(tokens):
+        if kind == "w" or word not in SH.SEPARATORS:
+            if kind == "o":
+                redirected_in = redirected_in or word.startswith("<")
+            elif not target:
+                words.append(word)
+            target = kind == "o"
+            continue
+        redirected_in = redirected_in or any(start <= at <= index for at in fed)
+        while words and (words[0] in SH.KEYWORDS | BLOCK_OPENS or SH.ASSIGN.match(words[0])):
+            head = words.pop(0)
+            depth += (head in BLOCK_OPENS) - (head in BLOCK_CLOSES)
+            if head in ("for", "select", "[["):
+                depth -= "]]" in words
+                words = []
+        if words[:1] == ["case"]:  # its `pattern)` would unbalance the parentheses
+            return False
+        if words[:1] in (["function"], ["coproc"]):
+            if words[1:2] == ["cat"]:
+                return False
+            depth += "{" in words
+        elif words[:1] == ["exec"] and redirected_in:  # stdin of what follows
+            return False
+        elif words[:1] and words[0] in ("cat", "/bin/cat"):
+            if word == "(":  # `cat() {`: a function of that name
+                return False
+            waiting = waiting or (not depth and not piped and not redirected_in
+                                  and all(map(CAT_READS.fullmatch, words[1:])))
+        elif "]]" in words:
+            depth -= 1
+        depth += (word == "(") - (word == ")")
+        # a newline right after `|` continues the pipeline
+        piped = word in ("|", "|&") or (piped and word == "\n" and start == index)
+        if word == "&":  # a background list reads /dev/null
+            waiting = False
+        elif word in (";", "\n") and waiting:
+            return True
+        words, start, target, redirected_in = [], index + 1, False, False
+    return waiting
+
+
 def assigned_secret(texts: list[str], base: Path | None = None) -> str | None:
     """A secret file read through a variable set earlier in the same command: assigned (`f=.env; cat
     $f`, `export f=.env`, `g=$f`) or by a `for` loop over literal words (`for f in .env; do cat $f`).
@@ -2878,9 +2942,10 @@ class Guard:
         command = tool_input.get("command", "")
         if not isinstance(command, str):
             raise TypeError("command is not a string")
+        background = bool(tool_input.get("run_in_background"))
         try:
             return (self.bash_verdict(command) or self.attribution_verdict(command) or self.heavy_verdict(command)
-                    or self.polling_verdict(command, bool(tool_input.get("run_in_background"))))
+                    or self.polling_verdict(command, background) or self.stdin_verdict(command, background))
         except SH.OutOfTime:
             return self.timeout_verdict()
 
@@ -2928,6 +2993,14 @@ class Guard:
             logging.getLogger("nonslop").exception("polling check skipped")
             return None
         return ("ci-polling", hit) if hit else None
+
+    @staticmethod
+    def stdin_verdict(command: str, background: bool) -> tuple[str, str] | None:
+        if background or not waiting_cat(command):
+            return None
+        return "stdin-wait", ("this `cat` waits for input that never comes: it has no file, pipe, heredoc or `<`, so "
+                              "the call would hang until it times out. Drop it, or give it a heredoc "
+                              "(`cat > file <<'EOF'`).")
 
     def attribution_verdict(self, command: str) -> tuple[str, str] | None:
         """A commit, tag or pull request whose message would credit Claude, unless the project opts out."""
