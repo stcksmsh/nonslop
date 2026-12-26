@@ -575,15 +575,17 @@ def quoted_heredocs_next_to_a_removal(bash) -> None:
             ("plain lines around it",
              f"rm -f .claude/tmp.py; mkdir -p d\ncat > d/e.py <<'EOF'{body}EOF\nls d\ngit status"),
             ("`||` and redirects", f"rm -f a 2>/dev/null || true; ls > d/l 2>> d/e; cat > x.py <<'E'{body}E"),
-            # the first lines of two commands an agent ran, each with a small body
+            # the first lines of two commands an agent ran, each with a small body; their `cat` had no input, which is
+            # refused on its own (test_guard_stdin.py), so it reads /dev/null here
             ("edit script after `2>/dev/null`",
-             "cat > .claude/tmp.py 2>/dev/null; rm -f .claude/tmp.py; mkdir -p .claude/tmp/main && "
-             f"cat > .claude/tmp/main/edit.py <<'EOF'{body}EOF\n.venv/bin/python .claude/tmp/main/edit.py && "
-             "git diff --stat && .venv/bin/python -m unittest discover -s tests 2>&1 | tail -15"),
+             ("cat /dev/null > .claude/tmp.py 2>/dev/null; rm -f .claude/tmp.py; mkdir -p .claude/tmp/main && "
+              f"cat > .claude/tmp/main/edit.py <<'EOF'{body}EOF\n.venv/bin/python .claude/tmp/main/edit.py && "
+              "git diff --stat && .venv/bin/python -m unittest discover -s tests 2>&1 | tail -15")),
             ("edit script after `|| true`",
-             "cat > .claude/tmp_edit.py 2>/dev/null || true; mkdir -p .claude/tmp/main && rm -f .claude/tmp_edit.py"
-             f"\ncat > .claude/tmp/main/edit.py <<'EOF'{body}EOF\n.venv/bin/python .claude/tmp/main/edit.py && "
-             ".venv/bin/python -m unittest discover -s tests 2>&1 | tail -40; git status --short"),
+             ("cat /dev/null > .claude/tmp_edit.py 2>/dev/null || true; mkdir -p .claude/tmp/main && "
+              f"rm -f .claude/tmp_edit.py\ncat > .claude/tmp/main/edit.py <<'EOF'{body}EOF\n"
+              ".venv/bin/python .claude/tmp/main/edit.py && "
+              ".venv/bin/python -m unittest discover -s tests 2>&1 | tail -40; git status --short")),
             ("two in a row", f"rm -f a\ncat > x <<'A'{body}A\ncat > y <<'B'{body}B"),
             ("a line continuation inside the body", f"{write}<<'E'\necho $(b) \\\n  c\nE")]:
         out = bash(command)
