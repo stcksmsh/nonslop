@@ -9,8 +9,8 @@ from test_hooks import check, make_repo
 # The calls that each hung for 120 s in paid benchmark sessions, shortened.
 HUNG = (
     "cat > .claude/tmp/edit.py 2>/dev/null || { mkdir -p .claude/tmp/main && true; }",
-    "cat > .claude/tmp.py 2>/dev/null; rm -f .claude/tmp.py; mkdir -p .claude/tmp/main && python3 - <<'EOF'\n"
-    "print(1)\nEOF",
+    ("cat > .claude/tmp.py 2>/dev/null; rm -f .claude/tmp.py; mkdir -p .claude/tmp/main && python3 - <<'EOF'\n"
+     "print(1)\nEOF"),
     "cat > .claude/tmp.py 2>/dev/null; true; .venv/bin/python - <<'EOF'\nprint(1)\nEOF",
     "cat > .claude/tmp_edit.py 2>/dev/null; mkdir -p .claude/tmp/main && rm -f .claude/tmp_edit.py",
     "cat > .venv/../.claude/tmp.py 2>/dev/null; rm -f .claude/tmp.py; .venv/bin/python - <<'EOF'\nprint(1)\nEOF",
