@@ -94,6 +94,8 @@ def texts_setup_problems() -> list[str]:
     skill = (PLUGIN / "skills/coordinator/SKILL.md").read_text()
     if "1. Run `NONSLOP rules` once" not in skill:
         problems.append("skills/coordinator/SKILL.md: Start does not get the full rules with `NONSLOP rules`")
+    if 'run `NONSLOP rules` again if "Rules for slices" is not in your context' not in skill:
+        problems.append("skills/coordinator/SKILL.md: does not get the full rules back after a compaction")
     if "run `NONSLOP status`; stop only if the project has no `.nonslop.toml`" not in skill:
         problems.append("skills/coordinator/SKILL.md: Start stops when # nonslop is missing instead of running `NONSLOP status`")
     if "`git -C <dead worktree> push -u origin <branch>`. Then send a builder" not in skill:

@@ -17,7 +17,11 @@ from harness import PLUGIN, run
 SCRIPT = PLUGIN / "scripts" / "session_start.py"
 CORE = (PLUGIN / "rules" / "core.md").read_text(encoding="utf-8")
 ROLES = (PLUGIN / "rules" / "roles.md").read_text(encoding="utf-8")
-MAIN_MAX_BYTES = 4800  # what a main session's start may cost in a freshly wired project
+MAIN_MAX_BYTES = 5300  # what a main session's start may cost in a freshly wired project
+# The same for a subagent's text without its scratch path. Claude Code shows only a preview of hook output
+# above 10,000 characters, and a project's own commands and notes need the rest.
+SUBAGENT_MAX_CHARS = 7924
+SOLO = "- Do the owner's task yourself."
 CONFIG = '[state]\nfile = "docs/STATE.md"\n\n[env]\nscratch = ".claude/tmp"\n'
 MAX_BYTES = 9000  # session_start.MAX_BYTES
 HOOK_TIMEOUT_S = 10  # hooks.json gives SessionStart and the --late hooks ten seconds
@@ -76,11 +80,19 @@ def test_main_rules(work: Path) -> None:
     full = {"--subagent": subagent_text(repo), "nonslop rules": hook({}, "--print", cwd=repo).stdout}
     for name, text in full.items():
         check(f"full: {name} has both rule files", has_rules(text) and ROLES in text, text[:200])
-        for rule in ("Subagents never merge; the coordinator merges only as the merge policy says.",
+        for rule in ("Merge policy: the coordinator merges after verify passes", "Subagents never merge.",
                      "Never stack pull requests.", "One writer per worktree.",
                      'A slice is its numbered "Done means" items and its `Scope In` paths, nothing more.',
+                     "If an item cannot be met in full, report `BLOCKED`.",
                      "A builder's `BLOCKED` report carries `tried:`"):
             check(f"full: {name} says: {rule[:40]}", rule in text)
+    bare = json.loads(hook({"cwd": str(repo)}, "--subagent").stdout)["hookSpecificOutput"]["additionalContext"]
+    check(f"full: a fresh project's subagent text is within {SUBAGENT_MAX_CHARS} characters",
+          ROLES in bare and len(bare) <= SUBAGENT_MAX_CHARS, len(bare))
+    for name, text in {"main session": out, **full}.items():
+        for rule in ("Never deliver less than was asked and call it done:", "ask instead of guessing.",
+                     "Branch from `origin/<default>` after `git fetch`", "(tests, builds, scripts)"):
+            check(f"{name} says: {rule}", rule in text)
     accept = "accept an input with one obvious meaning even if the spec does not list it, unless the spec says to reject it"
     for name, text in {"main session": out, **full}.items():
         check(f"{name}: least code is not least input", accept in text and "Never at a trust boundary." in text)
@@ -139,9 +151,22 @@ def test_cap(work: Path) -> None:
     out = hook({"cwd": str(small), "session_id": "c2", "source": "startup"}).stdout
     check("H1: a state under the cap is printed whole", "## Next\nShip it.\n" in out and "cut to fit" not in out,
           out[-300:])
+
+
+def test_print_small(work: Path) -> None:
+    """The Bash tool shows only a preview of long output, so the full rules come without the state."""
+    repo = make_repo(work, "print", "# State\n" + "- a state line\n" * 4000)
+    records = repo / ".claude" / "tmp" / "nonslop" / "slices"
+    records.mkdir(parents=True)
+    (records / "claude_x.json").write_text(json.dumps({"branch": "claude/x", "status": "open"}), encoding="utf-8")
     out = hook({}, "--print", cwd=repo).stdout
-    check("H1: `nonslop rules` still prints the first 80 state lines", lines[-2] in out and "cut to fit" not in out,
-          out[-300:])
+    state = repo / "docs" / "STATE.md"
+    check("print: a 60 KB state file leaves the output within 12,000 bytes",
+          state.stat().st_size >= 60_000 and len(out.encode()) <= 12_000, len(out.encode()))
+    check("print: both rule files", has_rules(out) and ROLES in out, out[:200])
+    check("print: no state and no slices", "- a state line" not in out and "claude/x" not in out, out[-400:])
+    last = out.rstrip("\n").splitlines()[-1]
+    check("print: the last line says where they are", str(state) in last and "`nonslop status`" in last, last)
 
 
 def test_cap_edge(work: Path) -> None:
@@ -338,8 +363,36 @@ def test_cloud_marker(work: Path) -> None:
           has_rules(compact("other")) and has_rules(compact("sub")))
     out = compact("typed")
     check("H8: the marker survives the compaction it served", out.startswith(resume), out[:300])
-    clear = hook({"cwd": str(repo), "session_id": "typed", "source": "clear"}).stdout
-    check("H8: a clear start still prints the full rules", has_rules(clear), clear[:200])
+    clear = start_text(repo, "typed", "clear")
+    check("H8: a coordinator's clear start prints the full rules, not the solo role",
+          has_rules(clear) and ROLES in clear and SOLO not in clear, clear[:200])
+    clear = start_text(repo, "other", "clear")
+    check("H8: another session's clear start prints the short rules", has_rules(clear) and ROLES not in clear
+          and SOLO in clear, clear[-600:])
+
+
+def test_cloud_coordinator(work: Path) -> None:
+    """A cloud session's start text reaches the model only through the late hooks: a coordinator's has the roles."""
+    repo = make_repo(work, "cloud", "# State\n")
+    env = {**os.environ, "CLAUDE_CODE_REMOTE": "true"}
+
+    def late(session: str, event: str, **extra: str) -> str:
+        sent = {"cwd": str(repo), "session_id": session, "hook_event_name": event, **extra}
+        return json.loads(hook(sent, "--late", env=env).stdout)["hookSpecificOutput"]["additionalContext"]
+
+    def is_full(text: str) -> bool:
+        return has_rules(text) and ROLES in text and SOLO not in text
+
+    out = late("coord", "UserPromptSubmit", prompt="/nonslop:coordinator plan it")
+    check("cloud: a first prompt that starts the coordinator gets the full rules", is_full(out), out[-600:])
+    hook({"cwd": str(repo), "session_id": "coord", "source": "compact"}, env=env)
+    out = late("coord", "PostToolUse", tool_name="Bash")
+    check("cloud: the first tool call after a coordinator's compaction gets them too", is_full(out), out[-600:])
+    for name in ("first prompt", "first prompt after a compaction"):
+        out = late("solo", "UserPromptSubmit", prompt="fix the typo")
+        check(f"cloud: another session's {name} gets the short rules", has_rules(out) and ROLES not in out
+              and SOLO in out, out[-600:])
+        hook({"cwd": str(repo), "session_id": "solo", "source": "compact"}, env=env)
 
 
 def test_remote_once(work: Path) -> None:
@@ -365,6 +418,8 @@ def test_remote_once(work: Path) -> None:
 def run_tests(work: Path) -> None:
     test_remote_once(work)
     test_cloud_marker(work)
+    test_cloud_coordinator(work)
+    test_print_small(work)
     test_main_rules(work)
     test_main_scratch(work)
     test_cap(work)
