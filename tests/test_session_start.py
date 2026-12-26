@@ -82,6 +82,7 @@ def test_main_rules(work: Path) -> None:
         check(f"full: {name} has both rule files", has_rules(text) and ROLES in text, text[:200])
         for rule in ("Merge policy: the coordinator merges after verify passes", "Subagents never merge.",
                      "Never stack pull requests.", "One writer per worktree.",
+                     "Never print build logs, lockfiles or binary listings",
                      'A slice is its numbered "Done means" items and its `Scope In` paths, nothing more.',
                      "If an item cannot be met in full, report `BLOCKED`.",
                      "A builder's `BLOCKED` report carries `tried:`"):

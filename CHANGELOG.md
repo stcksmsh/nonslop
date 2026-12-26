@@ -9,6 +9,18 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.124
+
+A main session that does the owner's task itself now starts with only the rules for that. The rules for coordinating, building and reviewing slices moved to `rules/roles.md`. Builders and reviewers still get all of them, and so does `nonslop rules`, which the coordinator skill now runs first. A coordinator whose start text arrives late, as in a cloud session, gets all of them too. `nonslop rules` names the state file instead of printing it. The main session is told its scratch directory, which already exists, and that it need not open `.nonslop.toml`. Two new rules for every agent: writing the least code is no reason to refuse input with one obvious meaning, unless the spec says to reject it or it crosses a trust boundary, and the last test run, `git add`, commit and push go in one call.
+
+The guard now refuses a `cat` that has no file, pipe, heredoc or `<` to read. It would wait for input that never comes until the call timed out.
+
+After an edit, an advisory is now shown once per session and file instead of after every later edit of that file, and the message says Stop will block only when a listed finding does block. Blocking findings are shown after every edit, as before.
+
+`nonslop init` writes a short `.nonslop.toml` (under 1 KB) instead of about 8 KB of mostly comments for agents to read. Every key is explained in `templates/nonslop.reference.toml`, linked from the top of the generated file. Values are unchanged, and an existing `.nonslop.toml` is left as it is.
+
+The benchmark in `eval/bench` has a seventh setup, `style-only`: plain Claude Code plus the style rules alone.
+
 ## 0.2.123
 
 The session start line about `.nonslop.toml` now also names `[commands] clean` when `[done] auto_clean = true` runs it. Two new session rules: an unclear instruction to delete, overwrite or reset is read the way that destroys nothing, and a new check script is tried on small cases under a time limit. The reviewer marks an item that depends on state over time, cleanup or order as `unverified` when no test runs it. The coordinator compares each brief with the request before `slice new`, and dispatches a fresh builder for one that ended `BLOCKED` without a commit. The merge policy line, the cloud coordinator brief, the workflow reference, the builder's commit rules and the benchmark README are corrected.
