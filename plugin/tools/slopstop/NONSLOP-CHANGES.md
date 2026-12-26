@@ -580,6 +580,8 @@ says Stop will block only for findings that block. The hit log records the findi
 the ones cut at `max_findings`, which come with a later edit instead. What was shown is kept in
 `advised.json` beside Stop's state; state that cannot be used only shows an advisory again. A file's
 `file-too-large` counts as one advisory however its line and length change.
+Any other advisory is identified by its rule and the first line it matched, so an edit inside a
+multi-line match does not repeat it.
 
 `README.md`: the hook table. The cases are in nonslop's `tests/test_quiet_warnings.py`; `selftest.py` is
 unchanged, as no rule changed.

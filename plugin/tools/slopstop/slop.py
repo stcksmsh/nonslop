@@ -3251,10 +3251,11 @@ def post_findings(inp: dict, root: Path, cfg: dict) -> list[Finding]:
     lim = cfg["max_findings"]
     due = blocking + new_advisories(root, inp.get("session_id"), p, fs, max(0, lim - len(blocking)))
     shown = due[:lim]
-    if shown:
-        marked = sum(f.sev == "block" for f in shown)
+    if due:
+        listed = shown or due  # a max_findings of 0 lists nothing, and Stop still blocks
+        marked = sum(f.sev == "block" for f in listed)
         verdict = ("These are advisory: Stop will not block on them." if not marked else
-                   "Fix now; Stop will block on these." if marked == len(shown) else
+                   "Fix now; Stop will block on these." if marked == len(listed) else
                    "Fix now; Stop will block on those not marked (advisory).")
         msg = fmt(due, cfg, f"slopstop: {len(due)} issue(s) in your edit of {p}. {verdict}")
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": msg}}))
@@ -3271,7 +3272,7 @@ def new_advisories(root: Path, session: str | None, path: str, fs: list[Finding]
         sf = state_file(root).with_name("advised.json")
         try:
             st = json.loads(sf.read_text())
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             st = {}
         if not isinstance(st, dict) or st.get("session") != session or not isinstance(st.get("files"), dict):
             st = {"session": session, "files": {}}
@@ -3280,7 +3281,9 @@ def new_advisories(root: Path, session: str | None, path: str, fs: list[Finding]
         met, new = Counter(), []
         for f in advisories:
             # the size warning's line and count move with every edit, so the file alone identifies it
-            key = f.rule if f.rule == "file-too-large" else f.fp()
+            # and a match of several lines is the same finding after an edit inside it
+            first = replace(f, text=f.text.strip().partition("\n")[0])
+            key = f.rule if f.rule == "file-too-large" else first.fp()
             met[key] += 1  # a second copy of a line already warned about is a new advisory
             if met[key] > seen.get(key, 0):
                 new.append(f)
@@ -3293,7 +3296,7 @@ def new_advisories(root: Path, session: str | None, path: str, fs: list[Finding]
             os.replace(tmp, sf)
         finally:
             tmp.unlink(missing_ok=True)
-    except OSError:
+    except (OSError, RecursionError):
         return advisories
     return new
 

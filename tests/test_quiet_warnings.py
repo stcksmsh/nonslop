@@ -4,6 +4,7 @@ Run: python3 tests/test_quiet_warnings.py
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -31,13 +32,13 @@ def git(cwd: Path, *args: str) -> None:
     subprocess.run(["git", *args], cwd=cwd, capture_output=True, check=True)
 
 
-def post(repo: Path, name: str, session: str | None = "s1") -> str:
+def post(repo: Path, name: str, session: str | None = "s1", tools: str = "") -> str:
     """What the hook told the agent after an edit of `name`, "" when it said nothing."""
     payload = {"cwd": str(repo), "tool_name": "Write", "tool_input": {"file_path": str(repo / name), "content": ""}}
     if session:
         payload["session_id"] = session
     result = subprocess.run([sys.executable, str(SLOP), "hook", "post"], input=json.dumps(payload),
-                            capture_output=True, text=True, check=False, env={**os.environ, "SLOP_ONLY_TOOLS": ""})
+                            capture_output=True, text=True, check=False, env={**os.environ, "SLOP_ONLY_TOOLS": tools})
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"] if result.stdout.strip() else ""
 
@@ -95,7 +96,8 @@ def body(work: Path) -> None:
     check("so does a call without a session id, every time",
           all("hedge-comment" in post(repo, "one.py", None) for _ in range(2)))
     state = repo / ".git" / "slopstop" / "advised.json"
-    for label, junk in (("not JSON", b"{"), ("not UTF-8", b"\xff"), ("the wrong shape", b'{"session": "s2", "files": []}')):
+    for label, junk in (("not JSON", b"{"), ("not UTF-8", b"\xff"), ("the wrong shape", b'{"session": "s2", "files": []}'),
+                        ("nested too deeply", b"[" * 100000)):
         state.write_bytes(junk)
         out = post(repo, "one.py", "s2")
         check(f"state that is {label} shows the advisory again", "hedge-comment" in out, out)
@@ -111,6 +113,25 @@ def body(work: Path) -> None:
     full, rest = post(repo, "many.py"), post(repo, "many.py")
     check("the advisories past the cut come with the next edit",
           full.count("[hedge-comment]") == 8 and "+2 more" in full and rest.count("[hedge-comment]") == 2, rest)
+
+    # an ast-grep finding's text is every line it matched; CI installs the tool
+    if shutil.which("ast-grep"):
+        (repo / "test_a.py").write_text("def test_a():\n    x = 1\n", encoding="utf-8")
+        check("a multi-line advisory is shown",
+              "py-test-no-assert" in post(repo, "test_a.py", tools="ast-grep"))
+        (repo / "test_a.py").write_text("def test_a():\n    x = 2\n", encoding="utf-8")
+        edited = post(repo, "test_a.py", tools="ast-grep")
+        check("and not again after its body changes", edited == "", edited)
+    else:
+        print("skip multi-line advisory: ast-grep is not installed")
+
+    config = (repo / ".slop.toml").read_text(encoding="utf-8")
+    for limit in (0, -5):
+        (repo / ".slop.toml").write_text(f"{config}max_findings = {limit}\n", encoding="utf-8")
+        capped = post(repo, "new.py")
+        check(f"max_findings {limit} still says that a finding blocks",
+              "Stop will block on" in capped and "more (run `slop check`" in capped, capped)
+    (repo / ".slop.toml").write_text(config, encoding="utf-8")
 
     stop = repo / ".git" / "slopstop" / "stop.json"
     stop.write_text('{"session": "other", "strikes": 1}', encoding="utf-8")
