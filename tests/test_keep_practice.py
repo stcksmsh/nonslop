@@ -70,6 +70,7 @@ def witness(project: Project, code: str, script: str, folder: Path) -> str:
                     link.request(method, path, text[0] if text else None)
                     break
                 except ConnectionRefusedError:
+                    link.close()
                     time.sleep(0.02)
             reply = link.getresponse()
             said.append(f"{reply.status} {CHANGES.sub('X', reply.read().decode())}")
