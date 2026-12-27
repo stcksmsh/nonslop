@@ -128,7 +128,7 @@ class Review:
         prompt = f"{self.about}\n\nYour task: {ask.ANGLES[angle]}\n\n{ask.REPORT}\n\n{material}"
         cap = self.meter.cap
         try:
-            answer = self.meter.ask(name, f"reading ({angle})", prompt, cwd=self.view, schema=ask.CANDIDATES, tools=READ,
+            answer = self.meter.ask(f"reading ({angle})", prompt, part=name, cwd=self.view, schema=ask.CANDIDATES, tools=READ,
                                     most=min(max(cap * 0.6 / self.readers, min(0.5, cap / 4)), 3.0), wrong=self._unplaced)
         except model.ModelError as e:
             self.say(f"{name} failed: {e}")
@@ -216,9 +216,8 @@ class Review:
         if len(claims) > 1:
             listed = "\n\n".join(f"[{number}] {claim.text()}" for number, claim in enumerate(claims, 1))
             try:
-                answer = self.meter.ask("sorting what the readers found", "sorting",
-                                        f"{ask.MERGE}\n\n<notes>\n{listed}\n</notes>", cwd=self.view, schema=ask.GROUPS,
-                                        most=0.3, max_turns=4)
+                answer = self.meter.ask("sorting", f"{ask.MERGE}\n\n<notes>\n{listed}\n</notes>", cwd=self.view,
+                                        part="sorting what the readers found", schema=ask.GROUPS, most=0.3, max_turns=4)
                 left = dict(enumerate(claims, 1))
                 for group in self._items(answer.data, "groups"):
                     members = [left.pop(number) for number in group if number in left] if isinstance(group, list) else []
@@ -346,11 +345,11 @@ class Review:
         options = {"cwd": self.view, "schema": ask.PROOF, "tools": READ}
         if session:
             try:
-                return self.meter.ask(part, "proving", news, most=0.5, resume=session, **options)
+                return self.meter.ask("proving", news, part=part, most=0.5, resume=session, **options)
             except model.ModelError:
                 pass  # the kept conversation may be gone; the whole story in a new one does as well
         earlier = "".join(f"\n\n<earlier-attempt>\n{text}\n</earlier-attempt>" for text in history)
-        return self.meter.ask(part, "proving", task + earlier, most=0.8, **options)
+        return self.meter.ask("proving", task + earlier, part=part, most=0.8, **options)
 
     @staticmethod
     def _feedback(proof: Proof, outcome: Outcome) -> str:
@@ -388,7 +387,7 @@ class Review:
         shown, claim.result = claim.result, "not-shown"  # until the reader agrees
         claim.reason = "A proof ran as claimed, but the second reader who has to accept it gave no answer."
         try:
-            answer = self.meter.ask(f"the check of {part}", "checking proofs", "\n\n".join(parts), cwd=self.view,
+            answer = self.meter.ask("checking proofs", "\n\n".join(parts), part=f"the check of {part}", cwd=self.view,
                                     schema=ask.JUDGEMENT, most=0.5, tools=READ, max_turns=30)
         except model.ModelError:
             return ""
@@ -434,9 +433,9 @@ class Review:
         listed = "\n\n".join(f"[{number}] {claim.text()}\nWhy it was not shown: {claim.reason or 'nobody tried'}"
                              for number, claim in enumerate(open_ones, 1))
         try:
-            answer = self.meter.ask("the last check of the bugs that could not be shown", "checking the rest",
+            answer = self.meter.ask("checking the rest",
                                     f"{self.about}\n\nYour task: {ask.SHORT.format(most=most)}\n\n<claims>\n{listed}\n</claims>",
-                                    cwd=self.view, schema=ask.SHORTLIST, most=1.0, tools=READ)
+                                    part="the last check of the bugs that could not be shown", cwd=self.view, schema=ask.SHORTLIST, most=1.0, tools=READ)
         except model.ModelError:
             self.notes.append("The bugs that could not be shown were not checked a second time, so they are not listed.")
             return

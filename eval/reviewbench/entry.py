@@ -77,9 +77,10 @@ def main() -> int:
             return 1
         cost = report["cost"]
         if not report["complete"]:
-            print(f"the review is not finished: {report['stopped']}", file=sys.stderr)
-            if not cost["model_calls"]:
-                return 1  # no reader ever answered, so an empty file would claim a review that did not happen
+            # A normal file would claim a full review, and be scored as one.
+            print(prove_report.terminal(report, Path("proofs"), 110))
+            print(f"no result file was written: the review is not finished: {report['stopped']}", file=sys.stderr)
+            return 1
         result["findings"] = findings(report, wanted["findings"], agent)
         result["usage"] = {"time_in_ms": round(report["seconds"] * 1000), "cost_usd": cost["usd"],
                            "prompt_tokens": cost["input_tokens"], "completion_tokens": cost["output_tokens"]}

@@ -26,5 +26,5 @@
     "github.com", "codeload.github.com", "objects.githubusercontent.com",
     "release-assets.githubusercontent.com", "raw.githubusercontent.com"
   ],
-  "notes": "Runs a test for each finding itself, in the container, as a user without access to the key. Package hosts are used only to install the reviewed project's dependencies."
+  "notes": "Runs a test for each finding itself, in the container, as a user without access to the key and without any network. All hosts but the model's are only for installing the reviewed project's dependencies, before the first test runs."
 }

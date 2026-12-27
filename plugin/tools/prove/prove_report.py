@@ -14,6 +14,7 @@ from prove_store import digest
 from prove_target import Target, gh_all, gh_login, gh_send
 
 MARK = "<!-- nonslop-prove -->"
+UNFINISHED = "**This review is not finished:**"
 MOST_COMMENT = 65_000  # GitHub takes 65,536
 SHOWN = ("proven", "new-code")
 GROUPS = (
@@ -117,6 +118,11 @@ def _said(output: str) -> str:
     return found[1].strip()[:300] if found else ""
 
 
+def _line(text: str) -> str:
+    """A name on one line, so that it cannot write lines of the result itself."""
+    return " ".join(clean(text).split())
+
+
 # ---- in a terminal ----
 
 def terminal(report: dict, folder: Path, width: int) -> str:
@@ -126,9 +132,9 @@ def terminal(report: dict, folder: Path, width: int) -> str:
         return "\n".join(lines)
 
     size = f"{report['files']} file{'s' if report['files'] != 1 else ''}, +{report['added']} -{report['removed']}"
-    out = [f"Review of {clean(report['target']['label'])} ({size})", ""]
+    out = [f"Review of {_line(report['target']['label'])} ({size})", ""]
     if not report["complete"]:
-        out += [block(f"This review is not finished: {report['stopped']}. What is below was finished.", ""), ""]
+        out += [block(f"This review is not finished: {_line(report['stopped'])}. What is below was finished.", ""), ""]
     if not any(group(finding) in SHOWN for finding in report["findings"]):
         out += ["No bug was proven." if report["complete"] else "No bug was proven so far.", ""]
     number = 0
@@ -141,16 +147,16 @@ def terminal(report: dict, folder: Path, width: int) -> str:
             number += 1
             proof = finding["proof"]
             out += [textwrap.fill(f"{number}. [{finding['severity']}] {clean(finding['title'])}", width, subsequent_indent="   "),
-                    f"   {clean(finding['file'])}:{finding['line']}", "", block(finding["why"]), ""]
+                    f"   {_line(finding['file'])}:{finding['line']}", "", block(finding["why"]), ""]
             if name == "unproven":
                 out += [block(f"Not proven: {proof['reason'] or 'nobody tried'}"), ""]
                 continue
-            command = shlex.join(proof["command"])
+            command = clean(shlex.join(proof["command"])).replace("\n", "\n     ")
             out += ["   Proof, new version: " + (clean(_said(proof["output_head"])) or "fails")]
             if name == "proven":
                 out += ["   Proof, old version: " + (clean(_said(proof["output_base"])) or "passes")]
             out += [f"   Files of the proof: {folder / finding['id']}",
-                    f"   Command, in the project: {clean(command) if len(command) < 300 else clean(command[:300]) + ' ...'}", ""]
+                    f"   Command, in the project: {command if len(command) < 300 else command[:300] + ' ...'}", ""]
             if "fix" in finding:
                 out += ["   With this fix the proof passes:",
                         *(f"     {line}" for line in clean(excerpt(finding["fix"], 3000)).split("\n")), ""]
@@ -185,7 +191,13 @@ def fence(text: str, language: str = "") -> str:
 
 
 def _code(text: str) -> str:
-    return f"`{clean(text).replace('`', '')}`"
+    """Within one line of code nothing has an effect; a line break or a backtick could end it."""
+    return f"`{_line(text.replace('`', '')) or '?'}`"
+
+
+def _language(path: str) -> str:
+    ending = Path(path).suffix[1:]
+    return ending if re.fullmatch(r"[A-Za-z0-9]+", ending) else ""
 
 
 def _place(finding: dict, report: dict) -> str:
@@ -201,7 +213,7 @@ def _folded(title: str, text: str) -> str:
 
 def _entry(finding: dict, report: dict, detail: int) -> str:
     proof, name = finding["proof"], group(finding)
-    parts = [f"**{prose(' '.join(finding['title'].split()))}** ({finding['severity']})<br>{_place(finding, report)}",
+    parts = [f"**{prose(_line(finding['title']))}** ({finding['severity']})<br>{_place(finding, report)}",
              prose(finding["why"])]
     if name == "unproven":
         return "\n\n".join([*parts, f"Not proven: {prose(proof['reason'] or 'nobody tried')}"])
@@ -211,7 +223,7 @@ def _entry(finding: dict, report: dict, detail: int) -> str:
     if "fix" in finding and detail:
         parts.append(_folded("Fix that makes the proof pass", fence(finding["fix"], "diff")))
     if detail:
-        files = "\n\n".join(f"{_code(path)}\n\n{fence(text, Path(path).suffix[1:] if path.count('.') else '')}"
+        files = "\n\n".join(f"{_code(path)}\n\n{fence(text, _language(path))}"
                             for path, text in proof["files"].items())
         run = f"Add {'this file' if len(proof['files']) == 1 else 'these files'} to the project and run:" if files else "Run:"
         parts.append(_folded("Proof", f"{run}\n\n{fence(shlex.join(proof['command']), 'sh')}\n\n{files}"))
@@ -230,7 +242,7 @@ def _page(report: dict, detail: int, most: int) -> str:
     out = [MARK, f"### {head}", f"Commit {_code(report['target']['head'][:12])}, {report['files']} files, +{report['added']} "
            f"-{report['removed']}."]
     if not report["complete"]:
-        out.append(f"**This review is not finished:** {prose(report['stopped'])}.")
+        out.append(f"{UNFINISHED} {prose(_line(report['stopped']))}.")
     for name, title, about in GROUPS:
         members = [finding for finding in findings if group(finding) == name]
         if members:
@@ -238,8 +250,8 @@ def _page(report: dict, detail: int, most: int) -> str:
     if len(findings) < len(report["findings"]):
         out.append(f"{len(report['findings']) - len(findings)} more did not fit in this comment.")
     if report["notes"] and detail:
-        out.append(_folded("Notes", "\n".join(f"- {prose(' '.join(note.split()))}" for note in report["notes"])))
-    out.append(f"<sub>{_tally(report)} {_price(report)}</sub>")
+        out.append(_folded("Notes", "\n".join(f"- {prose(_line(note))}" for note in report["notes"])))
+    out.append(f"<sub>{prose(_tally(report))} {prose(_price(report))}</sub>")
     return "\n\n".join(out) + "\n"
 
 
@@ -256,13 +268,17 @@ def markdown(report: dict) -> str:
 
 
 def post(target: Target, text: str) -> str:
-    """Puts the review on the pull request, in place of the one this program put there before. Returns its address."""
+    """Puts the review on the pull request, in place of the one this program put there before. Returns its address,
+    or "" when a finished review is there and this one is not finished."""
     pull = target.pull
     path = f"repos/{pull['owner']}/{pull['repo']}"
     me = gh_login(pull["host"])
     for comment in gh_all(f"{path}/issues/{pull['number']}/comments?per_page=100", pull["host"]):
         author = comment.get("user") or {}
         own = author.get("login") == me if me else author.get("type") == "Bot"
-        if own and (comment.get("body") or "").startswith(MARK):
+        there = comment.get("body") or ""
+        if own and there.startswith(MARK):
+            if UNFINISHED in text and UNFINISHED not in there:
+                return ""
             return gh_send("PATCH", f"{path}/issues/comments/{comment['id']}", pull["host"], {"body": text}).get("html_url", "")
     return gh_send("POST", f"{path}/issues/{pull['number']}/comments", pull["host"], {"body": text}).get("html_url", "")

@@ -49,6 +49,11 @@ def digest(*parts: object) -> str:
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:20]
 
 
+def model_choice(name: str | None) -> list[str | None]:
+    """The model to ask for, and what else decides who answers: another one's answers are not this one's."""
+    return [name or os.environ.get("NONSLOP_MODEL"), os.environ.get("NONSLOP_MODEL_CMD"), os.environ.get("ANTHROPIC_MODEL")]
+
+
 def write_json(path: Path, value: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     partial = path.with_name(f"{path.name}.{threading.get_ident()}")
@@ -112,7 +117,7 @@ class Meter:
 
     def __init__(self, folder: Path, cap_usd: float, minutes: float | None, model_name: str | None) -> None:
         self.folder, self.cap, self.minutes = folder, cap_usd, minutes
-        self.model = model_name or os.environ.get("NONSLOP_MODEL")
+        self.model, *_ = self.asked = model_choice(model_name)
         self.began = time.monotonic()
         self.stopping = ""
         self.used_up = ""  # set when a call was refused because the money is spent
@@ -253,14 +258,16 @@ class Meter:
                     raise
                 time.sleep(5 * tries)
 
-    def ask(self, part: str, stage: str, prompt: str, *, cwd: Path, schema: dict, most: float, tools: tuple[str, ...] = (),
-            max_turns: int = 60, resume: str | None = None, wrong: Callable[[model.Answer], str] = lambda _: "") -> model.Answer:
+    def ask(self, stage: str, prompt: str, *, cwd: Path, schema: dict, most: float, part: str = "",
+            tools: tuple[str, ...] = (), max_turns: int = 60, resume: str | None = None, wrong: Callable[[model.Answer], str] = lambda _: "") -> model.Answer:
         """One question that may cost about `most` dollars. Raises Stopped, Fatal, or ModelError when only this one failed.
 
-        part   what the user reads when it stays unfinished, such as "the reader for flow"
+        part   what the user reads when it stays unfinished, such as "the reader for flow". A caller that names none gets
+               only full answers, and a ModelError for any other
         wrong  says what nobody can use in an answer; the model is asked once more then
         """
-        kept = self.folder / "calls" / f"{digest(stage, prompt, schema, tools, self.model, resume)}.json"
+        named, part = part, part or stage
+        kept = self.folder / "calls" / f"{digest(stage, prompt, schema, tools, self.asked, resume)}.json"
         before = read_json(kept)
         if before and not before["unfinished"]:
             self.finish(part)
@@ -284,6 +291,8 @@ class Meter:
         write_json(kept, {"answer": asdict(answer), "unfinished": why})
         if why:
             self.leave_open(part, why)
+            if not named:
+                raise model.ModelError(why)
         else:
             self.finish(part)
         return answer

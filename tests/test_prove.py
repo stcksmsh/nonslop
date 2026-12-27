@@ -5,6 +5,7 @@ import importlib
 import json
 import os
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -495,6 +496,34 @@ def evidence(work: Path) -> None:
           and weak["proof"]["status"] == "unproven" and "proof.py" in weak["proof"]["files"], weak)
 
 
+def settings(work: Path) -> None:
+    """A kept result holds only for what it was made with."""
+    play = Play(work, "settings")
+    commit(play.repo, {"shop.py": OLD}, "Start")
+    commit(play.repo, {"shop.py": NEW}, "Faster")
+    play.plan()
+
+    def asks(**env: str) -> bool:
+        before = len(play.calls())
+        play.report("HEAD~1..HEAD", "--depth", "quick", "--max-cost", "50", **env)
+        return len(play.calls()) > before
+
+    other = shlex.join([sys.executable, "-B", str(play.home / "fake.py")])
+    check("the first run asks the model, the second takes its result", asks() and not asks())
+    check("another NONSLOP_MODEL asks again", asks(NONSLOP_MODEL="other") and not asks(NONSLOP_MODEL="other"))
+    check("another NONSLOP_MODEL_CMD asks again", asks(NONSLOP_MODEL_CMD=other) and not asks(NONSLOP_MODEL_CMD=other))
+    check("another ANTHROPIC_MODEL asks again", asks(ANTHROPIC_MODEL="other"))
+    check("and going back takes the kept answers", not asks())
+    copy = play.home / "tools"
+    shutil.copytree(PLUGIN / "tools", copy / "tools", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(PLUGIN / "scripts", copy / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
+    play.program = copy / "tools" / "prove" / "prove_cli.py"
+    check("the same program elsewhere takes them too", not asks())
+    prompts = play.program.with_name("prove_prompts.py")
+    prompts.write_text(prompts.read_text().replace("Go through the diff below", "Go slowly through the diff below"))
+    check("another text for the readers asks again", asks())
+
+
 def everything_read(work: Path) -> None:
     """The author of a change cannot switch the review off, and what is not read closely is named."""
     play = Play(work, "all")
@@ -602,6 +631,7 @@ def body(work: Path) -> None:
     every_part(work)
     installs(work)
     evidence(work)
+    settings(work)
     everything_read(work)
     hostile(work)
     messages(work)

@@ -114,6 +114,13 @@ def entry(work: Path) -> None:
     check("an unknown setting is refused by name", done.returncode == 2 and "RB_CONFIG_FINDINGS" in done.stderr, done.stderr)
     done, file = here.start(NONSLOP_MODEL_CMD="no-such-program")
     check("without a model there is no file that claims a clean review", done.returncode == 1 and not file, done.stderr)
+    here.play.plan(broken=["lines", "flow", "guards"])
+    done, file = here.start(RB_CONFIG_MAX_COST="4")
+    check("a review that three of four readers did not make fails, says why and writes no file", done.returncode == 1
+          and not file and "the review is not finished" in done.stderr and "flow" in done.stderr, done.stderr)
+    here.play.plan(cost=1)
+    done, file = here.start(RB_CONFIG_MAX_COST="2")
+    check("so does one that ran out of money", done.returncode == 1 and not file and "spending limit" in done.stderr, done.stderr)
     here.diff.write_text("\n")
     done, file = here.start(NONSLOP_MODEL_CMD="no-such-program")
     check("an empty diff gives an empty list", done.returncode == 0 and file.get("findings") == [], done.stderr)

@@ -29,6 +29,7 @@ COPY plugin/scripts /opt/nonslop/plugin/scripts
 COPY plugin/tools/sandbox /opt/nonslop/plugin/tools/sandbox
 COPY plugin/tools/prove /opt/nonslop/plugin/tools/prove
 COPY eval/reviewbench/entry.py /opt/nonslop/eval/reviewbench/entry.py
-# The container is the outer wall here. Inside it, proofs run as another user that cannot read the key.
-ENV NONSLOP_SANDBOX=container CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1
+# The container is the outer wall here. Inside it, the project's code runs as another user that cannot read the key. The
+# second variable lets the installation of packages use the container's network, which the manifest limits; proofs get none.
+ENV NONSLOP_SANDBOX=container NONSLOP_SANDBOX_OPEN_NETWORK=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1
 ENTRYPOINT ["python3", "/opt/nonslop/eval/reviewbench/entry.py"]

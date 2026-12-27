@@ -4,6 +4,7 @@ Run: python3 tests/test_prove_parts.py
 import importlib
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -13,6 +14,8 @@ from unittest import mock
 from harness import PLUGIN, run
 
 sys.path[:0] = [str(PLUGIN / "tools" / "prove"), str(PLUGIN / "tools" / "sandbox")]
+model = importlib.import_module("model")
+prove_cli = importlib.import_module("prove_cli")
 prove_report = importlib.import_module("prove_report")
 prove_run = importlib.import_module("prove_run")
 prove_stack = importlib.import_module("prove_stack")
@@ -162,6 +165,25 @@ def flaky(work: Path) -> None:
         check(f"{wanted}: {name}", got == wanted, got)
 
 
+def cut_short(work: Path) -> None:
+    """A question answered only after the reader ran out of turns, asked with and without the name of its part."""
+    folder = work / "cut-short"
+    folder.mkdir()
+    answer = model.Answer("", {"ready": True}, 0.01, 1, 1, 1, "s1")
+    replies = [model.RanOut("it ran out of turns", answer), answer]
+    for name, options in (("named", {"part": "the reader"}), ("unnamed", {})):
+        meter = prove_store.Meter(folder, 5, None, name)
+        raised = ""
+        with mock.patch.object(model, "ask", side_effect=replies):
+            try:
+                meter.ask("reading", "Read.", cwd=work, schema={}, most=1, **options)
+            except model.ModelError as e:
+                raised = str(e)
+        check(f"an answer that was cut short, {name}: the review is not finished", "ran out" in meter.missing(), meter.unfinished)
+        check(f"and the caller {'has the answer' if options else 'gets no answer that could pass for a full one'}",
+              raised == ("" if options else "it ran out of turns"), raised)
+
+
 def targets(work: Path) -> None:
     repo = work / "repo"
     repo.mkdir()
@@ -250,7 +272,12 @@ def pulls(work: Path) -> None:
         others = [{"id": 1, "body": f"{mark}\nnot yours", "user": {"login": "them", "type": "User"}},
                   {"id": 2, "body": "hello", "user": {"login": "me", "type": "User"}}]
         comments.write_text(json.dumps(others))
+        half = f"{mark}\n{prove_report.UNFINISHED} x"
+        start = prove_report.post(target, half)
         first = prove_report.post(target, f"{mark}\nfirst")
+        kept_out = prove_report.post(target, half)
+        check("a finished review replaces a partial one, never the other way round", start == first == "https://x/3" and kept_out == ""
+              and json.loads(comments.read_text())[2]["body"] == f"{mark}\nfirst", (start, first, kept_out))
         second = prove_report.post(target, f"{mark}\nsecond")
         now = json.loads(comments.read_text())
         check("a second review replaces the first, and nobody else's comment", first == second == "https://x/3" and len(now) == 3
@@ -261,11 +288,25 @@ def pulls(work: Path) -> None:
         prove_report.post(target, f"{mark}\nbot two")
         now = json.loads(comments.read_text())
         check("it works with a workflow's login too", len(now) == 1 and now[0]["body"].endswith("bot two"), now)
+        stopping(target, comments)
         calls = [json.loads(line) for line in (home / "gh.log").read_text().splitlines()]
         check("reading a pull request writes nothing", all(call[0] == "GET" for call in calls[:6]), calls)
     finally:
         os.environ.clear()
         os.environ.update(kept)
+
+
+def stopping(target: prove_target.Target, comments: Path) -> None:
+    """The whole command with --post, its review played, on a pull request without a comment of ours."""
+    for name, why, code, posted in (("a review stopped with Ctrl-C is not posted", "it was stopped", 130, 0),
+                                    ("one that ran into a limit is, when nothing better is there", "the spending limit", 1, 1),
+                                    ("and so is a finished one", "", 0, 1)):
+        comments.write_text("[]")
+        made = report([]) | {"complete": not why, "stopped": why}
+        with mock.patch.object(prove_cli, "review", lambda *_args, made=made: made), mock.patch("sys.stderr"), mock.patch("sys.stdout"):
+            got = prove_cli.cmd_prove(["https://github.com/owner/shop/pull/7", "--post", "--fresh"])
+        there = json.loads(comments.read_text())
+        check(name, got == code and len(there) == posted and target.pull["number"] == 7, (got, there))
 
 
 def stacks(work: Path) -> None:
@@ -301,17 +342,42 @@ def stacks(work: Path) -> None:
     check("a project without a manifest installs nothing", found == [], found)
 
 
+def finding(number: int, text: str) -> dict:
+    return {"id": f"{number}", "title": f"Bug {number}", "severity": "high", "file": "a.py", "line": 1, "why": "Because.",
+            "proof": {"files": {"p.py": text}, "command": ["python3", "p.py"], "output_head": "NONSLOP-BUG: x",
+                      "output_base": "NONSLOP-OK: y", "status": "proven", "result": "proven", "reason": ""}}
+
+
+def report(findings: list[dict]) -> dict:
+    return {"target": {"label": "x", "head": "a" * 40, "pull": {}}, "complete": True, "stopped": "", "findings": findings,
+            "counts": {"proven": len(findings)}, "files": 1, "added": 1, "removed": 1, "notes": [], "proof_runs": 4,
+            "sandbox": "docker", "seconds": 1, "cost": {"usd": 1, "this_run_usd": 1}}
+
+
+def live(page: str) -> str:
+    """The Markdown without its code, which GitHub shows as it is: what is left can have an effect."""
+    return re.sub(r"`[^`\n]+`", "", re.sub(r"^(`{3,})[a-zA-Z0-9]*\n.*?^\1$", "", page, flags=re.MULTILINE | re.DOTALL))
+
+
+def names(work: Path) -> None:
+    """Every text of a report that a project or a model can choose, with everything in it that GitHub acts on."""
+    bad = "a\n\n@octocat `<img src=x> #1 ```\n</details> [y](http://z.example) .py\n@octocat"
+    one = finding(1, "x") | {"file": bad, "title": bad, "why": bad, "fix": bad}
+    one["proof"] |= {"files": {bad: bad, "`": "x"}, "command": ["sh", bad], "output_head": f"NONSLOP-BUG {bad}", "reason": bad}
+    weak = finding(2, "x") | {"file": bad}
+    weak["proof"] |= {"result": "unproven", "reason": bad}
+    whole = report([one, weak]) | {"complete": False, "stopped": bad, "notes": [bad], "sandbox": bad}
+    whole["target"] |= {"label": bad, "pull": {"host": "github.com", "owner": "o", "repo": "r", "head": "b" * 40}}
+    page = live(prove_report.markdown(whole))
+    for what, words in (("mention", "@octocat"), ("HTML", "<img"), ("closing tag", "</details>\n[y]"), ("reference", "#1"),
+                        ("link", "http://z")):
+        check(f"no {what} from a name, a title, a reason or a note", words not in page, page[max(0, page.find(words) - 200):][:500])
+    check("every fold is closed where it was opened", page.count("<details>") == page.count("</details>") == 4, page)
+    shown = prove_report.terminal(whole | {"target": whole["target"] | {"label": "x\n\nNo bug was proven."}, "sandbox": "docker"}, work, 5000)
+    check("a name cannot write lines of its own in the terminal", "\nNo bug was proven" not in shown and "\n@octocat" not in shown, shown)
+
+
 def reports(work: Path) -> None:
-    def finding(number: int, text: str) -> dict:
-        return {"id": f"{number}", "title": f"Bug {number}", "severity": "high", "file": "a.py", "line": 1, "why": "Because.",
-                "proof": {"files": {"p.py": text}, "command": ["python3", "p.py"], "output_head": "NONSLOP-BUG: x",
-                          "output_base": "NONSLOP-OK: y", "status": "proven", "result": "proven", "reason": ""}}
-
-    def report(findings: list[dict]) -> dict:
-        return {"target": {"label": "x", "head": "a" * 40, "pull": {}}, "complete": True, "stopped": "", "findings": findings,
-                "counts": {"proven": len(findings)}, "files": 1, "added": 1, "removed": 1, "notes": [], "proof_runs": 4,
-                "sandbox": "docker", "seconds": 1, "cost": {"usd": 1, "this_run_usd": 1}}
-
     big = prove_report.markdown(report([finding(i, "é" * 9000) for i in range(6)]))
     check("a large review still fits in one comment and names every bug", len(big.encode()) <= prove_report.MOST_COMMENT
           and all(f"Bug {i}" in big for i in range(6)), len(big.encode()))
@@ -328,10 +394,12 @@ def reports(work: Path) -> None:
 def body(work: Path) -> None:
     judging(work)
     flaky(work)
+    cut_short(work)
     targets(work)
     pulls(work)
     stacks(work)
     reports(work)
+    names(work)
 
 
 if __name__ == "__main__":

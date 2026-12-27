@@ -22,10 +22,11 @@ import prove_stack
 import prove_target
 from prove_review import DEPTHS, Review
 from prove_run import Bench, clean
-from prove_store import Fatal, Meter, Usage, digest, opened, read_json, write_json
+from prove_store import Fatal, Meter, Usage, digest, model_choice, opened, read_json, write_json
 
 sandbox = importlib.import_module("sandbox")
 
+STOPPED = "it was stopped"
 EPILOG = """\
 examples:
   nonslop prove                      the current branch against the default branch
@@ -34,7 +35,7 @@ examples:
   nonslop prove 123                  pull request 123 of this repository (needs `gh`)
   nonslop prove 123 --post           the same, and write the result on the pull request
 
-The project's code runs in a sandbox without a network and without your files. A stopped review goes on where it was when
+Proofs run in a sandbox without a network and without your files. A stopped review goes on where it was when
 you give the same command again. Exit code: 0 no bug was shown, 1 a bug was shown or the review did not finish, 2 wrong
 command, 130 stopped with Ctrl-C."""
 
@@ -56,7 +57,7 @@ def arguments(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--dirty", action="store_true", help="include changes that are not committed")
     parser.add_argument("--depth", choices=DEPTHS, default="normal", help="how many readers and attempts (default: normal)")
     parser.add_argument("--max-cost", type=_positive, default=10, metavar="USD",
-                        help="stop when the model has cost about this much at API list prices (default: 10)")
+                        help="stop before the model costs more than about this much at API list prices (default: 10)")
     parser.add_argument("--max-minutes", type=_positive, metavar="N", help="stop after this time")
     parser.add_argument("--model", help="the model to use, as `claude --model` takes it")
     parser.add_argument("--jobs", type=int, default=4, metavar="N", help="model calls at the same time (default: 4)")
@@ -77,7 +78,7 @@ def on_signal(meter: Meter, say: Callable[[str], None]) -> None:
     """Ctrl-C ends the review in order: what is done is kept and shown. A second one ends the program at once."""
     def stop(number: int, _frame: object) -> None:
         signal.signal(number, signal.default_int_handler if number == signal.SIGINT else signal.SIG_DFL)
-        meter.stop("it was stopped")
+        meter.stop(STOPPED)
         say("stopping; press Ctrl-C again to end at once")
         threading.Thread(target=keep_ending, daemon=True).start()
 
@@ -160,6 +161,13 @@ def _show(args: argparse.Namespace, report: dict, proofs: Path) -> None:
         print(prove_report.terminal(report, proofs, min(shutil.get_terminal_size((100, 24)).columns, 110)))
 
 
+def _made_with(args: argparse.Namespace) -> str:
+    """Everything beside the change that a result depends on. This program's own text is part of it: it has the prompts."""
+    program = [path.read_text(encoding="utf-8") for path in sorted(HERE.glob("*.py"))]
+    box = sorted(item for item in os.environ.items() if item[0].startswith("NONSLOP_SANDBOX"))
+    return digest(args.depth, model_choice(args.model), args.allow_host, box, program)
+
+
 def cmd_prove(argv: list[str]) -> int:
     args = arguments(argv)
     began = time.monotonic()
@@ -176,7 +184,7 @@ def cmd_prove(argv: list[str]) -> int:
             return 2
         say(f"reviewing {target.label}")
         with opened(target.key, args.fresh) as folder:
-            wanted = digest(args.depth, args.model, args.allow_host)
+            wanted = _made_with(args)
             kept = read_json(folder / "report.json")
             if kept and kept["options"] == wanted and kept["report"]["complete"]:
                 report = kept["report"]
@@ -186,8 +194,12 @@ def cmd_prove(argv: list[str]) -> int:
                 write_json(folder / "report.json", {"options": wanted, "report": report})
             prove_report.save_proofs(report, folder / "proofs")
             _show(args, report, folder / "proofs")
-        if args.post:
-            say(f"written to {prove_report.post(target, prove_report.markdown(report))}")
+        if args.post and report["stopped"] == STOPPED:
+            say("not written to the pull request, because the review was stopped")
+        elif args.post:
+            address = prove_report.post(target, prove_report.markdown(report))
+            say(f"written to {address}" if address else "not written to the pull request: a finished review is there already, and "
+                "this one is not finished")
     except Fatal as e:
         print(f"nonslop prove: {e}", file=sys.stderr)
         return 2 if isinstance(e, Usage) else 1
@@ -196,7 +208,7 @@ def cmd_prove(argv: list[str]) -> int:
         return 130
     if not report["complete"]:
         say("the same command goes on from here" + (", with a higher --max-cost" if "spending limit" in report["stopped"] else ""))
-        if report["stopped"] == "it was stopped":
+        if report["stopped"] == STOPPED:
             return 130
     shown = any(prove_report.group(finding) in prove_report.SHOWN for finding in report["findings"])
     return 1 if shown or not report["complete"] else 0

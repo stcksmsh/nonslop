@@ -4,7 +4,8 @@
 
 [ReviewBench](https://github.com/review-bench/review-bench) gives a reviewer one
 pull request per container and compares its findings with a list of known ones.
-No score has been measured yet.
+No score has been measured yet. What `score.py` prints is our own, unofficial
+score, never a ReviewBench result: say so wherever you quote it.
 
 | File | What it is |
 |---|---|
@@ -42,7 +43,9 @@ Without `--pr 0`, `try-agent.sh` does all 25. Give settings with
 | `MAX_MINUTES` | minutes per pull request | `50`, for the benchmark's highest limit of 60 |
 | `FINDINGS` | `all`, or `proven` for only the bugs a test has shown | `all` |
 
-If the time or money runs out, the container writes what it has by then.
+If any part of a review does not finish, because the time or the money ran out or
+the model did not answer, the container writes no findings file, says why and ends
+with code 1. A half review would otherwise be scored as a whole one.
 
 ## How the score is made
 
@@ -66,5 +69,10 @@ run. Repositories are kept in `~/.cache/nonslop/prove/reviewbench`; some are lar
 
 The benchmark gives the container a model key, and the reviewed project's code runs
 in the same container. Proofs and installs run as another user, who cannot read the
-key from the reviewer's memory or environment. They do share the container's
-network, which reaches only the hosts in the manifest.
+key from the reviewer's memory or environment.
+
+Proofs have no network, not even inside the container. That matters here: the
+manifest has to allow GitHub's hosts for some packages, and the answers are public
+on GitHub. If the block on the network cannot be set up, nothing is run. The
+installation of packages does use the container's network, before the first proof,
+with the commands of the project's own package files.

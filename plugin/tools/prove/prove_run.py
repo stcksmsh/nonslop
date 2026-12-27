@@ -176,6 +176,7 @@ class Bench:
             left = self.meter.seconds_left()
             done = sandbox.run(cmd, self.folder / side, image=self._image(stack), timeout=min(timeout, left),
                                home=self.folder / f"home-{side}", env=prove_stack.ENV, **options)
+        self.notes.extend(f"Sandbox: {note}." for note in done.notes if f"Sandbox: {note}." not in self.notes)
         self.meter.seconds_left()  # a run cut off by the user or the time limit says nothing about the code
         return done
 

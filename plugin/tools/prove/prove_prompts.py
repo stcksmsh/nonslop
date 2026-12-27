@@ -125,8 +125,9 @@ First read the code. Then answer with one decision:
 - proof: new files and one command.
 
 How a proof runs: your files are added to a copy of the project, and the command runs in the project's top directory. It
-runs on the new version (head) and on the old one (base), several times. There is no network, though programs can talk to
-each other on 127.0.0.1. Nothing needs to be cleaned up. It has timeout_seconds, 120 if you leave that out, at most 600.
+runs on the new version (head) and on the old one (base), several times. There is no network, and in some
+places not even 127.0.0.1: call the code directly instead of through a server, or use a Unix socket. Nothing needs to be
+cleaned up. It has timeout_seconds, 120 if you leave that out, at most 600.
 
 What a proof must do:
 - When it meets the wrong behaviour, print a line that starts with NONSLOP-BUG and says what happened, and exit with a code
@@ -140,6 +141,8 @@ What a proof must do:
   description, what the old version did, or what any user would expect. It must not be your taste.
 - Give the same result every time: no dependence on timing, chance, today's date or a fixed port.
 - For a claim that the project no longer builds, run the build and look for the claimed error in its output.
+- Leave every file of the project as it is, also from the command, and do not work on a changed copy: a proof that changes
+  one is thrown out. The lines at fault have to be run, not only loaded or read; a proof that never runs them shows nothing.
 - Add new files only, next to the project's own tests if the test runner needs that. Keep it short: people will read it.
 
 If the old version does not have the code at all, because it is new in this change, the proof cannot pass there. Then let it
