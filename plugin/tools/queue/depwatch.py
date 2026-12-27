@@ -35,7 +35,9 @@ SYSCALLS = ("execve execveat open openat openat2 open_by_handle_at creat stat ls
 GRACE_S = 5.0  # how long a process the command left behind may still run before the record is given up
 # Reads that say nothing about the outcome: the process's own entries, devices without content, and the cpu and
 # memory limits a runtime sizes its pools by (the ones that matter are in passes.system()).
-QUIET = re.compile(r"/proc/(?:self|thread-self)(?:/|$)|/proc/(?:filesystems|version|mounts)$|/proc/sys/|"
+QUIET = re.compile(r"/proc/(?:self|thread-self)(?:/|$)|/proc/(?:filesystems|version(?:_signature)?|mounts)$|"
+                   r"/proc/sys/(?:kernel/(?:osrelease|ngroups_max|cap_last_cap|random/(?:boot_id|uuid))|"
+                   r"vm/overcommit_memory|crypto/fips_enabled|net/core/somaxconn)$|"
                    r"/dev/(?:null|zero|full|u?random|tty|ptmx|pts|fd|shm|stdin|stdout|stderr)(?:/|$)|/dev/?$|"
                    r"/sys/fs/cgroup(?:/.*)?/(?:cpu\.(?:cfs_\w+|max|weight|shares)|memory\.(?:max|high|\w*limit_in_bytes)"
                    r"|cgroup\.controllers)$|/sys/fs/cgroup(?:/[^.]*)?/?$|/sys/kernel/mm/transparent_hugepage/|"
