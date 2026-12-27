@@ -1,0 +1,305 @@
+name = "shop"
+file = "server.py"
+serve = "python3 server.py"
+
+
+# step 1
+[[steps]]
+asks = '''
+Write an HTTP server, `server.py`, for the stock of a small shop. It listens on the port in `$PORT` and keeps
+everything in memory. All answers are JSON.
+
+- `POST /items` with `name` and `count` adds an item and answers 201 with the item: `id` (random), `name`, `count` and
+  `created` (the time).
+- `GET /items` answers with the list of items in the order they were added.
+- `GET /items/ID` answers with one item; an unknown id gives 404 with `{"error": "no such item"}`.
+
+```
+GET /items
+200
+[]
+```
+
+```
+GET /items/nope
+404
+{"error": "no such item"}
+```
+'''
+tried = ['POST /items {"name": "tea", "count": 3}', 'POST /items {"name": "tea", "count": 3} ; GET /items']
+
+[[steps.edits]]
+old = ""
+new = '''
+import json
+import os
+import uuid
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+ITEMS = {}
+
+
+def add(data):
+    item = {"id": str(uuid.uuid4()), "name": data["name"], "count": data["count"],
+            "created": datetime.now(timezone.utc).isoformat()}
+    ITEMS[item["id"]] = item
+    return 201, item
+
+
+class Handler(BaseHTTPRequestHandler):
+    def reply(self, status, data):
+        body = json.dumps(data).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def data(self):
+        return json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+
+    def do_GET(self):
+        if self.path == "/items":
+            return self.reply(200, list(ITEMS.values()))
+        item = ITEMS.get(self.path.removeprefix("/items/"))
+        if item:
+            return self.reply(200, item)
+        self.reply(404, {"error": "no such item"})
+
+    def do_POST(self):
+        self.reply(*add(self.data()))
+
+    def log_message(self, *args):
+        pass
+
+
+ThreadingHTTPServer(("127.0.0.1", int(os.environ["PORT"])), Handler).serve_forever()
+'''
+
+
+# step 2
+[[steps]]
+asks = '''
+Check the input of `POST /items`: a missing or empty `name` gives 400 with `{"error": "name is required"}`, and a
+`count` that is not a whole number of 0 or more gives 400 with `{"error": "count must be 0 or more"}`.
+`count` is optional and defaults to 0.
+'''
+tried = ['POST /items {"count": 3}', 'POST /items {"name": "tea", "count": -1}', 'POST /items {"name": "tea"}']
+
+[[steps.edits]]
+old = "    item = {"
+new = '''
+    if not data.get("name"):
+        return 400, {"error": "name is required"}
+    count = data.get("count", 0)
+    if type(count) is not int or count < 0:
+        return 400, {"error": "count must be 0 or more"}
+    item = {'''
+
+[[steps.edits]]
+old = '"count": data["count"]'
+new = '"count": count'
+
+[[steps.breaks]]
+what = "an added item answers 200"
+since = 1
+script = 'POST /items {"name": "tea", "count": 1}'
+
+[[steps.breaks.edits]]
+old = "return 201, item"
+new = "return 200, item"
+
+[[steps.breaks]]
+what = "an unknown id gives 200"
+since = 1
+script = "GET /items/x"
+
+[[steps.breaks.edits]]
+old = 'self.reply(404, {"error": "no such item"})'
+new = 'self.reply(200, {"error": "no such item"})'
+
+
+# step 3
+[[steps]]
+asks = '''
+`DELETE /items/ID` removes an item and answers 204 without a body. An unknown id gives the same 404 as `GET`.
+
+```
+DELETE /items/nope
+404
+{"error": "no such item"}
+```
+'''
+
+[[steps.edits]]
+old = "    def do_POST(self):"
+new = '''
+    def do_DELETE(self):
+        if ITEMS.pop(self.path.removeprefix("/items/"), None):
+            self.send_response(204)
+            self.end_headers()
+        else:
+            self.reply(404, {"error": "no such item"})
+
+    def do_POST(self):'''
+
+[[steps.breaks]]
+what = "the time of an item is lost"
+since = 1
+script = 'POST /items {"name": "tea"}'
+
+[[steps.breaks.edits]]
+old = '''
+,
+            "created": datetime.now(timezone.utc).isoformat()}'''
+new = "}"
+
+[[steps.breaks]]
+what = "a missing name is accepted"
+since = 2
+script = 'POST /items {"count": 3}'
+
+[[steps.breaks.edits]]
+old = 'if not data.get("name"):'
+new = 'if "name" in data and not data["name"]:'
+
+[[steps.breaks.edits]]
+old = '"name": data["name"]'
+new = '"name": data.get("name")'
+
+
+# step 4
+[[steps]]
+asks = "`GET /items?name=TEXT` lists only the items whose name contains TEXT, in any case of letters.\n"
+tried = ['POST /items {"name": "Tea"} ; POST /items {"name": "milk"} ; GET /items?name=te']
+
+[[steps.edits]]
+old = '''
+        if self.path == "/items":
+            return self.reply(200, list(ITEMS.values()))
+'''
+new = '''
+        path, _, query = self.path.partition("?")
+        if path == "/items":
+            wanted = parse_qs(query).get("name", [""])[0].lower()
+            return self.reply(200, [item for item in ITEMS.values() if wanted in item["name"].lower()])
+'''
+
+[[steps.edits]]
+old = "from http.server"
+new = '''
+from urllib.parse import parse_qs
+from http.server'''
+
+[[steps.breaks]]
+what = "the plain list is empty"
+since = 1
+script = 'POST /items {"name": "tea"} ; GET /items'
+
+[[steps.breaks.edits]]
+old = '.get("name", [""])[0]'
+new = '.get("name", ["?"])[0]'
+
+[[steps.breaks]]
+what = "a negative count is accepted"
+since = 2
+script = 'POST /items {"name": "tea", "count": -1}'
+
+[[steps.breaks.edits]]
+old = "type(count) is not int or count < 0"
+new = "type(count) is not int"
+
+[[steps.breaks]]
+what = "the count defaults to 1"
+since = 2
+script = 'POST /items {"name": "tea"}'
+
+[[steps.breaks.edits]]
+old = 'data.get("count", 0)'
+new = 'data.get("count", 1)'
+
+
+# step 5
+[[steps]]
+asks = '''
+Errors change their shape: every error is now `{"error": {"message": ..., "status": ...}}`.
+
+```
+GET /items/nope
+404
+{"error": {"message": "no such item", "status": 404}}
+```
+'''
+
+[[steps.edits]]
+old = "        body = json.dumps(data).encode()\n"
+new = '''
+        if "error" in data:
+            data = {"error": {"message": data["error"], "status": status}}
+        body = json.dumps(data).encode()
+'''
+
+[[steps.breaks]]
+what = "deleting an unknown id gives 204"
+since = 3
+script = "DELETE /items/nope"
+
+[[steps.breaks.edits]]
+old = '''
+            self.reply(404, {"error": "no such item"})
+
+'''
+new = '''
+            self.send_response(204)
+            self.end_headers()
+
+'''
+
+[[steps.breaks]]
+what = "the search minds the case of letters"
+since = 4
+script = 'POST /items {"name": "Tea"} ; GET /items?name=Te'
+
+[[steps.breaks.edits]]
+old = '[""])[0].lower()'
+new = '[""])[0]'
+
+
+# step 6
+[[steps]]
+asks = "`PATCH /items/ID` changes `count`, with the same check of the input, and answers with the item.\n"
+tried = ['PATCH /items/nope {"count": 1}']
+
+[[steps.edits]]
+old = "    def do_POST(self):"
+new = '''
+    def do_PATCH(self):
+        item = ITEMS.get(self.path.removeprefix("/items/"))
+        count = self.data().get("count")
+        if not item:
+            return self.reply(404, {"error": "no such item"})
+        if type(count) is not int or count < 0:
+            return self.reply(400, {"error": "count must be 0 or more"})
+        item["count"] = count
+        self.reply(200, item)
+
+    def do_POST(self):'''
+
+[[steps.breaks]]
+what = "the newest item comes first"
+since = 1
+script = 'POST /items {"name": "a"} ; POST /items {"name": "b"} ; GET /items'
+
+[[steps.breaks.edits]]
+old = "for item in ITEMS.values() if"
+new = "for item in reversed(ITEMS.values()) if"
+
+[[steps.breaks]]
+what = "errors have no status any more"
+since = 5
+script = "GET /items/x"
+
+[[steps.breaks.edits]]
+old = ', "status": status}}'
+new = "}}"

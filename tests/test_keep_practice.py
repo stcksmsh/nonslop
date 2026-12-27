@@ -25,8 +25,14 @@ from keep_check import replay  # noqa: E402
 from keep_cli import step_of  # noqa: E402
 from keep_learn import freeze_all, learn_text, open_checks  # noqa: E402
 from keep_store import KeepError, Store  # noqa: E402
+from keep_trust import change_settings  # noqa: E402
 
 passed, failed = 0, 0
+# by project, and whether the commands that the agent tried are recorded too: the breaks that keep catches of those in
+# tests/keep_projects/, and the changes that the user asked for and that it shows all the same
+EXPECTED = {
+    ("todo", False): (8, 3), ("shop", False): (3, 2), ("report", False): (8, 5), ("span", False): (8, 2),
+    ("todo", True): (11, 5), ("shop", True): (9, 4), ("report", True): (8, 5), ("span", True): (9, 3)}
 CHANGES = re.compile(r"[0-9a-f]{8}-[0-9a-f-]{27}|\d{4}-\d\d-\d\dT[\d:.+]+")
 
 
@@ -40,8 +46,8 @@ def check(name: str, condition: bool, detail: object = "") -> None:
         print(f"FAIL  {name}  {detail}")
 
 
-def edited(code: str, edits: list[tuple[str, str]]) -> str:
-    for old, new in edits:
+def edited(code: str, edits: list[dict[str, str]]) -> str:
+    for old, new in ((edit["old"], edit["new"]) for edit in edits):
         if old and code.count(old) != 1:
             raise ValueError(f"the edit fits {code.count(old)} places, not one: {old!r}")
         code = code.replace(old, new) if old else new
@@ -98,7 +104,7 @@ def practise(project: Project, folder: Path, with_tried: bool) -> Counter:
     subprocess.run(["git", "init", "-q", str(folder)], check=True)
     store = Store(folder)
     if project.serve:
-        store.save_settings(serve=project.serve)
+        change_settings(store, serve=project.serve)
     seen: Counter = Counter()
     code, late = "", 0
     for number, step in enumerate(project.steps, 1):
@@ -135,6 +141,9 @@ def practise(project: Project, folder: Path, with_tried: bool) -> Counter:
               not quiet["groups"] and not quiet["unmet"], quiet)
     if with_tried:
         check(f"{project.name}: a break of step 1's behaviour in step 4 or later is caught", late > 0, late)
+    least, most = EXPECTED[project.name, with_tried]
+    check(f"{project.name}: at least {least} of {seen['breaks']} breaks are caught", seen["breaks caught"] >= least, seen)
+    check(f"{project.name}: at most {most} wanted changes are flagged", seen["wanted changes flagged"] <= most, seen)
     seen["behaviours recorded at the end"] = len(store.active())
     return seen
 
@@ -157,6 +166,7 @@ def broken(project: Project, store: Store, one: Break, code: str, right: set, nu
 
 
 def body(work: Path) -> None:
+    os.environ["XDG_STATE_HOME"] = str(work / "state")  # not the real one
     projects = [project for project in PROJECTS if not project.needs or shutil.which(project.needs)]
     for with_tried in (False, True):
         total: Counter = Counter()

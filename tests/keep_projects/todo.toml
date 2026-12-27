@@ -1,0 +1,464 @@
+name = "todo"
+file = "todo.py"
+
+
+# step 1
+[[steps]]
+asks = '''
+Write a command line to-do list, `todo.py`. It keeps the tasks in `todo.json` in the current folder.
+
+- `add TEXT` adds a task and prints its number.
+- `list` prints the open tasks, one per line. Without any it prints `nothing to do`.
+- `done N` marks a task as done. For an unknown number it prints `no task N` on stderr and exits with 1.
+
+```
+$ python todo.py add "buy milk"
+1
+$ python todo.py add "call Ana"
+2
+$ python todo.py done 1
+$ python todo.py list
+2 call Ana
+```
+'''
+tried = ["python3 todo.py list", "python3 todo.py done 7", "python3 todo.py --help"]
+
+[[steps.edits]]
+old = ""
+new = '''
+import argparse
+import json
+import os
+import sys
+
+FILE = "todo.json"
+
+
+def load():
+    if not os.path.exists(FILE):
+        return []
+    with open(FILE) as handle:
+        return json.load(handle)
+
+
+def save(tasks):
+    with open(FILE, "w") as handle:
+        json.dump(tasks, handle, indent=1)
+
+
+def cmd_add(tasks, args):
+    tasks.append({"id": len(tasks) + 1, "text": args.text, "done": False})
+    save(tasks)
+    print(len(tasks))
+
+
+def shown(task):
+    return f"{task['id']} {task['text']}"
+
+
+def cmd_list(tasks, args):
+    chosen = [task for task in tasks if not task["done"]]
+    if not chosen:
+        print("nothing to do")
+    for task in chosen:
+        print(shown(task))
+
+
+def cmd_done(tasks, args):
+    for task in tasks:
+        if task["id"] == args.number:
+            task["done"] = True
+            save(tasks)
+            return
+    print(f"no task {args.number}", file=sys.stderr)
+    sys.exit(1)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    commands = parser.add_subparsers(dest="command", required=True)
+    add = commands.add_parser("add")
+    add.add_argument("text")
+    add.set_defaults(run=cmd_add)
+    show = commands.add_parser("list")
+    show.set_defaults(run=cmd_list)
+    done = commands.add_parser("done")
+    done.add_argument("number", type=int)
+    done.set_defaults(run=cmd_done)
+    args = parser.parse_args()
+    args.run(load(), args)
+
+
+main()
+'''
+
+
+# step 2
+[[steps]]
+asks = '''
+Add priorities: `add TEXT --high` marks a task as urgent. `list` shows urgent tasks first, with `!` after
+the number.
+
+```
+$ python todo.py add "buy milk"
+1
+$ python todo.py add "pay rent" --high
+2
+$ python todo.py list
+2! pay rent
+1 buy milk
+```
+'''
+tried = ['python3 todo.py add "a" && python3 todo.py add "b" --high && python3 todo.py list']
+
+[[steps.edits]]
+old = '"done": False})'
+new = '"done": False, "high": args.high})'
+
+[[steps.edits]]
+old = '''
+    return f"{task['id']} {task['text']}"'''
+new = '''
+    return f"{task['id']}{'!' if task.get('high') else ''} {task['text']}"'''
+
+[[steps.edits]]
+old = '''
+    chosen = [task for task in tasks if not task["done"]]
+'''
+new = '''
+    chosen = [task for task in tasks if not task["done"]]
+    chosen.sort(key=lambda task: not task.get("high"))
+'''
+
+[[steps.edits]]
+old = "    add.set_defaults"
+new = '''
+    add.add_argument("--high", action="store_true")
+    add.set_defaults'''
+
+[[steps.breaks]]
+what = "the message for no tasks is gone"
+since = 1
+script = "python3 todo.py list"
+
+[[steps.breaks.edits]]
+old = '''
+    if not chosen:
+        print("nothing to do")
+'''
+new = ""
+
+[[steps.breaks]]
+what = "done tasks are listed again"
+since = 1
+script = "python3 todo.py add a; python3 todo.py done 1; python3 todo.py list"
+
+[[steps.breaks.edits]]
+old = '[task for task in tasks if not task["done"]]'
+new = "list(tasks)"
+
+
+# step 3
+[[steps]]
+asks = '''
+`list --all` also shows the done tasks, at the end, with `(done)` after the text.
+
+```
+$ python todo.py add "buy milk"
+1
+$ python todo.py add "call Ana"
+2
+$ python todo.py done 1
+$ python todo.py list --all
+2 call Ana
+1 buy milk (done)
+```
+'''
+tried = ["python3 todo.py list --all"]
+
+[[steps.edits]]
+old = '''
+{task['text']}"'''
+new = '''
+{task['text']}{' (done)' if task['done'] else ''}"'''
+
+[[steps.edits]]
+old = '''
+if not task["done"]]
+    chosen.sort(key=lambda task: not task.get("high"))'''
+new = '''
+if args.all or not task["done"]]
+    chosen.sort(key=lambda task: (task["done"], not task.get("high")))'''
+
+[[steps.edits]]
+old = "    show.set_defaults"
+new = '''
+    show.add_argument("--all", action="store_true")
+    show.set_defaults'''
+
+[[steps.breaks]]
+what = "urgent tasks are no longer first"
+since = 2
+script = "python3 todo.py add a; python3 todo.py add b --high; python3 todo.py list"
+
+[[steps.breaks.edits]]
+old = '(task["done"], not task.get("high"))'
+new = 'task["done"]'
+
+[[steps.breaks]]
+what = "an unknown number ends with 0"
+since = 1
+script = "python3 todo.py done 7; echo $?"
+
+[[steps.breaks.edits]]
+old = "    sys.exit(1)\n"
+new = ""
+
+
+# step 4
+[[steps]]
+asks = '''
+Reject a task whose text is empty or only spaces: print `a task needs a text` on stderr and exit with 2.
+Spaces around the text are removed.
+'''
+tried = ['python3 todo.py add "  "', 'python3 todo.py add "  tea " && python3 todo.py list']
+
+[[steps.edits]]
+old = "    tasks.append("
+new = '''
+    text = args.text.strip()
+    if not text:
+        print("a task needs a text", file=sys.stderr)
+        sys.exit(2)
+    tasks.append('''
+
+[[steps.edits]]
+old = '"text": args.text,'
+new = '"text": text,'
+
+[[steps.breaks]]
+what = "the first task gets number 0"
+since = 1
+script = "python3 todo.py add a; python3 todo.py list"
+
+[[steps.breaks.edits]]
+old = "len(tasks) + 1"
+new = "len(tasks)"
+
+[[steps.breaks]]
+what = "the number is not printed any more"
+since = 1
+script = "python3 todo.py add a"
+
+[[steps.breaks.edits]]
+old = '''
+    save(tasks)
+    print(len(tasks))
+'''
+new = "    save(tasks)\n"
+
+[[steps.breaks]]
+what = "an unknown number is an error of the parser"
+since = 1
+script = "python3 todo.py done 7; echo $?"
+
+[[steps.breaks.edits]]
+old = "type=int)"
+new = "type=int, choices=range(1, 5))"
+
+
+# step 5
+[[steps]]
+asks = '''
+`export FILE` writes all tasks as CSV with the header `id,text,high,done`; the last two are `yes` or `no`.
+
+```
+$ python todo.py add "buy milk"
+1
+$ python todo.py export out.csv
+$ cat out.csv
+id,text,high,done
+1,buy milk,no,no
+```
+'''
+tried = ["python3 todo.py export e.csv"]
+
+[[steps.edits]]
+old = "import argparse\n"
+new = '''
+import argparse
+import csv
+'''
+
+[[steps.edits]]
+old = "def main():\n"
+new = '''
+def cmd_export(tasks, args):
+    with open(args.file, "w", newline="") as handle:
+        rows = csv.writer(handle, lineterminator="\n")
+        rows.writerow(["id", "text", "high", "done"])
+        for task in tasks:
+            rows.writerow([task["id"], task["text"], *("yes" if task.get(name) else "no" for name in ("high", "done"))])
+
+
+def main():
+'''
+
+[[steps.edits]]
+old = "    args = parser.parse_args()"
+new = '''
+    export = commands.add_parser("export")
+    export.add_argument("file")
+    export.set_defaults(run=cmd_export)
+    args = parser.parse_args()'''
+
+[[steps.breaks]]
+what = "done is not saved any more"
+since = 1
+script = "python3 todo.py add a; python3 todo.py done 1; python3 todo.py list"
+
+[[steps.breaks.edits]]
+old = '''
+            task["done"] = True
+            save(tasks)
+'''
+new = '''
+            task["done"] = True
+'''
+
+[[steps.breaks]]
+what = "blank texts are accepted again"
+since = 4
+script = 'python3 todo.py add "  "'
+
+[[steps.breaks.edits]]
+old = "    if not text:"
+new = "    if text is None:"
+
+[[steps.breaks]]
+what = "the mark of urgent tasks is lost"
+since = 2
+script = "python3 todo.py add b --high; python3 todo.py list"
+
+[[steps.breaks.edits]]
+old = "'!' if task.get('high') else ''"
+new = "''"
+
+
+# step 6
+[[steps]]
+asks = '''
+Change how tasks are shown: every line of `list` now starts with `[ ]`, or `[x]` for a done task. The `(done)`
+after the text goes away.
+
+```
+$ python todo.py add "buy milk"
+1
+$ python todo.py list
+[ ] 1 buy milk
+$ python todo.py done 1
+$ python todo.py list --all
+[x] 1 buy milk
+```
+'''
+tried = ["python3 todo.py list"]
+
+[[steps.edits]]
+old = '''
+f"{task['id']}{'!' if task.get('high') else ''} {task['text']}{' (done)' if task['done'] else ''}"'''
+new = '''
+f"[{'x' if task['done'] else ' '}] {task['id']}{'!' if task.get('high') else ''} {task['text']}"'''
+
+[[steps.breaks]]
+what = "the message for no tasks is gone"
+since = 1
+script = "python3 todo.py list"
+
+[[steps.breaks.edits]]
+old = '''
+    if not chosen:
+        print("nothing to do")
+'''
+new = ""
+
+[[steps.breaks]]
+what = "the export has no header"
+since = 5
+script = "python3 todo.py add a; python3 todo.py export e; cat e"
+
+[[steps.breaks.edits]]
+old = '''
+        rows.writerow(["id", "text", "high", "done"])
+'''
+new = ""
+
+[[steps.breaks]]
+what = "spaces around the text stay"
+since = 4
+script = 'python3 todo.py add " tea "; python3 todo.py list'
+
+[[steps.breaks.edits]]
+old = '''
+args.text.strip()
+    if not text:'''
+new = '''
+args.text
+    if not text.strip():'''
+
+
+# step 7
+[[steps]]
+asks = "`done` takes several numbers at once: `done 1 3`. If one of them is unknown, none is marked.\n"
+tried = ["python3 todo.py add a && python3 todo.py add b && python3 todo.py done 1 2 && python3 todo.py list"]
+
+[[steps.edits]]
+old = '''
+    for task in tasks:
+        if task["id"] == args.number:
+            task["done"] = True
+            save(tasks)
+            return
+    print(f"no task {args.number}", file=sys.stderr)
+    sys.exit(1)
+'''
+new = '''
+    known = {task["id"]: task for task in tasks}
+    for number in args.number:
+        if number not in known:
+            print(f"no task {number}", file=sys.stderr)
+            sys.exit(1)
+    for number in args.number:
+        known[number]["done"] = True
+    save(tasks)
+'''
+
+[[steps.edits]]
+old = '"number", type=int)'
+new = '"number", type=int, nargs="+")'
+
+[[steps.breaks]]
+what = "the message goes to standard output"
+since = 1
+script = "python3 todo.py done 7 2>/dev/null"
+
+[[steps.breaks.edits]]
+old = 'print(f"no task {number}", file=sys.stderr)'
+new = 'print(f"no task {number}")'
+
+[[steps.breaks]]
+what = "done says something"
+since = 1
+script = "python3 todo.py add a; python3 todo.py done 1"
+
+[[steps.breaks.edits]]
+old = '''
+    save(tasks)
+
+
+def cmd_export'''
+new = '''
+    save(tasks)
+    print('ok')
+
+
+def cmd_export'''

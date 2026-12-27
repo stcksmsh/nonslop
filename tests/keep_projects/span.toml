@@ -1,0 +1,259 @@
+name = "span"
+file = "span.py"
+
+
+# step 1
+[[steps]]
+asks = '''
+Write a Python module `span.py` with `parse(text)`, which turns a length of time into seconds.
+
+```python
+>>> from span import parse
+>>> parse("90s")
+90
+>>> parse("2m")
+120
+>>> parse("1h30m")
+5400
+>>> parse("soon")
+Traceback (most recent call last):
+ValueError: not a length of time: 'soon'
+```
+'''
+tried = ["python: parse('')", "python: parse('5x')"]
+
+[[steps.edits]]
+old = ""
+new = '''
+import re
+
+UNITS = {"s": 1, "m": 60, "h": 3600}
+
+
+def parse(text):
+    parts = re.findall(r"(\d+)([a-z])", text)
+    if not parts or "".join(a + b for a, b in parts) != text or any(unit not in UNITS for _, unit in parts):
+        raise ValueError(f"not a length of time: {text!r}")
+    return sum(int(number) * UNITS[unit] for number, unit in parts)
+'''
+
+
+# step 2
+[[steps]]
+asks = '''
+Add `show(seconds)`, the opposite: the shortest text, without parts that are 0.
+
+```python
+>>> from span import show
+>>> show(5400)
+'1h30m'
+>>> show(45)
+'45s'
+>>> show(0)
+'0s'
+```
+'''
+tried = ["python: show(3661)"]
+
+[[steps.edits]]
+old = "    return sum(int(number) * UNITS[unit] for number, unit in parts)\n"
+new = '''
+    return sum(int(number) * UNITS[unit] for number, unit in parts)
+
+
+def show(seconds):
+    text = ""
+    for unit, size in sorted(UNITS.items(), key=lambda pair: -pair[1]):
+        number, seconds = divmod(seconds, size)
+        if number:
+            text += f"{number}{unit}"
+    return text or "0s"
+'''
+
+[[steps.breaks]]
+what = "a bad text gives 0"
+since = 1
+script = "python3 -c 'from span import *; print(parse(\"soon\"))'"
+
+[[steps.breaks.edits]]
+old = '''
+        raise ValueError(f"not a length of time: {text!r}")
+'''
+new = "        return 0\n"
+
+[[steps.breaks]]
+what = "the parts are not added up"
+since = 1
+script = "python3 -c 'from span import *; print(parse(\"1h30m\"))'"
+
+[[steps.breaks.edits]]
+old = "return sum(int(number) * UNITS[unit] for number, unit in parts)"
+new = "return max(int(number) * UNITS[unit] for number, unit in parts)"
+
+
+# step 3
+[[steps]]
+asks = '''
+Support days, `d`, in both directions.
+
+```python
+>>> from span import parse, show
+>>> parse("1d2h")
+93600
+>>> show(93600)
+'1d2h'
+```
+'''
+tried = ["python: show(86400)"]
+
+[[steps.edits]]
+old = '"h": 3600}'
+new = '"h": 3600, "d": 86400}'
+
+[[steps.breaks]]
+what = "0 gives an empty text"
+since = 2
+script = "python3 -c 'from span import *; print(show(0))'"
+
+[[steps.breaks.edits]]
+old = 'return text or "0s"'
+new = "return text"
+
+[[steps.breaks]]
+what = "the smallest unit comes first"
+since = 2
+script = "python3 -c 'from span import *; print(show(5400))'"
+
+[[steps.breaks.edits]]
+old = "key=lambda pair: -pair[1]"
+new = "key=lambda pair: pair[1]"
+
+
+# step 4
+[[steps]]
+asks = '''
+`parse` accepts capital letters and spaces between the parts.
+
+```python
+>>> from span import parse
+>>> parse("1H 30M")
+5400
+```
+'''
+tried = ["python: parse(' 2m ')", "python: parse('Soon')"]
+
+[[steps.edits]]
+old = "def parse(text):\n"
+new = '''
+def parse(text):
+    given, text = text, "".join(text.lower().split())
+'''
+
+[[steps.edits]]
+old = "not a length of time: {text!r}"
+new = "not a length of time: {given!r}"
+
+[[steps.breaks]]
+what = "the message shows the cleaned text"
+since = 1
+script = '''
+python3 -c 'from span import *; print(parse("So on"))' 2>&1 | tail -1'''
+
+[[steps.breaks.edits]]
+old = "{given!r}"
+new = "{text!r}"
+
+[[steps.breaks]]
+what = "a unit nobody knows is a KeyError"
+since = 1
+script = '''
+python3 -c 'from span import *; print(parse("5x"))' 2>&1 | tail -1'''
+
+[[steps.breaks.edits]]
+old = " or any(unit not in UNITS for _, unit in parts)"
+new = ""
+
+
+# step 5
+[[steps]]
+asks = '''
+`show` puts a space between the parts from now on, because the long texts are hard to read.
+
+```python
+>>> from span import show
+>>> show(5400)
+'1h 30m'
+```
+'''
+
+[[steps.edits]]
+old = 'text += f"{number}{unit}"'
+new = 'text += f" {number}{unit}"'
+
+[[steps.edits]]
+old = 'return text or "0s"'
+new = 'return text.strip() or "0s"'
+
+[[steps.breaks]]
+what = "days are lost"
+since = 3
+script = "python3 -c 'from span import *; print(parse(\"1d\"))'"
+
+[[steps.breaks.edits]]
+old = ', "d": 86400'
+new = ""
+
+[[steps.breaks]]
+what = "0 gives an empty text"
+since = 2
+script = "python3 -c 'from span import *; print(show(0))'"
+
+[[steps.breaks.edits]]
+old = 'return text.strip() or "0s"'
+new = "return text.strip()"
+
+
+# step 6
+[[steps]]
+asks = '''
+A plain number, as text or as `int`, means seconds in `parse`.
+
+```python
+>>> from span import parse
+>>> parse("45")
+45
+>>> parse(45)
+45
+```
+'''
+
+[[steps.edits]]
+old = "def parse(text):\n"
+new = '''
+def parse(text):
+    if str(text).isdigit():
+        return int(text)
+'''
+
+[[steps.breaks]]
+what = "minutes are taken for seconds"
+since = 1
+script = "python3 -c 'from span import *; print(parse(\"2m\"))'"
+
+[[steps.breaks.edits]]
+old = "        return int(text)\n"
+new = '''
+        return int(text)
+    if text.endswith("m"):
+        return int(text[:-1])
+'''
+
+[[steps.breaks]]
+what = "capital letters are refused"
+since = 4
+script = '''
+python3 -c 'from span import *; print(parse("1H"))' 2>&1 | tail -1'''
+
+[[steps.breaks.edits]]
+old = '"".join(text.lower().split())'
+new = '"".join(text.split())'
