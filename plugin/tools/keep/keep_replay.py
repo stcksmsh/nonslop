@@ -120,7 +120,7 @@ def remove(path: Path) -> None:
 def inside(top: Path, name: str) -> Path:
     """Where the check's file `name` goes below `top`; a record from elsewhere must not write outside it."""
     path = top / name
-    if os.path.isabs(name) or ".." in Path(name).parts or not path.parent.resolve().is_relative_to(top.resolve()):
+    if ".." in Path(name).parts or not path.parent.resolve().is_relative_to(top.resolve()):
         raise ValueError(f"{name} is not inside the project")
     return path
 
@@ -182,6 +182,8 @@ class Stage:
             for name, text in given.items():
                 path = self.place(name)
                 path.parent.mkdir(parents=True, exist_ok=True)
+                if path.is_symlink():  # writing through it would change the file it leads to, outside the copy
+                    path.unlink()
                 path.write_text(text, encoding="utf-8")
             before, home_before = snapshot(self.project, self.noise), snapshot(self.home, HOME_NOISE)
             clock = datetime.now(UTC)

@@ -426,6 +426,11 @@ def test_accept(work: Path) -> None:
     check("accepting what did not change is refused", code == 1 and "already gives" in said, said)
 
     change(folder, "todo.py", '"no such task"', '"there is no task 3"')
+    before = record_of(folder, done)
+    for more in ([], ["--exit-only"], ["--contains", "no task"]):
+        code, said = keep(folder, "add", *more, "--expect-exit", "1", "--", "python3 todo.py done 3")
+        check(f"recording a changed call again is no way round accept {' '.join(more)}",
+              code == 1 and "recorded with another result" in said and record_of(folder, done) == before, said)
     code, said = keep(folder, "accept", done, "--old-was-wrong", "it did not name the number", agent=True)
     check("a seen behaviour that was a bug is replaced with a reason", code == 0, said)
     change(folder, "todo.py", '        sys.exit("there is no task 3")', "        raise RuntimeError")
@@ -522,6 +527,19 @@ def test_strangers(work: Path) -> None:
         code, said = keep(theirs, "check", "--trust")
         check(f"a check cannot place files outside its copy by {kind} path",
               "not inside the project" in said and not (work / "escape").exists(), said)
+
+
+def test_given_file_over_a_link(work: Path) -> None:
+    folder = project(work, "link", show__py="print(open('data.txt').read())\n")
+    outside = work / "outside.txt"
+    outside.write_text("mine")
+    (folder / "data.txt").symlink_to(outside)
+    (work / "given.txt").write_text("given")
+    code, said = keep(folder, "add", "--file", f"data.txt={work / 'given.txt'}", "--", "python3 show.py")
+    check("a given file replaces a link and leaves what it leads to alone",
+          code == 0 and "given" in said and outside.read_text() == "mine", said)
+    code, said = keep(folder, "add", "--", "python3 show.py")
+    check("the link is back for the next check", code == 0 and "mine" in said, said)
 
 
 def test_merges(work: Path) -> None:
@@ -641,7 +659,8 @@ def test_model(work: Path) -> None:
 
 def body(work: Path) -> None:
     for test in (test_first_use, test_errors, test_requests, test_reader, test_noise, test_files, test_http, test_functions,
-                 test_languages, test_accept, test_bugs, test_batch_and_session, test_strangers, test_merges,
+                 test_languages, test_accept, test_bugs, test_batch_and_session, test_strangers,
+                 test_given_file_over_a_link, test_merges,
                  test_examples_met_on_another_branch, test_broken_projects, test_slow, test_model):
         test(work)
     test_marks()

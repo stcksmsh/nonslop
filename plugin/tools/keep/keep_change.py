@@ -88,9 +88,14 @@ def add_item(store: Store, item: dict) -> dict:
     for step in one["step"]:
         if step.get("quiet") and step.get("exit"):
             why = f"the step before it, `{name_step(step)}`, ends with exit code {step['exit']}"
+    old = store.checks.get(check["id"], {})
+    in_force = bool(old) and "retired" not in old
+    if not why and in_force and (found := settled_otherwise(old, one["runs"])):
+        why = (f"it is recorded with another result. If the change is wanted: nonslop keep accept {check['id']} "
+               '--because "the words of the request that ask for it"')
+        lines = [line for part in found for line in part["lines"]]
     if why:
         return {"why": why, "lines": lines, "check": check}
-    old = store.checks.get(check["id"], {})
     proves = list(dict.fromkeys([*old.get("proves", []), *check.get("proves", [])]))
     check = {**{name: part for name, part in check.items() if name != "shown_files"}, "step": one["step"],
              "wrote": one["wrote"], "proves": proves, "changed": old.get("changed", [])}
@@ -98,8 +103,17 @@ def add_item(store: Store, item: dict) -> dict:
     if item.get("bug"):
         note = shows_bug(store, check, item.get("before", ""))
         check["proves"].append(note_bug(store, item["bug"]))
+    if in_force and old["step"] != check["step"] and not any(is_open(step) or "shown" in step for step in old["step"]):
+        tell_user(store, f"`{old['title']}`: recorded anew, with other parts of its result compared than before")
     store.save_check(check)
     return {"id": check["id"], "check": check, "again": bool(old), "note": note}
+
+
+def settled_otherwise(old: dict, runs: list[dict]) -> list[dict]:
+    """How the runs differ from what is recorded, [] when one of them does not: recording a call a second time is no
+    way to change what is expected of it."""
+    found = [judge(old, run) for run in runs]
+    return found[0] if found and all(found) else []
 
 
 def shows_bug(store: Store, check: dict, before: str) -> str:
