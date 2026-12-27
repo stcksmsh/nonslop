@@ -280,6 +280,12 @@ def clean_dump(data: bytes) -> bytes:
     return re.sub(rb"(?m)^(\\(un)?restrict .*|SET \w+_timeout = 0;|COMMENT ON EXTENSION .*;)\n", b"", data)
 
 
+# pg_dump leaves out what is as initdb made it, so a rebuilt `public` would keep the owner and rights it has now.
+PUBLIC = ("SELECT json_build_object('owner',pg_get_userbyid(nspowner),'comment',obj_description(oid,'pg_namespace'),"
+          "'rights',(SELECT json_agg(ARRAY[CASE grantee WHEN 0 THEN '' ELSE pg_get_userbyid(grantee) END,"
+          "privilege_type,is_grantable::text]) FROM aclexplode(nspacl)))::text FROM pg_namespace WHERE nspname='public'")
+
+
 class Snapshot:
     """One read-only transaction that sees the database as it was when this object was made."""
 
@@ -324,7 +330,7 @@ class Snapshot:
             " (SELECT count(*) FROM pg_largeobject_metadata),"
             " jsonb_build_object('owner',pg_get_userbyid(d.datdba),'encoding',pg_encoding_to_char(d.encoding),"
             " 'collate',d.datcollate,'ctype',d.datctype,'provider',to_jsonb(d)->>'datlocprovider',"
-            " 'locale',coalesce(to_jsonb(d)->>'datlocale',to_jsonb(d)->>'daticulocale'))"
+            " 'locale',coalesce(to_jsonb(d)->>'datlocale',to_jsonb(d)->>'daticulocale')), (" + PUBLIC + ")"
             " FROM pg_database d WHERE datname=current_database()")[0]
         self.views = run("SELECT n.nspname, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace"
                          f" WHERE c.relkind='m' AND c.relispopulated AND {USERS} ORDER BY c.oid")
@@ -343,7 +349,7 @@ class Snapshot:
         try:
             for schema, name, columns, _ in self.tables:
                 names = ", ".join(map(ident, json.loads(columns))) if columns else ""
-                rows = self.db.copy_out(f"COPY {full(schema, name)} ({names}) TO STDOUT") if columns else ()
+                rows = self.db.copy_out(f"COPY {columns_of(schema, name, names)} TO STDOUT")
                 place, check = pieces.add_rows(rows)
                 tables.append({"schema": schema, "name": name, "columns": names, "place": place, "check": check})
             if dumps and all(dumps):
@@ -357,7 +363,8 @@ class Snapshot:
         server.large_objects = int(self.facts[3] or 0)
         return pieces.close({
             "tables": tables, "texts": texts, "sequences": self.sequences, "views": self.views,
-            "extensions": json.loads(self.facts[2] or "[]"), "made": json.loads(self.facts[4] or "{}"),
+            "public": json.loads(self.facts[5] or "null"), "extensions": json.loads(self.facts[2] or "[]"),
+            "made": json.loads(self.facts[4] or "{}"),
             "shape": [[s, t, json.loads(shape or "[]")] for s, t, _, shape in self.tables],
         }), pieces.size
 
@@ -461,12 +468,17 @@ class Postgres:
         before, behind = manifest["texts"] or (None, None)
         handle.writelines(saved.blocks(before))
         for table in manifest["tables"]:
-            if table["columns"]:
-                handle.write(f"\nCOPY {full(table['schema'], table['name'])} ({table['columns']}) FROM stdin;\n".encode())
-                handle.writelines(saved.blocks(table["place"]))
-                handle.write(b"\\.\n")
+            target = columns_of(table["schema"], table["name"], table["columns"])
+            handle.write(f"\nCOPY {target} FROM stdin;\n".encode())
+            handle.writelines(saved.blocks(table["place"]))
+            handle.write(b"\\.\n")
         handle.write(b"\n" + set_sequences(manifest).encode() + b"\n")
         handle.writelines(saved.blocks(behind))
+
+
+def columns_of(schema: str, name: str, columns: str) -> str:
+    """A table for COPY. One without columns of its own still has rows, which COPY takes only without a list."""
+    return f"{full(schema, name)} ({columns})" if columns else full(schema, name)
 
 
 def set_sequences(manifest: dict) -> str:
@@ -617,7 +629,7 @@ class PostgresGrip(Grip):
 
     def load(self, saved: Saved, table: dict) -> None:
         if table["place"][0] != table["place"][1]:
-            self.db.copy_in(f"COPY {full(table['schema'], table['name'])} ({table['columns']}) FROM STDIN",
+            self.db.copy_in(f"COPY {columns_of(table['schema'], table['name'], table['columns'])} FROM STDIN",
                             saved.blocks(table["place"]))
 
     def refresh_views(self, manifest: dict) -> None:
@@ -643,12 +655,14 @@ class PostgresGrip(Grip):
                 raise ServerError(self.blockers("")) from error
             raise
         self.empty(manifest)
+        self.set_public(manifest["public"])
         run(saved.text(before) + "\nSET LOCAL search_path=''; SET LOCAL row_security=off")
         for table in manifest["tables"]:
             self.load(saved, table)
         if manifest["sequences"]:
             run(set_sequences(manifest))
         run(saved.text(behind) + "\nSET LOCAL search_path=''")
+        self.set_public(manifest["public"])
         self.refresh_views(manifest)
 
     def empty(self, manifest: dict) -> None:
@@ -676,6 +690,34 @@ class PostgresGrip(Grip):
                 " ELSE quote_ident(pg_get_userbyid(a.grantee)) END FROM pg_default_acl d, aclexplode(d.defaclacl) a"
                 " WHERE d.defaclnamespace=to_regnamespace('public') GROUP BY 1,2,3"):
             run(f"ALTER DEFAULT PRIVILEGES FOR ROLE {role} IN SCHEMA public REVOKE ALL ON {what} FROM {grantee}")
+
+    def set_public(self, wanted: dict | None) -> None:
+        """The schema `public` with the owner, comment and rights it had, or without it."""
+        def now() -> dict | None:
+            rows = self.db.run(PUBLIC)
+            return json.loads(rows[0][0] or "null") if rows else None
+
+        if now() == wanted:
+            return
+        if wanted is None:
+            self.db.run("DROP SCHEMA public CASCADE")
+            return
+        if now() is None:
+            self.db.run("CREATE SCHEMA public")
+        rights = [("PUBLIC" if not who else ident(who), what, " WITH GRANT OPTION" if grantable == "true" else "")
+                  for who, what, grantable in wanted["rights"] or
+                  [(wanted["owner"], "CREATE", "false"), (wanted["owner"], "USAGE", "false")]]
+        others = {"PUBLIC" if not who else ident(who) for who, _, _ in (now() or {})["rights"] or ()}
+        self.db.run("SAVEPOINT public")
+        try:
+            self.db.run("; ".join([
+                *(f"REVOKE ALL ON SCHEMA public FROM {who}" for who in sorted(others)),
+                f"ALTER SCHEMA public OWNER TO {ident(wanted['owner'])}",
+                f"COMMENT ON SCHEMA public IS {literal(wanted['comment']) if wanted['comment'] is not None else 'NULL'}",
+                *(f"GRANT {what} ON SCHEMA public TO {who}{more}" for who, what, more in rights)]))
+        except ServerError as error:
+            self.db.run("ROLLBACK TO public")
+            self.notes.append(f"the owner and rights of the schema public stay as they are: {error}")
 
     def commit(self) -> None:
         if self.then is None:

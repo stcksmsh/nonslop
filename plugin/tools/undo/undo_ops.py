@@ -152,6 +152,8 @@ class Operations:
         if wanted == "redo":
             if not past.undone:
                 undos = [step for step in steps if step.tool == "undo"]
+                if past.live and past.live[-1].tool == "redo":
+                    raise Refused("the last undo was taken back already. `nonslop undo last` undoes it again.")
                 if undos:
                     raise Refused(f"new steps came after the last undo, and a redo would drop them. If you want that:"
                                   f" `nonslop undo to {undos[-1].id}`.")
