@@ -206,7 +206,8 @@ class Worker:
         except Refusal:
             return
         api = self.github.repo(installation, repo["id"], checks="write", pull_requests="write")
-        bugs = self.real_bugs(repo["id"], review["pr"])
+        # Not today's bugs: a late post is about an older commit.
+        bugs = [bug | {"proof": json.loads(bug["proof"])} for bug in self.service.bugs_then([review])[review["id"]]]
         fixed = len(self.db.all("SELECT id FROM bugs WHERE repo_id = ? AND pr = ? AND state = 'fixed' "
                                 "AND false_alarm = 0", repo["id"], review["pr"]))
         conclusion, title, text = self.verdict(review, bugs, fixed)

@@ -302,6 +302,18 @@ class Service:
         rows = self.db.all("SELECT * FROM bugs WHERE repo_id = ? AND pr = ? AND state = 'open'", repo_id, number)
         return [dict(row) | {"proof": json.loads(row["proof"])} for row in rows]
 
+    def bugs_then(self, reviews: list) -> dict[str, list[dict]]:
+        """For each review the bugs that were in the pull request when it ended, found by it or by an earlier one.
+
+        One from before the service kept that list shows the bugs it found itself."""
+        pulls: dict[tuple[int, int], list[dict]] = {}
+        for one in {(review["repo_id"], review["pr"]) for review in reviews}:
+            pulls[one] = [dict(row) for row in self.db.all(
+                "SELECT * FROM bugs WHERE repo_id = ? AND pr = ? AND false_alarm = 0 ORDER BY created", *one)]
+        return {review["id"]: [bug for bug in pulls[review["repo_id"], review["pr"]]
+                               if (bug["review_id"] == review["id"] if review["open_bugs"] is None
+                                   else bug["id"] in json.loads(review["open_bugs"]))] for review in reviews}
+
     def apply_rechecks(self, repo_id: int, number: int, head: str, verdicts: dict[str, str]) -> None:
         """`fixed` when the proof passes on the new head. A proof that could not run leaves the bug as it was."""
         now = time.time()

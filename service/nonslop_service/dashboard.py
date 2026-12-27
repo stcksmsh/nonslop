@@ -68,21 +68,8 @@ def ours(request: Request) -> tuple[str, list[int]]:
 
 # Reviews
 
-def bugs_then(site: Site, request: Request, reviews: list[dict]) -> dict[str, list[dict]]:
-    """For each review the bugs that were in the pull request when it ended, found by it or by an earlier one.
-
-    One from before the service kept that list shows the bugs it found itself."""
-    pulls: dict[tuple[int, int], list[dict]] = {}
-    for one in {(review["repo_id"], review["pr"]) for review in reviews}:
-        pulls[one] = [dict(bug) for bug in site.service.db.all(
-            "SELECT * FROM bugs WHERE repo_id = ? AND pr = ? AND false_alarm = 0 ORDER BY created", *one)]
-    return {review["id"]: [bug for bug in pulls[review["repo_id"], review["pr"]]
-                           if (bug["review_id"] == review["id"] if review["open_bugs"] is None
-                               else bug["id"] in json.loads(review["open_bugs"]))] for review in reviews}
-
-
 def review_list(site: Site, request: Request, reviews: list[dict]) -> Safe:
-    found = bugs_then(site, request, reviews)
+    found = site.service.bugs_then(reviews)
     return rows([review_row(request, one, request.repos[one["repo_id"]]["name"], len(found[one["id"]])) for one in reviews])
 
 
@@ -190,7 +177,7 @@ def short(site: Site, request: Request, review_id: str) -> Response:
 def review_page(site: Site, request: Request, review_id: str) -> Safe:
     review = review_of(site, request, review_id)
     repo = request.repos[review["repo_id"]]
-    bugs = bugs_then(site, request, [review])[review["id"]]
+    bugs = site.service.bugs_then([review])[review["id"]]
     alarms = [dict(one) for one in site.service.db.all("SELECT * FROM bugs WHERE review_id = ? AND false_alarm = 1",
                                                        review["id"])]
     pull = site.service.db.value("SELECT state AS v FROM pulls WHERE repo_id = ? AND number = ?", repo["id"], review["pr"])

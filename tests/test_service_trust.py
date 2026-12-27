@@ -113,6 +113,24 @@ def test_history_needs_no_clock(work: Path) -> None:
     site.close()
 
 
+def test_a_late_post_is_about_its_commit(work: Path) -> None:
+    """The first review's check is posted after a later commit repaired the bug; it still tells what the first commit had."""
+    site = Site(work)
+    repo, pull = site.broken()
+    first, late = pull["head"]["sha"], site.service.queue
+    site.drain(most=1)
+    site.db.run("UPDATE jobs SET run_after = run_after + 5000 WHERE kind = 'publish'")
+    site.claude.say = {"findings": []}
+    site.push(repo, pull, {"calc.py": GOOD})
+    site.drain()
+    check("the repaired commit is clear", site.check(pull)["conclusion"] == "success", site.check(pull))
+    while job := late.claim(now=late.db.value("SELECT MAX(run_after) AS v FROM jobs")):
+        site.worker.work(job)
+    run = [one for one in site.github.checks.values() if one["head_sha"] == first][-1]
+    check("the broken one is not", run["conclusion"] == "failure", run)
+    site.close()
+
+
 # Other people's words
 
 def test_strangers_markers(work: Path) -> None:
