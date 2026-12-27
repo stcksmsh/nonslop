@@ -14,7 +14,7 @@ from keep_learn import freeze, make_check
 from keep_marks import MARK
 from keep_run import listed_files, record
 from keep_store import KeepError, Store, git, slug, today
-from keep_trust import PURE, imports, own_call, plain_python, trust
+from keep_trust import PURE, brought_code, imports, own_call, plain_python, trust
 
 SESSION_LIMIT = 40
 VALUES = {"str": ["", "a b", "Hello, World"], "int": [0, 1, -1, 12], "float": [0.0, 1.5, -2.25], "bool": [False, True],
@@ -309,6 +309,8 @@ def model_checks(store: Store) -> tuple[list[dict], list[str], float]:
     outcomes, refused = [], []
     for item in (answer.data or {}).get("checks", []):
         trouble = next((why for step in item.get("step", []) if (why := not_plain(store, step))), "")
+        if code := brought_code(store, item):
+            trouble = f"it brings its own {code}"
         if trouble:
             refused.append(trouble)
             continue

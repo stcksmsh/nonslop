@@ -37,6 +37,10 @@ BUILDERS = {"go": ("build", "vet"), "cargo": ("build",), "npm": ("run", "start")
 # The options of build tools that may come before the program's own: others can name a program that they start.
 OPTIONS = {"--", "-o", "-v", "-r", "--release", "-q", "--quiet", "--bin", "--example", "--locked", "--offline", "-s",
            "--silent"}
+# What an example may write without a question. Another kind may be code, or the settings of a tool that runs code.
+DATA = set(".txt .md .csv .tsv .json .jsonl .yaml .yml .xml .html .log .dat .in .out .diff .patch .sql .png .jpg".split())
+STEERS = set("package.json composer.json deno.json tsconfig.json global.json project.json pom.xml pubspec.yaml "
+             "pnpm-workspace.yaml CMakeLists.txt requirements.txt Makefile makefile GNUmakefile Rakefile Gemfile".split())
 BUILTIN = set("eval exec command source . trap alias set export unset builtin".split())  # of the shell itself
 # Variables that make an ordinary tool start or load something else.
 STEERING = re.compile(r"(?!PYTHONPATH=|NODE_ENV=)(?:GO|CARGO|RUST|NODE|NPM|PYTHON|PERL|RUBY|LD_|DYLD_|JAVA|JDK|GIT|DOTNET|"
@@ -331,8 +335,16 @@ def plain_line(store: Store, command: str) -> bool:
 
 
 def is_code(store: Store, name: str) -> bool:
-    """Whether what is written there may be run later: source text, or a file without a suffix the project has."""
-    return SOURCE.search(name) is not None or not Path(name).suffix and (store.root / name).is_file()
+    """Whether what is written there may be run, or tell a tool what to run: all but the usual kinds of data."""
+    path = Path(name)
+    if path.name in STEERS or any(part.startswith(".") for part in path.parts):
+        return True
+    return path.suffix not in DATA if path.suffix else (store.root / name).is_file()
+
+
+def brought_code(store: Store, check: dict) -> str:
+    """The first file given with the check that is more than data, or that would be written outside the copy."""
+    return next((name for name in check.get("files", {}) if is_code(store, name) or linked(store, name)), "")
 
 
 def linked(store: Store, name: str) -> bool:
@@ -371,7 +383,7 @@ def plain_python(store: Store, source: str) -> str:
 
 
 def plain(store: Store, check: dict) -> bool:
-    return not any(is_code(store, name) for name in check.get("files", {})) and all(
+    return not brought_code(store, check) and all(
         plain_line(store, step["run"]) if "run" in step else
         not plain_python(store, step["python"]) if "python" in step else True for step in check["step"])
 

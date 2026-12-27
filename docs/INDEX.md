@@ -33,7 +33,7 @@ Start here. Pick the group, read the **Covers** and **Read when** cells, and ope
 
 | Doc | Covers | Read when | Code |
 |---|---|---|---|
-| [docs/tools/keep.md](tools/keep.md) | `nonslop keep`: recording what a program does right, replaying it when the agent stops, accepting or retiring a changed behaviour, the files of the record, the settings and the limits. | you want an agent to stop breaking what worked yesterday, `nonslop keep` showed you a difference, or you change `plugin/tools/keep/`. | `plugin/tools/keep/**`, `tests/test_keep*.py`, `tests/keep_projects.py` |
+| [docs/tools/keep.md](tools/keep.md) | `nonslop keep`: recording what a program does right, replaying it when the agent stops, accepting or retiring a changed behaviour, the files of the record, the settings and the limits. | you want an agent to stop breaking what worked yesterday, `nonslop keep` showed you a difference, or you change `plugin/tools/keep/`. | `plugin/tools/keep/**`, `tests/test_keep*.py`, `tests/keep_projects.py`, `tests/keep_projects/**` |
 
 ## Decisions
 

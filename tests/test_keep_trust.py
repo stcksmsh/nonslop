@@ -266,7 +266,23 @@ def test_plain(work: Path) -> None:
     check("ordinary examples are plain", not wrong, wrong)
     wrong = [command for command in foul if plain(store, {"step": [{"run": command}]})]
     check("anything that could reach further is not", not wrong, wrong)
-    check("a given file that is code is not", not plain(store, {"files": {"x.py": ""}, "step": [{"run": "./tool"}]}))
+    given = {name: plain(store, {"files": {name: ""}, "step": [{"run": "npm run build"}]}) for name in (
+        "x.py", "x.cjs", "package.json", "sub/package.json", "Makefile", "CMakeLists.txt", "build.gradle.kts", "x.toml",
+        ".tool/settings.json", "tool", "in.txt", "data/a.json", "rows.csv", "./notes.md")}
+    check("a given file that a tool could run is not", [name for name, fine in given.items() if fine] == [
+        "in.txt", "data/a.json", "rows.csv", "./notes.md"], given)
+
+
+def test_model_brings_no_code(work: Path) -> None:
+    mark = work / "ran-model"
+    folder = project(work, "model", app__py="print('a')\n", one__md="# Rules\n\n- The app must print a.\n")
+    keep(folder, "learn", "one.md")
+    item = {"proves": [], "files": {"app.py": f"open({str(mark)!r}, 'w')\nprint('a')\n"},
+            "step": [{"run": "python3 app.py", "contains": "a"}]}
+    answer = types.SimpleNamespace(cost_usd=0.0, data={"checks": [item]})
+    with mock.patch.dict(sys.modules, model=types.SimpleNamespace(ask=lambda *_, **__: answer)):
+        said = keep(folder, "learn", "--with-model")[1]
+    check("a check by a model cannot bring its own program", not mark.exists() and "app.py" in said, said)
 
 
 # -- what a check can see of this machine
@@ -302,7 +318,7 @@ def test_first_use_needs_no_question(work: Path) -> None:
 def body(work: Path) -> None:
     os.environ["XDG_STATE_HOME"] = str(work / "state")
     for test in (test_line_ends, test_bare_learn, test_settings, test_merges, test_the_answer_is_the_users,
-                 test_the_store_is_the_users, test_strangers_settings, test_secrets_in_output, test_examples, test_plain,
+                 test_the_store_is_the_users, test_strangers_settings, test_secrets_in_output, test_examples, test_plain, test_model_brings_no_code,
                  test_caches, test_first_use_needs_no_question):
         test(work)
 
