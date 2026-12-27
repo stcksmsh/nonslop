@@ -4,6 +4,7 @@ NONSLOP_MODEL_CMD replaces the `claude` program (tests use a fake). It gets the 
 must print the same JSON as `claude -p --output-format json`.
 """
 import json
+import math
 import os
 import re
 import shlex
@@ -25,16 +26,17 @@ SESSION_VARIABLES = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PO
 class Answer:
     text: str
     data: dict | list | None
-    cost_usd: float  # as Claude Code reports it: list price, also under a subscription where nothing extra is billed
+    # As Claude Code reports it: list price, also under a subscription where nothing extra is billed. None when the reply
+    # named no usable price: count such a call at the most it was allowed to cost, never as free.
+    cost_usd: float | None
     input_tokens: int
     output_tokens: int
     turns: int
     session_id: str = ""
-    billed: bool = True  # False when the reply did not say what it cost
 
 
 class ModelError(RuntimeError):
-    """The call gave no usable answer. `answer` holds what it cost, when that is known."""
+    """The call gave no usable answer. `answer` is what came back; without one nobody knows what the call cost."""
 
     def __init__(self, message: str, answer: Answer | None = None) -> None:
         super().__init__(message)
@@ -111,16 +113,21 @@ def _parse(stdout: str) -> dict:
     return reply if isinstance(reply, dict) else {}
 
 
+def _price(value: object) -> float | None:
+    known = isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
+    return float(value) if known else None
+
+
 def _answer(reply: dict) -> Answer:
     usage = reply.get("usage") or {}
     text = reply.get("result") or ""
     data = reply.get("structured_output")
     return Answer(text=text, data=_json_in(text) if data is None else data,
-                  cost_usd=float(reply.get("total_cost_usd") or 0),
+                  cost_usd=_price(reply.get("total_cost_usd")),
                   input_tokens=sum(int(usage.get(k) or 0) for k in
                                    ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")),
                   output_tokens=int(usage.get("output_tokens") or 0), turns=int(reply.get("num_turns") or 0),
-                  session_id=reply.get("session_id") or "", billed="total_cost_usd" in reply)
+                  session_id=reply.get("session_id") or "")
 
 
 def _fits(data: object, schema: dict) -> bool:

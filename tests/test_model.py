@@ -94,6 +94,17 @@ def body(work: Path) -> None:
           and argv[argv.index("--permission-mode") + 1] == "dontAsk", argv)
     check("does not look like part of the calling session", "CLAUDECODE" not in seen()["env"])
 
+    for name, price in (("null", None), ("negative", -0.1), ("not a number", "free"), ("a number as text", "0.25"),
+                        ("true", True), ("infinite", float("inf")), ("NaN", float("nan"))):
+        reply(GOOD | {"total_cost_usd": price})
+        answer = model.ask("x", cwd=work, tools=[])
+        check(f"a price that is {name} is unknown, not free", answer.cost_usd is None, answer)
+    reply({name: value for name, value in GOOD.items() if name != "total_cost_usd"})
+    check("so is a missing one", model.ask("x", cwd=work, tools=[]).cost_usd is None)
+    check("also when the call failed", failure(cwd=work, tools=[], schema={"type": "object"})[1] is None)
+    reply(GOOD | {"total_cost_usd": 0})
+    check("a price of 0 is a price", model.ask("x", cwd=work, tools=[]).cost_usd == 0)
+
     schema = {"type": "object"}
     reply(GOOD | {"structured_output": {"a": 1}})
     answer = model.ask("x", cwd=work, tools=["Edit", "Bash(git diff *)"], model="opus", max_usd=1.5, max_turns=4,

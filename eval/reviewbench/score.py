@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Scores findings files on ReviewBench's 25-task practice set, with the benchmark's own prompts and formulas.
+"""Scores findings files on ReviewBench's 25-task practice set, with the benchmark's own prompts.
+
+The score is our own and unofficial: another program runs the judge, and a repeated finding is never counted as a new bug.
 
 Usage: score.py FINDINGS_DIR --bench CLONE [--model M] [--max-cost USD] [--jobs N] [--json]
 
@@ -25,6 +27,7 @@ model = importlib.import_module("model")
 # Their answers were seen while this tool was being designed, so every score is also given without them.
 SEEN = {"PierreJanineh/TechDebtMCP#135", "DisciplinedSoftware/Codebase-Conversion#1", "ardevd/jadx-collaboration#3",
         "simnaut/emdash#2"}
+UNOFFICIAL = "Unofficial score, made with our own script. It is not a ReviewBench result."
 CHUNK = 10
 DIFF_LIMIT = 100_000
 MATCHES = {"type": "object", "required": ["reasoning", "candidateFindings"], "properties": {
@@ -168,14 +171,20 @@ def match(meter: store.Meter, rules: str, candidates: list[dict], golden: list[d
     return matches
 
 
-def assign(matches: list[set[int]]) -> tuple[dict[int, int], set[int]]:
-    """Which golden finding each candidate is counted for, and all that are covered. Each counts for one candidate only."""
+def assign(matches: list[set[int]]) -> tuple[dict[int, int], set[int], dict[int, int]]:
+    """Which golden finding each candidate is counted for, all that are covered, and which one the others only repeat.
+
+    Each golden finding counts for one candidate only.
+    """
     matched: dict[int, int] = {}
+    repeats: dict[int, int] = {}
     for candidate, golden in enumerate(matches):
-        free = sorted(golden - set(matched.values()))
+        free = golden - set(matched.values())
         if free:
-            matched[candidate] = free[0]
-    return matched, set().union(*matches)
+            matched[candidate] = min(free)
+        elif golden:
+            repeats[candidate] = min(golden)
+    return matched, set().union(*matches), repeats
 
 
 def classify(meter: store.Meter, rules: str, pull: dict, findings: list[dict]) -> list[dict]:
@@ -209,16 +218,19 @@ def ratios(counts: dict[str, int]) -> dict[str, float | None]:
             "new_true_share": share(counts["new_true"], counts["candidates"])}
 
 
-def score(golden: list[dict], matched: dict[int, int], covered: set[int], labels: list[dict]) -> dict[str, dict[str, int]]:
+def score(golden: list[dict], matched: dict[int, int], covered: set[int], labels: list[dict],
+          repeats: dict[int, int] | None = None) -> dict[str, dict[str, int]]:
     """Counts for one pull request: overall, and per severity and category under names such as `severity high`."""
     def counted(field: str, value: str) -> dict[str, int]:
         def fits(label: dict) -> bool:
             return not field or label[field] == value
 
         hits = sum(fits(golden[place]) for place in matched.values())
+        again = sum(fits(golden[place]) for place in (repeats or {}).values())
         mine = [label for label in labels if fits(label)]
         return {"golden": sum(map(fits, golden)), "covered": sum(fits(golden[place]) for place in covered), "matched": hits,
-                "new_true": sum(label["tp_fp"] == "tp" for label in mine), "candidates": hits + len(mine)}
+                "repeated": again, "new_true": sum(label["tp_fp"] == "tp" for label in mine),
+                "candidates": hits + again + len(mine)}
 
     strata = {f"{field} {label[field]}": counted(field, label[field])
               for field in ("severity", "category") for label in [*golden, *labels]}
@@ -242,9 +254,9 @@ def total(scores: Iterable[dict[str, dict[str, int]]]) -> dict[str, dict]:
 # ---- the run ----
 
 def judge(meter: store.Meter, rules: tuple[str, str], pull: dict, golden: list[dict], candidates: list[dict]) -> dict:
-    matched, covered = assign(match(meter, rules[0], candidates, golden))
-    left = [finding for i, finding in enumerate(candidates) if i not in matched]
-    return score(golden, matched, covered, classify(meter, rules[1], pull, left) if left else [])
+    matched, covered, repeats = assign(match(meter, rules[0], candidates, golden))
+    left = [finding for i, finding in enumerate(candidates) if i not in matched and i not in repeats]
+    return score(golden, matched, covered, classify(meter, rules[1], pull, left) if left else [], repeats)
 
 
 def _percent(value: float | None) -> str:
@@ -252,26 +264,30 @@ def _percent(value: float | None) -> str:
 
 
 def table(title: str, totals: dict[str, dict]) -> str:
-    lines = [title, f"{'':28}{'golden':>7}{'found':>7}{'ours':>6}{'true':>6}   {'pooled':^15}   {'mean per PR':^15}",
-             f"{'':54}   {'precis.':>7} {'recall':>7}   {'precis.':>7} {'recall':>7}"]
+    lines = [title, f"{'':28}{'golden':>7}{'found':>7}{'ours':>6}{'true':>6}{'again':>6}   {'pooled':^15}   {'mean per PR':^15}",
+             f"{'':60}   {'precis.':>7} {'recall':>7}   {'precis.':>7} {'recall':>7}"]
     for name, row in totals.items():
         counts = row["counts"]
         lines.append(f"{name:28}{counts['golden']:7}{counts['covered']:7}{counts['candidates']:6}"
-                     f"{counts['matched'] + counts['new_true']:6}   {_percent(row['micro']['precision']):>7} "
+                     f"{counts['matched'] + counts['new_true']:6}{counts['repeated']:6}   {_percent(row['micro']['precision']):>7} "
                      f"{_percent(row['micro']['recall']):>7}   {_percent(row['macro']['precision']):>7} "
                      f"{_percent(row['macro']['recall']):>7}")
     return "\n".join(lines)
 
 
 def show(report: dict) -> str:
-    parts = [f"{report['scored']} of {report['tasks']} pull requests scored. Judge: {report['judge']}, "
-             f"${report['judge_cost']['usd']:.2f}."]
+    cost = report["judge_cost"]
+    most = "at most " if cost["calls_without_bill"] else ""
+    parts = [report["note"], f"{report['scored']} of {report['tasks']} pull requests scored. Judge: {report['judge']}. "
+             f"Judging cost {most}${cost['this_run_usd']:.2f} in this run."]
     parts += [f"No findings file: {', '.join(report['missing'])}"] if report["missing"] else []
     parts += [f"Not judged: {key}: {why}" for key, why in report["not_judged"].items()]
     if report["scored"]:
         parts.append(table("ALL SCORED", report["all"]))
     if report["unseen"]:
-        parts.append(table("WITHOUT THE 4 TASKS WHOSE ANSWERS WERE SEEN DURING DESIGN", report["unseen"]))
+        seen = report["answers_seen"]
+        parts.append(table(f"WITHOUT THE {len(seen)} TASKS WHOSE ANSWERS WERE SEEN DURING DESIGN", report["unseen"]))
+        parts.append(f"Their answers were seen: {', '.join(seen)}")
     if use := report["reviews"]:
         parts.append(f"A review took {use['median_minutes']:.1f} minutes and ${use['median_usd']:.2f} (medians of "
                      f"{use['count']}); all together ${use['total_usd']:.2f}.")
@@ -321,7 +337,8 @@ def scored(args: argparse.Namespace, meter: store.Meter) -> dict:
     with ThreadPoolExecutor(args.jobs) as pool:
         scores = {key: result for key, result in zip(files, pool.map(one, files), strict=True) if result}
     unseen = [result for key, result in scores.items() if f"{pulls[key]['nwo']}#{pulls[key]['pr_number']}" not in SEEN]
-    return {"tasks": len(pulls), "scored": len(scores), "missing": [key for key in pulls if key not in files],
+    return {"note": UNOFFICIAL, "answers_seen": sorted(SEEN), "tasks": len(pulls), "scored": len(scores),
+            "missing": [key for key in pulls if key not in files],
             "not_judged": not_judged, "judge": args.model, "judge_cost": meter.report(), "all": total(scores.values()),
             "unseen": total(unseen), "reviews": used(files.values()), "per_pull_request": scores}
 

@@ -211,7 +211,7 @@ class Meter:
                 self._change.notify_all()
 
     def _bill(self, entry: dict, answer: model.Answer | None) -> None:
-        if answer is None or answer.billed:
+        if answer is None or answer.cost_usd is not None:
             bill = {"usd": answer.cost_usd, "input": answer.input_tokens, "output": answer.output_tokens} if answer else {"usd": 0}
             with self._change:
                 self._write(entry | bill | {"at_most": False})

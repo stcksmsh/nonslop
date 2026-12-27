@@ -19,7 +19,7 @@ score, never a ReviewBench result: say so wherever you quote it.
 - Practise only on the 25 tasks in `corpus/test`. Do not open `golden/`: it holds
   the answers to all the others. `score.py` never reads it.
 - The answers to four of the 25 were seen during design. `score.py` prints every
-  score a second time without them; quote that one.
+  score a second time without them and names them; quote that one.
 - Their data is under a non-commercial licence according to their site, and MIT
   according to their repository. Ask them before using it for something sold.
 
@@ -55,7 +55,9 @@ or false in one conversation per pull request, then count. `pooled` adds up all
 counts first; `mean per PR` averages the pull requests' own ratios.
 
 It is close to the official judge, not the same: the instructions go in the message
-and not in the system prompt, and Claude Code runs the judge. For a number to
+and not in the system prompt, and Claude Code runs the judge. A finding that only
+repeats a known one already counted is shown under `again` and lowers precision; the
+official formulas would let it count as a new bug. For a number to
 publish, use theirs, in the clone, with an API key:
 
     npm run judge -- --candidate <findings directory> --provider anthropic --model claude-sonnet-5 --output results.json

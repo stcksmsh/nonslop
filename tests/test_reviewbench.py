@@ -129,14 +129,21 @@ def entry(work: Path) -> None:
 # ---- the scorer ----
 
 def formulas() -> None:
-    matched, covered = score.assign([{0, 2}, {0}, {0}, set(), {1, 0}])
+    matched, covered, repeats = score.assign([{0, 2}, {0}, {0}, set(), {1, 0}])
     check("a golden finding counts for one candidate; all it covers are covered", matched == {0: 0, 4: 1} and covered == {0, 1, 2},
           (matched, covered))
+    check("a candidate whose golden finding is taken is a repeat, one that matches nothing is not", repeats == {1: 0, 2: 0}, repeats)
     golden = [finding("a"), finding("b"), finding("c", severity="low"), finding("d", severity="low")]
     labels = [{"tp_fp": "tp", "severity": "low", "category": "testing"}, {"tp_fp": "fp", "severity": "low", "category": "testing"}]
     one = score.score(golden, {0: 0}, {0, 2}, labels)
-    check("counts overall", one["overall"] == {"golden": 4, "covered": 2, "matched": 1, "new_true": 1, "candidates": 3}, one)
-    check("counts of one severity", one["severity low"] == {"golden": 2, "covered": 1, "matched": 0, "new_true": 1, "candidates": 2}, one)
+    twice = score.score(golden, {0: 0}, {0}, labels, {1: 0})
+    check("a repeat is one more finding of ours, but no new true one", twice["overall"] == {
+        "golden": 4, "covered": 1, "matched": 1, "repeated": 1, "new_true": 1, "candidates": 4}
+          and twice["severity high"]["candidates"] == 2 and twice["severity low"]["candidates"] == 2, twice)
+    check("counts overall", one["overall"] == {
+        "golden": 4, "covered": 2, "matched": 1, "repeated": 0, "new_true": 1, "candidates": 3}, one)
+    check("counts of one severity", one["severity low"] == {
+        "golden": 2, "covered": 1, "matched": 0, "repeated": 0, "new_true": 1, "candidates": 2}, one)
     two = score.score([finding("a")], {}, set(), [])
     both = score.total([one, two])["overall"]
     check("pooled ratios", both["micro"] == {"precision": 2 / 3, "recall": 2 / 5, "recall_with_new": 3 / 6, "new_true_share": 1 / 3}, both)
@@ -193,7 +200,10 @@ def scorer(work: Path) -> None:
         check("the scorer gives JSON", False, done.stderr)
         return
     check("counts from the judge's answers", report["all"]["overall"]["counts"] == {
-        "golden": 3, "covered": 1, "matched": 1, "new_true": 1, "candidates": 3}, report)
+        "golden": 3, "covered": 1, "matched": 1, "repeated": 0, "new_true": 1, "candidates": 3}, report)
+    check("the JSON says that the score is unofficial, and which tasks' answers were seen", report["note"].startswith("Unofficial score")
+          and "simnaut/emdash#2" in report["answers_seen"], report)
+    spent = report["judge_cost"]["this_run_usd"]
     check("a task without a file is named and does not count", report["scored"] == 1 and report["tasks"] == 2
           and report["missing"] == [f"a_other_7-{key[-8:]}"], report)
     calls = asked()
@@ -207,6 +217,9 @@ def scorer(work: Path) -> None:
     shown = start(clone)
     check("a second run asks nothing again and shows a table", len(asked()) == len(calls) and "1 of 2 pull requests scored" in shown.stdout
           and "2.0 minutes and $1.50" in shown.stdout, shown.stdout + shown.stderr)
+    check("the table says first that the score is unofficial", shown.stdout.startswith("Unofficial"), shown.stdout)
+    check("and names what judging cost in this run, not what earlier ones did", spent > 0 and "Judging cost $0.00 in this run" in shown.stdout,
+          (spent, shown.stdout))
     (play.home / "broken").touch()
     broken = start(clone, "--model", "other")
     check("a judge that leaves out findings is not believed", broken.returncode == 1 and f"Not judged: {key}" in broken.stdout,
