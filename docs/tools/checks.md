@@ -56,5 +56,5 @@ For Python, the checks add a short list of ruff codes to the ones your own ruff 
 
 - They find known shapes of a mistake, not mistakes in general. Most defects need a test or a reader.
 - Python, JavaScript, TypeScript, Go, Rust and shell have defect checks. Other languages have the general ones only, and unused imports in Java and Kotlin.
-- An advisory can be wrong. [eval/precision](../../eval/precision/README.md) shows how often people acted on each check in real pull requests, and how many later fixes the checks had pointed at.
+- Most advisories are not worth a change: on public pull requests the checks had never seen, readers would act on about one in eight. [eval/precision](../../eval/precision/README.md) shows how often people acted on each check in real pull requests, and how many later fixes the checks had pointed at.
 - `unused-function` looks for the name in the repository. It cannot see a caller in another repository.
