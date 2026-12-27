@@ -92,8 +92,11 @@ def changes(tree: Path) -> list[tuple[str, str]]:
     return [(entry[:2], entry[3:]) for entry in out.split("\0") if entry]
 
 
-def undo(tree: Path, state: str, path: str) -> None:
-    if state == "??" or git_out(["cat-file", "-e", f"HEAD:{path}"], tree)[0] != 0:
+def undo(tree: Path, state: str, path: str, merging: bool = False) -> None:
+    """Put `path` back as it was. In a merge that is what the merge made of it, which is what git has staged."""
+    if merging and state[0] not in " ?":
+        must(["checkout", "-q", "--", path], tree)
+    elif state == "??" or git_out(["cat-file", "-e", f"HEAD:{path}"], tree)[0] != 0:
         git(["reset", "-q", "--", path], tree)
         (tree / path).unlink(missing_ok=True)
     else:
