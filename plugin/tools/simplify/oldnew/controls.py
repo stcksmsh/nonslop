@@ -273,6 +273,8 @@ class World:
         guard.clock, guard.reads = START, 0
         guard.entropy.seed(seed)
         random.seed(seed)
+        self.following = random.random()
+        random.seed(seed)
         guard.effects = []
         sys.stdin = io.StringIO("")
         guard.active = True
@@ -302,7 +304,8 @@ class World:
                           ENVIRONMENT.items())
             os.environ.clear()
             os.environ.update(ENVIRONMENT)
-        return left
+        following = random.random()  # tells code that uses up shared random numbers from code that does not
+        return left if following == self.following else (*left, ("next shared random number", following))
 
 
 def tree(root: str) -> list[tuple]:

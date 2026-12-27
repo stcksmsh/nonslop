@@ -3,10 +3,13 @@ import dataclasses
 import time
 
 from .generate import Generator
+from .recipes import step_inputs, with_inputs
+from .search import target_of
 from .worker import Worker
 
 SHORTEST = 0.0002  # seconds; below this the clock says more about the machine than about the code
 SIZES = (300, 3000)
+EXAMPLES = 4  # cases that each input of each function is grown in
 
 
 @dataclasses.dataclass
@@ -49,7 +52,34 @@ def confirmed(old: Worker, new: Worker, case: tuple) -> tuple[float, tuple[float
     return times[1] / max(times[0], SHORTEST), times
 
 
-def grown_cases(generator: Generator, cases: list[tuple]) -> list[tuple]:
-    """Large versions of small cases, for growth in time and in stack depth."""
-    found = (generator.grown(case, size) for case in cases for size in SIZES)
-    return list(dict.fromkeys(case for case in found if case is not None))
+def grown_cases(generator: Generator, cases: list[tuple], wanted: set[str]) -> list[tuple]:
+    """Large and deep versions of small cases. Every input of every function of interest gets its turn, because one that
+    never does could hide slower growth or recursion that runs out of stack."""
+    spots: dict[tuple, list[tuple]] = {}
+    for case in cases:
+        for index, step in enumerate(case):
+            target = target_of(case, index)
+            if target not in wanted and target.split(".")[0] not in wanted:
+                continue
+            for place, recipe in enumerate(step_inputs(step)):
+                kind = type(recipe[1]).__name__ if recipe[0] == "v" else recipe[0]
+                spots.setdefault((target, place, kind), []).append((case, index, place))
+    found: dict[tuple, None] = {}
+    for turn in range(EXAMPLES):
+        for places in spots.values():
+            if turn < len(places):
+                case, index, place = places[turn]
+                recipe = step_inputs(case[index])[place]
+                for size in SIZES:
+                    for larger in generator.larger(recipe, size):
+                        found[replaced(case, index, place, larger)] = None
+    for case in cases[:200]:
+        if len(case) > 2:
+            found |= dict.fromkeys(generator.repeated(case, size) for size in SIZES[:1])
+    return list(found)
+
+
+def replaced(case: tuple, index: int, place: int, recipe: tuple) -> tuple:
+    inputs = step_inputs(case[index])
+    inputs[place] = recipe
+    return (*case[:index], with_inputs(case[index], inputs), *case[index + 1:])

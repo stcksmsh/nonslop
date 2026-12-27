@@ -52,6 +52,7 @@ class Generator:
         self.scale = 1
         self.named: dict[str, list[tuple]] = {}  # what each parameter name got in this case, for calls that must agree
         self.meeting = 0.5 if plan.stateful else 0.25
+        self.crowd = 0  # when set, each parameter gets only this many different values in a case
         self.raising = [f"raise {name}" for name in plan.errors]
 
     # ---- choosing
@@ -94,7 +95,8 @@ class Generator:
             self.chosen.append((f"huge {key}", 0))
             return ("v", rng.choice(HUGE) + rng.choice((0, 0, 1, -1)))
         if roll < 0.25 and self.literals.get(int):
-            return ("v", rng.choice(self.literals[int]) + rng.choice((0, 0, 0, 1, -1)))
+            near = [r[1] for r in self.pool.get(("int",), []) if r[0] == "v"] if rng.random() < 0.3 else []
+            return ("v", rng.choice(self.literals[int]) + rng.choice((0, 0, 0, 1, -1)) + (rng.choice(near) if near else 0))
         if roll < 0.4:
             sized = [r for recipes in self.pool.values() for r in recipes if r[0] in SEQUENCES or
                      (r[0] == "v" and isinstance(r[1], (str, bytes)))]
@@ -143,7 +145,10 @@ class Generator:
             return "".join(rng.choices(self.letters + "ab ", k=rng.randint(1, 12)))
         if roll < 0.62:
             return "".join(rng.choice((rng.choice(ODD), "a", " ", "B")) for _ in range(rng.randint(1, 5)))
-        if roll < 0.75:
+        if roll < 0.7:  # lines made of the marks the code looks for: [a], a = b, # a
+            marks = [s for s in self.words if 0 < len(s) < 4 and not s.isalnum()] or list(self.letters)
+            return "\n".join(self.marked(marks) for _ in range(rng.randint(1, 5))) + rng.choice(("", "", "\n"))
+        if roll < 0.77:
             lines = [" " * rng.choice((0, 0, 1, 2, 4)) + rng.choice(WORDS) for _ in range(rng.randint(1, 6))]
             return rng.choice(("\n", "\n", "\n\n", "\r\n")).join(lines) + rng.choice(("", "\n"))
         if roll < 0.85:
@@ -151,9 +156,21 @@ class Generator:
         if roll < 0.9:
             marks = [c for c in self.letters if not c.isalnum()] or list("-,. ")
             numbers = [n for n in self.literals.get(int, []) if n >= 0] or [10]
+            if rng.random() < 0.25:  # two numbers that are as far apart as a number in the code
+                low = rng.randint(0, 9)
+                return f"{low}{rng.choice(marks)}{low + rng.choice(numbers) + rng.choice((-1, 0, 0, 1))}"
             return "".join(str(rng.randint(0, 12) if rng.random() < 0.85 else rng.choice(numbers) + rng.randint(0, 2))
                            + rng.choice(marks) for _ in range(rng.randint(1, 5)))[:None if rng.random() < 0.2 else -1]
         return "".join(rng.choices(rng.choice(ALPHABETS), k=rng.choice((1, 1, 2, 2, 3, 3, 4, 5, 6, 8, 12, 25, 70))))
+
+    def marked(self, marks: list[str]) -> str:
+        rng = self.random
+        parts = [rng.choice(("", "", "", " ", "  ")), rng.choice(marks) if rng.random() < 0.4 else ""]
+        for _ in range(rng.choice((0, 1, 1, 2))):
+            space = rng.choice(("", "", " "))
+            parts += [space, rng.choice(self.words if rng.random() < 0.3 else WORDS[:12]), space,
+                      rng.choice(marks) if rng.random() < 0.7 else ""]
+        return "".join(parts)
 
     def make_str(self, shape: tuple, depth: int, key: str) -> tuple:
         known = [r[1] for r in self.pool.get(STR, []) if r[0] == "v" and isinstance(r[1], str)]
@@ -379,9 +396,11 @@ class Generator:
         path = f"{key}({param.name})"
         named = self.named.setdefault(param.name, [])
         roll = self.random.random()
+        if self.crowd and len(named) >= self.crowd and roll < 0.95:
+            return self.random.choice(named)
         if roll < 0.03:
             return self.make_any(ANY, 0, path)
-        if named and roll < self.meeting:
+        if named and not self.crowd and roll < self.meeting:
             return self.random.choice(named)
         index = self.weighted(path, [weight for weight, _ in param.shapes])
         found = self.value(param.shapes[index][1], depth, path)
@@ -443,7 +462,8 @@ class Generator:
 
     def operation(self, plan: ClassPlan, owner: int) -> tuple:
         picked: Operation = plan.operations[self.weighted(f"ops {plan.name}", [
-            3.0 if f"{plan.name}.{op.name.split(' ')[-1]}" in self.wanted else 1.0 for op in plan.operations])]
+            3.0 if f"{plan.name}.{op.name}" in self.wanted else 1.0 if not op.name.startswith("set ")
+            else 1.0 if f"{plan.name}.{op.name[4:]}" in self.wanted else 0.3 for op in plan.operations])]
         args, kwargs = self.arguments(picked.params, f"{plan.name}.{picked.name}")
         return ("op", owner, picked.name, args, kwargs)
 
@@ -455,8 +475,8 @@ class Generator:
             steps.append(self.constructed(plan))
             owners.append(1)
         count = rng.choice((1, 2, 2, 3, 3, 4, 4, 5, 6, 8, 10)) if rng.random() < 0.93 else rng.randint(10, 40)
-        for _ in range(count if plan.operations else 0):
-            if rng.random() < 0.03:
+        for _ in range((count + 3 * bool(self.crowd)) if plan.operations else 0):
+            if rng.random() < (0.1 if self.crowd else 0.03):
                 steps.append(self.world_step())
             steps.append(self.feed(self.operation(plan, rng.choice(owners)), len(steps)))
         return tuple(steps)
@@ -483,10 +503,14 @@ class Generator:
         return tuple(steps)
 
     def fresh(self) -> tuple:
-        self.pool, self.named = {}, {}
+        """Half of the sequences are crowded: many operations on the same few values, as a cache or a registry sees
+        them. Which entry is oldest, expired or there twice shows only then."""
+        self.pool, self.named, self.crowd = {}, {}, 0
         names = [*self.favour, *self.class_favour]
         weights = [*self.favour.values(), *(2 * w for w in self.class_favour.values())]
         name = self.random.choices(names, weights)[0]
+        if (self.plan.stateful or name in self.class_favour) and self.random.random() < 0.5:
+            self.crowd = self.random.choice((1, 2, 2, 3, 3, 4))
         return self.class_case(self.plan.classes[name]) if name in self.class_favour else self.function_case(name)
 
     def case(self) -> tuple[tuple, list[tuple[str, int]]]:
@@ -507,7 +531,7 @@ class Generator:
     # ---- changing cases
 
     def changed(self, case: tuple) -> tuple:
-        self.pool, self.named = {}, {}
+        self.pool, self.named, self.crowd = {}, {}, 0
         for step in case:
             for recipe in step_inputs(step):
                 self.remember(recipe)
@@ -628,36 +652,38 @@ class Generator:
 
     # ---- large inputs, for comparing speed
 
-    def grown(self, case: tuple, size: int) -> tuple | None:
-        """The same calls with the largest text or collection made about `size` items long."""
-        best, spot = 1, None
-        for index, step in enumerate(case):
-            for place, recipe in enumerate(step_inputs(step)):
-                length = len(recipe[1]) if recipe[0] in (*SEQUENCES, "dict") or (
-                    recipe[0] == "v" and isinstance(recipe[1], (str, bytes))) else 0
-                if length > best:
-                    best, spot = length, (index, place)
-        if spot is None:
-            return None
-        index, place = spot
-        inputs = step_inputs(case[index])
-        inputs[place] = self.larger(inputs[place], size)
-        return (*case[:index], with_inputs(case[index], inputs), *case[index + 1:])
-
-    def larger(self, recipe: tuple, size: int) -> tuple:
+    def larger(self, recipe: tuple, size: int) -> list[tuple]:
+        """The same input about `size` items long, `size` levels deep, or as the number `size`."""
+        whole = recipe[1] if len(recipe) > 1 else None
         if recipe[0] == "v":
-            whole = recipe[1]
-            return ("v", (whole * (size // len(whole) + 1))[:size])
-
-        def numbered(part: tuple, number: int) -> tuple:
-            if part[0] == "v" and type(part[1]) in (int, float):
-                return ("v", part[1] + number)
-            if part[0] == "v" and isinstance(part[1], str):
-                return ("v", f"{part[1]}{number}" if number else part[1])
-            inner = children(part)
-            return with_children(part, [numbered(inner[0], number), *inner[1:]]) if inner else part
-        items = recipe[1]
-        grown = [items[n % len(items)] for n in range(size)]
+            if type(whole) is int:
+                return [("v", size)]
+            if not whole or not isinstance(whole, (str, bytes)):
+                return []
+            half = (whole * (size // len(whole) + 1))[:size // 2]
+            return [("v", (half + half)[:size]), ("v", half + half[::-1]), ("v", whole[:1] * size)]
+        if recipe[0] == "nest":
+            return [("nest", size)]
+        if recipe[0] not in (*SEQUENCES, "dict") or not whole:
+            return []
+        grown = [(whole[n % len(whole)], n // len(whole)) for n in range(size)]
         if recipe[0] == "dict":
-            return ("dict", tuple((numbered(k, n), v) for n, (k, v) in enumerate(grown)))
-        return (recipe[0], tuple(numbered(part, n // len(items)) for n, part in enumerate(grown)))
+            return [("dict", tuple((numbered(key, n), value) for n, ((key, value), _) in enumerate(grown)))]
+        return [(recipe[0], tuple(numbered(part, n) for part, n in grown)), (recipe[0], tuple(part for part, _ in grown)),
+                *([("nest", size)] if recipe[0] == "list" else [])]
+
+    def repeated(self, case: tuple, size: int) -> tuple:
+        """The operations of a sequence again and again, with other values each time."""
+        again = [step for step in case[1:] if uses(step) <= {0}]
+        steps = (again[n % len(again)] for n in range(size)) if again else ()
+        return (*case, *(with_inputs(step, [numbered(recipe, n // len(again)) for recipe in step_inputs(step)])
+                         for n, step in enumerate(steps)))
+
+
+def numbered(part: tuple, number: int) -> tuple:
+    if part[0] == "v" and type(part[1]) in (int, float):
+        return ("v", part[1] + number)
+    if part[0] == "v" and isinstance(part[1], str):
+        return ("v", f"{part[1]}{number}" if number else part[1])
+    inner = children(part)
+    return with_children(part, [numbered(inner[0], number), *inner[1:]]) if inner else part

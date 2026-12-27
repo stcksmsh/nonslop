@@ -118,9 +118,12 @@ class Service:
             self.progress[:8] = struct.pack("!Q", index)
             found.append(self.once(case, look_often))
             stuck += self.runner.limit if "l" in found[-1][1] else 0.0
-        if stuck > (time.process_time() - started) * MOST_STUCK:  # do not spend the time on cases that never end
+        if self.runner.limit <= self.version.limit and stuck > (time.process_time() - started) * MOST_STUCK:  # do not spend the time on cases that never end
             self.runner.limit = max(self.runner.limit / 2, self.version.limit / 8)
         return found
+
+    def set_patience(self, times: float) -> None:
+        self.runner.limit = self.version.limit * times
 
     def once(self, case: tuple, look_often: bool = False) -> tuple[bytes, str, bool]:
         coverage = self.project.coverage

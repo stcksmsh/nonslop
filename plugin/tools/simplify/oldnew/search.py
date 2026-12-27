@@ -11,6 +11,8 @@ from .worker import Worker
 BATCH_SECONDS = 0.3
 MOST_EXAMINED = 300
 MOST_SET_ASIDE = 100
+MOST_OUT_OF_TIME = 2000
+PATIENCE = 20  # how many times the usual limit a case gets that is tried again
 OUTCOME = re.compile(r"raises [\w.]+|limit|not run|nothing")
 NUMBER = re.compile(r"\br\d+ ")
 
@@ -70,6 +72,7 @@ class Search:
         self.targets: collections.Counter = collections.Counter()
         self.unstable_what: collections.Counter = collections.Counter()
         self.slow: list[tuple] = []
+        self.out_of_time: dict[tuple, None] = {}  # the old version did not finish these
         self.size = 60
         self.seen: set[int] = set()
 
@@ -91,6 +94,8 @@ class Search:
             self.targets.update({target_of(case, index) for index in range(len(case))})
             if "l" in old[1]:
                 self.limited += 1
+                if len(self.out_of_time) < MOST_OUT_OF_TIME:
+                    self.out_of_time[case] = None
             elif old[0] != new[0] and budget and self.examined < MOST_EXAMINED and self.worth_a_look(case):
                 budget -= self.examine(case, look_often)
         return olds, news
@@ -183,6 +188,21 @@ class Search:
                     self.generator.keep(case)
             spent = time.monotonic() - started
             self.size = max(10, min(2000, int(self.size * min(2.0, BATCH_SECONDS / max(spent, 0.01)))))
+
+    def try_again(self, cases: list[tuple], until: float) -> None:
+        """Gives cases that the old version did not finish much more time, one by one."""
+        sides = [side for side in (self.old, self.new, self.apart) if side]
+        for side in sides:
+            side.ask("set_patience", PATIENCE)
+        for case in cases:
+            if time.monotonic() > until or self.found:
+                break
+            self.out_of_time.pop(case, None)
+            self.limited -= 1
+            self.ran -= 1
+            self.compare([case])
+        for side in sides:
+            side.ask("set_patience", 1)
 
     def still(self, difference: Difference) -> object:
         """For shrinking: which of the given cases show the same kind of difference."""

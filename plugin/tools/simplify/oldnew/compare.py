@@ -8,7 +8,7 @@ import time
 
 from . import controls, harvest, judge, sources, speed, strength
 from .generate import Generator
-from .meant import Meant
+from .meant import UNUSUAL, Meant
 from .recipes import show_case, step_inputs, walk
 from .script import reproducer
 from .search import Difference, Search, target_of
@@ -63,6 +63,10 @@ class Comparison:
     def at(self, share: float) -> float:
         """The moment when this share of the time is used."""
         return self.started + self.settings.seconds * share
+
+    def until(self, share: float, least: float) -> float:
+        """Like `at`, but never less than `least` of the time from now, so that no phase is squeezed out by another."""
+        return max(self.at(share), time.monotonic() + self.settings.seconds * least)
 
     def worker(self, version: Version, *, apart: bool = False) -> Worker:
         made = Worker(version, self.world, apart=apart)
@@ -163,15 +167,36 @@ class Comparison:
         if self.new:
             self.search.compare(self.strength.killers)
 
+    def likely(self, cases: list[tuple]) -> list[tuple]:
+        """The cases the code seems to be meant for."""
+        if self.meant is None:
+            return cases
+        resolved = self.old.ask_or(cases, "resolved", cases)
+        return [case for case, known in zip(cases, resolved, strict=True) if self.meant.grade(known) != UNUSUAL]
+
+    def try_slow_ones_again(self) -> None:
+        """Without this, a mistake that needs a slow input would never show and the result would not say so."""
+        cases = list(self.search.out_of_time)
+        random.Random(self.settings.seed).shuffle(cases)
+        self.search.try_again(sorted(cases, key=lambda case: self.meant is not None and self.meant.grade(case) == UNUSUAL),
+                              self.until(0.95, 0.05))
+
     def measure_speed(self) -> None:
         """Large inputs show slower growth and recursion that runs out of stack; the slowest small ones are timed too."""
         corpus = self.generator.corpus
-        varied = random.Random(self.settings.seed).sample(corpus, min(len(corpus), 40))
-        grown = speed.grown_cases(self.generator, varied)
-        self.search.compare(grown)
+        shuffled = random.Random(self.settings.seed).sample(corpus, len(corpus))
+        varied = shuffled[:40]
+        grown = speed.grown_cases(self.generator, sorted(self.likely(shuffled), key=len), self.wanted)
+        random.Random(self.settings.seed).shuffle(grown)
+        ran = 0
+        until = self.until(0.9, 0.1)
+        while ran < len(grown) and time.monotonic() < until:
+            self.search.compare(grown[ran:ran + 40])
+            ran += 40
+        grown = grown[:ran]
         slow = list(dict.fromkeys(self.search.slow))[:10]
         timing = speed.measure(self.old, self.new, [*slow, *grown, *varied], self.settings.max_slowdown,
-                               max(self.at(1.05), time.monotonic() + 5))
+                               self.until(1.0, 0.05))
         self.result["speed"] = {
             "cases": timing.cases, "large_inputs": len(grown), "old_seconds": round(timing.old, 5),
             "new_seconds": round(timing.new, 5), "worst_ratio": round(timing.worst, 2),
@@ -251,8 +276,9 @@ class Comparison:
         if not self.search.found and not promised:
             self.measure_strength()
         if not self.search.found and not promised:
-            self.search.explore(self.at(0.9), 1)
+            self.search.explore(self.until(0.82, 0.05), 1)
             self.measure_speed()
+            self.try_slow_ones_again()
         self.result["differences"] = promised + self.described(self.search.found, ENOUGH_DIFFERENCES, 0.4)
         self.result["on_unusual_inputs"] = self.described(self.search.unusual, MOST_UNUSUAL, 0.1)
         self.facts()
@@ -314,5 +340,7 @@ def shorten(text: str, most: int = 300) -> str:
 
 
 def run_job(job: dict) -> dict:
-    with tempfile.TemporaryDirectory(prefix="oldnew-", dir=job.get("area")) as area:
+    memory = "/dev/shm"  # code that writes files runs many more inputs per second there
+    place = memory if os.path.isdir(memory) and os.access(memory, os.W_OK) else job.get("area")
+    with tempfile.TemporaryDirectory(prefix="oldnew-", dir=place) as area:
         return Comparison(job, area).run()
