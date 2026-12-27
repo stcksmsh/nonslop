@@ -81,8 +81,74 @@ func readAll() {
 	}
 }
 
+// version is the plugin release this program was built from (-ldflags "-X main.version=...").
+var version string
+
+const (
+	answered = 42 // what the launcher takes for "allowed, nothing to say"; no accident ends with it
+	unsure   = 43 // the launcher asks the Python program
+
+	inputMax = 32 << 20
+	patience = 1500 * time.Millisecond
+)
+
+func checkVersion(plugin string) {
+	var manifest struct{ Version string }
+	data, err := os.ReadFile(joinPath(plugin, ".claude-plugin/plugin.json"))
+	if err != nil || json.Unmarshal(data, &manifest) != nil || version == "" || manifest.Version != version {
+		giveUp("built for another version of the plugin")
+	}
+}
+
+// hook answers one hook call: args are the plugin folder and then what launch.py would get.
+func hook(args []string) {
+	began := time.Now()
+	if pythonOnly || len(args) < 2 {
+		giveUp("nothing to answer here")
+	}
+	plugin := realPath(args[0])
+	checkVersion(plugin)
+	raw, err := io.ReadAll(io.LimitReader(os.Stdin, inputMax))
+	if err != nil || len(raw) == inputMax {
+		giveUp("cannot read the whole input")
+	}
+	in := readInput(raw)
+	switch strings.Join(args[1:], " ") {
+	case "scripts/guard.py":
+		guardHook(in, plugin)
+	case "tools/slopstop/slop.py hook pre":
+		slopPre(in, began)
+	case "tools/slopstop/slop.py hook post":
+		slopPost(in, began)
+	case "scripts/log_event.py worktree-owner":
+		worktreeOwner(in)
+	case "scripts/session_start.py --late":
+		lateStart(in)
+	case "scripts/context_budget.py":
+		contextBudget(in)
+	default:
+		giveUp("unknown hook")
+	}
+}
+
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "read" {
+	mode := ""
+	if len(os.Args) > 1 {
+		mode = os.Args[1]
+	}
+	switch mode {
+	case "hook":
+		time.AfterFunc(patience, func() { os.Exit(unsure) })
+		if why := attempt(func() { hook(os.Args[2:]) }); why != "" {
+			if os.Getenv("NONSLOP_FAST_WHY") != "" {
+				fmt.Fprintln(os.Stderr, why)
+			}
+			os.Exit(unsure)
+		}
+		os.Exit(answered)
+	case "version":
+		fmt.Println(version)
+	case "read":
 		readAll()
 	}
 }
