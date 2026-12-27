@@ -125,13 +125,13 @@ def reasons(changes: list[Past]) -> list[tuple[str, int]]:
     return Counter(why for change in changes for why in change.why.values()).most_common()
 
 
-def sample(root: Path, settings: testpick.Settings, store: passes.Store, folder: Path, scratch: str, count: int,
-           minutes: float, say: Callable[[str], None]) -> list[Checked]:
+def sample(root: Path, settings: testpick.Settings, store: passes.Store, folder: Path, trees: Path, scratch: str,
+           count: int, minutes: float, say: Callable[[str], None]) -> list[Checked]:
     """Goes over the newest `count` changes, oldest of them first, and starts none after `minutes`."""
     settings, started = replace(settings, select="only", reuse=True), time.monotonic()
     mine = copy.copy(store)  # the same key; runs of old code must not count as this checkout's scheduled full run
     mine.folder = folder / "replay-passes"
-    tree = folder / f"replay-{time.time_ns()}"
+    tree = trees / f"replay-{time.time_ns()}"
     out: list[Checked] = []
     at = ""
     try:
