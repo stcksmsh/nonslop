@@ -1,0 +1,4 @@
+# Gets and renews the certificate by itself. NONSLOP_DOMAIN is the name in NONSLOP_URL, without https://.
+{$NONSLOP_DOMAIN} {
+	reverse_proxy web:8080
+}

@@ -1,0 +1,6 @@
+*
+!service/nonslop_service
+!service/config
+!service/requirements.txt
+!service/requirements-postgres.txt
+**/__pycache__

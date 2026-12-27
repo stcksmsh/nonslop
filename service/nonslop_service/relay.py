@@ -5,7 +5,7 @@ It stands on both networks, so it holds no secret and reads nothing: it only cop
 import asyncio
 from collections import Counter
 
-PER_CONTAINER = 24
+PER_CONTAINER = 16
 IDLE = 660
 
 

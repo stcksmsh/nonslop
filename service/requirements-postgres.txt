@@ -1,0 +1,3 @@
+# Only for NONSLOP_DATABASE_URL=postgresql://...; without it the service uses SQLite.
+-r requirements.txt
+psycopg[binary]==3.3.11

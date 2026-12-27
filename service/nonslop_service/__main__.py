@@ -2,6 +2,7 @@
 import argparse
 import asyncio
 import logging
+import os
 import signal
 import sys
 import threading
@@ -34,6 +35,17 @@ def open_service(config: Config) -> Service:
 def address(text: str) -> tuple[str, int]:
     host, _, port = text.rpartition(":")
     return host or "0.0.0.0", int(port)
+
+
+def drop_root(data: Path) -> None:
+    """The worker's container starts as root, because only then can it join the group of the Docker socket, whatever its
+    number is on this machine. It goes on as the user who owns the data."""
+    owner = data.stat()
+    if os.geteuid() == 0 and owner.st_uid:
+        socket = Path("/var/run/docker.sock")
+        os.setgroups([socket.stat().st_gid] if socket.exists() else [])
+        os.setgid(owner.st_gid)
+        os.setuid(owner.st_uid)
 
 
 def until_stopped(server: Web | Server) -> None:
@@ -101,6 +113,8 @@ def run(asked: argparse.Namespace) -> int:
         asyncio.run(relay.serve(asked.listen, asked.target))
         return 0
     config = load()
+    if config.data.is_dir():
+        drop_root(config.data)
     if asked.command == "restore":
         print("\n".join([*maintenance.restore(config, load_vault(config), asked.file), "restored"]))
         return 0

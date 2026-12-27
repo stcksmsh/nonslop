@@ -1,0 +1,98 @@
+# The whole service on one machine. From the repository's root:
+#   docker compose -f service/compose.yaml up -d
+#   docker compose -f service/compose.yaml logs web      (shows the set-up link)
+# Settings are optional at home: copy settings.env.example to settings.env. docs/tools/service.md explains them.
+name: nonslop
+
+x-service: &service
+  image: nonslop-service
+  pull_policy: never  # it is built here, by `web`
+  restart: unless-stopped
+  read_only: true
+  tmpfs: ["/tmp:size=512m"]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging: {driver: json-file, options: {max-size: 10m, max-file: "5"}}
+
+x-settings: &settings
+  env_file: [{path: settings.env, required: false}]
+  volumes: ["data:/data"]
+
+services:
+  web:
+    <<: [*service, *settings]
+    build:
+      context: ..
+      dockerfile: service/Dockerfile
+      args: {REQUIREMENTS: "${NONSLOP_REQUIREMENTS:-requirements.txt}"}
+    command: [serve]
+    ports: ["127.0.0.1:${NONSLOP_PORT:-8080}:8080"]
+    networks: [front]
+    healthcheck:
+      test: [CMD, python3, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=5)"]
+      interval: 30s
+      start_period: 20s
+
+  # It starts the review containers, so it needs the Docker socket, and with that it could do anything on this machine.
+  # Nothing can connect to it: it takes its work from the database. It keeps root only to look up the socket's group.
+  worker:
+    <<: [*service, *settings]
+    command: [worker]
+    user: "0:0"
+    cap_add: [SETUID, SETGID]
+    environment:
+      NONSLOP_RELAY: "${COMPOSE_PROJECT_NAME:-nonslop}-relay-1"
+      NONSLOP_PACKAGES: "${COMPOSE_PROJECT_NAME:-nonslop}-packages-1"
+    volumes: ["data:/data", "/var/run/docker.sock:/var/run/docker.sock"]
+    networks: [worker]
+    depends_on: {web: {condition: service_healthy}, relay: {condition: service_started}, packages: {condition: service_started}}
+    stop_grace_period: 30s
+
+  # Holds the model keys. Reviews reach it through the relay, each with a token of its own.
+  gateway:
+    <<: [*service, *settings]
+    command: [gateway]
+    networks: [models, inside]
+    depends_on: {web: {condition: service_healthy}}
+
+  # The two containers below are the only ones a review can talk to. Neither has a setting, a secret or the data.
+  relay:
+    <<: *service
+    command: [relay]
+    networks: [inside]
+    depends_on: {gateway: {condition: service_started}}
+
+  # Lets reviews install packages from the public registries and nothing else. An account can turn it off.
+  packages:
+    image: nonslop-runner
+    build: {context: .., dockerfile: service/runner/Dockerfile}
+    entrypoint: [python3, /opt/nonslop/plugin/tools/sandbox/proxy.py, "8788"]
+    command: ["pypi.org,files.pythonhosted.org,registry.npmjs.org,registry.yarnpkg.com,repo.yarnpkg.com,nodejs.org,npm.jsr.io,jsr.io,proxy.golang.org,sum.golang.org,index.crates.io,static.crates.io,crates.io,static.rust-lang.org,repo.maven.apache.org,repo1.maven.org,plugins.gradle.org,plugins-artifacts.gradle.org,services.gradle.org,downloads.gradle.org,rubygems.org,index.rubygems.org,repo.packagist.org,packagist.org,api.nuget.org,www.nuget.org,hex.pm,repo.hex.pm,builds.hex.pm,pub.dev"]
+    user: "65534:65534"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [packages]
+
+  # HTTPS for a public address: docker compose -f service/compose.yaml --profile tls up -d
+  caddy:
+    image: caddy:2-alpine
+    profiles: [tls]
+    restart: unless-stopped
+    environment: {NONSLOP_DOMAIN: "${NONSLOP_DOMAIN:-}"}
+    ports: ["80:80", "443:443"]
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "certificates:/data"]
+    networks: [front]
+    depends_on: [web]
+
+networks:
+  front:
+  worker:
+  models:
+  packages:
+  inside: {internal: true}
+
+volumes:
+  data:
+  certificates:

@@ -21,7 +21,7 @@ from .db import new_id
 
 log = logging.getLogger(__name__)
 MAX_BODY = 40 * 1024 * 1024
-MAX_CALLS = 64
+MAX_CALLS = 256  # the relay lets each review have 16 of them
 LEAST_OUTPUT = 1024
 BYTES_PER_TOKEN = 3.5  # code and JSON run a little denser than prose
 TOKEN_HOURS = 2
