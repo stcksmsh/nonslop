@@ -1,0 +1,250 @@
+"""The repository a run works on: its base branch, the config that judges it and the commands that test it.
+
+A project with .nonslop.toml is judged by that file, read from its default branch. Any other repository gets the
+same checks with a config made here: the test commands its own files name.
+"""
+
+import json
+import re
+import shutil
+import subprocess
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import slice_cli
+from gates import cannot_run, config_error
+from nonslop_config import ConfigError, apply_profile, default_branch, git_out, load_config, main_root
+from run_pack import is_test, read, tracked
+from session_start import exclude_scratch
+
+PLAIN_PREFIX = "nonslop/"
+USUAL_BASES = ("main", "master", "trunk", "develop")
+
+
+class Stop(Exception):
+    """The run cannot start or go on, and no answer to a question would change that."""
+
+
+@dataclass
+class Project:
+    main: Path
+    config: dict            # where state and scratch live, and the slice settings
+    trusted: dict | None    # what a branch is judged by; None: the branch's own config
+    wired: bool
+    remote: bool
+    base: str
+    base_ref: str
+    rules_ref: str
+    prefix: str
+    notes: list[str] = field(default_factory=list)
+    optional: list[str] = field(default_factory=list)  # found gates that count only if they pass on the base
+
+    @property
+    def judged_by(self) -> dict:
+        return self.config if self.trusted is None else self.trusted
+
+    @property
+    def gates(self) -> list[str]:
+        return self.judged_by.get("verify", {}).get("run") or self.judged_by.get("done", {}).get("run", [])
+
+    def commands(self) -> list[str]:
+        table = self.judged_by.get("commands", {})
+        return [str(table.get(name, "")) for name in self.gates]
+
+    def rules(self) -> list[str]:
+        found = self.config.get("rules", {})
+        notes = found.get("notes", []) if isinstance(found, dict) else []
+        return [note for note in notes if isinstance(note, str)]
+
+
+def open_project(cwd: Path, base: str | None = None, checks: list[str] | None = None) -> Project:
+    if shutil.which("git") is None:
+        raise Stop("git is not installed")
+    main = main_root(cwd)
+    if main is None:
+        raise Stop(f"{cwd} is not in a git repository. To start one: git init && git add <files> && git commit")
+    if git_out(["rev-parse", "--verify", "-q", "HEAD"], main)[0] != 0:
+        raise Stop("this repository has no commit yet. Make a first commit, so there is something to branch from")
+    if git_out(["var", "GIT_AUTHOR_IDENT"], main)[0] != 0:
+        raise Stop("git does not know who you are. Run: git config user.name '<name>' && git config user.email '<mail>'")
+    try:
+        loaded = load_config(cwd)
+    except ConfigError as error:
+        raise Stop(str(error)) from None
+    config = loaded[0] if loaded else {"done": {"branch_prefix": PLAIN_PREFIX}}
+    remote = git_out(["remote", "get-url", "origin"], main)[0] == 0
+    notes: list[str] = []
+    base = base or (default_branch(main) if remote else local_base(main))
+    base_ref = resolve_base(main, base, remote, loaded is not None, notes)
+    rules_ref = f"origin/{default_branch(main)}" if remote else base_ref
+    if git_out(["rev-parse", "--verify", "-q", f"{rules_ref}^{{commit}}"], main)[0] != 0:
+        rules_ref = base_ref
+    trusted, optional = judge_config(main, config, loaded is not None, rules_ref, base_ref)
+    if checks:
+        trusted = with_checks(config if trusted is None else trusted, checks)
+    if trusted is not None and (error := config_error(trusted)):
+        raise Stop(f".nonslop.toml: {error}" if loaded else error)
+    project = Project(main, config, trusted, loaded is not None, remote, base, base_ref, rules_ref,
+                      slice_cli.prefix_of(config), notes, optional)
+    if not project.gates and not project.wired:
+        raise Stop("no test command found in this repository, so nothing could prove a change right. "
+                   "Name one: --check '<command>' (for example --check 'python3 -m pytest -q')")
+    for name in project.gates:
+        table = project.judged_by
+        if why := cannot_run(name, table.get("commands", {}).get(name), main, 1, {}):
+            raise Stop(f"{why}. Install it, or name another command with --check")
+    if dirty := git_out(["status", "--porcelain", "-uno"], main)[1]:
+        notes.append(f"your uncommitted changes ({len(dirty.splitlines())} files) are not part of this run and stay as they are")
+    # Plain repositories do not ignore these, and a run must not leave anything for `git add` to pick up.
+    exclude_scratch(main, str(config.get("env", {}).get("scratch") or ".claude/tmp").strip("/"))
+    exclude_scratch(main, ".claude/worktrees")
+    return project
+
+
+def local_base(main: Path) -> str:
+    """Without an origin: the usual main branch if there is one, else the branch checked out."""
+    current = git_out(["symbolic-ref", "--short", "-q", "HEAD"], main)[1]
+    if current in USUAL_BASES:
+        return current
+    for name in USUAL_BASES:
+        if slice_cli.branch_exists(name, main):
+            return name
+    if not current:
+        raise Stop("no branch is checked out. Name the branch to build on with --base <branch>")
+    return current
+
+
+def resolve_base(main: Path, base: str, remote: bool, wired: bool, notes: list[str]) -> str:
+    """The ref new branches start from: origin's copy, unless the project lives on this machine alone or its own copy
+    is ahead."""
+    local = slice_cli.branch_exists(base, main)
+    if not remote:
+        if not local:
+            raise Stop(f"there is no branch `{base}` here")
+        return base
+    fetched = slice_cli.fetch_base(main, base)
+    there = git_out(["rev-parse", "--verify", "-q", f"refs/remotes/origin/{base}"], main)[0] == 0
+    if not there:
+        if local and not wired:
+            notes.append(f"`{base}` is not on origin: building on the local branch")
+            return base
+        raise Stop(f"origin has no branch `{base}`, or it cannot be read")
+    if not fetched:
+        notes.append(f"origin could not be read: building on the last copy of origin/{base}")
+    ahead = git_out(["rev-list", "--count", f"origin/{base}..{base}"], main)[1] if local else "0"
+    behind = git_out(["rev-list", "--count", f"{base}..origin/{base}"], main)[1] if local else "0"
+    if ahead not in ("", "0"):
+        if not wired and behind == "0":
+            notes.append(f"your `{base}` is {ahead} commit(s) ahead of origin: building on yours")
+            return base
+        notes.append(f"your `{base}` has {ahead} commit(s) that are not on origin: they are not part of this run")
+    return f"origin/{base}"
+
+
+def judge_config(main: Path, config: dict, wired: bool, rules_ref: str, base_ref: str) -> tuple[dict | None, list[str]]:
+    """What branches are judged by, and which of its gates were only found and may be dropped."""
+    if not wired:
+        commands, setup, optional = detect(main, base_ref)
+        return {**config, "commands": commands, "verify": {"run": [n for n in commands if n not in setup], "setup": setup},
+                "done": {**config["done"], "expect": {"unittest": r"Ran [1-9]"} if "unittest" in commands else {}}}, optional
+    code, text = git_out(["show", f"{rules_ref}:.nonslop.toml"], main)
+    if code != 0:
+        return None, []
+    try:
+        return apply_profile(tomllib.loads(text)), []
+    except (tomllib.TOMLDecodeError, ConfigError) as error:
+        raise Stop(f"{rules_ref}:.nonslop.toml: {error}") from None
+
+
+def with_checks(config: dict, checks: list[str]) -> dict:
+    """`--check` adds gates; it never replaces the ones a project has set. In a project without config the owner's
+    command stands in for the ones that were guessed."""
+    named = {f"check{number}": command for number, command in enumerate(checks, 1)}
+    verify = config.get("verify", {})
+    before = verify.get("run") or config.get("done", {}).get("run", [])
+    if config.get("done", {}).get("branch_prefix") == PLAIN_PREFIX and "commands" in config:
+        before = []
+    return {**config, "commands": {**config.get("commands", {}), **named}, "verify": {**verify, "run": [*before, *named]}}
+
+
+# ---------------------------------------------------------------- commands of a project without config
+
+def detect(main: Path, ref: str) -> tuple[dict[str, str], list[str], list[str]]:
+    """The commands its own files name: {name: command}, which of them are setup, and which only count if they pass on
+    the base. A Makefile's test target knows best and stands alone."""
+    files = set(tracked(main))
+    makefile = next((name for name in ("Makefile", "makefile", "GNUmakefile") if name in files), None)
+    if makefile:
+        text = read(main, makefile)
+        for target in ("test", "tests", "check"):
+            if re.search(rf"^{target}\s*:(?!=)", text, re.M):
+                return {"test": f"make {target}"}, [], []
+    commands: dict[str, str] = {}
+    setup: list[str] = []
+    optional: list[str] = []
+    if "package.json" in files:
+        node(main, files, commands, setup, optional)
+    if "Cargo.toml" in files:
+        commands["cargo"] = "cargo test --quiet"
+    if "go.mod" in files:
+        commands["go"] = "go test ./..."
+    for marker, command in (("mvnw", "./mvnw -q test"), ("pom.xml", "mvn -q test"), ("gradlew", "./gradlew test")):
+        if marker in files and "java" not in commands:
+            commands["java"] = command
+    python(main, files, commands)
+    return commands, setup, optional
+
+
+def node(main: Path, files: set[str], commands: dict, setup: list[str], optional: list[str]) -> None:
+    try:
+        package = json.loads(read(main, "package.json"))
+    except json.JSONDecodeError:
+        return
+    scripts = package.get("scripts") if isinstance(package, dict) else None
+    if not isinstance(scripts, dict) or not scripts.get("test") or "no test specified" in str(scripts["test"]):
+        return
+    manager, install = next(((name, how) for lock, name, how in (
+        ("pnpm-lock.yaml", "pnpm", "pnpm install --frozen-lockfile"),
+        ("yarn.lock", "yarn", "yarn install --frozen-lockfile"),
+        ("package-lock.json", "npm", "npm ci --no-audit --no-fund")) if lock in files),
+        ("npm", "npm install --no-package-lock --no-audit --no-fund"))
+    if package.get("dependencies") or package.get("devDependencies"):
+        commands["install"] = install
+        setup.append("install")
+    commands["test"] = f"env CI=1 {manager} test"  # CI=1: test runners that watch for changes run once and end
+    for name in ("lint", "typecheck"):
+        if scripts.get(name):
+            commands[name] = f"env CI=1 {manager} run {name}"
+            optional.append(name)
+
+
+def python(main: Path, files: set[str], commands: dict) -> None:
+    tests = [path for path in files if path.endswith(".py") and is_test(path)]
+    if not tests:
+        return
+    interpreter = next((str(main / path) for path in (".venv/bin/python", "venv/bin/python")
+                        if (main / path).is_file()), "python3")
+    # The environment may have the project installed from the main checkout; the branch's own code must win.
+    prefix = "env PYTHONPATH=src " if any(path.startswith("src/") for path in files) else ""
+    named = "\n".join(read(main, path) for path in files
+                      if re.fullmatch(r"pyproject\.toml|setup\.(cfg|py)|tox\.ini|[\w./-]*requirements[\w-]*\.txt", path))
+    texts = [read(main, path) for path in sorted(tests)[:60]]
+    if ("pytest" in named or {"pytest.ini", "conftest.py", "tests/conftest.py"} & files
+            or any(re.search(r"^\s*(import|from) pytest|^def test_", text, re.M) for text in texts)):
+        if not imports(interpreter, "pytest"):
+            raise Stop(f"the tests look like pytest tests, but `{interpreter}` has no pytest. Install it, or name the "
+                       "test command with --check '<command>'")
+        commands["pytest"] = f"{prefix}{interpreter} -m pytest -q"
+    elif any("unittest" in text for text in texts):
+        folder = sorted(path.split("/")[0] for path in tests if "/" in path)
+        where = f" -s {folder[0]}" + (" -t ." if f"{folder[0]}/__init__.py" in files else "") if folder else ""
+        commands["unittest"] = f"{prefix}{interpreter} -m unittest discover{where}"
+
+
+def imports(interpreter: str, module: str) -> bool:
+    try:
+        return subprocess.run([interpreter, "-c", f"import {module}"], capture_output=True, timeout=60,
+                              check=False).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
