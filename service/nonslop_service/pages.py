@@ -9,8 +9,8 @@ from urllib.parse import quote
 
 from . import auth, webhooks
 from .api import ApiError
-from .config import ConfigProblem
-from .core import Service, dollars
+from .config import ConfigProblem, micros
+from .core import DAY, Service, day_start, dollars
 from .crypto import github_signature_ok, stripe_signature_ok
 from .pulls import checked_name
 from .views import NAME, PLACEHOLDER, ago, badge, code, count, empty, home, labelled, link, page, row, rows, table, text_input, tiles
@@ -82,14 +82,14 @@ def pricing(site: Site, request: Request) -> Safe:
     def price(plan) -> str:
         if not plan.seat_price:
             return "$0"
-        return f"{dollars(round(plan.seat_price * 1_000_000))} per developer and month" if plan.stripe_price else "Not for sale yet"
+        return f"{dollars(micros(plan.seat_price))} per developer and month" if plan.stripe_price else "Not for sale yet"
 
     def limits(plan) -> list[str]:
         covers = "Public and private repositories, organizations too" if plan.private_org_repos else \
             "Public repositories, and private ones of a personal account"
         key = "Your own Anthropic API key"
         if plan.own_key_included and plan.seat_cap:
-            key += f", or ours up to {dollars(round(plan.seat_cap * 1_000_000))} of model use per developer and month"
+            key += f", or ours up to {dollars(micros(plan.seat_cap))} of model use per developer and month"
         return [covers, key, f"{plan.reviews_per_day} reviews a day" if plan.reviews_per_day else "No daily limit",
                 f"{count(plan.concurrent, 'review')} at the same time", f"Results kept for {plan.retention_days} days"]
 
@@ -224,7 +224,7 @@ def operator(site: Site, request: Request) -> Safe:
     service, now = site.service, time.time()
     db, config = service.db, service.config
     jobs = {(one["kind"], one["state"]): one["n"] for one in db.all(
-        "SELECT kind, state, COUNT(*) AS n FROM jobs WHERE created > ? GROUP BY kind, state", now - 86400)}
+        "SELECT kind, state, COUNT(*) AS n FROM jobs WHERE created > ? GROUP BY kind, state", now - DAY)}
     waiting = db.value("SELECT COUNT(*) AS v FROM jobs WHERE state = 'queued'")
     failed = db.all("SELECT jobs.*, repos.name, accounts.login FROM jobs JOIN repos ON repos.id = jobs.repo_id "
                     "JOIN accounts ON accounts.id = jobs.account_id WHERE jobs.state = 'failed' "
@@ -232,7 +232,7 @@ def operator(site: Site, request: Request) -> Safe:
     mine = {one["repo_id"] for one in db.all("SELECT repo_id FROM repo_access WHERE user_id = ?",
                                              request.user["id"] if request.user else "")}
     told = db.all("SELECT * FROM audit WHERE account_id IS NULL ORDER BY created DESC LIMIT 20")
-    today = service.spent(None, now - now % 86400)
+    today = service.spent(None, day_start(now))
     accounts = db.all("SELECT accounts.*, (SELECT COUNT(*) FROM reviews WHERE account_id = accounts.id) AS reviews "
                       "FROM accounts ORDER BY created DESC LIMIT 100")
     heard = float(db.get("chore:heartbeat") or 0)
@@ -246,7 +246,7 @@ def operator(site: Site, request: Request) -> Safe:
              found=[html("<li>{one}</li>", one=one) for one in problems]) if problems else "",
         tiles(("Waiting jobs", waiting, "of every kind"), ("Reviews done", done, "in the last 24 hours"),
               ("Own key today", dollars(today), "no daily limit when self-hosted" if config.self_hosted else
-               f"of {dollars(round(config.own_key_daily_cap * 1_000_000))}, then reviews stop until midnight UTC"),
+               f"of {dollars(micros(config.own_key_daily_cap))}, then reviews stop until midnight UTC"),
               ("Worker", ago(heard or None), "last sign of life"),
               ("Backup", ago(float(db.get("chore:daily") or 0) or None), "last daily run")),
         html("<section><h2>Failed jobs</h2>{found}</section>\n", found=rows([

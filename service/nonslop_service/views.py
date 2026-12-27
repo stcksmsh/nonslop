@@ -13,7 +13,6 @@ from .render import outcome
 from .web import Request, Safe, html
 
 PLACEHOLDER = "Prices are placeholders until the operator has decided them."
-
 NAME = "nonslop"
 SAID = {
     "saved": "Saved.", "key": "The model key is saved.", "unchecked": "The model key is saved, but Anthropic could not "
@@ -230,6 +229,10 @@ def pager(to: str, params: dict[str, str], found: list, size: int, column: str =
 
 # Reviews and bugs
 
+def busy(reviews: list[dict]) -> bool:
+    return any(one["state"] in REVIEW_STATES for one in reviews)
+
+
 def review_badge(review: dict, bugs: int) -> Safe:
     state = review["state"]
     if state in REVIEW_STATES:
@@ -240,7 +243,7 @@ def review_badge(review: dict, bugs: int) -> Safe:
 
 
 def cause(review: dict) -> str:
-    return CAUSES[review["cause"]] if review["cause"] in CAUSES else review["cause"]
+    return CAUSES.get(review["cause"], review["cause"])
 
 
 def review_row(request: Request, review: dict, repo: str, bugs: int) -> Safe:
@@ -258,10 +261,6 @@ def bug_state(bug: dict, pull: str | None) -> Safe:
     if bug["state"] == "shipped":
         return badge("Merged unfixed", "bad")
     return badge("Closed unmerged") if pull == "closed" else badge("Open", "bad")
-
-
-def shell(command: list[str]) -> str:
-    return shlex.join(command)
 
 
 def place(bug: dict) -> str:
@@ -282,7 +281,7 @@ def proof(bug: dict) -> list[Safe]:
     return [
         html("<h4>{text}</h4>", text="Command that fails" if held["status"] == "proven" else
              "Command that fails here and passes with the suggested fix"),
-        code(shell(held["command"])),
+        code(shlex.join(held["command"])),
         folded("What it printed", code(held["output_head"])) if held["output_head"] else Safe(""),
         folded("What it printed before this change", code(old)) if old else Safe(""),
         *(folded(f"File for the proof: {path}", code(body)) for path, body in held["files"].items()),

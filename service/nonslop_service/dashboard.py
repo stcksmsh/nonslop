@@ -10,16 +10,15 @@ from urllib.parse import quote
 from . import auth, webhooks
 from .api import Api, ApiError
 from .billing import MAX_SEATS, PAYING, BillingProblem
-from .core import Service, dollars, month_start
-from .core import RECHECKS
+from .config import micros
+from .core import RECHECKS, Service, dollars, month_start
 from .crypto import digest
 from .db import settings_of
 from .maintenance import export, keep_days
 from .pages import install_url
-from .views import (NAME, PLACEHOLDER, ago, badge, bug_state, button, cause, checkbox, count, day, empty,
-                    error_page, folded, form,
-                    hidden, home, labelled, link, page, pager, paragraphs, place, proof, pull_url, review_badge, review_row, row,
-                    rows, select, submit, table, text_input, tiles)
+from .views import (NAME, PLACEHOLDER, ago, badge, bug_state, busy, button, cause, checkbox, count, day, empty, error_page,
+                    folded, form, hidden, home, labelled, link, page, pager, paragraphs, place, proof, pull_url,
+                    review_badge, review_row, row, rows, select, submit, table, text_input, tiles)
 from .web import Http, Request, Response, Safe, Site, html, redirect, route
 
 log = logging.getLogger(__name__)
@@ -100,8 +99,7 @@ def overview(site: Site, request: Request) -> Safe:
             html("<section><h2>Latest reviews</h2>{found}</section>\n", found=review_list(site, request, reviews))]
     else:
         body.append(first_steps(site, request))
-    busy = any(one["state"] in ("queued", "running") for one in reviews)
-    return page(request, "Overview", *body, repositories(site, request), refresh=busy)
+    return page(request, "Overview", *body, repositories(site, request), refresh=busy(reviews))
 
 
 def first_steps(site: Site, request: Request) -> Safe:
@@ -153,7 +151,7 @@ def reviews_page(site: Site, request: Request) -> Safe:
                 review_list(site, request, found) if found else empty(
                     "No older ones." if "before" in request.query else
                     f"None yet. Open a pull request, or write /{NAME} review as a comment on one."),
-                pager(to, {"repo": chosen}, found, SIZE), refresh=any(one["state"] in ("queued", "running") for one in found))
+                pager(to, {"repo": chosen}, found, SIZE), refresh=busy(found))
 
 
 def review_of(site: Site, request: Request, review_id: str) -> dict:
@@ -183,7 +181,7 @@ def review_page(site: Site, request: Request, review_id: str) -> Safe:
     pull = site.service.db.value("SELECT state AS v FROM pulls WHERE repo_id = ? AND number = ?", repo["id"], review["pr"])
     new = [one for one in bugs if one["review_id"] == review["id"]]
     old = [one for one in bugs if one["review_id"] != review["id"]]
-    busy = review["state"] in ("queued", "running")
+    running = busy([review])
     guesses, notes = json.loads(review["unproven"]), json.loads(review["notes"])
     facts = [link(pull_url(request, repo["name"], review["pr"]), f"{repo['name']} #{review['pr']}"), f"by {review['author']}",
              f"commit {review['head_sha'][:7]}", cause(review), ago(review["created"]),
@@ -203,10 +201,10 @@ def review_page(site: Site, request: Request, review_id: str) -> Safe:
             *(folded(f"{one['title']} ({place(one)})", paragraphs(one["why"])) for one in guesses)] if guesses else []),
         section("Notes", [html("<p>{one}</p>", one=one) for one in notes]),
         html('<div class="actions">{one}</div>\n', one=button(request, f"{action}/stop", "Stop", kind="button light")
-             if busy else button(request, f"{action}/again", "Review again") if pull == "open" else "")
+             if running else button(request, f"{action}/again", "Review again") if pull == "open" else "")
         if repo["can_write"] and repo["active"] else "",
-        html("<p>{text}</p>\n", text="This page reloads by itself until the review is done.") if busy else "",
-        refresh=busy)
+        html("<p>{text}</p>\n", text="This page reloads by itself until the review is done.") if running else "",
+        refresh=running)
 
 
 def state_text(review: dict) -> str:
@@ -236,15 +234,18 @@ def bug_block(request: Request, bug: dict, pull: str | None) -> Safe:
                      wrong=int(wrong)) if write else "")
 
 
+def must_write(request: Request, repo_id: int) -> None:
+    if not request.repos[repo_id]["can_write"]:
+        raise Http(403, "Only people who can write to the repository can do that.")
+
+
 def ask(site: Site, request: Request, review_id: str, verb: str) -> dict:
     """Goes the way of a comment on GitHub, where the worker asks GitHub again whether this person may write."""
     review = review_of(site, request, review_id)
-    repo = request.repos[review["repo_id"]]
-    if not repo["can_write"]:
-        raise Http(403, "Only people who can write to the repository can do that.")
+    must_write(request, review["repo_id"])
     if request.user:
         with site.service.db.tx():
-            webhooks.ask(site.service, repo["id"], review["pr"], request.user["login"], verb)
+            webhooks.ask(site.service, review["repo_id"], review["pr"], request.user["login"], verb)
     return review
 
 
@@ -291,8 +292,7 @@ def false_alarm(site: Site, request: Request, bug_id: str) -> Response:
     bug = site.service.db.one("SELECT * FROM bugs WHERE id = ? AND account_id = ?", bug_id, account(request)["id"])
     if bug is None or bug["repo_id"] not in request.repos or request.user is None:
         raise Http(404)
-    if not request.repos[bug["repo_id"]]["can_write"]:
-        raise Http(403, "Only people who can write to the repository can do that.")
+    must_write(request, bug["repo_id"])
     wrong = request.form.get("wrong") == "1"
     if bool(bug["false_alarm"]) != wrong:
         site.service.set_false_alarm(bug, request.user["login"], wrong)
@@ -373,8 +373,9 @@ def billing_page(site: Site, request: Request) -> Safe:
     if paying:
         parts.append(html("<section><h2>Seats</h2>{form}</section>\n", form=form(
             request, f"{base}/seats", labelled("seats", "Paid seats", text_input(
-                "seats", mine["seats_paid"], "number", min=1, max=MAX_SEATS), "More seats are charged at once for the rest of "
-                "the month; fewer give a credit on the next bill. With fewer seats, the ones assigned last stop counting."), submit("Change"))))
+                "seats", mine["seats_paid"], "number", min=1, max=MAX_SEATS), "More seats are charged at once for the "
+                "rest of the month; fewer give a credit on the next bill. With fewer seats, the ones assigned last stop "
+                "counting."), submit("Change"))))
     else:
         for one in config.plans.values():
             if one.seat_price:
@@ -390,7 +391,7 @@ def offer(request: Request, plan, base: str, final: bool) -> Safe:
         return html("<section><h2>{name}</h2><p>Not for sale yet: the operator has not set the price.</p></section>\n",
                     name=plan.name)
     return html("<section><h2>{name}</h2><p>{price} per developer and month.{note}</p>{form}</section>\n", name=plan.name,
-                price=dollars(round(plan.seat_price * 1_000_000)), note="" if final else f" {PLACEHOLDER}", form=form(
+                price=dollars(micros(plan.seat_price)), note="" if final else f" {PLACEHOLDER}", form=form(
                     request, f"{base}/checkout", hidden(plan=plan.key), labelled(
                         "seats", "Seats", text_input("seats", 1, "number", min=1, max=MAX_SEATS),
                         "One for each developer who opens pull requests in private repositories."),
@@ -460,7 +461,8 @@ def seats_block(site: Site, request: Request, mine: dict) -> Safe:
     free = sorted(((str(key), login) for key, login in candidates(site, mine["id"]).items() if key not in held),
                   key=lambda one: one[1].lower())
     base = f"{home(mine)}/team"
-    lines = [row(one["login"], [f"assigned {day(one['created'])}", "automatically" if one["assigned_by"] == "automatic" else f"by {one['assigned_by']}"], [
+    lines = [row(one["login"], [f"assigned {day(one['created'])}", "automatically" if one["assigned_by"] == "automatic" else
+                                f"by {one['assigned_by']}"], [
         "" if place < mine["seats_paid"] else badge("Not paid for", "bad"),
         button(request, f"{base}/remove", "Free the seat", kind="plain", github_id=one["github_id"])])
         for place, one in enumerate(seats)]

@@ -64,9 +64,6 @@ class PullRequests:
         """Whether a review or comment with this marker is there already: a retry must not post twice."""
         return any(marker in (item.get("body") or "") for item in self.written(api, path))
 
-    def posted_review(self, api: Api, name: str, number: int, marker: str) -> bool:
-        return self.holds(api, f"/repos/{checked_name(name)}/pulls/{int(number)}/reviews", marker)
-
     def post_review(self, api: Api, name: str, number: int, body: str, head: str = "",
                     comments: list[dict] | None = None) -> None:
         """Comments on lines need the commit they are about; a review without them goes to the pull request as it is."""
@@ -83,7 +80,7 @@ class PullRequests:
                       footer: Callable[[dict], str], wanted: Callable[[], bool] = lambda: True) -> None:
         """One review with a comment for each bug, unless it is there already. `wanted` is asked right before posting."""
         text, inline = render.review(bugs, self.commentable(api, name, number), marker, footer)
-        if self.posted_review(api, name, number, marker) or not wanted():
+        if self.holds(api, f"/repos/{checked_name(name)}/pulls/{int(number)}/reviews", marker) or not wanted():
             return
         try:
             self.post_review(api, name, number, text, head, inline)

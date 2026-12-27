@@ -22,7 +22,6 @@ RECHECK_SECONDS = 300
 NOT_FOUND, TIMED_OUT = 127, 124
 
 
-
 def git(*args: str, cwd: Path, env: dict | None = None) -> str:
     done = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-c", "protocol.version=2", *args], cwd=cwd,
                           env={**os.environ, "GIT_TERMINAL_PROMPT": "0", **(env or {})}, capture_output=True, text=True,

@@ -9,7 +9,7 @@ import time
 
 from .api import Api, ApiError
 from .config import Config, ConfigProblem
-from .core import Service
+from .core import DAY, Service
 
 VERSION = "2024-06-20"
 PAYING = ("active", "trialing", "past_due")  # past_due: Stripe is still retrying the card
@@ -19,8 +19,8 @@ EVENTS = ("checkout.session.completed", "customer.subscription.created", "custom
           "invoice.paid", "charge.refunded", "charge.dispute.created", "charge.dispute.closed")
 WON = ("won", "warning_closed")  # a dispute that ended with the money here
 MAX_SEATS = 1000
-WATCHED = 7 * 86400
-INVOICES_KEPT = 100 * 86400  # how far back paid invoices are read again, for refunds and disputes that come late
+WATCHED = 7 * DAY
+INVOICES_KEPT = 100 * DAY  # how far back paid invoices are read again, for refunds and disputes that come late
 
 
 class BillingProblem(Exception):
@@ -30,14 +30,10 @@ class BillingProblem(Exception):
 class NoBilling:
     on = False
 
-    def checkout(self, account, plan: str, seats: int) -> str:
+    def checkout(self, *_: object) -> str:
         raise BillingProblem("This service takes no payments.")
 
-    def portal(self, account) -> str:
-        raise BillingProblem("This service takes no payments.")
-
-    def set_seats(self, account, seats: int) -> None:
-        raise BillingProblem("This service takes no payments.")
+    portal = set_seats = checkout
 
     def cancel(self, account) -> None:
         """Nothing was ever charged."""

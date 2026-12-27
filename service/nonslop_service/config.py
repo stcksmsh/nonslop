@@ -54,8 +54,6 @@ class Config:
     url: str = "http://localhost:8080"
     data: Path = Path("/data")
     database_url: str = ""
-    master_key: str = ""
-
     webhook_mode: str = "push"
     billing: str = "off"
     stripe_key: str = field(default="", repr=False)
@@ -68,12 +66,10 @@ class Config:
     stripe_api: str = "https://api.stripe.com"
     anthropic_api: str = "https://api.anthropic.com"
     docker: str = "docker"
-    runner_image: str = "nonslop-runner"
     runtime: str = ""
     relay: str = ""
     relay_address: str = "relay:8787"
     packages: str = ""
-    packages_address: str = "packages:8788"
     fetch_network: str = "bridge"
     engine: str = "python3 /opt/nonslop/plugin/cli/nonslop prove --json"
     job_timeout: int = 2700
@@ -115,31 +111,18 @@ class Config:
         return self.plans["self"] if self.self_hosted else self.plans[key]
 
 
-TEXT = {"url": "NONSLOP_URL", "database_url": "NONSLOP_DATABASE_URL", "master_key": "NONSLOP_MASTER_KEY",
+TEXT = {"url": "NONSLOP_URL", "database_url": "NONSLOP_DATABASE_URL",
         "own_key": "NONSLOP_OWN_KEY", "webhook_mode": "NONSLOP_WEBHOOKS", "billing": "NONSLOP_BILLING",
         "stripe_key": "STRIPE_SECRET_KEY", "stripe_webhook_secret": "STRIPE_WEBHOOK_SECRET",
         "anthropic_key": "NONSLOP_ANTHROPIC_API_KEY", "claude_oauth": "NONSLOP_CLAUDE_OAUTH_TOKEN",
         "github_url": "NONSLOP_GITHUB_URL", "github_api": "NONSLOP_GITHUB_API", "stripe_api": "NONSLOP_STRIPE_API",
-        "anthropic_api": "NONSLOP_ANTHROPIC_API", "docker": "NONSLOP_DOCKER", "runner_image": "NONSLOP_RUNNER_IMAGE",
-        "runtime": "NONSLOP_RUNTIME", "relay": "NONSLOP_RELAY",
-        "relay_address": "NONSLOP_RELAY_ADDRESS", "packages": "NONSLOP_PACKAGES",
-        "packages_address": "NONSLOP_PACKAGES_ADDRESS", "fetch_network": "NONSLOP_FETCH_NETWORK",
-        "engine": "NONSLOP_ENGINE", "job_memory": "NONSLOP_JOB_MEMORY", "job_cpus": "NONSLOP_JOB_CPUS",
-        "job_disk": "NONSLOP_JOB_DISK"}
+        "anthropic_api": "NONSLOP_ANTHROPIC_API", "docker": "NONSLOP_DOCKER", "runtime": "NONSLOP_RUNTIME",
+        "relay": "NONSLOP_RELAY", "relay_address": "NONSLOP_RELAY_ADDRESS", "packages": "NONSLOP_PACKAGES",
+        "fetch_network": "NONSLOP_FETCH_NETWORK", "engine": "NONSLOP_ENGINE", "job_memory": "NONSLOP_JOB_MEMORY",
+        "job_cpus": "NONSLOP_JOB_CPUS", "job_disk": "NONSLOP_JOB_DISK"}
 ADDRESSES = ("url", "github_url", "github_api", "stripe_api", "anthropic_api")
 NUMBERS = {"job_timeout": "NONSLOP_JOB_TIMEOUT", "workers": "NONSLOP_WORKERS", "push_delay": "NONSLOP_PUSH_DELAY",
            "backup_keep": "NONSLOP_BACKUP_KEEP"}
-
-
-def read_setting(env: Mapping[str, str], name: str) -> str:
-    """NAME, or the contents of the file NAME_FILE names (Docker secrets); an empty value counts as not set."""
-    file = env.get(f"{name}_FILE", "").strip()
-    if not file:
-        return env.get(name, "").strip()
-    try:
-        return Path(file).read_text(encoding="utf-8").strip()
-    except OSError as error:
-        raise ConfigProblem(f"{name}_FILE: cannot read {file}: {error.strerror}") from error
 
 
 def check_address(name: str, value: str) -> str:
@@ -184,9 +167,9 @@ def load_plans(path: Path) -> dict:
 
 def load(env: Mapping[str, str] | None = None) -> Config:
     env = os.environ if env is None else env
-    values: dict = {key: text for key, name in TEXT.items() if (text := read_setting(env, name))}
+    values: dict = {key: text for key, name in TEXT.items() if (text := env.get(name, "").strip())}
     for key, name in NUMBERS.items():
-        if text := read_setting(env, name):
+        if text := env.get(name, "").strip():
             if not text.isdecimal():
                 raise ConfigProblem(f"{name}={text!r} is not a whole number")
             values[key] = int(text)

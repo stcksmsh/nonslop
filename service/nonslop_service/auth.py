@@ -9,9 +9,9 @@ import secrets
 import time
 
 from .api import Api
+from .config import ConfigProblem
 from .core import Service
 from .crypto import b64, digest
-from .config import ConfigProblem
 from .github import APP_ROW, OPERATOR_ROW
 from .webhooks import gone
 

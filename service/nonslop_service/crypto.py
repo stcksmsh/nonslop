@@ -83,8 +83,8 @@ def keep(path: Path, text: str) -> str:
 
 
 def load_vault(config: Config) -> Vault:
-    """NONSLOP_MASTER_KEY may list several keys, newest first: the first seals, all of them open."""
-    text = config.master_key or keep(config.data / "secrets" / "master.key", b64(secrets.token_bytes(KEY_BYTES)))
+    """The file may list several keys, newest first: the first seals, all of them open."""
+    text = keep(config.data / "secrets" / "master.key", b64(secrets.token_bytes(KEY_BYTES)))
     return Vault([parse_key(part) for part in text.replace(",", " ").split()])
 
 

@@ -344,6 +344,7 @@ def wait_for(address: str, most: float = 20) -> int:
 
 def test_commands(work: Path) -> None:
     """The programs as the containers start them, each in a process of its own."""
+    from service.nonslop_service.crypto import keep
     port, inner, door = free_port(), free_port(), free_port()
     data = work / "data"
     env = {"PATH": os.environ["PATH"], "PYTHONPATH": str(ROOT / "service"), "NONSLOP_DATA": str(data), "HOME": str(work),
@@ -390,10 +391,11 @@ def test_commands(work: Path) -> None:
     check("an app that GitHub no longer has can be forgotten", code == 0 and "setup-link" in out, out)
     code, out, err = command(env, "restore", file)
     check("a restore", code == 0 and out.endswith("restored"), out + err)
+    keep(work / "other" / "secrets" / "master.key", "abc")
     for name, more, word in (("an unknown setting value", {"NONSLOP_BILLING": "paypal"}, "NONSLOP_BILLING"),
                              ("http on the internet", {"NONSLOP_URL": "http://reviews.example"}, "https"),
                              ("selling without a Stripe key", {"NONSLOP_BILLING": "stripe"}, "STRIPE_SECRET_KEY"),
-                             ("a master key that is none", {"NONSLOP_MASTER_KEY": "abc"}, "master key")):
+                             ("a master key that is none", {"NONSLOP_DATA": str(work / "other")}, "master key")):
         code, _, err = command(env | more, "doctor")
         check(f"{name} is refused in one line", code == 2 and word in err and "Traceback" not in err, err)
 
@@ -402,7 +404,7 @@ def test_secrets_per_program(work: Path) -> None:
     """Each container is given only the secrets that its program uses."""
     text = (ROOT / "service" / "compose.yaml").read_text(encoding="utf-8")
     names = {"ANTHROPIC_API_KEY": {"gateway"}, "CLAUDE_OAUTH_TOKEN": {"gateway"}, "STRIPE_SECRET_KEY": {"web", "worker"},
-             "STRIPE_WEBHOOK_SECRET": {"web"}, "MASTER_KEY": {"x-environment"}}
+             "STRIPE_WEBHOOK_SECRET": {"web"}}
     holders: dict[str, set[str]] = {}
     block = ""
     for line in text.splitlines():

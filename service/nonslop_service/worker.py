@@ -11,7 +11,7 @@ from . import findings, maintenance, render, webhooks
 from .api import ApiError
 from .billing import load_billing
 from .config import micros
-from .core import ASKED, RECHECKS, Refusal, Service, from_fork
+from .core import ASKED, DAY, RECHECKS, Refusal, Service, from_fork
 from .db import settings_of
 from .gateway import issue_token, revoke_tokens
 from .runner import RunFailed, Runner, Stopped
@@ -323,13 +323,13 @@ class Worker:
                 log.warning("GitHub's list of deliveries: %s", error)
         if self.due("deletions", 60):
             maintenance.delete_due(self.service, load_billing(self.service))
-        if self.due("daily", 86400):
+        if self.due("daily", DAY):
             try:
                 maintenance.daily_backup(self.service)
                 maintenance.refresh_plans(self.service, load_billing(self.service))
                 maintenance.purge(self.service)
             except Exception:  # a full disk, say: again in an hour, not tomorrow
-                self.db.put("chore:daily", str(time.time() - 86400 + 3600))
+                self.db.put("chore:daily", str(time.time() - DAY + 3600))
                 raise
 
     def sweep(self) -> None:

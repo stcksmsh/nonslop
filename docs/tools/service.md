@@ -98,6 +98,7 @@ They need write access to the repository.
 - A pull request is opened: it is reviewed. Drafts are not, unless the settings say so. Code from a fork runs only after somebody with write access comments `/nonslop review`, and that counts for the commit it was written under: later pushes wait again, also for the commands of old bugs. The settings can allow forks always or never.
 - A new push: the running review is stopped, the commands of the open bugs run again, and the new commit is reviewed.
 - A proven bug keeps the check failing until its command passes on a newer commit, also when the next review fails or is skipped. Only a whole review that finished says "No proven bugs"; anything less gives a neutral check.
+- No model key, seat or budget is left: no new review runs, but the commands of the open bugs still do, so a fix clears the check.
 - A repository is transferred to another account: it starts there without the old results. The old account keeps nothing of it once GitHub confirms the move.
 - A merge: bugs whose command still fails count as merged unfixed, the others as fixed before merge. The dashboard's share uses only these two numbers, without false alarms.
 

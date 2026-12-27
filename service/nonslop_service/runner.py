@@ -18,6 +18,8 @@ from typing import Any
 
 from .config import Config, ConfigProblem
 
+IMAGE = "nonslop-runner"
+PACKAGES_ADDRESS = "packages:8788"  # both as service/compose.yaml names them
 LABEL = "nonslop.job"
 BEAT = 15
 FETCH_SECONDS = 600
@@ -85,7 +87,12 @@ class Runner:
                 "--tmpfs", "/tmp:nosuid,nodev,size=1g", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                 "--pids-limit", "2048", "--memory", config.job_memory, "--memory-swap", config.job_memory,
                 "--cpus", config.job_cpus, "--log-driver", "none", "--pull", "never",
-                *(("--runtime", config.runtime) if config.runtime else ()), *extra, config.runner_image, mode]
+                *(("--runtime", config.runtime) if config.runtime else ()), *extra, IMAGE, mode]
+
+    def engine_words(self) -> tuple[str, ...]:
+        """The engine is root in its container, so that its sandbox can run the repository's code as somebody else."""
+        folder = f"exec,nosuid,nodev,size={self.config.job_disk}"
+        return *RUN_AS_ROOT, "--tmpfs", f"/work:{folder},mode=0700", "--tmpfs", f"/nonslop-box:{folder}"
 
     def container(self, name: str, words: list[str], task: Path, out, limit: int, seconds: float,
                   alive: Callable[[], bool]) -> str:
@@ -157,7 +164,7 @@ class Runner:
         label = f"{self.config.relay}/{job['id']}.{job['attempts']}"
         packages = packages and bool(self.config.packages)
         if packages:
-            env = {**env, "HTTPS_PROXY": f"http://{self.config.packages_address}", "NO_PROXY": "relay,localhost,127.0.0.1"}
+            env = {**env, "HTTPS_PROXY": f"http://{PACKAGES_ADDRESS}", "NO_PROXY": "relay,localhost,127.0.0.1"}
         self.spools.mkdir(exist_ok=True, mode=0o700)
         with tempfile.TemporaryDirectory(prefix=f"{job['id']}.{job['attempts']}-", dir=self.spools) as folder:
             spool, answer = Path(folder, "spool"), Path(folder, "answer")
@@ -166,14 +173,11 @@ class Runner:
                                        "env": env}).encode() + b"\n")
                 file.flush()
                 self.fetch(f"{name}-fetch", label, source, Path(folder, "task"), file, alive)
-            work = f"size={self.config.job_disk}"
-            extra = (*RUN_AS_ROOT, "--tmpfs", f"/work:exec,nosuid,nodev,{work},mode=0700",
-                     "--tmpfs", f"/nonslop-box:exec,nosuid,nodev,{work}")
             try:
                 self.network(name, label, packages)
                 with answer.open("wb") as file:
-                    self.container(name, self.words(name, label, name, extra, "engine"), spool, file, MAX_ANSWER,
-                                   self.config.job_timeout, alive)
+                    self.container(name, self.words(name, label, name, self.engine_words(), "engine"), spool, file,
+                                   MAX_ANSWER, self.config.job_timeout, alive)
             finally:
                 self.remove_network(name)
             return self.outcome(answer.read_bytes(), time.monotonic() - started)
@@ -221,19 +225,17 @@ class Runner:
             return ["NONSLOP_RELAY is not set: reviews could not reach the model"]
         try:
             self.must("version", "--format", "{{.Server.Version}}")
-            for kind, name in (("image", self.config.runner_image), ("container", self.config.relay),
+            for kind, name in (("image", IMAGE), ("container", self.config.relay),
                                ("container", self.config.packages)):
                 if name:
                     self.must(kind, "inspect", "--format", "{{.Id}}", name)
             with tempfile.TemporaryDirectory(prefix="nonslop-") as folder:
                 task, answer = Path(folder, "task"), Path(folder, "answer")
                 task.write_text("{}\n", encoding="utf-8")
-                extra = (*RUN_AS_ROOT, "--tmpfs", "/work:exec,nosuid,nodev,mode=0700",
-                         "--tmpfs", "/nonslop-box:exec,nosuid,nodev")
                 name = f"nonslop-probe-{os.getpid()}"
                 with answer.open("wb") as file:
-                    self.container(name, self.words(name, "probe", "none", extra, "probe"), task, file, MAX_ANSWER, 120,
-                                   lambda: True)
+                    self.container(name, self.words(name, "probe", "none", self.engine_words(), "probe"), task, file,
+                                   MAX_ANSWER, 120, lambda: True)
                 if json.loads(answer.read_bytes())["code"] != 0:
                     return ["the sandbox inside the review container does not work"]
         except RunFailed as failed:

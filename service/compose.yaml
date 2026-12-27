@@ -16,11 +16,8 @@ x-service: &service
 # Every program is given its settings by name, so that each has only the secrets it uses. An empty one counts as not set.
 x-environment: &environment
   NONSLOP_URL: "${NONSLOP_URL:-}"
-  NONSLOP_WEBHOOKS: "${NONSLOP_WEBHOOKS:-}"
   NONSLOP_DATABASE_URL: "${NONSLOP_DATABASE_URL:-}"
-  NONSLOP_MASTER_KEY: "${NONSLOP_MASTER_KEY:-}"
   NONSLOP_BILLING: "${NONSLOP_BILLING:-}"
-  NONSLOP_PUSH_DELAY: "${NONSLOP_PUSH_DELAY:-}"
   # Which model key the gateway has. The others only need to know that there is one.
   NONSLOP_OWN_KEY: "${NONSLOP_ANTHROPIC_API_KEY:+api}${NONSLOP_CLAUDE_OAUTH_TOKEN:+login}"
 
