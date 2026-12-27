@@ -102,31 +102,29 @@ def valid(case: tuple) -> bool:
     return bool(case) and all(max(uses(step), default=-1) < index for index, step in enumerate(case))
 
 
-def shortest(case: tuple, still: Callable[[list[tuple]], list[bool]], seconds: float) -> tuple:
-    """`still` says for a list of cases which of them show the same difference."""
-    end, tried = time.monotonic() + seconds, {case}
-    better = True
+def shortest(case: tuple, still: Callable[[list[tuple]], tuple | None], end: float) -> tuple:
+    """`still` gives the first case of a list that shows the same difference."""
+    tried, better = {case}, True
     while better and time.monotonic() < end:
         better, batch = False, []
         now = case_weight(case)
         for less in smaller_cases(case):
+            if time.monotonic() > end:
+                return case
             if less in tried or not valid(less) or case_weight(less) >= now:
                 continue
             tried.add(less)
             batch.append(less)
             if len(batch) == BATCH:
-                if found := first(batch, still):
+                if found := smallest(batch, still):
                     break
                 batch = []
-                if time.monotonic() > end:
-                    return case
         else:
-            found = first(batch, still)
+            found = smallest(batch, still)
         if found:
             case, better = found, True
     return case
 
 
-def first(batch: list[tuple], still: Callable[[list[tuple]], list[bool]]) -> tuple | None:
-    good = [case for case, shows in zip(batch, still(batch), strict=True) if shows] if batch else []
-    return min(good, key=case_weight) if good else None
+def smallest(batch: list[tuple], still: Callable[[list[tuple]], tuple | None]) -> tuple | None:
+    return still(sorted(batch, key=case_weight)) if batch else None

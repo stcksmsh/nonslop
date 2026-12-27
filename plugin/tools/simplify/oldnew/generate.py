@@ -669,8 +669,10 @@ class Generator:
         grown = [(whole[n % len(whole)], n // len(whole)) for n in range(size)]
         if recipe[0] == "dict":
             return [("dict", tuple((numbered(key, n), value) for n, ((key, value), _) in enumerate(grown)))]
+        same = dict.fromkeys((whole[0], whole[len(whole) // 2]))  # one bad item among many could end the call early
         return [(recipe[0], tuple(numbered(part, n) for part, n in grown)), (recipe[0], tuple(part for part, _ in grown)),
-                *([("nest", size)] if recipe[0] == "list" else [])]
+                *([("nest", size)] if recipe[0] == "list" else []),
+                *((recipe[0], tuple(numbered(part, n) for n in range(size))) for part in same if len(whole) > 1)]
 
     def repeated(self, case: tuple, size: int) -> tuple:
         """The operations of a sequence again and again, with other values each time."""
@@ -685,5 +687,8 @@ def numbered(part: tuple, number: int) -> tuple:
         return ("v", part[1] + number)
     if part[0] == "v" and isinstance(part[1], str):
         return ("v", f"{part[1]}{number}" if number else part[1])
+    if part[0] == "dict":  # its keys and texts are likely to mean something
+        return ("dict", tuple((key, numbered(value, number) if type(value[1]) in (int, float) else value)
+                              for key, value in part[1]))
     inner = children(part)
     return with_children(part, [numbered(inner[0], number), *inner[1:]]) if inner else part

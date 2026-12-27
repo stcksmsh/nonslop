@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import inspector from 'node:inspector'
 import { createRequire } from 'node:module'
-import { basename, dirname, extname, join } from 'node:path'
+import { basename, dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
 
@@ -779,9 +779,9 @@ class Comparison {
   }
   async run() {
     const { job, result } = this
-    this.old = new Runner(join(job.old_root, job.path), job)
-    this.guide = new Runner(join(job.old_root, job.path), job)
-    this.new = new Runner(join(job.new_root ?? job.old_root, job.path), job)
+    this.old = new Runner(resolve(job.old_root, job.path), job)
+    this.guide = new Runner(resolve(job.old_root, job.path), job)
+    this.new = new Runner(resolve(job.new_root ?? job.old_root, job.path), job)
     const runners = [this.old, this.guide, this.new]
     let about
     try {

@@ -1,4 +1,5 @@
 """Compares processor time of the two versions on the slowest cases found and on larger inputs."""
+import collections
 import dataclasses
 import time
 
@@ -53,9 +54,9 @@ def confirmed(old: Worker, new: Worker, case: tuple) -> tuple[float, tuple[float
 
 
 def grown_cases(generator: Generator, cases: list[tuple], wanted: set[str]) -> list[tuple]:
-    """Large and deep versions of small cases. Every input of every function of interest gets its turn, because one that
-    never does could hide slower growth or recursion that runs out of stack."""
-    spots: dict[tuple, list[tuple]] = {}
+    """Large and deep versions of small cases. Every input of every function of interest gets its turn early, because one
+    that never does could hide slower growth or recursion that runs out of stack."""
+    spots: dict[tuple, dict[str, list[tuple]]] = {}
     for case in cases:
         for index, step in enumerate(case):
             target = target_of(case, index)
@@ -63,19 +64,18 @@ def grown_cases(generator: Generator, cases: list[tuple], wanted: set[str]) -> l
                 continue
             for place, recipe in enumerate(step_inputs(step)):
                 kind = type(recipe[1]).__name__ if recipe[0] == "v" else recipe[0]
-                spots.setdefault((target, place, kind), []).append((case, index, place))
+                spots.setdefault((target, place), {}).setdefault(kind, []).append((case, index, place))
+    queues = [collections.deque() for _ in spots]
+    for queue, kinds in zip(queues, spots.values(), strict=True):
+        for size in reversed(SIZES):
+            for turn in range(EXAMPLES):
+                for case, index, place in (places[turn] for places in kinds.values() if turn < len(places)):
+                    recipe = step_inputs(case[index])[place]
+                    queue.extend(replaced(case, index, place, larger) for larger in generator.larger(recipe, size))
+    queues.append(collections.deque(generator.repeated(case, SIZES[0]) for case in cases[:200] if len(case) > 2))
     found: dict[tuple, None] = {}
-    for turn in range(EXAMPLES):
-        for places in spots.values():
-            if turn < len(places):
-                case, index, place = places[turn]
-                recipe = step_inputs(case[index])[place]
-                for size in SIZES:
-                    for larger in generator.larger(recipe, size):
-                        found[replaced(case, index, place, larger)] = None
-    for case in cases[:200]:
-        if len(case) > 2:
-            found |= dict.fromkeys(generator.repeated(case, size) for size in SIZES[:1])
+    while any(queues):
+        found |= dict.fromkeys(queue.popleft() for queue in queues if queue)
     return list(found)
 
 

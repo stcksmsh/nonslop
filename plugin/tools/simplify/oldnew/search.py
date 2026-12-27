@@ -3,6 +3,7 @@ import collections
 import dataclasses
 import re
 import time
+from collections.abc import Callable
 
 from .generate import Generator
 from .meant import UNUSUAL, Meant
@@ -12,6 +13,7 @@ BATCH_SECONDS = 0.3
 MOST_EXAMINED = 300
 MOST_SET_ASIDE = 100
 MOST_OUT_OF_TIME = 2000
+A_WHILE = 0.03  # seconds; the counters of the system move on in steps of up to 16 ms
 PATIENCE = 20  # how many times the usual limit a case gets that is tried again
 OUTCOME = re.compile(r"raises [\w.]+|limit|not run|nothing")
 NUMBER = re.compile(r"\br\d+ ")
@@ -131,13 +133,18 @@ class Search:
         if spent is not None and spent > 0.05:
             self.slow.append(case)
             return False
+        if self.new.ask_or(None, "seconds", case, 1) is not None:  # it does finish; the speed test has the last word
+            self.slow.append(case)
+            return False
         return True
 
     def steady(self, case: tuple, look_often: bool) -> bool:
-        """Whether the old version gives the same answers in another process with other string hashes."""
+        """Whether the old version gives the same answers a little later, in another process with other string hashes."""
         if self.apart is None:
             return True
-        found = first_difference(self.old.see(case, look_often)[0], self.apart.see(case, look_often)[0])
+        before = self.old.see(case, look_often)[0]
+        time.sleep(A_WHILE)
+        found = first_difference(before, self.apart.see(case, look_often)[0])
         if found:
             self.unstable += 1
             self.unstable_what[target_of(case, found[0])] += 1
@@ -204,15 +211,17 @@ class Search:
         for side in sides:
             side.ask("set_patience", 1)
 
-    def still(self, difference: Difference) -> object:
-        """For shrinking: which of the given cases show the same kind of difference."""
+    def still(self, difference: Difference, end: float) -> Callable[[list[tuple]], tuple | None]:
+        """For shrinking: the first of the given cases that shows the same kind of difference."""
         wanted = difference.signature()
 
-        def check(cases: list[tuple]) -> list[bool]:
+        def first(cases: list[tuple]) -> tuple | None:
             olds, news = self.both(cases, difference.look_often)
-            shows = []
             for case, old, new in zip(cases, olds, news, strict=True):
+                if time.monotonic() > end:
+                    return None
                 close = old[0] != new[0] and "l" not in old[1] and self.look(case, difference.look_often)
-                shows.append(bool(close) and close.signature() == wanted)
-            return shows
-        return check
+                if close and close.signature() == wanted:
+                    return case
+            return None
+        return first

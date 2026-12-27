@@ -185,7 +185,7 @@ class Runner:
                 values = [build(recipe) for recipe in step_inputs(step)]
                 name, split = step[1] if step[0] == "call" else step[2], len(step[-2])
                 kwargs = {key: value for (key, _), value in zip(step[-1], values[split:], strict=True)}
-                started = controls.real_process_time()
+                started = controls.real_thread_time()
                 if name.startswith(("!", "=")):
                     result = special(name, values, self.project.module) if name[0] == "!" else self.target(name[1:])
                 elif step[0] == "op":
@@ -194,7 +194,7 @@ class Runner:
                     result = self.target(name)(*values[:split], **kwargs)
                 if hasattr(type(result), "__next__"):
                     collections.deque(result, maxlen=0)
-                spent += controls.real_process_time() - started
+                spent += controls.real_thread_time() - started
                 results.append(result)
             self.disarm()
         finally:

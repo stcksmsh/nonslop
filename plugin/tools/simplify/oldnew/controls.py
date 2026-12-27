@@ -20,7 +20,7 @@ START = 1_600_000_000.0
 READS_BEFORE_TICK = 1000
 ENVIRONMENT = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "LANG": "C.UTF-8", "TZ": "UTC", "USER": "user"}
 real_perf_counter = time.perf_counter
-real_process_time = time.process_time
+real_thread_time = time.thread_time  # process_time goes in steps of milliseconds while an ITIMER_PROF is running
 real_datetime, real_date = datetime.datetime, datetime.date
 
 PATH_EVENTS = {"os.remove", "os.rename", "os.rmdir", "os.mkdir", "os.link", "os.symlink", "os.truncate", "os.chmod",
@@ -114,7 +114,8 @@ def switched(real: object, controlled: object) -> object:
 
 
 def install_clock() -> None:
-    for name, zero in (("time", 0), ("monotonic", START), ("perf_counter", START), ("process_time", START)):
+    for name, zero in (("time", 0), ("monotonic", START), ("perf_counter", START), ("process_time", START),
+                       ("thread_time", START)):
         setattr(time, name, switched(getattr(time, name), lambda zero=zero: guard.now() - zero))
         setattr(time, name + "_ns", switched(
             getattr(time, name + "_ns"), lambda zero=zero: round((guard.now() - zero) * 10**9)))
@@ -123,6 +124,7 @@ def install_clock() -> None:
         if seconds < 0:
             raise ValueError("sleep length must be non-negative")
         guard.clock += seconds
+    os.times = switched(os.times, lambda: os.times_result((0.0, 0.0, 0.0, 0.0, guard.now())))
     time.sleep = switched(time.sleep, sleep)
     for name in ("localtime", "gmtime", "ctime"):
         real = getattr(time, name)

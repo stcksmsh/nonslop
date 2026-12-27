@@ -56,7 +56,8 @@ class Comparison:
     def version(self, side: dict, area: str, name: str) -> Version:
         settings = self.settings
         larger = 3 if name == "new" else 1
-        return Version(os.path.abspath(side["root"]), side["module"], side["path"], side.get("overlay", {}), os.path.join(area, name),
+        root = os.path.abspath(side["root"])  # workers change the folder
+        return Version(root, side["module"], side["path"], side.get("overlay", {}), os.path.join(area, name),
                        tuple(self.job.get("also", ())), settings.limit * larger, (1 << 30) + (larger - 1) * (1 << 28),
                        settings.strict, settings.digits, tuple(settings.ignore))
 
@@ -186,10 +187,12 @@ class Comparison:
         corpus = self.generator.corpus
         shuffled = random.Random(self.settings.seed).sample(corpus, len(corpus))
         varied = shuffled[:40]
-        grown = speed.grown_cases(self.generator, sorted(self.likely(shuffled), key=len), self.wanted)
-        random.Random(self.settings.seed).shuffle(grown)
+        small = self.likely(shuffled)
+        ends = dict(zip(small, self.old.run(small), strict=True))
+        small.sort(key=lambda case: (ends[case][1].strip("o") != "", len(case)))  # an error would end a large one early
+        grown = speed.grown_cases(self.generator, small, self.wanted)
         ran = 0
-        until = self.until(0.9, 0.1)
+        until = self.until(0.9, 0.15)
         while ran < len(grown) and time.monotonic() < until:
             self.search.compare(grown[ran:ran + 40])
             ran += 40
@@ -211,7 +214,8 @@ class Comparison:
         expected = self.expected.get(case) if step == len(case) - 1 else None
         side, why = judge.verdict(difference.what, difference.texts, expected, None, ([], []))
         if expected is None or side == "unclear":
-            case = shortest(case, self.search.still(difference), max(1.0, until - time.monotonic()))
+            until = max(until, time.monotonic() + 1)
+            case = shortest(case, self.search.still(difference, until), until)
             again = self.search.look(case, difference.look_often)
             if again and self.search.steady(case, difference.look_often):
                 difference = dataclasses.replace(again, count=difference.count)

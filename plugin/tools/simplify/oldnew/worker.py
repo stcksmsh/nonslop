@@ -117,9 +117,12 @@ class Service:
         for index, case in enumerate(cases):
             self.progress[:8] = struct.pack("!Q", index)
             found.append(self.once(case, look_often))
-            stuck += self.runner.limit if "l" in found[-1][1] else 0.0
-        if self.runner.limit <= self.version.limit and stuck > (time.process_time() - started) * MOST_STUCK:  # do not spend the time on cases that never end
-            self.runner.limit = max(self.runner.limit / 2, self.version.limit / 8)
+            if "l" in found[-1][1]:
+                stuck += self.runner.limit
+                spent = time.process_time() - started
+                if self.runner.limit <= self.version.limit and spent > 1 and stuck > spent * MOST_STUCK:
+                    self.runner.limit = max(self.runner.limit / 2, self.version.limit / 8)  # most of them never end
+                    started, stuck = time.process_time(), 0.0
         return found
 
     def set_patience(self, times: float) -> None:
