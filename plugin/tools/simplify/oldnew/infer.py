@@ -161,12 +161,22 @@ class Usage(ast.NodeVisitor):
     def __init__(self, names: dict[str, Clue], attributes: dict[str, Clue], receiver: str | None,
                  body: list[ast.stmt]) -> None:
         self.names, self.attributes, self.receiver = names, attributes, receiver
+        self.counters = {name.id for statement in body for node in ast.walk(statement)
+                         if isinstance(node, (ast.For, ast.comprehension)) and isinstance(node.iter, ast.Call)
+                         and dotted_name(node.iter.func) in ("range", "enumerate")
+                         for name in (node.target.elts[:1] if isinstance(node.target, ast.Tuple) else [node.target])
+                         if isinstance(name, ast.Name)}
         self.lookups = {(ast.dump(node.value), ast.unparse(node.slice)) for statement in body
                         for node in ast.walk(statement) if isinstance(node, ast.Subscript)}
 
     def looked_up(self, owner: ast.AST, key: ast.AST) -> bool:
         """Whether the code reads owner[key] for a name `key`."""
         return isinstance(key, ast.Name) and (ast.dump(owner), key.id) in self.lookups
+
+    def counted(self, key: ast.AST) -> bool:
+        """Whether an index is a whole number, so that the value is a sequence and not a mapping."""
+        return isinstance(key, (ast.BinOp, ast.UnaryOp)) or (isinstance(key, ast.Name) and key.id in self.counters) or (
+            isinstance(key, ast.Constant) and type(key.value) is int)
 
     def clue(self, node: ast.AST) -> Clue | None:
         """The clue an expression stands for, when it is a parameter or a part of one."""
@@ -272,6 +282,8 @@ class Usage(ast.NodeVisitor):
 
     def visit_Subscript(self, node: ast.Subscript) -> None:
         self.note(node.value, "sliced" if isinstance(node.slice, ast.Slice) else "indexed")
+        if self.counted(node.slice):
+            self.note(node.value, "counted")
         self.clue(node)
         for part in ast.walk(node.slice) if isinstance(node.slice, ast.Slice) else ():
             self.note(part, "int")
@@ -300,6 +312,8 @@ class Usage(ast.NodeVisitor):
                     clue.keys.setdefault(against.value, Clue())
                 return
             values = against.elts if isinstance(against, (ast.Tuple, ast.List, ast.Set)) else []
+            if isinstance(against, ast.Constant) and isinstance(against.value, str):
+                values = [ast.Constant(letter) for letter in against.value[:12]]
         else:
             values = [against]
         for value in values:
@@ -445,6 +459,10 @@ def shape_of(clue: Clue, members: dict[str, set[str]], depth: int = 0) -> tuple:
 def impossible(clue: Clue) -> set[str]:
     """Shapes that the operations on a value rule out, although others of its operations would allow them."""
     kinds = clue.kinds
+    whole = {type(value) for value in clue.picks}
+    if whole and whole <= {str, bytes, int, float}:  # compared with one: it is one, not a list of them
+        return {"list", "vtuple", "tuple", "iter", "set", "fset", "dict", "record"} | (
+            {"str"} if not whole & {str, bytes} else set())
     if clue.mapped:
         return {"list", "vtuple", "tuple", "str", "iter", "set", "fset"}
     if kinds["changeable"]:
@@ -454,6 +472,11 @@ def impossible(clue: Clue) -> set[str]:
         gone |= {"iter", "set", "fset"}
     elif kinds["sized"]:
         gone.add("iter")
+    if kinds["counted"]:
+        gone |= {"dict"}
+    letters = clue._inside.picks if clue._inside else ()
+    if letters and not clue.kinds["changeable"] and all(isinstance(v, str) and len(v) == 1 for v in letters):
+        gone |= {"list", "vtuple", "iter"}
     if clue._inside and any(clue._inside.kinds[kind] for kind in (
             "number", "int", "float", "pair", "dict", "indexed", "changeable", "fn")):
         gone.add("str")

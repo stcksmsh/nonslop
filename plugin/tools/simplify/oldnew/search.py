@@ -116,7 +116,7 @@ class Search:
         if self.meant is None:
             return True
         until = case if what.endswith("in the end") else case[:step + 1]
-        return self.meant.counts(self.old.ask_or([until], "resolved", [until])[0], texts)
+        return self.meant.counts(self.old.ask_or([until], "resolved", [until])[0], what, texts)
 
     def fair_limit(self, case: tuple, text: str) -> bool:
         """The new version ran out of time or stack: it counts only when the old one was not close to that itself."""

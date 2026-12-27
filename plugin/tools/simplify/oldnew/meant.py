@@ -6,7 +6,9 @@ treating it like a real one would turn away nearly every correct rewrite and hid
 from .plan import Operation, Param, Plan
 from .recipes import SEQUENCES, walk
 
-UNUSUAL, LIKELY, SURE = 0, 1, 2
+# MAYBE: the code would take it, but another kind of value fits its use just as well, so an error for a wrong type or a
+# used-up iterator says little.
+UNUSUAL, MAYBE, LIKELY, SURE = 0, 1, 2, 3
 TEXTUAL = ("str", "match", "chars", "json")
 LISTS = {"list": ("list",), "vtuple": ("tuple",), "iter": ("iter",), "set": ("set", "fset"), "fset": ("set", "fset")}
 MADE_ITERATOR = ("made", "iterator")
@@ -148,14 +150,24 @@ class Meant:
                 else UNUSUAL
         if has_nan(recipe):  # nearly every comparison written the other way round differs here
             return UNUSUAL
+        if self.doubtful(param, recipe):
+            return min(inner, MAYBE)
         likely = not param.evidence or recipe == param.default or any(
             fits(shape, recipe, False) for shape in param.evidence)
         return min(inner, LIKELY) if likely else UNUSUAL
 
-    def counts(self, case: tuple, texts: tuple[str, str]) -> bool:
+    def doubtful(self, param: Param, recipe: tuple) -> bool:
+        """A one-shot iterator, or a float where whole numbers fit too."""
+        kinds = {shape[0] for shape in param.evidence}
+        return (recipe[0] == "iter" or recipe == MADE_ITERATOR) and len(kinds) > 1 or (
+            recipe[0] == "v" and type(recipe[1]) is float and "int" in kinds)
+
+    def counts(self, case: tuple, what: str, texts: tuple[str, str]) -> bool:
         """Whether a difference with these two answers matters. An error the old code raises itself for a wrong type is
         something it promises, whatever the input."""
         if texts[0].startswith("raises TypeError"):
             return True
         grade = self.grade(case)
+        if grade == MAYBE:
+            return "raises crash" not in texts and not what.startswith("arguments")
         return grade == SURE or (grade == LIKELY and texts[0] != "raises crash")

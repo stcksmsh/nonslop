@@ -50,6 +50,8 @@ class Generator:
         self.words = strings or list(WORDS[:4])
         self.letters = "".join(sorted({c for s in strings if len(s) < 8 for c in s})) or "ab"
         self.scale = 1
+        self.named: dict[str, list[tuple]] = {}  # what each parameter name got in this case, for calls that must agree
+        self.meeting = 0.5 if plan.stateful else 0.25
         self.raising = [f"raise {name}" for name in plan.errors]
 
     # ---- choosing
@@ -146,6 +148,11 @@ class Generator:
             return rng.choice(("\n", "\n", "\n\n", "\r\n")).join(lines) + rng.choice(("", "\n"))
         if roll < 0.85:
             return " ".join(rng.choice(WORDS) for _ in range(rng.randint(2, 14)))
+        if roll < 0.9:
+            marks = [c for c in self.letters if not c.isalnum()] or list("-,. ")
+            numbers = [n for n in self.literals.get(int, []) if n >= 0] or [10]
+            return "".join(str(rng.randint(0, 12) if rng.random() < 0.85 else rng.choice(numbers) + rng.randint(0, 2))
+                           + rng.choice(marks) for _ in range(rng.randint(1, 5)))[:None if rng.random() < 0.2 else -1]
         return "".join(rng.choices(rng.choice(ALPHABETS), k=rng.choice((1, 1, 2, 2, 3, 3, 4, 5, 6, 8, 12, 25, 70))))
 
     def make_str(self, shape: tuple, depth: int, key: str) -> tuple:
@@ -370,8 +377,16 @@ class Generator:
 
     def argument(self, param: Param, key: str, depth: int = 0) -> tuple:
         path = f"{key}({param.name})"
+        named = self.named.setdefault(param.name, [])
+        roll = self.random.random()
+        if roll < 0.03:
+            return self.make_any(ANY, 0, path)
+        if named and roll < self.meeting:
+            return self.random.choice(named)
         index = self.weighted(path, [weight for weight, _ in param.shapes])
-        return self.value(param.shapes[index][1], depth, path)
+        found = self.value(param.shapes[index][1], depth, path)
+        named.append(found)
+        return found
 
     def arguments(self, params: list[Param], key: str, depth: int = 0) -> tuple[tuple, tuple]:
         args, kwargs, by_place = [], [], True
@@ -457,7 +472,7 @@ class Generator:
         return tuple(steps)
 
     def fresh(self) -> tuple:
-        self.pool = {}
+        self.pool, self.named = {}, {}
         names = [*self.favour, *self.class_favour]
         weights = [*self.favour.values(), *(2 * w for w in self.class_favour.values())]
         name = self.random.choices(names, weights)[0]
@@ -481,7 +496,7 @@ class Generator:
     # ---- changing cases
 
     def changed(self, case: tuple) -> tuple:
-        self.pool = {}
+        self.pool, self.named = {}, {}
         for step in case:
             for recipe in step_inputs(step):
                 self.remember(recipe)
