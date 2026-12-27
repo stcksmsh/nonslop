@@ -64,9 +64,9 @@ def witness(project: Project, code: str, script: str, folder: Path) -> str:
         said = []
         for call in script.split(" ; "):
             method, path, *text = call.split(" ", 2)
+            link = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
             for _ in range(200):
                 try:
-                    link = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
                     link.request(method, path, text[0] if text else None)
                     break
                 except ConnectionRefusedError:

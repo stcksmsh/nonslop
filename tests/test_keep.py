@@ -76,7 +76,7 @@ def keep(folder: Path, *argv: str, stdin: str = "", agent: bool = False, **env: 
 
 
 def data(folder: Path, *argv: str, **more: str) -> dict:
-    return json.loads(keep(folder, *argv, "--json", **more)[1])
+    return json.loads(keep(folder, *argv, "--json", agent=False, **more)[1])
 
 
 def git(folder: Path, *argv: str) -> str:
