@@ -183,7 +183,7 @@ def test_calls_at_once(work: Path) -> None:
     run = run_state.Run(work, {})
     caller = object.__new__(run_model.Caller)
     caller.__dict__ |= {"run": run, "models": dict.fromkeys(run_model.ROLES, ""), "budget": 3.0, "say": print, "pause": 0,
-                        "_ask": ask, "_error": ValueError, "_lock": threading.Lock()}
+                        "_ask": ask, "_error": ValueError, "_lock": threading.Lock(), "_asking": 0}
 
     def one() -> None:
         begun.wait()

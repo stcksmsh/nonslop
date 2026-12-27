@@ -307,7 +307,7 @@ def try_tasks(args: argparse.Namespace, folder: Path, data: dict) -> int:
         raise Stop("the sandbox works, but could not run a plain command in the tasks' folder")
     for entry in earlier:  # what attempts that were killed left behind
         if "outcome" not in entry and Path(entry["place"]).name.startswith("replay-"):
-            end_leftovers(entry["place"], PLACE)
+            end_leftovers(entry["place"], PLACE, Path(entry["place"]))
             shutil.rmtree(entry["place"], ignore_errors=True)
     if args.sealed:
         hidden = run_seal.unseal(folder, Path(args.key).expanduser(), data["sealed_sha256"], " ".join(args.setup))
@@ -351,7 +351,7 @@ def attempt(folder: Path, source: Path, task: dict, hidden: dict, setup: str, ar
         finally:
             os.environ.clear()
             os.environ.update(before)
-            end_leftovers(place, PLACE)
+            end_leftovers(place, PLACE, Path(place))
         result = {"why": "", "first": None, "unpriced": False, "turns": 0, **result, "seconds": round(time.monotonic() - started, 1)}
         # Written down before the judging, which can fail too: this much is known and paid for.
         append(log, {"attempt": number, "cost_usd": result["cost_usd"], "unpriced": result["unpriced"]})

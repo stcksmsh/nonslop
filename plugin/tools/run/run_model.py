@@ -9,7 +9,7 @@ import signal
 import subprocess
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -94,12 +94,27 @@ class Caller:
     say: Callable[[str], None]
     pause: float = 20.0
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False)  # calls at the same time share the budget
+    _asking: int = field(default=0, init=False)
     _ask: Callable = field(init=False)
     _error: type[Exception] = field(init=False)
 
     def __post_init__(self) -> None:
         self._ask, self._error = contract()
-        os.environ[RUN_VARIABLE] = self.run.mark
+
+    @contextlib.contextmanager
+    def marked(self) -> Iterator[None]:
+        """The mark is there for model programs only. A check or a commit may start a program for the whole machine
+        (gpg-agent, a gradle daemon), which must not carry it."""
+        with self._lock:
+            self._asking += 1
+            os.environ[RUN_VARIABLE] = self.run.mark
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._asking -= 1
+                if not self._asking:
+                    os.environ.pop(RUN_VARIABLE, None)
 
     def cap(self, role: str) -> float:
         """What the next call may cost. A rest that never yet paid for a call of this role would only be thrown away.
@@ -125,8 +140,9 @@ class Caller:
                                              cap_usd=cap)
             started, seconds, answer, why, passing = time.monotonic(), 0.0, None, "", False
             try:
-                answer = self._ask(asked, cwd=cwd, tools=tools, schema=schema, max_turns=turns,
-                                   model=model or None, max_usd=cap)
+                with self.marked():
+                    answer = self._ask(asked, cwd=cwd, tools=tools, schema=schema, max_turns=turns,
+                                       model=model or None, max_usd=cap)
             except self._error as error:
                 answer, why = getattr(error, "answer", None), str(error)
                 # The more special errors (not logged in, usage limit reached) do not pass by asking again.
@@ -162,15 +178,17 @@ class Job:
     say: Callable[[str], None]
 
 
-def end_leftovers(value: str, variable: str = RUN_VARIABLE) -> int:
+def end_leftovers(value: str, variable: str = RUN_VARIABLE, inside: Path | None = None) -> int:
     """Stop the model programs a killed run left behind: they go on spending, and writing to a folder nobody reads.
+    `inside`: only those that work in this folder, where the mark is on more than model programs.
     Only where /proc shows which run a process belongs to; elsewhere they end by themselves."""
     stopped = 0
     mark = f"{variable}={value}".encode()
     for folder in Path("/proc").glob("[0-9]*"):
         with contextlib.suppress(OSError, ValueError):
             pid = int(folder.name)
-            if pid != os.getpid() and mark in (folder / "environ").read_bytes().split(b"\0"):
+            if pid != os.getpid() and mark in (folder / "environ").read_bytes().split(b"\0") and (
+                    inside is None or Path(os.readlink(folder / "cwd")).is_relative_to(inside.resolve())):
                 os.kill(pid, signal.SIGKILL)
                 stopped += 1
     return stopped

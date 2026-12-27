@@ -119,6 +119,42 @@ def test_only_its_own(work: Path) -> None:
           and out.returncode == 0 and "ended 1 model program" in out.stdout, (ended, out.stdout + out.stderr))
 
 
+def running(pid_file: Path) -> bool:
+    """Whether the program whose number is in the file still runs, and end it."""
+    pid = int(pid_file.read_text())
+    try:
+        lives = Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] != "Z"
+    except FileNotFoundError:
+        return False
+    if lives:
+        os.kill(pid, signal.SIGKILL)
+    return lives
+
+
+def test_shared_programs(work: Path) -> None:
+    """A check may start a program for the whole machine, as gpg and gradle do. It is not the run's to end."""
+    pid = work / "daemon.pid"
+    answers = script()
+    case = Case(work, {**answers, "reviewer": [{**reviews(), "kill": True}, *answers["reviewer"]]})
+    (work / "check.sh").write_text(f"[ -s {pid} ] || {{ setsid sleep 120 </dev/null >/dev/null 2>&1 & echo $! > {pid}; }}\n")
+    first = case.run("--check", f"sh {work / 'check.sh'}", "add a shout function")
+    out = case.run("--resume")
+    check("a program that a check left for the whole machine outlives the run and its resume",
+          first.returncode == -signal.SIGKILL and out.returncode == 0 and running(pid), out.stdout + out.stderr)
+
+
+def programs(case: Case) -> list[str]:
+    """The model programs of this case that are running."""
+    mark, found = f"FAKE_MODEL={case.model}".encode(), []
+    for folder in Path("/proc").glob("[0-9]*"):
+        try:
+            if mark in (folder / "environ").read_bytes().split(b"\0"):
+                found.append((folder / "cmdline").read_text().replace("\0", " "))
+        except OSError:
+            continue
+    return found
+
+
 def test_interrupt(work: Path) -> None:
     answers = script()
     case = Case(work, {**answers, "builder": [{**builds(), "sleep": 60}, *answers["builder"]]})
@@ -129,12 +165,12 @@ def test_interrupt(work: Path) -> None:
           second.stdout + second.stderr)
     status = case.run("--status")
     check("--status shows it as running", "running" in status.stdout, status.stdout)
+    during = programs(case)
     going.send_signal(signal.SIGINT)
     _, err = going.communicate(timeout=30)
     check("Ctrl-C ends it with the command to go on", going.returncode == 130 and "To go on:" in err and "Traceback" not in err,
           (going.returncode, err))
-    left = subprocess.run(["pgrep", "-f", str(case.model.parent)], capture_output=True, text=True, check=False).stdout
-    check("... and leaves no program running", not left.split(), left)
+    check("... and leaves no program running", during and not programs(case), (during, programs(case)))
     out = case.run("--resume")
     check("... and the run goes on", out.returncode == 0 and not whole(case), whole(case) + out.stdout + out.stderr)
 

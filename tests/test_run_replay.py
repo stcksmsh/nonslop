@@ -10,6 +10,7 @@ from pathlib import Path
 
 from harness import run
 from run_fake import Case, change, check, counts, git, plans, repo, reviews
+from test_run_crash import running
 
 SANDBOX = '''import json, os, signal, subprocess, sys
 from types import SimpleNamespace
@@ -228,6 +229,17 @@ def test_cap_and_crash(work: Path, built: Replay) -> None:
           and "$2.00 is known" in done.stdout, done.stdout)
 
 
+def test_shared_programs(work: Path, built: Replay) -> None:
+    """What an attempt left running in its folder is ended, a program for the whole machine is not."""
+    case = Replay(work, built)
+    (work / "agent.sh").write_text(
+        f"setsid sleep 120 </dev/null >/dev/null 2>&1 & echo $! > {work}/inside\n"
+        f"cd /; setsid sleep 120 </dev/null >/dev/null 2>&1 & echo $! > {work}/shared\n")
+    done = case.attempt("--setup", f"mine=sh {work / 'agent.sh'}", "--tasks", "1", "--spend", "9")
+    left = [running(work / name) for name in ("inside", "shared")]
+    check("an attempt's own programs end with it and shared ones do not", left == [False, True], (left, done.stdout + done.stderr))
+
+
 def test_sealed(work: Path, built: Replay) -> None:
     case = Replay(work, built)
     case.script({"plain": [does("six"), does("five", right=False)]})
@@ -314,7 +326,7 @@ def test_workflow(work: Path, built: Replay) -> None:
 def body(work: Path) -> None:
     built = test_build(work / "build")
     test_given_list(work / "given")
-    for test in (test_price, test_setups, test_cap_and_crash, test_sealed, test_own_command, test_no_chance, test_workflow):
+    for test in (test_price, test_setups, test_cap_and_crash, test_shared_programs, test_sealed, test_own_command, test_no_chance, test_workflow):
         test(work / test.__name__, built)
 
 
