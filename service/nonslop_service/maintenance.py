@@ -39,6 +39,9 @@ def delete_account(service: Service, billing, account) -> None:
     with service.db.tx():
         for row in installations:  # a late or repeated delivery must not bring the account back
             service.db.put(gone(row["id"]), str(time.time()))
+        # What it cost the service still counts towards the service's daily limit, but no longer says whose it was.
+        service.db.run("UPDATE usage SET account_id = '', review_id = '' WHERE account_id = ? "
+                       "AND key_source = 'service'", account["id"])
         for table in ("usage", "audit", "model_tokens"):
             service.db.run(f"DELETE FROM {table} WHERE account_id = ?", account["id"])
         service.db.run("DELETE FROM accounts WHERE id = ?", account["id"])
@@ -61,6 +64,10 @@ def refresh_plans(service: Service, billing) -> None:
             billing.refresh(account)
         except ApiError as error:
             log.warning("the plan of account %s could not be checked: %s", account["id"], error)
+    try:
+        billing.look_after()
+    except ApiError as error:
+        log.warning("the payments of deleted accounts could not be checked: %s", error)
 
 
 def keep_days(service: Service, account) -> int:

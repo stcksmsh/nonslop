@@ -89,6 +89,8 @@ class Config:
     default_model: str = ""
     review_cap: float = 0
     own_key_daily_cap: float = 0
+    own_key_account_daily_cap: float = 0
+    prices_final: bool = False
     allow_live: bool = False
     currency: str = "usd"
     operator: str = ""
@@ -162,6 +164,8 @@ def load_plans(path: Path) -> dict:
         settings = {"plans": plans, "prices": prices, "models": tuple(model["allowed"]),
                     "default_model": model["default"], "review_cap": float(model["review_cap"]),
                     "own_key_daily_cap": float(service["own_key_daily_cap"]),
+                    "own_key_account_daily_cap": float(service["own_key_account_daily_cap"]),
+                    "prices_final": raw["prices_final"] is True,
                     "allow_live": raw["allow_live_payments"] is True, "currency": raw["currency"],
                     **{key: service[key] for key in ("operator", "terms_url", "privacy_url", "support_email")}}
     except (KeyError, TypeError, ValueError) as error:
@@ -212,3 +216,5 @@ def check(config: Config) -> None:
                             "own projects (NONSLOP_BILLING=off), never for customers. Use an API key.")
     if "_live_" in config.stripe_key[:8] and not config.allow_live:
         raise ConfigProblem("STRIPE_SECRET_KEY is a live key, and allow_live_payments is false in the plans file")
+    if config.allow_live and not config.prices_final:
+        raise ConfigProblem("allow_live_payments is true, and prices_final is false in the plans file")

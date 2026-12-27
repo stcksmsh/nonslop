@@ -15,8 +15,9 @@ from .crypto import digest
 from .db import settings_of
 from .maintenance import export, keep_days
 from .pages import install_url
-from .views import (NAME, ago, badge, bug_state, button, cause, checkbox, count, day, empty, error_page, folded, form, hidden,
-                    home, labelled, link, page, pager, paragraphs, place, proof, pull_url, review_badge, review_row, row,
+from .views import (NAME, PLACEHOLDER, ago, badge, bug_state, button, cause, checkbox, count, day, empty,
+                    error_page, folded, form,
+                    hidden, home, labelled, link, page, pager, paragraphs, place, proof, pull_url, review_badge, review_row, row,
                     rows, select, submit, table, text_input, tiles)
 from .web import Http, Request, Response, Safe, Site, html, redirect, route
 
@@ -115,7 +116,7 @@ def overview(site: Site, request: Request) -> Safe:
 
 def first_steps(site: Site, request: Request) -> Safe:
     service, mine = site.service, account(request)
-    lent = service.month_cap(mine) != 0
+    lent = service.lends(mine)
     seen = [one for one in request.repos.values() if one["active"]]
     keyed = "The service brings its own." if lent else "Add an Anthropic API key in the settings; reviews are paid with it."
     steps = [
@@ -323,8 +324,8 @@ def months(now: float) -> list[tuple[float, float]]:
 @route("GET", "/a/{login}/usage", "owner")
 def usage_page(site: Site, request: Request) -> Safe:
     service, mine, now = site.service, account(request), time.time()
-    db, cap = service.db, service.month_cap(mine)
-    spent = service.spent(mine["id"], month_start(now))
+    db, (cap, since) = service.db, service.budget(mine, now)
+    spent = service.spent(mine["id"], since)
     lines = []
     for start, end in months(now):
         reviews = db.value("SELECT COUNT(*) AS v FROM reviews WHERE account_id = ? AND cost > 0 AND created >= ? "
@@ -340,14 +341,16 @@ def usage_page(site: Site, request: Request) -> Safe:
                     "GROUP BY model ORDER BY model", mine["id"], month_start(now))
     if mine["model_key"]:
         text = "Reviews run on your own key. Anthropic bills it; what is shown here is worked out from its list prices."
-    elif cap == 0:
+    elif not service.lends(mine):
         text = "There is no model key yet, so nothing is reviewed. Add one in the settings."
     elif cap is None:
         text = "Reviews run on the service's key, without a monthly limit."
+    elif cap == 0:
+        text = "No payment has arrived for the included model budget, so nothing is reviewed. Look under Billing."
     else:
-        text = f"Reviews run on the service's key: {dollars(spent)} of this month's {dollars(cap)} is used."
+        text = f"Reviews run on the service's key: {dollars(spent)} of {dollars(cap)} is used since {day(since)}."
     return page(request, "Usage", html("<p>{text}</p>\n", text=text),
-                html('<meter min="0" max="{cap}" value="{spent}" aria-label="Used this month">{text}</meter>\n', cap=cap,
+                html('<meter min="0" max="{cap}" value="{spent}" aria-label="Used of the budget">{text}</meter>\n', cap=cap,
                      spent=min(spent, cap), text=text) if cap and not mine["model_key"] else "",
                 html("<section><h2>By month</h2>{found}</section>\n", found=table(
                     ["Month", "Reviews", "On your key", "On the service's key", "Per review"], lines)
@@ -380,24 +383,24 @@ def billing_page(site: Site, request: Request) -> Safe:
     if paying:
         parts.append(html("<section><h2>Seats</h2>{form}</section>\n", form=form(
             request, f"{base}/seats", labelled("seats", "Paid seats", text_input(
-                "seats", mine["seats_paid"], "number", min=1, max=MAX_SEATS), "Stripe adds or credits the difference on the "
-                "next invoice. With fewer seats, the ones assigned last stop counting."), submit("Change"))))
+                "seats", mine["seats_paid"], "number", min=1, max=MAX_SEATS), "More seats are charged at once for the rest of "
+                "the month; fewer give a credit on the next bill. With fewer seats, the ones assigned last stop counting."), submit("Change"))))
     else:
         for one in config.plans.values():
             if one.seat_price:
-                parts.append(offer(request, one, base))
+                parts.append(offer(request, one, base, config.prices_final))
     if mine["stripe_customer"]:
         parts.append(html("<section><h2>Card, invoices, cancelling</h2><p>Stripe keeps those.</p>{open}</section>\n",
                           open=button(request, f"{base}/portal", "Open at Stripe")))
     return page(request, "Billing", *parts)
 
 
-def offer(request: Request, plan, base: str) -> Safe:
+def offer(request: Request, plan, base: str, final: bool) -> Safe:
     if not plan.stripe_price:
         return html("<section><h2>{name}</h2><p>Not for sale yet: the operator has not set the price.</p></section>\n",
                     name=plan.name)
-    return html("<section><h2>{name}</h2><p>{price} per developer and month.</p>{form}</section>\n", name=plan.name,
-                price=dollars(round(plan.seat_price * 1_000_000)), form=form(
+    return html("<section><h2>{name}</h2><p>{price} per developer and month.{note}</p>{form}</section>\n", name=plan.name,
+                price=dollars(round(plan.seat_price * 1_000_000)), note="" if final else f" {PLACEHOLDER}", form=form(
                     request, f"{base}/checkout", hidden(plan=plan.key), labelled(
                         "seats", "Seats", text_input("seats", 1, "number", min=1, max=MAX_SEATS),
                         "One for each developer who opens pull requests in private repositories."),
@@ -518,7 +521,7 @@ def remove(site: Site, request: Request) -> Response:
 def settings_page(site: Site, request: Request) -> Safe:
     mine, config = account(request), site.service.config
     now, plan, base = settings_of(mine), config.plan(mine["plan"]), f"{home(mine)}/settings"
-    lent = site.service.month_cap(mine) != 0
+    lent = site.service.lends(mine)
     key = [html("<p>In use: <code>{hint}</code>. It is stored encrypted and never shown again.</p>",
                 hint=mine["model_key_hint"]),
            button(request, f"{home(mine)}/key/remove", "Remove it", kind="button light")] if mine["model_key"] else \

@@ -87,6 +87,11 @@ def test_deletion(work: Path) -> None:
     person.post("/a/olga/billing/checkout", plan="team", seats=1)
     site.stripe.pay(person.headers["location"])
     person.get("/a/olga/billing?paid=1")
+    mine, spent = site.account("olga")["id"], 5_000_000
+    site.db.run("DELETE FROM usage")
+    for source in ("service", "account"):
+        site.db.insert("usage", id=f"use_{source}", account_id=mine, review_id="rev_x", key_source=source, model="m",
+                       settled=1, created=time.time(), cost=spent)
     before = {table: count(site, table) for table in TABLES}
     check("there is something to delete", all(before[table] for table in ("reviews", "bugs", "usage", "pulls", "jobs")), before)
 
@@ -106,7 +111,11 @@ def test_deletion(work: Path) -> None:
     check("the app is uninstalled", len(site.github.uninstalled) == 1, site.github.uninstalled)
     left = {table: count(site, table) for table in TABLES}
     check("nothing of the account is left", not any(left[table] for table in (
-        "reviews", "bugs", "usage", "pulls", "jobs", "seats", "repo_access")) and left["installations"] == left["repos"] == 1, left)
+        "reviews", "bugs", "pulls", "jobs", "seats", "repo_access")) and left["installations"] == left["repos"] == 1, left)
+    books = [dict(row) for row in site.db.all("SELECT account_id, review_id, key_source FROM usage")]
+    check("only what it cost the service still counts towards the daily limit, and says no name",
+          books == [{"account_id": "", "review_id": "", "key_source": "service"}]
+          and site.service.spent(None, 0) == spent > 0, (books, spent))
     check("the other account is untouched", site.account("nina") is not None)
     site.deliver(*late)
     check("a late delivery does not bring it back", site.account("olga") is None and site.drain() == [])

@@ -46,8 +46,10 @@ def paid(site: Site) -> tuple[str, int, str]:
     return mine["plan"], mine["seats_paid"], mine["subscription_status"]
 
 
-def audited(site: Site, action: str) -> int:
-    return site.db.value("SELECT COUNT(*) AS v FROM audit WHERE action = ?", action)
+def audited(site: Site, action: str, operator: bool = False) -> int:
+    """How often the accounts, or the operator, were told."""
+    return site.db.value(f"SELECT COUNT(*) AS v FROM audit WHERE action = ? AND account_id IS {'' if operator else 'NOT '}NULL",
+                         action)
 
 
 def call(site: Site, token: str, body: dict | bytes, path: str = "/v1/messages") -> tuple[int, dict]:
@@ -140,7 +142,7 @@ def test_events_nobody_should_believe(work: Path) -> None:
     site.stripe.subscriptions["sub_stranger"] = stranger
     check("a customer the service does not know is no error",
           told(site, site.stripe.event("customer.subscription.updated", stranger))[0] == 200)
-    site.stripe.trouble["GET /v1/subscriptions/.*"] = [500, 500, 500, 500]
+    site.stripe.trouble["GET /v1/subscriptions.*"] = [500, 500, 500, 500]
     again = site.stripe.event("customer.subscription.updated", subscription)
     check("when Stripe cannot be asked it is told to send the event again", told(site, again)[0] == 503)
     site.stripe.trouble.clear()
@@ -175,8 +177,10 @@ def test_subscription_changes(work: Path) -> None:
 
     # A second subscription that got through anyway, say from a page left open: nobody loses seats, and it is recorded.
     site.stripe.subscriptions["sub_twice"] = json.loads(json.dumps(subscription)) | {"id": "sub_twice", "status": "active"}
-    told(site, site.stripe.event("customer.subscription.created", site.stripe.subscriptions["sub_twice"]))
+    for _ in range(2):
+        told(site, site.stripe.event("customer.subscription.created", site.stripe.subscriptions["sub_twice"]))
     check("a second subscription is noted in the audit log", audited(site, "second subscription") == 1
+          and audited(site, "second subscription", operator=True) == 1
           and site.account("acme")["stripe_subscription"] == subscription["id"])
     del site.stripe.subscriptions["sub_twice"]
 
@@ -235,6 +239,105 @@ def test_two_payment_pages(work: Path) -> None:
     site.close()
 
 
+def test_nobody_pays_for_a_deleted_account(work: Path) -> None:
+    """Every subscription of the customer ends, open payment pages close, and a payment that comes later is undone."""
+    from service.nonslop_service import maintenance
+    from service.nonslop_service.billing import load_billing
+    site, _, olga = company(work)
+    told(site, buy(site, olga, 1))
+    mine, stripe = site.account("acme"), site.stripe
+    first = stripe.subscriptions[mine["stripe_subscription"]]
+    for number in range(120):  # more than one page of old and new ones
+        stripe.subscriptions[f"sub_more{number}"] = first | {"id": f"sub_more{number}",
+                                                             "status": "canceled" if number % 3 else "active"}
+    stripe.subscriptions["sub_stranger"] = first | {"id": "sub_stranger", "customer": "cus_stranger"}
+    for number in range(12):
+        stripe.sessions[f"cs_open{number}"] = next(iter(stripe.sessions.values())) | {"id": f"cs_open{number}", "status": "open"}
+    late = dict(stripe.sessions["cs_open0"])
+    site.service.schedule_deletion(mine["id"], "olga", 0)
+    stripe.trouble["DELETE /v1/subscriptions/sub_more60"] = [500] * 5
+    maintenance.delete_due(site.service, load_billing(site.service))
+    check("an account is kept until Stripe has confirmed the end", site.account("acme") is not None)
+    stripe.trouble.clear()
+    maintenance.delete_due(site.service, load_billing(site.service))
+    check("then it is gone", site.account("acme") is None)
+    running = [one["id"] for one in stripe.subscriptions.values() if one["status"] != "canceled"]
+    check("only a stranger's subscription is left", running == ["sub_stranger"], running)
+    check("no payment page is left open", not [one for one in stripe.sessions.values() if one["status"] == "open"])
+
+    # The customer had pressed "Pay" in the moment before.
+    stripe.sessions["cs_open0"] = late
+    check("the late payment is accepted as an event", told(site, stripe.pay("/cs_open0"))[0] == 200)
+    running = [one["id"] for one in stripe.subscriptions.values() if one["status"] != "canceled"]
+    check("its subscription is cancelled", running == ["sub_stranger"], running)
+    stripe.subscriptions["sub_unheard"] = first | {"id": "sub_unheard", "status": "active"}
+    maintenance.refresh_plans(site.service, load_billing(site.service))
+    check("also when its event never came", stripe.subscriptions["sub_unheard"]["status"] == "canceled")
+    said = site.db.one("SELECT detail FROM audit WHERE account_id IS NULL AND action = 'payment without an account'")
+    check("the operator is told what to refund", said and "refund" in said["detail"], said)
+    olga.get("/operator")
+    check("and sees it on the operator page", "payment without an account" in olga.text)
+    site.close()
+
+
+def test_cap_follows_the_money(work: Path) -> None:
+    """The budget on the service's key grows with money received, and counts by the period that was paid."""
+    site, _, olga = company(work)
+    told(site, buy(site, olga, 1))
+    stripe, now = site.stripe, time.time()
+    subscription = next(iter(stripe.subscriptions.values()))
+
+    def cap(at: float = 0) -> float:
+        found = site.service.budget(site.account("acme"), at or time.time())[0]
+        return round((found or 0) / 1_000_000, 1)
+
+    check("one paid seat, tax not counted", cap() == 12, cap())
+    stripe.declined = True
+    olga.get("/a/acme/billing")
+    olga.post("/a/acme/billing/seats", seats=1000)
+    check("a declined card buys no seats", olga.status == 400 and paid(site)[1] == 1 and cap() == 12, (olga.status, cap()))
+    stripe.declined = False
+    olga.get("/a/acme/billing")
+    olga.post("/a/acme/billing/seats", seats=3)
+    check("two more paid seats", paid(site)[1] == 3 and cap() == 36, cap())
+    subscription["items"]["data"][0]["quantity"] = 1000
+    told(site, stripe.event("customer.subscription.updated", subscription))
+    check("seats that nobody paid for lift nothing", cap() == 36, cap())
+    subscription["items"]["data"][0]["quantity"] = 3
+
+    # A calendar month begins in the middle of the paid period: still one budget.
+    first = min(stripe.invoices.values(), key=lambda one: one["lines"]["data"][0]["period"]["start"])
+    first["lines"]["data"][0]["period"]["start"] = now - 25 * DAY
+    told(site, stripe.event("invoice.paid", first))
+    mine = site.account("acme")["id"]
+    site.db.insert("usage", id="use_early", account_id=mine, review_id="rev_early", key_source="service",
+                   model="claude-opus-5-6", settled=1, created=now - 24 * DAY, cost=36_000_000)
+    _, token = token_for(site)
+    check("spending since the payment counts, whatever the month", call(site, token, message())[0] == 402)
+
+    end = subscription["current_period_end"]
+    told(site, stripe.renew(subscription, paid=False))
+    check("a renewal that was not paid keeps the seats and adds no budget", paid(site) == ("team", 3, "past_due")
+          and cap(end + DAY) == 36 and cap(end + 5 * DAY) == 0, (paid(site), cap(end + DAY), cap(end + 5 * DAY)))
+    subscription |= {"status": "active"}
+    bill = stripe.invoice(subscription, 3, end)
+    told(site, stripe.event("invoice.paid", bill))
+    cap_now, since = site.service.budget(site.account("acme"), end + 5 * DAY)
+    check("once it is paid the new period has its own budget", cap_now == 36_000_000 and since == end, (cap_now, since - end))
+
+    bill["charge"]["amount_refunded"] = 2400
+    told(site, stripe.event("charge.refunded", bill["charge"]))
+    check("a refund takes its budget back", cap(end + DAY) == 24, cap(end + DAY))
+    bill["charge"] |= {"disputed": True, "dispute": {"id": "dp_1", "status": "needs_response"}}
+    dispute = {"object": "dispute", "id": "dp_1", "charge": bill["charge"]["id"]}
+    told(site, stripe.event("charge.dispute.created", dispute))
+    check("a disputed payment gives none", cap(end + DAY) == 0, cap(end + DAY))
+    bill["charge"]["dispute"]["status"] = "won"
+    told(site, stripe.event("charge.dispute.closed", dispute))
+    check("until the dispute is won", cap(end + DAY) == 24, cap(end + DAY))
+    site.close()
+
+
 def test_downgrade_in_the_middle(work: Path) -> None:
     """The subscription ends while a review runs. It may not spend more, no private code is reviewed after it, and nothing
     is charged or posted twice."""
@@ -289,7 +392,7 @@ def test_gateway_caps(work: Path) -> None:
                    model="claude-opus-5-6", settled=1, created=time.time(), cost=12_000_000)
     check("the month's budget of one seat is a limit over all reviews", call(site, second, message())[0] == 402)
     site.db.run("UPDATE usage SET created = ? WHERE id = 'use_big'", time.time() - 40 * DAY)
-    check("last month's spending does not count", call(site, second, message())[0] == 200)
+    check("an earlier period's spending does not count", call(site, second, message())[0] == 200)
     pull = site.pull(repo, "dev")
     site.db.insert("usage", id="use_all", account_id=site.account("acme")["id"], review_id=review, key_source="service",
                    model="claude-opus-5-6", settled=1, created=time.time(), cost=12_000_000)
@@ -300,13 +403,26 @@ def test_gateway_caps(work: Path) -> None:
 
 
 def test_gateway_daily_limit(work: Path) -> None:
-    """All accounts together cannot spend more in a day than the operator allows."""
+    """All accounts together cannot spend more in a day than the operator allows, and one alone not the whole of it."""
+    from dataclasses import replace
     site, _, olga = company(work, own_key_daily_cap=1.0)
     told(site, buy(site, olga, 5))
     _, token = token_for(site)
     check("under the daily limit", call(site, token, message())[0] == 200)
     site.db.run("UPDATE usage SET cost = 1000000")
     check("over it", call(site, token, message())[0] == 402)
+    site.db.run("UPDATE usage SET cost = 0")
+    site.gateway.RequestHandlerClass.gateway.config = site.service.config = replace(
+        site.config, own_key_daily_cap=100.0, own_key_account_daily_cap=1.0)
+    check("under one account's share", call(site, token, message())[0] == 200)
+    site.db.run("UPDATE usage SET cost = 1000000")
+    check("one account cannot use up the day for all", call(site, token, message())[0] == 402)
+    site.project(owner="other", name="tool", private=True, kind="Organization")
+    site.db.run("UPDATE accounts SET plan = 'team', seats_paid = 1 WHERE login = 'other'")
+    site.db.insert("payments", invoice="in_other", account_id=site.account("other")["id"], since=time.time(),
+                   until=time.time() + DAY, cents=2400)
+    _, others = token_for(site, "other")
+    check("another account still can", call(site, others, message())[0] == 200)
     site.give_key("acme")
     _, own = token_for(site, source="account")
     check("a customer's own key is not held back by it", call(site, own, message())[0] == 200)
@@ -485,6 +601,46 @@ def test_doctor_on_prices(work: Path) -> None:
         site.service.config = replace(site.config, plans={**site.config.plans, "team": wrong})
         found = StripeBilling(site.service).problems()
         check(f"the doctor reports: {word}", len(found) == 1 and word in found[0], found)
+    site.close()
+
+
+def test_one_review_leaves_room(work: Path) -> None:
+    """One review cannot take all the calls the gateway carries at once."""
+    from service.nonslop_service.gateway import REVIEW_CALLS
+    site, _, olga = company(work)
+    told(site, buy(site, olga, 1))
+    (busy, token), (_, other) = token_for(site), token_for(site)
+    running = site.gateway.RequestHandlerClass.gateway.running
+    running[busy] = REVIEW_CALLS
+    status, said = call(site, token, message())
+    check("a review with too many calls has to wait, at no cost", status == 429 and "too many calls" in said["error"]["message"]
+          and not site.claude.seen and not site.db.one("SELECT * FROM usage"), (status, said))
+    check("another review goes on", call(site, other, message())[0] == 200)
+    running[busy] = REVIEW_CALLS - 1
+    check("and so does this one when a call has ended", call(site, token, message())[0] == 200)
+    site.close()
+
+
+def test_prices_are_placeholders(work: Path) -> None:
+    """Until the owner has set the prices every page with one says so, and no real money can be taken."""
+    from dataclasses import replace
+
+    from service.nonslop_service.config import ConfigProblem, check as refuse_wrong
+    from service.nonslop_service.dashboard import open_site
+    site, _, olga = company(work)
+    word = "Prices are placeholders"
+    for path in ("/pricing", "/a/acme/billing"):
+        olga.get(path)
+        check(f"{path} shows a price and says it is a placeholder", "$24" in olga.text and word in olga.text, olga.text)
+    try:
+        refuse_wrong(replace(site.config, allow_live=True))
+        check("live payments need final prices", False)
+    except ConfigProblem as problem:
+        check("live payments need final prices", "prices_final" in str(problem), problem)
+    site.service.config = replace(site.config, prices_final=True)
+    site.web.site = open_site(site.service)
+    olga.get("/pricing")
+    check("a final price stands alone", "$24" in olga.text and word not in olga.text, olga.text)
     site.close()
 
 

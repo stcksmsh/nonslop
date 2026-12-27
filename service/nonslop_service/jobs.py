@@ -1,10 +1,12 @@
 """The durable queue: a table, leases, retries with growing pauses, limits per account, cancellation."""
 import json
+import logging
 import time
 
 from .config import Config
 from .db import Database, new_id
 
+log = logging.getLogger(__name__)
 LEASE = 120
 # A review is retried only when the machinery around the engine failed, so a retry rarely pays for the model twice.
 ATTEMPTS = {"review": 3, "publish": 9, "command": 5}
@@ -80,6 +82,8 @@ class Queue:
                 return "queued"
             state = "cancelled" if row["cancel"] else "failed"
             self.finish(row, state, row["error"] if row["cancel"] else error)
+            if state == "failed":
+                log.warning("%s job %s is given up: %s", row["kind"], row["id"], error)
             if row["kind"] == "review":
                 self.close_review(row, state, reason or error)
                 if row["cancel"]:  # the worker may have opened the check after the cancellation closed it

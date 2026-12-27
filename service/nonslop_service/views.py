@@ -11,6 +11,8 @@ from . import VERSION, auth
 from .core import dollars
 from .web import Request, Safe, html
 
+PLACEHOLDER = "Prices are placeholders until the operator has decided them."
+
 NAME = "nonslop"
 SAID = {
     "saved": "Saved.", "key": "The model key is saved.", "unchecked": "The model key is saved, but Anthropic could not "

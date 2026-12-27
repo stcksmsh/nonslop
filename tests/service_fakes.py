@@ -467,7 +467,9 @@ class FakeStripe(Fake):
         self.customers: dict[str, dict] = {}
         self.sessions: dict[str, dict] = {}
         self.subscriptions: dict[str, dict] = {}
+        self.invoices: dict[str, dict] = {}
         self.answers: dict[str, tuple[int, object]] = {}
+        self.declined = False  # the card is refused
 
     def new(self, prefix: str) -> str:
         self.next += 1
@@ -487,14 +489,15 @@ class FakeStripe(Fake):
     def act(self, method: str, path: str, query: dict, body: dict) -> tuple[int, object]:
         missing = 404, {"error": {"message": f"No such object: {path}"}}
         words = path.strip("/").split("/")[1:]
+        listed = {"subscriptions": self.subscriptions, "invoices": self.invoices, "checkout/sessions": self.sessions}.get(
+            "/".join(words))
+        if method == "GET" and listed is not None:
+            return 200, self.page(listed, query)
         if words == ["customers"]:
             made = {"id": self.new("cus"), **body}
             self.customers[made["id"]] = made
             return 200, made
         if words == ["checkout", "sessions"]:
-            if method == "GET":
-                return 200, {"data": [one for one in self.sessions.values()
-                                      if one["customer"] == query["customer"] and one["status"] == query["status"]]}
             made = {"object": "checkout.session", "id": self.new("cs"), "status": "open", "subscription": None, **body}
             made["url"] = f"https://checkout.stripe.com/c/pay/{made['id']}"
             self.sessions[made["id"]] = made
@@ -507,16 +510,51 @@ class FakeStripe(Fake):
         if words[0] == "prices":
             return (200, {"id": self.PRICE, "unit_amount": 2400, "currency": "usd", "recurring": {"interval": "month"}}) \
                 if words[1] == self.PRICE else missing
-        if words == ["subscriptions"]:
-            return 200, {"data": [one for one in self.subscriptions.values() if one["customer"] == query["customer"]]}
+        if words[0] == "charges":
+            found = [one["charge"] for one in self.invoices.values() if one["charge"] and one["charge"]["id"] == words[1]]
+            return (200, found[0]) if found else missing
         one = self.subscriptions.get(words[1])
         if one is None:
             return missing
         if method == "DELETE":
             one["status"] = "canceled"
         elif method == "POST":
-            one["items"]["data"][0]["quantity"] = int(body["items[0][quantity]"])
+            item, wanted = one["items"]["data"][0], int(body["items[0][quantity]"])
+            if body["proration_behavior"] == "always_invoice":
+                paid = not self.declined
+                self.invoice(one, wanted - item["quantity"], time.time(), paid=paid)
+                if not paid and body.get("payment_behavior") == "pending_if_incomplete":
+                    return 200, one | {"pending_update": {"expires_at": time.time() + 80_000}}
+            item["quantity"] = wanted
         return 200, one
+
+    def page(self, listed: dict[str, dict], query: dict) -> dict:
+        """One page of a list, newest first. Without `status`, Stripe leaves out cancelled subscriptions."""
+        found = [one for one in reversed(listed.values()) if one["customer"] == query["customer"]
+                 and (query.get("status") in ("all", one["status"]) or ("status" not in query and one["status"] != "canceled"))]
+        if after := query.get("starting_after"):
+            found = found[[one["id"] for one in found].index(after) + 1:]
+        limit = min(int(query.get("limit", 10)), 100)
+        return {"data": found[:limit], "has_more": len(found) > limit}
+
+    def invoice(self, subscription: dict, seats: int, since: float, paid: bool = True) -> dict:
+        """The bill for some seats from a moment to the end of the period, with 20% tax on top."""
+        until = subscription["current_period_end"]
+        net = round(2400 * seats * min(1, (until - since) / (30 * 86400)))
+        made = {"object": "invoice", "id": self.new("in"), "customer": subscription["customer"], "subscription": subscription["id"],
+                "status": "paid" if paid else "open", "amount_paid": round(net * 1.2) if paid else 0, "total_excluding_tax": net,
+                "lines": {"data": [{"period": {"start": since, "end": until}}]},
+                "charge": {"object": "charge", "id": self.new("ch"), "customer": subscription["customer"], "amount_refunded": 0,
+                           "disputed": False, "dispute": None} if paid else None}
+        self.invoices[made["id"]] = made
+        return made
+
+    def renew(self, subscription: dict, paid: bool = True) -> dict:
+        """The next period starts; returns the event of its bill."""
+        since = subscription["current_period_end"]
+        subscription |= {"current_period_end": since + 30 * 86400, "status": "active" if paid else "past_due"}
+        made = self.invoice(subscription, subscription["items"]["data"][0]["quantity"], since, paid)
+        return self.event("invoice.paid" if paid else "customer.subscription.updated", made if paid else subscription)
 
     def pay(self, url: str) -> dict:
         """The customer pays on Stripe's page; returns the event Stripe sends."""
@@ -528,6 +566,7 @@ class FakeStripe(Fake):
                 "items": {"data": [{"id": self.new("si"), "price": {"id": session["line_items[0][price]"]},
                                     "quantity": int(session["line_items[0][quantity]"])}]}}
         self.subscriptions[made["id"]] = made
+        self.invoice(made, made["items"]["data"][0]["quantity"], time.time())
         session |= {"status": "complete", "subscription": made["id"]}
         self.sessions[session["id"]] = session
         return self.event("checkout.session.completed", session)

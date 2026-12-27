@@ -138,6 +138,12 @@ def test_other_tenants(work: Path) -> None:
           [str([dict(r) for r in x]) if isinstance(x, list) else x for x in after])
     check("the operator page is not for customers", mallory.get("/operator") == 404 and olga.get("/operator") == 200)
     looks_right("operator", olga)
+    site.db.run("UPDATE jobs SET state = 'failed', error = 'GitHub: PATCH /repos/secret-name' WHERE kind = 'publish'")
+    olga.get("/operator")
+    check("an operator sees the errors of their own jobs", "secret-name" in olga.text, olga.text)
+    site.db.run("DELETE FROM repo_access WHERE user_id = (SELECT id FROM users WHERE login = 'olga')")
+    olga.get("/operator")
+    check("of others only that one failed", "publish for olga" in olga.text and "secret-name" not in olga.text and "calc" not in olga.text, olga.text)
     site.close()
 
 

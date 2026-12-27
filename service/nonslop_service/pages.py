@@ -13,7 +13,7 @@ from .config import ConfigProblem
 from .core import Service, dollars
 from .crypto import github_signature_ok, stripe_signature_ok
 from .pulls import checked_name
-from .views import NAME, ago, badge, code, count, empty, home, labelled, link, page, row, rows, table, text_input, tiles
+from .views import NAME, PLACEHOLDER, ago, badge, code, count, empty, home, labelled, link, page, row, rows, table, text_input, tiles
 from .web import Http, Request, Response, Safe, Site, html, redirect, route
 
 log = logging.getLogger(__name__)
@@ -98,6 +98,8 @@ def pricing(site: Site, request: Request) -> Safe:
              price=price(plan), limits=[html("<li>{one}</li>", one=one) for one in limits(plan)]) for plan in plans]),
         html("<p>A developer is somebody whose pull requests are reviewed in a private repository of an organization. "
              "Reading reports needs no seat.</p>\n"),
+        html("<p>{text}</p>\n", text=PLACEHOLDER)
+        if not config.prices_final else "",
         html("<p>The operator has not set the price of every plan yet.</p>\n") if unset else "",
         html('<p><a class="button" href="/login">Sign in with GitHub</a></p>\n') if request.user is None else "")
 
@@ -224,8 +226,12 @@ def operator(site: Site, request: Request) -> Safe:
     jobs = {(one["kind"], one["state"]): one["n"] for one in db.all(
         "SELECT kind, state, COUNT(*) AS n FROM jobs WHERE created > ? GROUP BY kind, state", now - 86400)}
     waiting = db.value("SELECT COUNT(*) AS v FROM jobs WHERE state = 'queued'")
-    failed = db.all("SELECT jobs.*, repos.name FROM jobs JOIN repos ON repos.id = jobs.repo_id WHERE jobs.state = 'failed' "
+    failed = db.all("SELECT jobs.*, repos.name, accounts.login FROM jobs JOIN repos ON repos.id = jobs.repo_id "
+                    "JOIN accounts ON accounts.id = jobs.account_id WHERE jobs.state = 'failed' "
                     "ORDER BY jobs.created DESC LIMIT 20")
+    mine = {one["repo_id"] for one in db.all("SELECT repo_id FROM repo_access WHERE user_id = ?",
+                                             request.user["id"] if request.user else "")}
+    told = db.all("SELECT * FROM audit WHERE account_id IS NULL ORDER BY created DESC LIMIT 20")
     today = service.spent(None, now - now % 86400)
     accounts = db.all("SELECT accounts.*, (SELECT COUNT(*) FROM reviews WHERE account_id = accounts.id) AS reviews "
                       "FROM accounts ORDER BY created DESC LIMIT 100")
@@ -244,9 +250,13 @@ def operator(site: Site, request: Request) -> Safe:
               ("Worker", ago(heard or None), "last sign of life"),
               ("Backup", ago(float(db.get("chore:daily") or 0) or None), "last daily run")),
         html("<section><h2>Failed jobs</h2>{found}</section>\n", found=rows([
-            row(f"{one['kind']}: {one['name']} #{one['pr']}", [one["error"], count(one["attempts"], "attempt"),
-                                                              ago(one["created"])]) for one in failed])
+            row(f"{one['kind']}: {one['name']} #{one['pr']}" if one["repo_id"] in mine else f"{one['kind']} for {one['login']}",
+                [one["error"] if one["repo_id"] in mine else f"its error is in the worker's log under {one['id']}",
+                 count(one["attempts"], "attempt"), ago(one["created"])]) for one in failed])
              if failed else empty("None.")),
+        html("<section><h2>Service log</h2>{found}</section>\n", found=rows([
+            row(one["action"], [one["detail"], one["actor"], ago(one["created"])]) for one in told])
+             if told else empty("Nothing yet.")),
         html("<section><h2>Accounts</h2>{found}</section>\n", found=table(
             ["Account", *([] if config.self_hosted else ["Plan", "Paid seats"]), "Reviews", "Since"],
             [[one["login"], *([] if config.self_hosted else [config.plan(one["plan"]).name, one["seats_paid"]]),

@@ -12,6 +12,7 @@ from .jobs import Queue
 
 DAY = 86400
 GRACE_DAYS = 30
+RENEWAL_DAYS = 3  # how long what is left of a paid period may still be used while its renewal is being paid
 NEAR_LINES = 3
 # Why a review runs. The last two only run the proofs of known bugs again, which costs no model call.
 RECHECKS = ("recheck", "merge")
@@ -89,14 +90,42 @@ class Service:
     def model_key(self, account) -> str | None:
         return self.vault.open(account["model_key"], f"model_key:{account['id']}") if account["model_key"] else None
 
-    def month_cap(self, account) -> int | None:
-        """What the account may spend on the service's key this month; None is no limit, 0 is not at all."""
+    def lends(self, account) -> bool:
+        return self.config.plan(account["plan"]).own_key_included and self.config.lends_key
+
+    def budget(self, account, now: float) -> tuple[int | None, float]:
+        """What the account may spend on the service's key, and since when its spending counts. None is no limit.
+
+        With paid plans both follow the money: the budget is a share of what was received for the paid period."""
         plan = self.config.plan(account["plan"])
-        if not plan.own_key_included or not self.config.lends_key:
-            return 0
+        if not self.lends(account):
+            return 0, now
         if self.config.self_hosted:
-            return micros(plan.monthly_cap) or None
-        return micros(plan.monthly_cap + plan.seat_cap * account["seats_paid"])
+            return micros(plan.monthly_cap) or None, month_start(now)
+        paid = self.db.one("SELECT MIN(since) AS since, until, SUM(cents) AS cents FROM payments WHERE account_id = ? "
+                           "AND until = (SELECT MAX(until) FROM payments WHERE account_id = ?) GROUP BY until",
+                           account["id"], account["id"])
+        if paid is None or paid["cents"] <= 0 or now > paid["until"] + RENEWAL_DAYS * DAY or not plan.seat_price:
+            return 0, now
+        return micros(plan.monthly_cap + plan.seat_cap * int(paid["cents"]) / (plan.seat_price * 100)), paid["since"]
+
+    def lent(self, account, now: float) -> list[tuple[int, str]]:
+        """What is left on the service's key, by each limit, and what to say when it is nothing."""
+        cap, since = self.budget(account, now)
+        found = []
+        if cap is not None:
+            found.append((cap - self.spent(account["id"], since),
+                          "The model budget of this month is used up. Add your own Anthropic API key to go on."
+                          if self.config.self_hosted or cap else
+                          "No payment has arrived for the included model budget. Add your own Anthropic API key to go on."))
+        if not self.config.self_hosted:
+            today = day_start(now)
+            found += [(micros(self.config.own_key_account_daily_cap) - self.spent(account["id"], today),
+                       "This account has reached its part of the service's model budget for today. Reviews start again at "
+                       "midnight UTC, or at once with your own Anthropic API key."),
+                      (micros(self.config.own_key_daily_cap) - self.spent(None, today),
+                       "The service has reached its model budget for today. Reviews start again at midnight UTC.")]
+        return found
 
     def spent(self, account_id: str | None, since: float) -> int:
         """Spending on the service's own key, of one account or of all."""
@@ -107,13 +136,11 @@ class Service:
     def key_source(self, account, now: float) -> str:
         if account["model_key"]:
             return "account"
-        cap = self.month_cap(account)
-        if cap == 0:
+        if not self.lends(account):
             raise Refusal("There is no model key. Add your Anthropic API key in the settings.")
-        if cap is not None and self.spent(account["id"], month_start(now)) >= cap:
-            raise Refusal("This month's included model budget is used up. Add your own Anthropic API key to go on.")
-        if not self.config.self_hosted and self.spent(None, day_start(now)) >= micros(self.config.own_key_daily_cap):
-            raise Refusal("The service has reached its model budget for today. Reviews start again at midnight UTC.")
+        for left, reason in self.lent(account, now):
+            if left <= 0:
+                raise Refusal(reason)
         return "service"
 
     def check_seat(self, account, repo, author: dict) -> None:

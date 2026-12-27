@@ -3,6 +3,10 @@
 
 currency = "usd"
 
+# While this is false, every page says next to a price that it is a placeholder. Turn it on once the prices are yours.
+# Live payments need it.
+prices_final = false
+
 # Real money stays off until the owner turns this on: with false, live Stripe keys and live events are refused.
 allow_live_payments = false
 
@@ -16,6 +20,8 @@ support_email = ""
 # Whole-service ceiling for reviews that run on the service's own model key, in dollars per UTC day.
 # 0 means the service's key is not lent to anybody.
 own_key_daily_cap = 50.0
+# The most one account may take of that in a day, so that one customer cannot use it up for all.
+own_key_account_daily_cap = 10.0
 
 [model]
 default = "claude-opus-5-6"
@@ -52,7 +58,7 @@ seat_price = 24               # dollars per developer and month; must match the 
 stripe_price = ""             # price_... from your Stripe account
 private_org_repos = true
 own_key_included = true
-seat_cap = 12.0               # dollars of the service's key each paid seat adds per month
+seat_cap = 12.0               # dollars of the service's key for each seat price received, per paid month
 reviews_per_day = 200
 concurrent = 4
 retention_days = 365

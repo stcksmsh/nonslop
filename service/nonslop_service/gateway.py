@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlsplit
 
 from .config import micros
-from .core import Service, day_start, month_start
+from .core import Service
 from .crypto import digest
 from .db import new_id
 
@@ -121,11 +121,7 @@ class Gateway:
         spent = self.db.value("SELECT COALESCE(SUM(cost), 0) AS v FROM usage WHERE review_id = ?", token["review_id"])
         rest = [token["cap"] - int(spent)]
         if token["key_source"] == "service":
-            cap = self.service.month_cap(account)
-            if cap is not None:
-                rest.append(cap - self.service.spent(account["id"], month_start(now)))
-            if not self.config.self_hosted:
-                rest.append(micros(self.config.own_key_daily_cap) - self.service.spent(None, day_start(now)))
+            rest += [left for left, _ in self.service.lent(account, now)] if self.service.lends(account) else [0]
         return min(rest)
 
     def book(self, token: dict, body: dict, size: int) -> str:
