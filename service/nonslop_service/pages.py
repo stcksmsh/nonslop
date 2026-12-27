@@ -10,8 +10,8 @@ from urllib.parse import quote
 from . import auth, webhooks
 from .api import ApiError
 from .config import ConfigProblem
-from .core import dollars
-from .crypto import github_signature_ok, setup_token, stripe_signature_ok
+from .core import Service, dollars
+from .crypto import github_signature_ok, stripe_signature_ok
 from .pulls import checked_name
 from .views import NAME, ago, badge, code, count, empty, home, labelled, link, page, row, rows, table, text_input, tiles
 from .web import Http, Request, Response, Safe, Site, html, redirect, route
@@ -33,8 +33,8 @@ def install_url(site: Site) -> str:
 def front(site: Site, request: Request) -> Response | Safe:
     if site.service.github.app() is None:
         return page(request, "One step left", html(
-            "<p>This service has no GitHub App yet. The address of the set-up page is in its log, because only you "
-            "should be able to open it:</p>\n{command}", command=code("docker compose -f service/compose.yaml logs web")))
+            "<p>This service has no GitHub App yet. On the machine it runs on, this command prints the address of the "
+            "set-up page. The address works once, and for an hour:</p>\n{command}", command=code(auth.SETUP_COMMAND)))
     if request.user is None:
         return welcome(site, request)
     accounts = auth.accounts_of(site.service, request.user)
@@ -150,16 +150,27 @@ def installed(site: Site, request: Request) -> Response | Safe:
 
 # First set-up
 
+NOT_YOURS = "This service has its GitHub App. Only the owner of that app can change it, after signing in."
+
+
+def began_setup(service: Service) -> tuple[str, str]:
+    return auth.seal_cookie(service, "setup", auth.SETUP_SECONDS, state=secrets.token_urlsafe(24))
+
+
 @route("GET", "/setup", "public")
 def setup(site: Site, request: Request) -> Response | Safe:
     service = site.service
     if "token" in request.query:
-        if not hmac.compare_digest(request.query["token"].encode(), setup_token(service.config).encode()):
-            raise Http(403, "This is not the current set-up address. It is in the log of the service.")
-        return redirect("/setup", auth.seal_cookie(service, "setup", auth.SETUP_SECONDS, state=secrets.token_urlsafe(24)))
+        if not auth.use_setup_link(service, request.query["token"]):
+            raise Http(403, "This set-up address was used already, is too old, or was replaced by a newer one.")
+        return redirect("/setup", began_setup(service))
+    if not auth.may_set_up(service, request.user):
+        raise Http(403, NOT_YOURS)
     began = auth.open_cookie(service, "setup", request.cookies)
     if began is None:
-        raise Http(403, "Open the set-up address from the log of the service. It works for an hour after you open it.")
+        if service.github.app():
+            return redirect("/setup", began_setup(service))
+        raise Http(403, "Open the address that the setup-link command prints. The front page shows the command.")
     organization = request.query.get("organization", "").strip()
     try:
         path = f"/organizations/{checked_name(f'{organization}/x')[:-2]}" if organization else ""
@@ -192,12 +203,14 @@ def setup(site: Site, request: Request) -> Response | Safe:
 def setup_done(site: Site, request: Request) -> Response:
     began = auth.open_cookie(site.service, "setup", request.cookies)
     if began is None or not hmac.compare_digest(began["state"].encode(), request.query.get("state", "").encode()):
-        raise Http(403, "This set-up was not started here. Open the set-up address from the log of the service.")
+        raise Http(403, "This set-up was not started here. Start again from the front page.")
+    if not auth.may_set_up(site.service, request.user):
+        raise Http(403, NOT_YOURS)
     try:
         app = site.service.github.finish_manifest(request.query.get("code", ""))
     except ApiError as error:
         log.warning("set-up: %s", error)
-        raise Http(502, "GitHub did not hand over the new app. Open the set-up address again.") from error
+        raise Http(502, "GitHub did not hand over the new app. Open /setup again.") from error
     site.service.audit(None, "setup", "app created", app.slug)
     return redirect(install_url(site), auth.cookie(site.service, "setup", "", 0))
 

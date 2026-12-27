@@ -9,11 +9,11 @@ import threading
 import time
 from pathlib import Path
 
-from . import VERSION, maintenance, relay
+from . import VERSION, auth, maintenance, relay
 from .billing import load_billing
 from .config import Config, ConfigProblem, load
 from .core import Service
-from .crypto import load_vault, setup_token
+from .crypto import load_vault
 from .dashboard import open_site
 from .db import Database
 from .gateway import Server
@@ -57,10 +57,12 @@ def until_stopped(server: Web | Server) -> None:
 
 def serve(service: Service, listen: str) -> None:
     config = service.config
+    if not (config.self_hosted or config.stripe_webhook_secret):
+        raise ConfigProblem("NONSLOP_BILLING=stripe needs STRIPE_WEBHOOK_SECRET (whsec_...)")
     server = Web(address(listen), open_site(service))
     log.info("the pages are at %s", config.url)
     if service.github.app() is None:
-        log.info("first step: open %s/setup?token=%s", config.url, setup_token(config))
+        log.info("first step: create the GitHub App. Its address comes from: %s", auth.SETUP_COMMAND)
     until_stopped(server)
 
 
@@ -70,10 +72,10 @@ def doctor(service: Service) -> list[str]:
     found = [f"Docker: {one}" for one in Runner(config).problems()]
     found += [f"Stripe: {one}" for one in load_billing(service).problems()]
     if service.github.app() is None:
-        found.append(f"GitHub: no app yet, open {config.url}/setup?token={setup_token(config)}")
+        found.append(f"GitHub: no app yet, its address comes from: {auth.SETUP_COMMAND}")
     if time.time() - float(service.db.get("chore:heartbeat") or 0) > WORKER_SILENT:
         found.append("the worker has not been heard from in the last ten minutes")
-    if config.self_hosted and not (config.anthropic_key or config.claude_oauth):
+    if config.self_hosted and not config.lends_key:
         found.append("no model key for everybody: each account has to save its own in its settings")
     if not config.self_hosted:
         found += [f"plans file: {name} is empty" for name in ("operator", "terms_url", "privacy_url", "support_email")
@@ -101,7 +103,8 @@ def parser() -> argparse.ArgumentParser:
             one.add_argument("--target", default="gateway:8788")
     commands.add_parser("worker", help="runs the reviews")
     commands.add_parser("doctor", help="says what is missing")
-    commands.add_parser("setup-link", help="prints the address that creates the GitHub App")
+    commands.add_parser("setup-link", help="prints the address that creates the GitHub App; it works once, for an hour")
+    commands.add_parser("forget-app", help="drops a GitHub App that was deleted at GitHub, so that a new one can be made")
     commands.add_parser("backup", help="writes a backup next to the database")
     commands.add_parser("restore", help="puts a backup in place; stop the service first").add_argument("file", type=Path)
     commands.add_parser("delete", help="deletes an account and all it has").add_argument("login")
@@ -130,7 +133,10 @@ def run(asked: argparse.Namespace) -> int:
         case "worker":
             Worker(service).run()
         case "setup-link":
-            print(f"{config.url}/setup?token={setup_token(config)}")
+            print(auth.setup_link(service))
+        case "forget-app":
+            auth.forget_app(service)
+            print("forgotten. setup-link prints the address for a new one")
         case "delete":
             print(delete(service, asked.login))
         case "doctor":

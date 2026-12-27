@@ -5,12 +5,15 @@ import sqlite3
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
-from importlib import import_module
+
 from pathlib import Path
 from typing import Any
 
+from .config import ConfigProblem
+
 # Text ids are made here and times are seconds since 1970, so neither database needs its own types.
-SCHEMA = """
+# The first entry of MIGRATIONS. Databases with these tables exist, so neither text changes any more: add an entry.
+FIRST = """
 CREATE TABLE IF NOT EXISTS kv (name TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS accounts (
   id TEXT PRIMARY KEY, github_id BIGINT NOT NULL UNIQUE, login TEXT NOT NULL, kind TEXT NOT NULL,
@@ -92,6 +95,17 @@ CREATE TABLE IF NOT EXISTS audit (
   detail TEXT NOT NULL, created DOUBLE PRECISION NOT NULL);
 CREATE INDEX IF NOT EXISTS audit_account ON audit (account_id, created);
 """
+# Money received for a paid period, by Stripe invoice; what a review resolved; the commit of a fork somebody allowed.
+SECOND = """
+CREATE TABLE payments (
+  invoice TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  since DOUBLE PRECISION NOT NULL, until DOUBLE PRECISION NOT NULL, cents BIGINT NOT NULL);
+CREATE INDEX payments_account ON payments (account_id, until);
+ALTER TABLE bugs ADD COLUMN resolved_by TEXT;
+ALTER TABLE pulls ADD COLUMN approved_sha TEXT;
+"""
+MIGRATIONS = (FIRST, SECOND)
+SCHEMA_ROW = "schema"
 
 DEFAULT_SETTINGS = {"on_push": True, "drafts": False, "outside_forks": "ask", "auto_seat": True,
                     "packages": True, "model": "", "review_cap": 0, "retention_days": 0}
@@ -125,8 +139,9 @@ class Database:
     def connect(self) -> Any:
         if self.postgres:
             # Not installed with SQLite: requirements-postgres.txt adds it.
-            psycopg, rows = import_module("psycopg"), import_module("psycopg.rows")
-            return psycopg.connect(self.url, autocommit=True, row_factory=rows.dict_row, connect_timeout=10)
+            import psycopg
+            from psycopg.rows import dict_row
+            return psycopg.connect(self.url, autocommit=True, row_factory=dict_row, connect_timeout=10)
         if self.path is None:
             raise ValueError("a database needs a path or an address")
         conn = sqlite3.connect(self.path, timeout=30, isolation_level=None)
@@ -176,10 +191,17 @@ class Database:
             self.local.open = False
 
     def migrate(self) -> None:
+        """Brings the database to this version's tables in one step, from any earlier version."""
         with self.tx():
-            for statement in SCHEMA.split(";"):
-                if statement.strip():
+            self.run("CREATE TABLE IF NOT EXISTS kv (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            version = int(self.get(SCHEMA_ROW) or 0)
+            if version > len(MIGRATIONS):
+                raise ConfigProblem(f"the database has version {version} and this program knows {len(MIGRATIONS)}: "
+                                    "start the newer version, or restore a backup from before the upgrade")
+            for script in MIGRATIONS[version:]:
+                for statement in filter(str.strip, script.split(";")):
                     self.run(statement)
+            self.put(SCHEMA_ROW, str(len(MIGRATIONS)))
 
     def insert(self, table: str, **values) -> None:
         names = ", ".join(values)

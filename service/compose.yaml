@@ -1,7 +1,6 @@
 # The whole service on one machine. From the repository's root:
 #   docker compose -f service/compose.yaml up -d
-#   docker compose -f service/compose.yaml logs web      (shows the set-up link)
-# Settings are optional at home: copy settings.env.example to settings.env. docs/tools/service.md explains them.
+# and then http://localhost:8080 says what to do next. Settings are optional at home: docs/tools/service.md explains them.
 name: nonslop
 
 x-service: &service
@@ -9,14 +8,24 @@ x-service: &service
   pull_policy: never  # it is built here, by `web`
   restart: unless-stopped
   read_only: true
-  tmpfs: ["/tmp:size=512m"]
+  tmpfs: ["/tmp:size=64m"]
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
   logging: {driver: json-file, options: {max-size: 10m, max-file: "5"}}
 
+# Every program is given its settings by name, so that each has only the secrets it uses. An empty one counts as not set.
+x-environment: &environment
+  NONSLOP_URL: "${NONSLOP_URL:-}"
+  NONSLOP_WEBHOOKS: "${NONSLOP_WEBHOOKS:-}"
+  NONSLOP_DATABASE_URL: "${NONSLOP_DATABASE_URL:-}"
+  NONSLOP_MASTER_KEY: "${NONSLOP_MASTER_KEY:-}"
+  NONSLOP_BILLING: "${NONSLOP_BILLING:-}"
+  NONSLOP_PUSH_DELAY: "${NONSLOP_PUSH_DELAY:-}"
+  # Which model key the gateway has. The others only need to know that there is one.
+  NONSLOP_OWN_KEY: "${NONSLOP_ANTHROPIC_API_KEY:+api}${NONSLOP_CLAUDE_OAUTH_TOKEN:+login}"
+
 x-settings: &settings
-  env_file: [{path: settings.env, required: false}]
-  volumes: ["data:/data"]
+  volumes: ["data:/data", "./config:/opt/service/config:ro"]
 
 services:
   web:
@@ -26,6 +35,10 @@ services:
       dockerfile: service/Dockerfile
       args: {REQUIREMENTS: "${NONSLOP_REQUIREMENTS:-requirements.txt}"}
     command: [serve]
+    environment:
+      <<: *environment
+      STRIPE_SECRET_KEY: "${STRIPE_SECRET_KEY:-}"
+      STRIPE_WEBHOOK_SECRET: "${STRIPE_WEBHOOK_SECRET:-}"
     ports: ["127.0.0.1:${NONSLOP_PORT:-8080}:8080"]
     networks: [front]
     healthcheck:
@@ -41,9 +54,18 @@ services:
     user: "0:0"
     cap_add: [SETUID, SETGID]
     environment:
+      <<: *environment
       NONSLOP_RELAY: "${COMPOSE_PROJECT_NAME:-nonslop}-relay-1"
       NONSLOP_PACKAGES: "${COMPOSE_PROJECT_NAME:-nonslop}-packages-1"
-    volumes: ["data:/data", "/var/run/docker.sock:/var/run/docker.sock"]
+      NONSLOP_WORKERS: "${NONSLOP_WORKERS:-}"
+      NONSLOP_JOB_MEMORY: "${NONSLOP_JOB_MEMORY:-}"
+      NONSLOP_JOB_CPUS: "${NONSLOP_JOB_CPUS:-}"
+      NONSLOP_JOB_DISK: "${NONSLOP_JOB_DISK:-}"
+      NONSLOP_JOB_TIMEOUT: "${NONSLOP_JOB_TIMEOUT:-}"
+      NONSLOP_RUNTIME: "${NONSLOP_RUNTIME:-}"
+      NONSLOP_BACKUP_KEEP: "${NONSLOP_BACKUP_KEEP:-}"
+      STRIPE_SECRET_KEY: "${STRIPE_SECRET_KEY:-}"
+    volumes: ["data:/data", "./config:/opt/service/config:ro", "/var/run/docker.sock:/var/run/docker.sock"]
     networks: [worker]
     depends_on: {web: {condition: service_healthy}, relay: {condition: service_started}, packages: {condition: service_started}}
     stop_grace_period: 30s
@@ -52,6 +74,10 @@ services:
   gateway:
     <<: [*service, *settings]
     command: [gateway]
+    environment:
+      <<: *environment
+      NONSLOP_ANTHROPIC_API_KEY: "${NONSLOP_ANTHROPIC_API_KEY:-}"
+      NONSLOP_CLAUDE_OAUTH_TOKEN: "${NONSLOP_CLAUDE_OAUTH_TOKEN:-}"
     networks: [models, inside]
     depends_on: {web: {condition: service_healthy}}
 

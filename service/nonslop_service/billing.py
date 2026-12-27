@@ -8,7 +8,7 @@ import threading
 import time
 
 from .api import Api, ApiError
-from .config import Config
+from .config import Config, ConfigProblem
 from .core import Service
 
 VERSION = "2024-06-20"
@@ -194,4 +194,8 @@ def checked_seats(seats: int) -> int:
 
 def load_billing(service: Service) -> NoBilling | StripeBilling:
     config: Config = service.config
-    return NoBilling() if config.self_hosted else StripeBilling(service)
+    if config.self_hosted:
+        return NoBilling()
+    if not config.stripe_key.startswith(("sk_test_", "rk_test_", "sk_live_", "rk_live_")):
+        raise ConfigProblem("NONSLOP_BILLING=stripe needs STRIPE_SECRET_KEY (sk_test_...)")
+    return StripeBilling(service)

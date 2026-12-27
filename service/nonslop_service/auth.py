@@ -12,12 +12,14 @@ from .api import Api
 from .core import Service
 from .crypto import b64, digest
 from .config import ConfigProblem
-from .github import OPERATOR_ROW
+from .github import APP_ROW, OPERATOR_ROW
 from .webhooks import gone
 
 SESSION_SECONDS = 24 * 3600
 LOGIN_SECONDS = 600
 SETUP_SECONDS = 3600
+SETUP_ROW = "setup"
+SETUP_COMMAND = "docker compose -f service/compose.yaml exec web python3 -m nonslop_service setup-link"
 
 
 # Cookies
@@ -43,6 +45,42 @@ def open_cookie(service: Service, name: str, cookies: dict[str, str]) -> dict | 
     except ConfigProblem:
         return None
     return values if values["until"] > time.time() else None
+
+
+# First set-up
+
+def setup_link(service: Service) -> str:
+    """The address that creates the GitHub App. It works once and for an hour, and only its hash is kept.
+
+    It goes to the terminal of whoever runs the command and never to a log, which more people can read.
+    """
+    if service.github.app():
+        raise ConfigProblem(f"there is an app already: its owner signs in and opens {service.config.url}/setup to change it. "
+                            "If GitHub no longer has the app, run forget-app first")
+    token = secrets.token_urlsafe(24)
+    service.db.put(SETUP_ROW, json.dumps({"hash": digest(token), "until": time.time() + SETUP_SECONDS}))
+    return f"{service.config.url}/setup?token={token}"
+
+
+def use_setup_link(service: Service, token: str) -> bool:
+    db = service.db
+    with db.tx():
+        kept = json.loads(db.get(SETUP_ROW) or "null")
+        if not kept or kept["hash"] != digest(token) or kept["until"] < time.time() or service.github.app():
+            return False
+        db.run("DELETE FROM kv WHERE name = ?", SETUP_ROW)
+        return True
+
+
+def may_set_up(service: Service, user: dict | None) -> bool:
+    """Until there is an app, whoever has the set-up cookie. After that only its owner: a new app takes over the service."""
+    return service.github.app() is None or (user is not None and is_operator(service, user))
+
+
+def forget_app(service: Service) -> None:
+    with service.db.tx():
+        service.db.run("DELETE FROM kv WHERE name IN (?, ?)", APP_ROW, OPERATOR_ROW)
+        service.audit(None, "operator", "app forgotten")
 
 
 # Signing in

@@ -84,12 +84,8 @@ def keep(path: Path, text: str) -> str:
 
 def load_vault(config: Config) -> Vault:
     """NONSLOP_MASTER_KEY may list several keys, newest first: the first seals, all of them open."""
-    text = config.master_key or keep(config.data / "secrets" / "master", b64(secrets.token_bytes(KEY_BYTES)))
+    text = config.master_key or keep(config.data / "secrets" / "master.key", b64(secrets.token_bytes(KEY_BYTES)))
     return Vault([parse_key(part) for part in text.replace(",", " ").split()])
-
-
-def setup_token(config: Config) -> str:
-    return config.setup_token or keep(config.data / "secrets" / "setup", secrets.token_urlsafe(24))
 
 
 def app_jwt(app_id: str, private_key: str, now: float | None = None) -> str:

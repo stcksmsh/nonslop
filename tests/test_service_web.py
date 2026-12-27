@@ -321,18 +321,30 @@ def test_webhooks_over_http(work: Path) -> None:
 
 
 def test_setup(work: Path) -> None:
-    from service.nonslop_service import github
-    from service.nonslop_service.crypto import setup_token
+    from service.nonslop_service import auth, github
+    from service.nonslop_service.config import ConfigProblem
     site = Site(work)
     site.db.run("DELETE FROM kv")
     site.github.users.clear()
     site.github.user("olga")
     owner = Browser(site)
-    check("before the app exists the front page says what to do", owner.get("/") == 200 and "logs web" in owner.text)
+    check("before the app exists the front page says what to do", owner.get("/") == 200 and "nonslop_service setup-link" in owner.text)
     looks_right("front page without an app", owner)
     check("the set-up is closed without its link", owner.get("/setup") in (403, 404) and owner.get("/setup?token=wrong") in (403, 404), owner.status)
     looks_right("closed set-up", owner)
-    check("its link opens it and leaves the address bar", owner.get(f"/setup?token={setup_token(site.config)}") == 200 and owner.path == "/setup")
+    old, link = (auth.setup_link(site.service).partition("token=")[2] for _ in range(2))
+    check("a new link ends the one before it", Browser(site).get(f"/setup?token={old}") == 403)
+    check("the link is stored as a hash only", link not in str([dict(row) for row in site.db.all("SELECT * FROM kv")]))
+    check("its link opens it and leaves the address bar", owner.get(f"/setup?token={link}") == 200 and owner.path == "/setup")
+    check("the link works once", Browser(site).get(f"/setup?token={link}") == 403)
+    late, late_link = Browser(site), auth.setup_link(site.service).partition("token=")[2]
+    soon, auth.SETUP_SECONDS = auth.SETUP_SECONDS, -1
+    stale = auth.setup_link(site.service).partition("token=")[2]
+    auth.SETUP_SECONDS = soon
+    check("and not after its hour", late.get(f"/setup?token={stale}") == 403 and late.get(f"/setup?token={late_link}") == 403)
+    late.get(f"/setup?token={auth.setup_link(site.service).partition('token=')[2]}")
+    check("a second person with a link got in before there was an app", late.status == 200, late.status)
+    late_state = late.text.partition("/settings/apps/new?state=")[2].partition('"')[0]
     looks_right("set-up", owner)
     state = owner.text.partition("/settings/apps/new?state=")[2].partition('"')[0]
     asked = json.loads(unescape(owner.text.partition('name="manifest" value="')[2].partition('"')[0]))
@@ -345,6 +357,20 @@ def test_setup(work: Path) -> None:
           owner.headers["location"].endswith("/installations/new") and site.service.github.app(), (owner.status, owner.headers))
     stored = str([dict(row) for row in site.db.all("SELECT * FROM kv")])
     check("its secrets are sealed", "PRIVATE KEY" not in stored and FakeGitHub.WEBHOOK_SECRET not in stored)
+    check("a set-up that was open meanwhile cannot replace the app", late.get("/setup") == 403 and
+          late.send("GET", f"/setup/done?code=good-code&state={late_state}") == 403, late.status)
+    try:
+        auth.setup_link(site.service)
+        check("no more links once an app exists", False)
+    except ConfigProblem as problem:
+        check("no more links once an app exists", "already" in str(problem))
+    site.github.user("mallory")
+    check("a signed-in stranger cannot change the app", Browser(site, "mallory").get("/setup") == 403)
+    olga = Browser(site, "olga")
+    check("the operator can", olga.get("/setup") == 200 and "There is an app already" in olga.text, olga.status)
+    looks_right("changing the app", olga)
+    state = olga.text.partition("/settings/apps/new?state=")[2].partition('"')[0]
+    check("and finish it", olga.send("GET", f"/setup/done?code=good-code&state={state}") == 303, olga.status)
     site.close()
 
 

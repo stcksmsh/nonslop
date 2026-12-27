@@ -92,7 +92,7 @@ class Service:
     def month_cap(self, account) -> int | None:
         """What the account may spend on the service's key this month; None is no limit, 0 is not at all."""
         plan = self.config.plan(account["plan"])
-        if not plan.own_key_included or not (self.config.anthropic_key or self.config.claude_oauth):
+        if not plan.own_key_included or not self.config.lends_key:
             return 0
         if self.config.self_hosted:
             return micros(plan.monthly_cap) or None

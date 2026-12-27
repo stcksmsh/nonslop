@@ -55,13 +55,14 @@ class Config:
     data: Path = Path("/data")
     database_url: str = ""
     master_key: str = ""
-    setup_token: str = ""
+
     webhook_mode: str = "push"
     billing: str = "off"
     stripe_key: str = field(default="", repr=False)
     stripe_webhook_secret: str = field(default="", repr=False)
     anthropic_key: str = field(default="", repr=False)
     claude_oauth: str = field(default="", repr=False)
+    own_key: str = ""  # `api` or `login`: which of the two the gateway has, for the programs that do not get it
     github_url: str = "https://github.com"
     github_api: str = "https://api.github.com"
     stripe_api: str = "https://api.stripe.com"
@@ -100,6 +101,11 @@ class Config:
         return self.billing == "off"
 
     @property
+    def lends_key(self) -> bool:
+        """Whether the service has a model key of its own for its accounts."""
+        return bool(self.anthropic_key or self.claude_oauth or self.own_key)
+
+    @property
     def secure(self) -> bool:
         return self.url.startswith("https://")
 
@@ -108,7 +114,7 @@ class Config:
 
 
 TEXT = {"url": "NONSLOP_URL", "database_url": "NONSLOP_DATABASE_URL", "master_key": "NONSLOP_MASTER_KEY",
-        "setup_token": "NONSLOP_SETUP_TOKEN", "webhook_mode": "NONSLOP_WEBHOOKS", "billing": "NONSLOP_BILLING",
+        "own_key": "NONSLOP_OWN_KEY", "webhook_mode": "NONSLOP_WEBHOOKS", "billing": "NONSLOP_BILLING",
         "stripe_key": "STRIPE_SECRET_KEY", "stripe_webhook_secret": "STRIPE_WEBHOOK_SECRET",
         "anthropic_key": "NONSLOP_ANTHROPIC_API_KEY", "claude_oauth": "NONSLOP_CLAUDE_OAUTH_TOKEN",
         "github_url": "NONSLOP_GITHUB_URL", "github_api": "NONSLOP_GITHUB_API", "stripe_api": "NONSLOP_STRIPE_API",
@@ -201,12 +207,8 @@ def check(config: Config) -> None:
         raise ConfigProblem("NONSLOP_ANTHROPIC_API_KEY is not an API key from the Claude Console (sk-ant-api...)")
     if config.self_hosted:
         return
-    if config.claude_oauth:
+    if config.claude_oauth or "login" in config.own_key:
         raise ConfigProblem("NONSLOP_CLAUDE_OAUTH_TOKEN is your personal Claude login. It works for reviews of your "
                             "own projects (NONSLOP_BILLING=off), never for customers. Use an API key.")
-    if not config.stripe_key.startswith(("sk_test_", "rk_test_", "sk_live_", "rk_live_")):
-        raise ConfigProblem("NONSLOP_BILLING=stripe needs STRIPE_SECRET_KEY (sk_test_...)")
     if "_live_" in config.stripe_key[:8] and not config.allow_live:
         raise ConfigProblem("STRIPE_SECRET_KEY is a live key, and allow_live_payments is false in the plans file")
-    if not config.stripe_webhook_secret:
-        raise ConfigProblem("NONSLOP_BILLING=stripe needs STRIPE_WEBHOOK_SECRET (whsec_...)")

@@ -79,6 +79,7 @@ class Worker:
 
     def run(self) -> None:
         """Until SIGTERM. A review that is still running then goes back into the queue."""
+        load_billing(self.service)  # a missing Stripe key must show at the start, not when someone deletes an account
         for name in (signal.SIGTERM, signal.SIGINT):
             signal.signal(name, lambda *_: self.stopping.set())
         threads = [threading.Thread(target=self.loop, args=(("review",),)) for _ in range(self.config.workers)]

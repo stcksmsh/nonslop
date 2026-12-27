@@ -5,6 +5,7 @@ Run: python3 tests/test_service_upkeep.py
 """
 import json
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -13,9 +14,12 @@ import threading
 import time
 from pathlib import Path
 
-from harness import ROOT
+from harness import PLUGIN, ROOT
 from service_checks import check, main
 from service_fakes import Browser, Site, ask, free_port
+
+sys.path.insert(0, str(PLUGIN / "scripts"))
+from guard import SECRET_NAME
 
 DAY = 86400
 TABLES = ("installations", "repos", "memberships", "repo_access", "seats", "pulls", "reviews", "bugs", "jobs", "usage")
@@ -59,9 +63,13 @@ def test_secrets_at_rest(work: Path) -> None:
                          ("the webhook secret", site.github.WEBHOOK_SECRET.encode()), ("the client secret", b"client-secret"),
                          ("a GitHub token", b"ghs_"), ("a review's token", b"nsr_")):
         check(f"the database file does not hold {name}", secret not in held)
-    master = work / "data" / "secrets" / "master"
-    if master.exists():
-        check("only the service can read the master key", master.stat().st_mode & 0o77 == 0)
+    kept = list((work / "data" / "secrets").iterdir())
+    check("the only secret in a file is the master key, which only the service can read",
+          [path.name for path in kept] == ["master.key"] and kept[0].stat().st_mode & 0o77 == 0, kept)
+    examples = [path.name.removesuffix(".example") for path in (ROOT / "service").iterdir() if path.suffix == ".example"]
+    names = [*examples, *(path.name for path in kept)]
+    check("agents are kept from reading it and the settings", len(names) == 2 and
+          all(SECRET_NAME.match(name) for name in names), names)
     site.close()
 
 
@@ -289,6 +297,18 @@ def test_worker_waits_for_docker(work: Path) -> None:
     check("a good host is ready", site.worker.ready.is_set() and json.loads(site.db.get("problems") or "0") == [],
           site.db.get("problems"))
     check("and the review runs there", site.drain() == ["review", "publish"])
+    spools = site.worker.runner.spools
+    check("repositories wait on the data volume, not in memory", spools == site.config.data / "work" and
+          not list(spools.iterdir()), spools)
+    repo = site.db.one("SELECT id, account_id FROM repos")
+    site.db.insert("jobs", id="job_live", kind="review", account_id=repo["account_id"], repo_id=repo["id"], pr=1, state="running",
+                   attempts=2, created=0, run_after=0, payload="{}")
+    for name in ("job_live.2-abc", "job_live.1-abc", "job_dead.1-abc"):
+        (spools / name).mkdir()
+        (spools / name / "spool").write_text("a customer's code")
+    site.worker.sweep()
+    check("what a killed worker left there is removed, a running review's stays",
+          [path.name for path in spools.iterdir()] == ["job_live.2-abc"], list(spools.iterdir()))
     site.close()
 
 
@@ -321,16 +341,22 @@ def test_commands(work: Path) -> None:
            "NONSLOP_URL": f"http://localhost:{port}", "NONSLOP_DOCKER": "/nonexistent/docker"}
     code, link, _ = command(env, "setup-link")
     check("the set-up link", code == 0 and link.startswith(f"http://localhost:{port}/setup?token="), link)
-    check("it stays the same", command(env, "setup-link")[1] == link)
+    before, link = link, command(env, "setup-link")[1]
+    check("each one is new", link != before)
     code, out, _ = command(env, "doctor")
     check("the doctor lists what is missing", code == 1 and all(word in out for word in ("Docker:", "no app yet", "no model key")), out)
+    check("and shows no link itself", "token=" not in out, out)
+    code, out, _ = command(env | {"NONSLOP_OWN_KEY": "api"}, "doctor")
+    check("a program without the model key knows that the gateway has one", "no model key" not in out, out)
     web = start(env, "serve", "--listen", f"127.0.0.1:{port}")
     gateway = start(env, "gateway", "--listen", f"127.0.0.1:{inner}")
     relay = start({"PATH": env["PATH"], "PYTHONPATH": env["PYTHONPATH"]}, "relay", "--listen", f"127.0.0.1:{door}",
                   "--target", f"127.0.0.1:{inner}")
+    said = ""
     try:
         check("the pages answer", wait_for(f"http://localhost:{port}/healthz") == 200)
         check("the set-up page opens with the link", ask(link)[0] in (200, 303))
+        check("once", ask(link)[0] == 403)
         check("and not without", ask(f"http://localhost:{port}/setup")[0] == 403)
         check("the gateway answers through the relay", wait_for(f"http://127.0.0.1:{inner}/healthz") == 200
               and wait_for(f"http://127.0.0.1:{door}/healthz") == 200)
@@ -343,15 +369,81 @@ def test_commands(work: Path) -> None:
     finally:
         for process in (web, gateway, relay):
             process.send_signal(signal.SIGTERM)
-            process.communicate(timeout=20)
+            said += process.communicate(timeout=20)[1]
     check("they stop when asked", web.returncode == gateway.returncode == 0, (web.returncode, gateway.returncode))
+    check("the log never holds a set-up link", "token=" not in said and "setup-link" in said, said[-600:])
+    selling = env | {"NONSLOP_BILLING": "stripe", "STRIPE_SECRET_KEY": "sk_test_x"}
+    code, _, err = command(selling, "serve", "--listen", f"127.0.0.1:{port}")
+    check("pages that sell need the webhook secret", code == 2 and "STRIPE_WEBHOOK_SECRET" in err, err)
+    code, _, err = command(selling | {"STRIPE_SECRET_KEY": ""}, "worker")
+    check("a worker without the Stripe key stops at once", code == 2 and "STRIPE_SECRET_KEY" in err, err)
+    code, out, _ = command(env, "forget-app")
+    check("an app that GitHub no longer has can be forgotten", code == 0 and "setup-link" in out, out)
     code, out, err = command(env, "restore", file)
     check("a restore", code == 0 and out.endswith("restored"), out + err)
     for name, more, word in (("an unknown setting value", {"NONSLOP_BILLING": "paypal"}, "NONSLOP_BILLING"),
                              ("http on the internet", {"NONSLOP_URL": "http://reviews.example"}, "https"),
+                             ("selling without a Stripe key", {"NONSLOP_BILLING": "stripe"}, "STRIPE_SECRET_KEY"),
                              ("a master key that is none", {"NONSLOP_MASTER_KEY": "abc"}, "master key")):
         code, _, err = command(env | more, "doctor")
         check(f"{name} is refused in one line", code == 2 and word in err and "Traceback" not in err, err)
+
+
+def test_secrets_per_program(work: Path) -> None:
+    """Each container is given only the secrets that its program uses."""
+    text = (ROOT / "service" / "compose.yaml").read_text(encoding="utf-8")
+    names = {"ANTHROPIC_API_KEY": {"gateway"}, "CLAUDE_OAUTH_TOKEN": {"gateway"}, "STRIPE_SECRET_KEY": {"web", "worker"},
+             "STRIPE_WEBHOOK_SECRET": {"web"}, "MASTER_KEY": {"x-environment"}}
+    holders: dict[str, set[str]] = {}
+    block = ""
+    for line in text.splitlines():
+        if found := re.match(r"(?:  )?([a-z-]+):", line):
+            block = found[1]
+        elif found := re.match(r" +(?:NONSLOP_)?(\w+(?:KEY|TOKEN|SECRET)): ", line):
+            holders.setdefault(found[1], set()).add(block)
+    check("only the gateway has the model keys, only the pages the webhook secret", holders == names | {
+        "OWN_KEY": {"x-environment"}}, holders)
+    check("no program is given the whole settings file", "env_file" not in text)
+
+
+def test_upgrade(work: Path) -> None:
+    """A database of the first version gets the new tables, keeps its rows, and is refused by an older program."""
+    from service.nonslop_service.config import ConfigProblem
+    from service.nonslop_service.db import FIRST, MIGRATIONS, SCHEMA_ROW, Database
+    site = Site(work)
+    path, url = work / "old.db", ""
+    if server := os.environ.get("NONSLOP_TEST_POSTGRES"):
+        name = f"old_{os.urandom(6).hex()}"
+        site.db.run(f"CREATE DATABASE {name}")
+        path, url = None, f"{server}/{name}"
+    old = Database(path, url)
+    for statement in filter(str.strip, FIRST.split(";")):
+        old.run(statement)
+    old.insert("accounts", id="acc_1", github_id=1, login="olga", kind="user", created=1.0)
+    old.insert("repos", id=5, account_id="acc_1", name="olga/calc", private=0, active=1)
+    old.insert("pulls", repo_id=5, number=1, title="t", author_id=1, author="olga", head_sha="a", state="open",
+               updated=1.0)
+    old.close()
+    starts = [threading.Thread(target=lambda: (one := Database(path, url), one.migrate(), one.close())) for _ in range(6)]
+    for one in starts:  # the programs of a new version all start together
+        one.start()
+    for one in starts:
+        one.join()
+    now = Database(path, url)
+    check("the version is recorded", now.get(SCHEMA_ROW) == str(len(MIGRATIONS)), now.get(SCHEMA_ROW))
+    check("the rows are still there", now.value("SELECT login AS v FROM accounts") == "olga"
+          and now.value("SELECT title AS v FROM pulls") == "t")
+    check("the new columns and tables are usable", now.one("SELECT approved_sha FROM pulls")["approved_sha"] is None
+          and now.all("SELECT resolved_by FROM bugs") == [] and now.all("SELECT * FROM payments") == [])
+    now.put(SCHEMA_ROW, str(len(MIGRATIONS) + 1))
+    try:
+        now.migrate()
+        told = ""
+    except ConfigProblem as problem:
+        told = str(problem)
+    check("an older program does not touch a newer database", "newer version" in told, told)
+    now.close()
+    site.close()
 
 
 def test_relay_limit(work: Path) -> None:

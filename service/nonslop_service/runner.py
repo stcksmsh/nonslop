@@ -7,6 +7,7 @@ relay to the model gateway answers, and the package proxy when the account allow
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import tempfile
 import time
@@ -56,6 +57,8 @@ def size(text: str) -> int:
 class Runner:
     def __init__(self, config: Config) -> None:
         self.config, self.disk = config, size(config.job_disk)
+        # Repositories pass through here on their way into a review, too big for a /tmp that is kept in memory.
+        self.spools = config.data / "work"
         # Docker's client does not hand its environment to the container, but it needs none of the worker's secrets.
         self.env = {name: value for name, value in os.environ.items()
                     if name in ("PATH", "HOME") or name.startswith("DOCKER_")}
@@ -88,7 +91,7 @@ class Runner:
                   alive: Callable[[], bool]) -> str:
         """Feeds `task` to a container and collects its output in `out`; returns the end of what it wrote as errors."""
         started, beaten = time.monotonic(), time.monotonic()
-        with task.open("rb") as given, tempfile.TemporaryFile() as errors:
+        with task.open("rb") as given, tempfile.TemporaryFile(dir=task.parent) as errors:
             try:
                 running = subprocess.Popen(words, env=self.env, stdin=given, stdout=out, stderr=errors)
             except OSError as error:
@@ -100,7 +103,7 @@ class Runner:
                     now = time.monotonic()
                     if now - started > seconds:
                         stop = RunFailed(f"The review took longer than {round(seconds / 60)} minutes.")
-                    elif os.fstat(out.fileno()).st_size > limit or os.fstat(errors.fileno()).st_size > limit:
+                    elif os.fstat(out.fileno()).st_size > limit or os.fstat(errors.fileno()).st_size > MAX_ANSWER:
                         stop = RunFailed("The repository or its output is larger than this service allows.")
                     elif now - beaten > BEAT:
                         beaten = now
@@ -155,7 +158,8 @@ class Runner:
         packages = packages and bool(self.config.packages)
         if packages:
             env = {**env, "HTTPS_PROXY": f"http://{self.config.packages_address}", "NO_PROXY": "relay,localhost,127.0.0.1"}
-        with tempfile.TemporaryDirectory(prefix="nonslop-") as folder:
+        self.spools.mkdir(exist_ok=True, mode=0o700)
+        with tempfile.TemporaryDirectory(prefix=f"{job['id']}.{job['attempts']}-", dir=self.spools) as folder:
             spool, answer = Path(folder, "spool"), Path(folder, "answer")
             with spool.open("wb") as file:
                 file.write(json.dumps({"head": source["head"], "base": source["base"], "bugs": bugs, "command": command,
@@ -191,9 +195,10 @@ class Runner:
     def sweep(self, running: Callable[[], set[str]]) -> int:
         """Removes what a stopped worker left behind; `running` gives `<job>.<attempt>` of what still has a worker.
 
-        It is asked after Docker, so a review that starts meanwhile is not taken for a leftover. The relay's name is part
-        of the label because a second installation may share this Docker host.
+        It is asked last, so a review that starts meanwhile is not taken for a leftover. The relay's name is part of the
+        label because a second installation may share this Docker host.
         """
+        spools = list(self.spools.glob("*"))
         shown = f'{{{{.Name}}}} {{{{.Label "{LABEL}"}}}}'
         found = [(kind, *line.partition(" ")[::2]) for kind, words in (
             ("container", ("ps", "--all", "--format", shown.replace(".Name", ".Names"))),
@@ -203,6 +208,10 @@ class Runner:
         for kind, name, label in found:
             if label.startswith(mine) and label.removeprefix(mine) not in alive:
                 self.docker("rm", "--force", name) if kind == "container" else self.remove_network(name)
+                removed += 1
+        for spool in spools:  # a customer's code, on a disk that outlives the worker
+            if spool.name.rpartition("-")[0] not in alive:
+                shutil.rmtree(spool, ignore_errors=True)
                 removed += 1
         return removed
 
