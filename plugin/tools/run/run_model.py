@@ -7,6 +7,7 @@ import os
 import re
 import signal
 import subprocess
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -92,6 +93,7 @@ class Caller:
     budget: float
     say: Callable[[str], None]
     pause: float = 20.0
+    _lock: threading.Lock = field(default_factory=threading.Lock, init=False)  # calls at the same time share the budget
     _ask: Callable = field(init=False)
     _error: type[Exception] = field(init=False)
 
@@ -99,39 +101,45 @@ class Caller:
         self._ask, self._error = contract()
         os.environ[RUN_VARIABLE] = self.run.mark
 
-    def left(self, role: str) -> float:
-        """What may still be spent. A rest that never yet paid for a call of this role would only be thrown away."""
+    def cap(self, role: str) -> float:
+        """What the next call may cost. A rest that never yet paid for a call of this role would only be thrown away.
+        Never all of it while there is much: a call that ends without a price is counted at its cap."""
         spent = self.run.spent()
         left = self.budget - spent
         before = [c["cost_usd"] for c in self.run.calls() if c.get("role") == role and c.get("cost_usd")]
         if left <= 0 or (before and left < min(before)):
-            raise OverBudget(f"the budget of ${self.budget:.2f} is used up: ${spent:.2f} spent, and the next step "
+            most = "at most " if any(not call.get("cost_usd") for call in self.run.calls()) else ""
+            raise OverBudget(f"the budget of ${self.budget:.2f} is used up: {most}${spent:.2f} spent, and the next step "
                              f"({role}) does not fit in what is left")
-        return left
+        return max(left / 2, min(left, 1.0))
 
     def ask(self, role: str, change: str, prompt: str, *, cwd: Path, tools: list[str], schema: dict,
             turns: int, strong: bool = False) -> Reply:
         """The answer in the form of `schema`. Raises Stop when none can be had. `strong`: by the better model."""
         why, model = "", self.models["strong" if strong else role]
         for attempt in (1, 2):
-            left = self.left(role)
             asked = prompt if attempt == 1 or not why else f"{prompt}\n\nYour last answer could not be used: {why}."
-            number = self.run.start_call(role=role, slice=change, model=model or "default", prompt_chars=len(asked))
+            with self._lock:
+                cap = self.cap(role)
+                number = self.run.start_call(role=role, slice=change, model=model or "default", prompt_chars=len(asked),
+                                             cap_usd=cap)
             started, seconds, answer, why, passing = time.monotonic(), 0.0, None, "", False
             try:
                 answer = self._ask(asked, cwd=cwd, tools=tools, schema=schema, max_turns=turns,
-                                   model=model or None, max_usd=left)
+                                   model=model or None, max_usd=cap)
             except self._error as error:
                 answer, why = getattr(error, "answer", None), str(error)
                 # The more special errors (not logged in, usage limit reached) do not pass by asking again.
                 passing = type(error) is self._error and bool(PASSING.search(why))
             finally:
-                known = {"cost_usd": answer.cost_usd, "input_tokens": answer.input_tokens, "turns": answer.turns,
+                # A price that is missing arrives as 0, and no answer of a model is free.
+                known = {"cost_usd": answer.cost_usd or None, "input_tokens": answer.input_tokens, "turns": answer.turns,
                          "output_tokens": answer.output_tokens} if answer else {}
                 seconds = time.monotonic() - started
-                self.run.end_call(number, seconds=round(seconds, 1), error=why[:300], **known)
-            note = f"answered after {duration(seconds)}" + (
-                f", {known['turns']} turns, ${known['cost_usd'] or 0:.2f}" if known else ", cost unknown")
+                with self._lock:
+                    self.run.end_call(number, seconds=round(seconds, 1), error=why[:300], **known)
+            cost = f"${known['cost_usd']:.2f}" if known.get("cost_usd") else f"cost unknown, at most ${cap:.2f}"
+            note = f"answered after {duration(seconds)}, " + (f"{known['turns']} turns, " if known else "") + cost
             # At the cost cap too, work that was paid for is kept. The next call is the one refused.
             if re.search(r"used all .*turns|cost cap", why):
                 return Reply({}, cut=True, note=note)

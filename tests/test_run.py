@@ -3,16 +3,22 @@
 builder and when it gets a fuller context, the questions a run asks, its budget and its reports.
 Run: python3 tests/test_run.py
 """
+import contextlib
 import json
 import re
 import shutil
 import sys
+import threading
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
-from run_fake import BAD, BASE, GOOD, ROOT, Case, builds, change, check, finding, git, plans, repo, reviews, run_tests
+from run_fake import BAD, BASE, GOOD, PROGRAM, ROOT, Case, builds, change, check, finding, git, plans, repo, reviews, run_tests
 
 sys.path[:0] = [str(ROOT / "plugin" / "tools" / "run"), str(ROOT / "plugin" / "scripts")]
 import run_judge  # noqa: E402
+import run_model  # noqa: E402
+import run_state  # noqa: E402
 from run_publish import plain  # noqa: E402
 
 BRANCH = "nonslop/add-a-shout-function"
@@ -137,6 +143,66 @@ def test_budget(work: Path) -> None:
     check("with more it goes on where it was", out.returncode == 0 and len(case.calls("planner")) == 1, out.stdout + out.stderr)
 
 
+def hurried(case: Case) -> None:
+    """Without the wait before a call that failed is made once more."""
+    case.program.write_text(PROGRAM.replace("sys.exit(", "run_cli.Caller.__init__.__defaults__ = (0,)\nsys.exit("))
+
+
+def test_unpriced(work: Path) -> None:
+    """A call that ends without a price is taken at the most it could have cost, so no number of them passes the cap."""
+    def capped(case: Case) -> float:
+        return sum(float(call["argv"][call["argv"].index("--max-budget-usd") + 1]) for call in case.calls())
+    for name, entry in (("failed", {"fail": "connection error"}), ("a cost of null", {"answer": {}, "cost": None}),
+                        ("a cost of 0", {"answer": {}, "cost": 0})):
+        case = Case(work / name, {"planner": [plans(cost=0.05)], "builder": [{**entry, "repeat": True}]})
+        hurried(case)
+        case.run("--budget", "0.2", "add a shout function")
+        for _ in range(3):
+            out = case.run("--resume")
+        check(f"{name}: calls without a price never pass the cap", capped(case) <= 0.35 + 1e-6 and len(case.calls("builder")) == 1
+              and out.returncode == 1 and "budget" in out.stdout, (capped(case), len(case.calls("builder")), out.stdout))
+        check("... and are shown as at most", "at most $0.20" in out.stdout and "at most $0.20" in case.run("--status").stdout, out.stdout)
+        cost = json.loads(case.run("--resume", "--json").stdout)["cost"]
+        check("... also to a program", cost["at_most_usd"] == 0.2 and cost["cost_usd"] == 0.05
+              and cost["calls_without_a_price"] == 1, cost)
+    case = Case(work / "one of many", {"planner": [plans()], "builder": [{"fail": "connection error"}, builds()], "reviewer": [reviews()]})
+    hurried(case)
+    out = case.run("add a shout function")
+    check("one failed call does not use up a whole budget", out.returncode == 0, out.stdout + out.stderr)
+
+
+def test_calls_at_once(work: Path) -> None:
+    """Calls that run at the same time share the cap, each counted at its own from the moment it starts."""
+    begun, go, caps = threading.Barrier(2, timeout=5), threading.Event(), []
+
+    def ask(_prompt: str, *, max_usd: float, **_: object) -> SimpleNamespace:
+        caps.append(max_usd)
+        go.wait(10)
+        return SimpleNamespace(data={}, cost_usd=0.1, input_tokens=1, output_tokens=1, turns=1)
+
+    run = run_state.Run(work, {})
+    caller = object.__new__(run_model.Caller)
+    caller.__dict__ |= {"run": run, "models": dict.fromkeys(run_model.ROLES, ""), "budget": 3.0, "say": print, "pause": 0,
+                        "_ask": ask, "_error": ValueError, "_lock": threading.Lock()}
+
+    def one() -> None:
+        begun.wait()
+        with contextlib.suppress(run_model.OverBudget):
+            caller.ask("builder", "x", "p", cwd=work, tools=[], schema={"type": "object", "properties": {}}, turns=1)
+    threads = [threading.Thread(target=one) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    until = time.monotonic() + 10
+    while len(caps) < 2 and time.monotonic() < until:
+        time.sleep(0.01)
+    during = run.spent()
+    go.set()
+    for thread in threads:
+        thread.join()
+    check("two calls at once stay under the cap together", len(caps) == 2 and sum(caps) <= 3.0 and during == sum(caps), (caps, during))
+    check("... keep their own numbers, and end at their price", len(run.calls()) == 2 and abs(run.spent() - 0.2) < 1e-9, run.calls())
+
+
 def test_cut_off(work: Path) -> None:
     half = {"greet.py": GOOD["greet.py"]}
     case = Case(work, {"planner": [plans()], "builder": [builds(half, stop="error_max_turns"),
@@ -246,7 +312,7 @@ def test_bad_plan(work: Path) -> None:
 def test_refusals(work: Path) -> None:
     case = Case(work, {})
     for name, args, code, text in (
-            ("no request", [], 2, ""), ("a budget of nothing", ["--budget", "0", "x"], 2, "above 0"),
+            ("no request", [], 2, "say what you want changed"), ("a budget of nothing", ["--budget", "0", "x"], 2, "above 0"),
             ("an unknown role", ["--model", "cook=x", "x"], 2, "--model"),
             ("--check on a resume", ["--resume", "--check", "true"], 2, "--check"),
             ("nothing to resume", ["--resume"], 1, "no run"), ("an unknown run", ["--resume", "nope"], 1, "nope"),

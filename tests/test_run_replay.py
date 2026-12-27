@@ -206,6 +206,15 @@ def test_cap_and_crash(work: Path, built: Replay) -> None:
     done = case.attempt("--setup", "plain", "--each", "1")
     check("the price tells what the killed attempt may have cost", "up to $1.00 for the attempts already made" in done.stdout
           and "--spend 5" in done.stdout, done.stdout)
+    # An answer that does not say what it cost is no free one.
+    silent = Replay(work / "silent", built)
+    silent.script({"plain": [does("four", cost=None), does("three", cost=0)]})
+    done = silent.attempt("--setup", "plain", "--each", "1", "--spend", "2.5")
+    check("calls without a price count at the cap", "Stopped before attempt 3 of 4: up to $2.00" in done.stdout
+          and "cost unknown, at most $1.00" in done.stdout, done.stdout + done.stderr)
+    row = silent.scores()["setups"][0]
+    check("... in the score too", row["cost_usd"] == 0 and row["at_most_usd"] == 2 and row["at_most_usd_per_accepted"] == 1
+          and "per accepted change  at most $1.00" in silent.run("replay", "score", str(silent.tasks)).stdout, row)
     done = case.attempt("--setup", "plain", "--each", "1", "--spend", "3")
     # 1.00 for the killed one, then 0.50 each: after three more the sum is 2.50 and a fourth might pass 3.
     check("the cap counts everything in the folder, and stops before it could be passed",
@@ -215,7 +224,8 @@ def test_cap_and_crash(work: Path, built: Replay) -> None:
     row = case.scores()["setups"][0]
     check("a higher cap goes on from there", done.returncode == 0 and row["accepted"] == 4 and row["cut_off_or_broken"] == 1
           and row["without_a_price"] == 1, done.stdout + str(row))
-    check("the table says that the sum is not whole", "the real sum is higher" in done.stdout, done.stdout)
+    check("the table says that the sum is not whole", "cost                 at most $3.00" in done.stdout
+          and "$2.00 is known" in done.stdout, done.stdout)
 
 
 def test_sealed(work: Path, built: Replay) -> None:
@@ -259,6 +269,9 @@ def test_own_command(work: Path, built: Replay) -> None:
     done = case.attempt("--setup", "silent=true", "--tasks", "1", "--spend", "9", "--each", "2")
     row = next(row for row in case.scores()["setups"] if row["setup"].startswith("silent"))
     check("a command that names no price is marked so", row["without_a_price"] == 1, done.stdout)
+    for wrong in ("NaN", "Infinity", "-3"):
+        done = case.attempt("--setup", f"wrong{len(wrong)}=echo '{{\"cost_usd\": {wrong}}}'", "--tasks", "1", "--spend", "90")
+        check(f"a price of {wrong} is none", "cost unknown, at most $5.00" in done.stdout, done.stdout + done.stderr)
     check("the score warns when none was accepted", "none was accepted" in done.stdout, done.stdout)
 
 

@@ -129,7 +129,8 @@ def change(title: str = "Add a shout function", files: tuple = ("greet.py", "tes
 
 
 def plans(*changes: dict, **more: object) -> dict:
-    return {"answer": {"changes": list(changes) or [change()], **more}}
+    entry = {"cost": more.pop("cost")} if "cost" in more else {}
+    return {**entry, "answer": {"changes": list(changes) or [change()], **more}}
 
 
 def builds(files: dict | None = None, subject: str = "Add a shout function", **more: object) -> dict:

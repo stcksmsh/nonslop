@@ -99,7 +99,8 @@ def test_kill_during_model_call(work: Path) -> None:
         out = case.run("--resume")
         check(f"killed while the {role} was at work, the run goes on", out.returncode == 0 and not whole(case),
               whole(case) + out.stdout + out.stderr)
-        check("... and says that a call's cost is not known", "before saying what it cost" in out.stdout, out.stdout)
+        check("... and says that a call's cost is not known", "before saying what it cost" in out.stdout
+              and "at most $" in out.stdout, out.stdout)
 
 
 def test_only_its_own(work: Path) -> None:

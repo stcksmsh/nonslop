@@ -155,7 +155,7 @@ def build(job: Job, item: dict) -> None:
         if not item["merging"]:  # the base moved again, and the conflict with it
             item |= {"before": before, "answer": {}, "stage": "commit"}
             return
-    job.caller.left("builder")  # before the tree is marked: no money, no edits lost
+    job.caller.cap("builder")  # before the tree is marked: no money, no edits lost
     item |= {"before": before, "unsafe": True}
     job.run.save()
     model = job.caller.models["strong" if full else "builder"]

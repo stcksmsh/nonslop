@@ -68,14 +68,15 @@ class Run:
         return [line for line in out if isinstance(line, dict)]
 
     def calls(self) -> list[dict]:
-        """One entry per call. A call that never ended has no `cost_usd`: it cost something nobody knows."""
+        """One entry per call. One that never ended, or named no price, has no `cost_usd`: it cost up to its `cap_usd`."""
         found: dict[int, dict] = {}
         for line in self._lines():
             found.setdefault(line.get("call", 0), {}).update({k: v for k, v in line.items() if k != "event"})
         return list(found.values())
 
     def spent(self) -> float:
-        return sum(call.get("cost_usd") or 0.0 for call in self.calls())
+        """What the calls cost at most, those still going on included."""
+        return sum(map(price, self.calls()))
 
     @contextlib.contextmanager
     def held(self) -> Iterator[None]:
@@ -87,6 +88,10 @@ class Run:
                 except BlockingIOError:
                     raise Busy(f"run {self.id} is being worked on by another process") from None
             yield
+
+
+def price(call: dict) -> float:
+    return call.get("cost_usd") or call.get("cap_usd") or 0.0
 
 
 def runs_dir(config: dict, main: Path) -> Path:
@@ -125,7 +130,8 @@ def totals(calls: list[dict]) -> dict:
                 "turns": sum(r.get("turns") or 0 for r in rows),
                 "input_tokens": sum(r.get("input_tokens") or 0 for r in rows),
                 "output_tokens": sum(r.get("output_tokens") or 0 for r in rows),
-                "calls_without_a_price": sum(r.get("cost_usd") is None for r in rows)}
+                "at_most_usd": round(sum(map(price, rows)), 6),
+                "calls_without_a_price": sum(not r.get("cost_usd") for r in rows)}
 
     def by(key: str) -> dict:
         names = dict.fromkeys(str(call.get(key) or "") for call in calls)

@@ -268,6 +268,11 @@ def attempts(args: argparse.Namespace) -> int:
         return try_tasks(args, folder, data)
 
 
+def price(attempt: dict) -> float:
+    """What an attempt cost at most: one that was cut off, or made a call without a price, the most it was allowed."""
+    return attempt["each"] if attempt.get("unpriced", True) else attempt["cost_usd"]
+
+
 def try_tasks(args: argparse.Namespace, folder: Path, data: dict) -> int:
     source, chosen = Path(data["repository"]), sorted(args.model)
     tasks = [task for task in data["tasks"] if task["sealed"] == args.sealed][-args.tasks:]
@@ -286,8 +291,7 @@ def try_tasks(args: argparse.Namespace, folder: Path, data: dict) -> int:
     if not wanted:
         say(f"Nothing is left to try with these {len(tasks)} {kind} tasks. See: nonslop run replay score {args.folder}")
         return 0
-    # What was cut off cost something nobody knows: it is taken as the most it can have been.
-    spent = sum(entry["each"] if entry.get("unpriced", True) else entry["cost_usd"] for entry in earlier)
+    spent = sum(map(price, earlier))
     most = len(wanted) * args.each
     say(f"{len(wanted)} attempts: {len({task['id'] for task, _ in wanted})} {kind} tasks, setups "
         f"{', '.join(setup.partition('=')[0] for setup in args.setup)}\n  at most ${args.each:.2f} each, ${most:.2f} together"
@@ -317,9 +321,9 @@ def try_tasks(args: argparse.Namespace, folder: Path, data: dict) -> int:
             return 1
         say(f"\n{number}/{len(wanted)}  {task['id']} with {setup.partition('=')[0]}: {task['title']}")
         entry = attempt(folder, source, task, hidden[task["id"]], setup, args, data["how"], last + number)
-        spent += args.each if entry["unpriced"] else entry["cost_usd"]
-        say(f"  {entry['outcome']}: {' '.join(entry['why'].split())[:300] or 'the hidden tests pass'}\n  ${entry['cost_usd']:.2f}"
-            f"{', and calls without a price' if entry['unpriced'] else ''}, {duration(entry['seconds'])}")
+        spent += price(entry)
+        say(f"  {entry['outcome']}: {' '.join(entry['why'].split())[:300] or 'the hidden tests pass'}\n  {'cost unknown, at most ' if entry['unpriced'] else ''}"
+            f"${price(entry):.2f}, {duration(entry['seconds'])}")
         if entry["outcome"] == "broken":
             raise Stop("the attempt says nothing about the setup and will be made again. Put this right, then give the "
                        f"same command: {' '.join(entry['why'].split())}")
@@ -416,8 +420,8 @@ def asked(prompt: str, repo: Path, args: argparse.Namespace, turns: int, tools: 
         # Out of turns or money it had its chance; without an answer it had none.
         answer, why = getattr(error, "answer", None), str(error)
         outcome = "refused" if re.search(r"used all .*turns|cost cap|no answer within", why) else "broken"
-    cost = answer.cost_usd if answer else None
-    return {"outcome": outcome, "why": why, "cost_usd": cost or 0.0, "unpriced": cost is None,
+    cost = answer.cost_usd if answer else 0.0  # a price that is missing arrives as 0 too
+    return {"outcome": outcome, "why": why, "cost_usd": cost, "unpriced": not cost,
             "turns": answer.turns if answer else 0}
 
 
@@ -442,7 +446,8 @@ def own_command(repo: Path, request: Path, setup: str, args: argparse.Namespace)
                           env={**os.environ, "REPLAY_REQUEST": str(request), "REPLAY_BUDGET": str(args.each)})
     cost = None
     with contextlib.suppress(json.JSONDecodeError, KeyError, TypeError, IndexError, ValueError):
-        cost = max(0.0, float(json.loads(done.stdout.strip().splitlines()[-1])["cost_usd"]))
+        said = float(json.loads(done.stdout.strip().splitlines()[-1])["cost_usd"])
+        cost = said if 0 <= said < math.inf else None
     return {"outcome": "refused" if done.returncode else "ended", "cost_usd": cost or 0.0, "unpriced": cost is None,
             "why": f"it ended with code {done.returncode}" if done.returncode else ""}
 
@@ -482,10 +487,13 @@ def row(sealed: bool, setup: str, names: tuple[str, ...], entries: list[dict]) -
     tried = [entry for entry in entries if counted(entry)]
     accepted = [entry for entry in tried if entry["outcome"] == "accepted"]
     cost = sum(entry.get("cost_usd", 0.0) for entry in entries)
+    most = sum(map(price, entries))
     first = [entry["first"] for entry in tried if entry.get("first") is not None]
     return {"sealed": sealed, "setup": setup, "models": list(names), "tried": sorted(entry["task"] for entry in tried),
             "accepted": len(accepted), "cost_usd": round(cost, 6),
+            "at_most_usd": round(most, 6),
             "usd_per_accepted": round(cost / len(accepted), 6) if accepted else None,
+            "at_most_usd_per_accepted": round(most / len(accepted), 6) if accepted else None,
             "passed_first_time": sum(first) if first else None,
             "median_seconds": statistics.median(entry["seconds"] for entry in tried) if tried else None,
             "cut_off_or_broken": len(entries) - len(tried),
@@ -494,16 +502,19 @@ def row(sealed: bool, setup: str, names: tuple[str, ...], entries: list[dict]) -
 
 def told(found: dict) -> str:
     tries = len(found["tried"])
+    most = "at most " if found["without_a_price"] else ""
+    each = found["at_most_usd_per_accepted"]
     out = [f"  {found['setup']}" + (f" ({', '.join(found['models'])})" if found["models"] else ""),
            f"    accepted             {found['accepted']} of {tries}",
-           f"    cost                 ${found['cost_usd']:.2f}",
-           "    per accepted change  " + ("none was accepted" if found["usd_per_accepted"] is None else f"${found['usd_per_accepted']:.2f}")]
+           f"    cost                 {most}${found['at_most_usd']:.2f}",
+           "    per accepted change  " + ("none was accepted" if each is None else f"{most}${each:.2f}")]
     if found["passed_first_time"] is not None:
         out.append(f"    first time           {found['passed_first_time']} of {tries} passed checks and review without a second try")
     if tries:
         out.append(f"    time                 {duration(found['median_seconds'])} (median)")
     if found["without_a_price"]:
-        out.append(f"    but                  {found['without_a_price']} attempt(s) with calls of unknown cost: the real sum is higher")
+        out.append(f"    but                  {found['without_a_price']} attempt(s) with calls of unknown cost, each counted at its cap; "
+                   f"${found['cost_usd']:.2f} is known")
     if found["cut_off_or_broken"]:
-        out.append(f"    also                 {found['cut_off_or_broken']} cut off or broken, not counted as tried; their known cost is in the sum")
+        out.append(f"    also                 {found['cut_off_or_broken']} cut off or broken, not counted as tried; their cost is in the sum")
     return "\n".join(out)

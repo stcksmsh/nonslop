@@ -44,7 +44,8 @@ def money(run: Run) -> str:
     unknown = cost["calls_without_a_price"]
     return (f"${cost['cost_usd']:.2f} for {count(cost['calls'], 'model call')} and {count(cost['turns'], 'turn')}"
             + (f" ({parts})" if parts else "")
-            + (f"; {count(unknown, 'call')} ended before saying what it cost, so the real sum may be higher" if unknown else ""))
+            + (f"; {count(unknown, 'call')} ended before saying what it cost and {'is' if unknown == 1 else 'are'} counted at "
+               f"the cap: at most ${cost['at_most_usd']:.2f} together" if unknown else ""))
 
 
 def change(item: dict, base: str, run: Run) -> list[str]:
@@ -127,7 +128,9 @@ def overview(runs: list[Run], limit: int = 10) -> str:
     out = []
     for run in runs[-limit:]:
         status, age = now(run), duration(max(0.0, time.time() - run.data["updated"]))
-        out.append(f"{run.id}\n  {status}, {age} ago, ${run.spent():.2f}: {run.data['title']}")
+        cost = totals(run.calls())
+        most = "at most " if cost["calls_without_a_price"] else ""
+        out.append(f"{run.id}\n  {status}, {age} ago, {most}${cost['at_most_usd']:.2f}: {run.data['title']}")
         out += [f"  {STATES[item['stage']].lower()}{', asks you' if item.get('question') else ''}: {item['title']} "
                 f"({item['branch']})" for item in run.data["slices"] if item["stage"] not in run_engine.OVER]
         if asked := questions(run):
