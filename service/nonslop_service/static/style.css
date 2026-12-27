@@ -17,7 +17,7 @@
 
 *, ::before, ::after { box-sizing: border-box; }
 body { margin: 0; background: var(--paper); color: var(--ink); font: 1rem/1.55 var(--body); overflow-wrap: break-word; }
-main, .top, nav, footer { max-width: 62rem; margin: 0 auto; padding: 0 1.25rem; }
+main, .top, nav, footer { width: calc(100% - 2.5rem); max-width: 59.5rem; margin: 0 auto; }
 main { padding-bottom: 3rem; }
 p, ul, ol, dl, pre, table, form { margin: 0 0 1rem; }
 main > p, section > p, article > p, section > ul { max-width: 44rem; }
@@ -46,7 +46,7 @@ nav a:hover, .filters a:hover { border-color: var(--line); color: inherit; }
 nav a[aria-current], .filters a[aria-current] { border-color: var(--red); font-weight: 700; }
 .filters { margin-bottom: 1rem; }
 footer { border-top: 4px solid var(--ink); padding-top: 1rem; padding-bottom: 2rem; color: var(--muted); font-size: 0.875rem; display: flex; flex-wrap: wrap; gap: 0.25rem 1.25rem; }
-.said { border: 2px solid var(--ink); border-left: 10px solid var(--red); padding: 0.75rem 1rem; margin-top: 1.5rem; max-width: 44rem; }
+.said { border: 2px solid var(--ink); border-left: 10px solid var(--red); padding: 0.75rem 1rem; margin: 1.5rem 0; max-width: 44rem; }
 .said p { margin: 0 0 0.75rem; }
 
 /* Forms */
@@ -56,8 +56,10 @@ footer { border-top: 4px solid var(--ink); padding-top: 1rem; padding-bottom: 2r
 .button.light:hover { color: var(--red); }
 .button.danger { background: var(--red); border-color: var(--red); }
 .button.danger:hover { background: var(--ink); border-color: var(--ink); }
-.plain { font: inherit; color: var(--ink); background: none; border: 0; padding: 0.35rem 0; text-decoration: underline 2px var(--red); text-underline-offset: 0.2em; cursor: pointer; }
+.plain { font: inherit; color: var(--ink); background: none; border: 0; padding: 0.35rem 0; min-height: 2.75rem; text-decoration: underline 2px var(--red); text-underline-offset: 0.2em; cursor: pointer; }
 .inline { display: inline; margin: 0; }
+.inline + form { margin-top: 1.5rem; }
+.actions + p { margin-top: 1rem; }
 .actions { display: flex; flex-wrap: wrap; gap: 0.75rem 1.5rem; align-items: center; margin-top: 1.5rem; }
 .field { margin-bottom: 1.25rem; max-width: 30rem; }
 .field label { display: block; font-weight: 700; }

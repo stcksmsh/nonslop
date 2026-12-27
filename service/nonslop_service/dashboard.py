@@ -110,7 +110,7 @@ def overview(site: Site, request: Request) -> Safe:
     else:
         body.append(first_steps(site, request))
     busy = any(one["state"] in ("queued", "running") for one in reviews)
-    return page(request, "Overview", *body, repositories(site, request), heading=mine["login"], refresh=busy)
+    return page(request, "Overview", *body, repositories(site, request), refresh=busy)
 
 
 def first_steps(site: Site, request: Request) -> Safe:
@@ -221,6 +221,8 @@ def review_page(site: Site, request: Request, review_id: str) -> Safe:
 def state_text(review: dict) -> str:
     if review["state"] == "done":
         return f"This review did not finish: {review['reason']}. What is below was finished." if review["reason"] else ""
+    if review["state"] == "cancelled":
+        return f"This review was stopped: {review['reason']}."
     return {"queued": "It starts as soon as a worker is free.", "running": "The code is being read and suspicions are being "
             "tested. That usually takes several minutes."}.get(review["state"], review["reason"] or "")
 
@@ -465,7 +467,7 @@ def seats_block(site: Site, request: Request, mine: dict) -> Safe:
     free = sorted(((str(key), login) for key, login in candidates(site, mine["id"]).items() if key not in held),
                   key=lambda one: one[1].lower())
     base = f"{home(mine)}/team"
-    lines = [row(one["login"], [f"assigned {day(one['created'])}", f"by {one['assigned_by']}"], [
+    lines = [row(one["login"], [f"assigned {day(one['created'])}", "automatically" if one["assigned_by"] == "automatic" else f"by {one['assigned_by']}"], [
         "" if place < mine["seats_paid"] else badge("Not paid for", "bad"),
         button(request, f"{base}/remove", "Free the seat", kind="plain", github_id=one["github_id"])])
         for place, one in enumerate(seats)]
@@ -541,7 +543,7 @@ def settings_page(site: Site, request: Request) -> Safe:
             checkbox("packages", "Let reviews download packages", now["packages"], "Tests often need them. A review "
                      "then reaches the package registries and nothing else."),
             "" if config.self_hosted or mine["kind"] == "user" else
-            checkbox("auto_seat", "Give free seats to new developers by themselves", now["auto_seat"]),
+            checkbox("auto_seat", "Give unused seats to new developers automatically", now["auto_seat"]),
             labelled("model", "Model", select("model", models, now["model"])),
             labelled("review_cap", "Most one review may cost, in dollars", text_input(
                 "review_cap", f"{now['review_cap'] or config.review_cap:g}", "number", min=0, max=100, step="any"),
@@ -552,9 +554,9 @@ def settings_page(site: Site, request: Request) -> Safe:
             submit("Save"))),
         html("<section><h2>Your data</h2><p>Everything the service holds about this account, as one JSON file.</p>"
              '<p><a class="button light" href="{base}/export.json">Download</a></p></section>\n', base=home(mine)),
-        html("<section><h2>Delete the account</h2><p>This removes the app from GitHub, ends a paid plan at once, and deletes "
-             "all reviews, bugs, keys and settings. It cannot be undone. Backups forget them after {days} days.</p>{form}"
-             "</section>\n", days=config.backup_keep, form=form(
+        html("<section><h2>Delete the account</h2><p>This removes the app from GitHub{plan} and deletes all "
+             "reviews, bugs, keys and settings. It cannot be undone. Backups forget them after {days} days.</p>{form}"
+             "</section>\n", days=config.backup_keep, plan=", ends a paid plan at once" if site.billing.on else "", form=form(
                  request, f"{home(mine)}/delete", labelled("name", f"Type {mine['login']} to confirm", text_input(
                      "name", "", autocomplete="off", required="required")), submit("Delete everything", "button danger"))))
 

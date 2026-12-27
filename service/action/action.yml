@@ -1,0 +1,108 @@
+name: nonslop
+description: Looks for bugs in a pull request and shows each one with a command that fails.
+branding:
+  icon: check-square
+  color: red
+
+inputs:
+  anthropic_api_key:
+    description: Your Anthropic API key, from a repository secret.
+    default: ""
+  claude_code_oauth_token:
+    description: Instead of a key, the token that `claude setup-token` prints, from a repository secret.
+    default: ""
+  model:
+    description: The model to use, as `claude --model` takes it. Empty means the engine's default.
+    default: ""
+  max_cost:
+    description: The most one review may cost, in dollars.
+    default: "6"
+  max_minutes:
+    description: Stop after this many minutes and show what was found until then.
+    default: "40"
+  comment:
+    description: Write the bugs as review comments ("true") or only into the job's summary ("false").
+    default: "true"
+  fail_on_bugs:
+    description: Let the check fail when a bug is proven ("true" or "false").
+    default: "true"
+  github_token:
+    description: Used only to read and write comments. The job needs `pull-requests:write`.
+    default: ${{ github.token }}
+
+outputs:
+  result:
+    description: Path of the review as JSON. Empty when nothing was reviewed.
+    value: ${{ steps.review.outputs.result }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check the setup
+      id: setup
+      shell: bash
+      env:
+        EVENT: ${{ github.event_name }}
+        HAS_LOGIN: ${{ inputs.anthropic_api_key != '' || inputs.claude_code_oauth_token != '' }}
+        BASE: ${{ github.event.pull_request.base.sha }}
+        HEAD: ${{ github.event.pull_request.head.sha }}
+      run: |
+        stop() { echo "::error title=nonslop::$1"; exit 1; }
+        # pull_request_target would hand secrets to a job that works on a stranger's code.
+        [ "$EVENT" = pull_request ] || stop "This action works on the pull_request event only, not on $EVENT."
+        if [ "$HAS_LOGIN" != true ]; then
+          echo "::notice title=nonslop::Not reviewed: there is no key. GitHub gives no secrets to pull requests from forks."
+          exit 0
+        fi
+        python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 11))' || stop "Python 3.11 or newer is needed."
+        git cat-file -e "$BASE^{commit}" && git cat-file -e "$HEAD^{commit}" ||
+          stop "The commits are not here. Give actions/checkout 'fetch-depth: 0'."
+        if git config --get-regexp 'extraheader$' > /dev/null; then
+          stop "The checkout keeps a GitHub token. Give actions/checkout 'persist-credentials: false'."
+        fi
+        echo "go=true" >> "$GITHUB_OUTPUT"
+
+    - name: Install Claude Code
+      if: steps.setup.outputs.go == 'true'
+      shell: bash
+      # Away from the checkout, whose .npmrc belongs to the pull request.
+      working-directory: ${{ runner.temp }}
+      run: npm install --global --prefix "$RUNNER_TEMP/nonslop-claude" @anthropic-ai/claude-code@2.1.358
+
+    # This step has the model login and no GitHub token. The code of the pull request runs in the engine's sandbox.
+    - name: Review
+      id: review
+      if: steps.setup.outputs.go == 'true'
+      shell: bash
+      env:
+        KEY: ${{ inputs.anthropic_api_key }}
+        LOGIN: ${{ inputs.claude_code_oauth_token }}
+        MODEL: ${{ inputs.model }}
+        MAX_COST: ${{ inputs.max_cost }}
+        MAX_MINUTES: ${{ inputs.max_minutes }}
+        BASE: ${{ github.event.pull_request.base.sha }}
+        HEAD: ${{ github.event.pull_request.head.sha }}
+      run: |
+        # An empty variable would count as a login that does not work.
+        if [ -n "$KEY" ]; then export ANTHROPIC_API_KEY="$KEY"; else export CLAUDE_CODE_OAUTH_TOKEN="$LOGIN"; fi
+        unset KEY LOGIN
+        export PATH="$RUNNER_TEMP/nonslop-claude/bin:$PATH"
+        options=(--json --max-cost "$MAX_COST" --max-minutes "$MAX_MINUTES")
+        [ -z "$MODEL" ] || options+=(--model "$MODEL")
+        result="$RUNNER_TEMP/nonslop-result.json"
+        echo "result=$result" >> "$GITHUB_OUTPUT"
+        code=0
+        python3 "$GITHUB_ACTION_PATH/../../plugin/cli/nonslop" prove "$BASE..$HEAD" "${options[@]}" > "$result" || code=$?
+        # 1 means a bug was shown or the review did not finish; the next step tells them apart.
+        [ "$code" -le 1 ] || exit "$code"
+
+    - name: Show the result
+      if: steps.review.outcome == 'success'
+      shell: bash
+      env:
+        TOKEN: ${{ inputs.github_token }}
+        RESULT: ${{ steps.review.outputs.result }}
+        HEAD: ${{ github.event.pull_request.head.sha }}
+        COMMENT: ${{ inputs.comment }}
+        FAIL: ${{ inputs.fail_on_bugs }}
+      run: python3 -I "$GITHUB_ACTION_PATH/post.py"

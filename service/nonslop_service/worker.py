@@ -216,21 +216,8 @@ class Worker:
                         output={"title": title, "summary": render.cut(text, render.LIMIT)})
         mine = [bug for bug in bugs if bug["review_id"] == review["id"]]
         if review["state"] == "done" and mine:
-            self.comment(job, review, repo["name"], api, mine)
-
-    def comment(self, job: dict, review, name: str, api, bugs: list[dict]) -> None:
-        marker = f"<!-- nonslop:review:{review['id']} -->"
-        lines = self.github.commentable(api, name, review["pr"])
-        text, inline = render.review(bugs, lines, marker, self.footer)
-        if self.github.posted_review(api, name, review["pr"], marker) or not self.queue.beat(job):
-            return
-        try:
-            self.github.post_review(api, name, review["pr"], text, review["head_sha"], inline)
-        except ApiError as error:
-            if error.status != 422 or not inline:
-                raise
-            # The line belongs to an older commit and is no longer part of the diff.
-            self.github.post_review(api, name, review["pr"], render.review(bugs, {}, marker, self.footer)[0])
+            self.github.post_findings(api, repo["name"], review["pr"], review["head_sha"], mine,
+                                      f"<!-- nonslop:review:{review['id']} -->", self.footer, lambda: self.queue.beat(job))
 
     def footer(self, bug: dict) -> str:
         return (f"[Details]({self.config.url}/r/{bug['review_id']}). Wrong? "

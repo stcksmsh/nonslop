@@ -12,7 +12,7 @@ from .api import ApiError
 from .config import ConfigProblem
 from .core import dollars
 from .crypto import github_signature_ok, setup_token, stripe_signature_ok
-from .github import checked_name
+from .pulls import checked_name
 from .views import NAME, ago, badge, code, count, empty, home, labelled, link, page, row, rows, table, text_input, tiles
 from .web import Http, Request, Response, Safe, Site, html, redirect, route
 
@@ -81,7 +81,7 @@ def pricing(site: Site, request: Request) -> Safe:
 
     def price(plan) -> str:
         if not plan.seat_price:
-            return "Free"
+            return "$0"
         return f"{dollars(round(plan.seat_price * 1_000_000))} per developer and month" if plan.stripe_price else "Not for sale yet"
 
     def limits(plan) -> list[str]:
@@ -235,9 +235,9 @@ def operator(site: Site, request: Request) -> Safe:
                                                               ago(one["created"])]) for one in failed])
              if failed else empty("None.")),
         html("<section><h2>Accounts</h2>{found}</section>\n", found=table(
-            ["Account", "Plan", "Paid seats", "Reviews", "Since"],
-            [[one["login"], config.plan(one["plan"]).name, one["seats_paid"], one["reviews"], ago(one["created"])]
-             for one in accounts]) if accounts else empty("None yet.")),
+            ["Account", *([] if config.self_hosted else ["Plan", "Paid seats"]), "Reviews", "Since"],
+            [[one["login"], *([] if config.self_hosted else [config.plan(one["plan"]).name, one["seats_paid"]]),
+              one["reviews"], ago(one["created"])] for one in accounts]) if accounts else empty("None yet.")),
         html("<p>{badge} Reviews and findings of other accounts are not shown here.</p>\n", badge=badge("Private")))
 
 

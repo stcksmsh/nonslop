@@ -1,5 +1,6 @@
 """The pieces pages are made of: the frame, tiles, lists, forms and the words for each state. No scripts, no inline styles."""
 import json
+import re
 import shlex
 import time
 from collections.abc import Iterable
@@ -27,6 +28,7 @@ REVIEW_STATES = {"queued": "Waiting", "running": "Running", "skipped": "Not revi
                  "failed": "Failed"}
 CAUSES = {"opened": "pull request opened", "pushed": "new commit", "recheck": "new commit, earlier bugs only",
           "merge": "merged, earlier bugs only"}
+CODE = re.compile(r"`([^`\n]+)`")
 
 
 # The frame
@@ -285,5 +287,7 @@ def proof(bug: dict) -> list[Safe]:
 
 
 def paragraphs(text: str) -> list[Safe]:
-    return [html("<p>{part}</p>\n", part=part) for part in text.split("\n\n") if part.strip()]
+    return [html("<p>{part}</p>\n", part=[html("<code>{code}</code>", code=bit) if place % 2 else bit
+                                         for place, bit in enumerate(CODE.split(part))])
+            for part in text.split("\n\n") if part.strip()]
 

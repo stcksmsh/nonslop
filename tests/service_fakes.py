@@ -369,6 +369,9 @@ class FakeGitHub(Fake):
             return self.check_call(method, rest, body) if need("checks", "write") else refused
         if match := re.fullmatch(r"pulls/(\d+)/reviews", rest):
             return self.post(self.reviews, method, repo, int(match[1]), body) if need("pull_requests") else refused
+        if match := re.fullmatch(r"pulls/(\d+)/comments", rest):
+            posted = self.reviews.get((repo["id"], int(match[1])), [])
+            return 200, [{"user": review["user"], **one} for review in posted for one in review.get("comments") or ()]
         if match := re.fullmatch(r"issues/(\d+)/comments", rest):
             return self.post(self.comments, method, repo, int(match[1]), body) if need("issues") else refused
         return 404, {"message": f"the fake has no {method} {rest}"}
