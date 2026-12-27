@@ -3,6 +3,7 @@ import json
 import urllib.error
 import urllib.request
 from collections.abc import Mapping
+from typing import Any
 from urllib.parse import urlencode, urlsplit
 
 from . import VERSION
@@ -34,7 +35,7 @@ class Api:
         self.base, self.headers, self.timeout = base.rstrip("/"), dict(headers or {}), timeout
 
     def call(self, method: str, path: str, *, body: object = None, form: Mapping | None = None,
-             headers: Mapping[str, str] | None = None):
+             headers: Mapping[str, str] | None = None) -> Any:
         target = f"{self.base}{path}"
         if not path.startswith("/") or urlsplit(target).netloc != urlsplit(self.base).netloc or \
                 any(ch <= " " or ch == "\\" for ch in path) or "/.." in path:

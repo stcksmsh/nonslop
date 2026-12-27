@@ -1,11 +1,13 @@
 """What GitHub tells the app: each signed delivery takes effect once, in one transaction with the record of it."""
 import json
+import logging
 import re
 import time
 
 from .core import GRACE_DAYS, Service
 from .crypto import digest
 
+log = logging.getLogger(__name__)
 COMMAND = re.compile(r"/nonslop\s+(review|stop|false-alarm|help)\b[ \t]*(\S*)")
 MAX_WAITING_COMMANDS = 20
 OPENS = ("opened", "reopened", "ready_for_review")
@@ -177,6 +179,6 @@ def poll(service: Service) -> int:
             receive(service, str(item["event"]), str(item["guid"]), body)
         except BadPayload as error:
             service.db.insert("deliveries", digest=digest(body), delivery=str(item["guid"]), received=time.time())
-            print(f"skipped a delivery from GitHub: {error}", flush=True)
+            log.warning("skipped a delivery from GitHub: %s", error)
         handled += 1
     return handled

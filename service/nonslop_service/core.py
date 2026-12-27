@@ -144,11 +144,14 @@ class Service:
                     "updated = excluded.updated", repo_id, pull["number"], str(pull["title"])[:300],
                     pull["user"]["id"], pull["user"]["login"], state, pull["head"]["sha"], time.time())
 
-    def check_access(self, account, repo) -> None:
-        if account["delete_after"]:
+    def check_access(self, account, repo) -> int:
+        """The installation that gives the app access to this repository."""
+        if account["delete_after"] is not None:
             raise Refusal("This account is being deleted.", quiet=True)
-        if not repo["active"] or self.installation(account["id"]) is None:
+        installation = self.installation(account["id"])
+        if not repo["active"] or installation is None:
             raise Refusal("The app has no access to this repository.", quiet=True)
+        return installation
 
     def admit(self, account, repo, pull: dict, cause: str, now: float) -> None:
         """Raises a Refusal unless this pull request may be reviewed now. The worker asks again before it starts."""

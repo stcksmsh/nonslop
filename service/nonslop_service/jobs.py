@@ -61,8 +61,12 @@ class Queue:
                            "AND attempts = ? AND state IN ('queued', 'running')", state, error and error[:500],
                            time.time(), job["id"], job["attempts"]).rowcount == 1
 
-    def retry(self, job, error: str, wait: float = 0, now: float | None = None, final: bool = False) -> str:
-        """Queues a failed job again, or gives up on it: `queued`, `cancelled`, `failed`, or `lost` to another worker."""
+    def retry(self, job, error: str, wait: float = 0, now: float | None = None, final: bool = False,
+              reason: str = "") -> str:
+        """Queues a failed job again, or gives up on it: `queued`, `cancelled`, `failed`, or `lost` to another worker.
+
+        `error` is for the operator, `reason` for the pull request when it may not show the error itself.
+        """
         now = now or time.time()
         with self.db.tx():
             row = self.db.one("SELECT * FROM jobs WHERE id = ? AND attempts = ? AND state = 'running'",
@@ -77,8 +81,14 @@ class Queue:
             state = "cancelled" if row["cancel"] else "failed"
             self.finish(row, state, row["error"] if row["cancel"] else error)
             if row["kind"] == "review":
-                self.close_review(row, state, error)
+                self.close_review(row, state, reason or error)
             return state
+
+    def drop(self, job, state: str, reason: str) -> None:
+        """Ends a review job that will not run after all; its review becomes `skipped` or `cancelled`."""
+        with self.db.tx():
+            if self.finish(job, "cancelled", reason):
+                self.close_review(job, state, reason)
 
     def close_review(self, row, state: str, reason: str) -> None:
         """Ends a review that has no result and has its check updated, so the pull request never waits for nothing."""

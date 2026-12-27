@@ -121,6 +121,10 @@ class GitHub:
             self.tokens[key] = (made["token"], time.time() + 55 * 60)
         return made["token"]
 
+    def forget_tokens(self) -> None:
+        with self.lock:
+            self.tokens.clear()
+
     def repo(self, installation: int, repo: int, **permissions: str) -> Api:
         token = self.token(installation, repo, **permissions)
         return Api(self.config.github_api, HEADERS | {"Authorization": f"Bearer {token}"})
@@ -159,7 +163,7 @@ class GitHub:
         found = api.call("GET", f"/repos/{checked_name(name)}/commits/{checked_sha(head)}/check-runs?filter=all&per_page={PAGE}")
         return next((run["id"] for run in found["check_runs"] if run.get("external_id") == external_id), None)
 
-    def save_check(self, api: Api, name: str, run: int | None, **fields) -> int:
+    def save_check(self, api: Api, name: str, run: int | None, /, **fields) -> int:
         path = f"/repos/{checked_name(name)}/check-runs"
         if run:
             return api.call("PATCH", f"{path}/{int(run)}", body=fields)["id"]

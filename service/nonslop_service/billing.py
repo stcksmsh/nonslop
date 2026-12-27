@@ -37,6 +37,9 @@ class NoBilling:
     def cancel(self, account) -> None:
         """Nothing was ever charged."""
 
+    def refresh(self, account) -> None:
+        """Nothing to copy."""
+
     def receive(self, body: bytes) -> str:
         return "ignored"
 
@@ -107,6 +110,15 @@ class StripeBilling:
             except ApiError as error:
                 if error.status != 404:
                     raise
+
+    def refresh(self, account) -> None:
+        """Copies what Stripe has now, for events that never came: once a day, and when someone returns from paying."""
+        if not account["stripe_customer"]:
+            return
+        with self.lock:
+            found = self.api.call("GET", f"/v1/subscriptions?customer={account['stripe_customer']}&status=all&limit=20")
+            for subscription in sorted(found["data"], key=lambda one: one["status"] not in PAYING):
+                self.copy(subscription)
 
     def receive(self, body: bytes) -> str:
         """Handles an event whose signature is already checked: `done`, `repeat` or `ignored`."""

@@ -149,8 +149,8 @@ class Runner:
     def run(self, job: dict, source: dict, bugs: list[dict], command: list[str], env: dict[str, str], packages: bool,
             alive: Callable[[], bool]) -> Outcome:
         """`source` says what to fetch (url, token, head, base, depth); an empty `command` only runs the bugs' proofs."""
-        label, started = f"{job['id']}.{job['attempts']}", time.monotonic()
-        name = f"nonslop-{label.replace('_', '-').replace('.', '-')}"
+        name, started = f"nonslop-{job['id'].replace('_', '-')}-{job['attempts']}", time.monotonic()
+        label = f"{self.config.relay}/{job['id']}.{job['attempts']}"
         packages = packages and bool(self.config.packages)
         if packages:
             env = {**env, "HTTPS_PROXY": f"http://{self.config.packages_address}", "NO_PROXY": "relay,localhost,127.0.0.1"}
@@ -186,18 +186,21 @@ class Runner:
         return Outcome(findings, {str(bug): str(verdict) for bug, verdict in verdicts.items()}, seconds)
 
     def sweep(self, running: set[str]) -> int:
-        """Removes what a stopped worker left behind. `running` holds the labels of the jobs that still have a worker."""
-        removed = 0
+        """Removes what a stopped worker left behind; `running` holds `<job>.<attempt>` of what still has a worker.
+
+        The relay's name is part of the label because a second installation may share this Docker host.
+        """
+        removed, mine = 0, f"{self.config.relay}/"
         shown = f'{{{{.Names}}}} {{{{.Label "{LABEL}"}}}}'
         for line in self.docker("ps", "--all", "--filter", f"label={LABEL}", "--format", shown).stdout.splitlines():
             name, _, label = line.partition(" ")
-            if label not in running:
+            if label.startswith(mine) and label.removeprefix(mine) not in running:
                 self.docker("rm", "--force", name)
                 removed += 1
         shown = shown.replace(".Names", ".Name")
         for line in self.docker("network", "ls", "--filter", f"label={LABEL}", "--format", shown).stdout.splitlines():
             name, _, label = line.partition(" ")
-            if label not in running:
+            if label.startswith(mine) and label.removeprefix(mine) not in running:
                 self.remove_network(name)
                 removed += 1
         return removed
@@ -219,7 +222,7 @@ class Runner:
                          "--tmpfs", "/nonslop-box:exec,nosuid,nodev")
                 name = f"nonslop-probe-{os.getpid()}"
                 with answer.open("wb") as file:
-                    self.container(name, self.words(name, "probe.0", "none", extra, "probe"), task, file, MAX_ANSWER, 120,
+                    self.container(name, self.words(name, "probe", "none", extra, "probe"), task, file, MAX_ANSWER, 120,
                                    lambda: True)
                 if json.loads(answer.read_bytes())["code"] != 0:
                     return ["the sandbox inside the review container does not work"]

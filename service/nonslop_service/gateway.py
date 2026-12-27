@@ -5,12 +5,12 @@ budget still allows, books the most a call can cost before it starts and the rea
 """
 import http.client
 import json
+import logging
 import secrets
 import socketserver
 import sys
 import threading
 import time
-import traceback
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlsplit
 
@@ -19,6 +19,7 @@ from .core import Service, day_start, month_start
 from .crypto import digest
 from .db import new_id
 
+log = logging.getLogger(__name__)
 MAX_BODY = 40 * 1024 * 1024
 MAX_CALLS = 64
 LEAST_OUTPUT = 1024
@@ -91,7 +92,7 @@ class Gateway:
     def left(self, token: dict) -> int:
         """What this call may cost, by the tightest cap. Read anew each time, so a smaller plan counts at once."""
         now, account = time.time(), self.service.account(token["account_id"])
-        if account is None or account["delete_after"]:
+        if account is None or account["delete_after"] is not None:
             raise Refused(401, "authentication_error", "This account is being deleted.")
         spent = self.db.value("SELECT COALESCE(SUM(cost), 0) AS v FROM usage WHERE review_id = ?", token["review_id"])
         rest = [token["cap"] - int(spent)]
@@ -322,4 +323,4 @@ class Server(socketserver.ThreadingMixIn, HTTPServer):
     def handle_error(self, request, client_address) -> None:
         """A connection that broke is the container's business; anything else must be seen."""
         if not isinstance(sys.exc_info()[1], OSError):
-            traceback.print_exc()
+            log.exception("a model call broke")
