@@ -29,6 +29,12 @@ Start here. Pick the group, read the **Covers** and **Read when** cells, and ope
 | [docs/reference/compatibility.md](reference/compatibility.md) | the complete list of the stable and experimental surface (commands, hooks, skills, agents, `.nonslop.toml` keys, environment variables, exit codes) and the versioning policy; tests/test_surface.py checks it against the code. | you add, rename or remove a command, hook, config key or environment variable, or need to know whether a behavior may change in a release. | `tests/test_surface.py`, `plugin/hooks/hooks.json`, `plugin/cli/nonslop`, `plugin/scripts/*.py`, `plugin/templates/nonslop.toml`, `plugin/templates/nonslop.reference.toml`, `plugin/.claude-plugin/plugin.json`, `plugin/skills/*/SKILL.md`, `plugin/agents/*.md`, `plugin/tools/slopstop/slop.py`, `plugin/templates/settings.json` |
 | [docs/reference/smoke-eval.md](reference/smoke-eval.md) | the smoke eval suite in plugin/evals/ (what each case plants and which hook it targets), the commands for a capped cheap run and a full run with `claude plugin eval`, how to read cost and tokens per case, an estimated cost per case, what the smoke cannot show, and how to check which credential a run used. | you run, change or add a smoke eval case, or read the result of a smoke run. | `plugin/evals/**`, `tests/test_evals.py` |
 
+## Tools
+
+| Doc | Covers | Read when | Code |
+|---|---|---|---|
+| [docs/tools/run.md](tools/run.md) | `nonslop run`: what it does with a request, its commands and options, its questions, budget and resume, where it keeps its records, its limits, and `nonslop run replay`, which measures setups on a repository's own merged changes. | you want a change made without steering a coordinator session, a run stopped or asks you something, you want to compare the cost of setups, or you change plugin/tools/run. | `plugin/tools/run/**` |
+
 ## Decisions
 
 | Doc | Covers | Read when | Code |
