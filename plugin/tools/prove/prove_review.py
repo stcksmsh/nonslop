@@ -12,7 +12,7 @@ import model
 import prove_prompts as ask
 import prove_stack
 from prove_run import Bench, Outcome, Proof, clean, excerpt, read_proof
-from prove_store import Meter, Stopped, in_parallel
+from prove_store import Fatal, Meter, Stopped, in_parallel
 from prove_target import FileChange, Target
 
 READ = ("Read", "Grep", "Glob")
@@ -82,6 +82,7 @@ class Review:
         self.claims: list[Claim] = []
         self.notes: list[str] = []
         self.readers = 1
+        self.unanswered: list[str] = []  # steps the model gave no answer for, so nobody knows what they would find
         self.about = self._about()
 
     # ---- what every prompt starts with ----
@@ -126,6 +127,7 @@ class Review:
             answer = self.meter.ask(f"reading ({angle})", prompt, cwd=self.view, schema=ask.CANDIDATES,
                                     most=min(self.meter.cap * 0.6 / self.readers, 3.0), tools=READ)
         except model.ModelError as e:
+            self.unanswered.append(f"the reader for {angle}")
             self.notes.append(f"The reader for {angle} failed: {e}")
             return []
         found = [claim for item in self._items(answer.data, "findings") if (claim := self._claim(item, angle))]
@@ -175,6 +177,10 @@ class Review:
                 jobs.append((angle, f"<diff>\n{whole}</diff>"))
         self.readers = len(jobs) + self.depth.again
         found = [claim for claims in in_parallel(self._read, jobs, self.jobs) for claim in claims or []]
+        if len(self.unanswered) == len(jobs):
+            self.meter.stop("no reader got an answer")  # ends the installation too
+            raise Fatal(f"Nothing was reviewed, because the model answered no reader. {self.notes[-1]}\nCheck that `claude -p hello` "
+                        "works here, then give the same command again.")
         if self.depth.again:
             listed = "\n\n".join(f"- {claim.text()}" for claim in found) or "Nothing was found."
             again = in_parallel(self._read, [("gaps", f"<diff>\n{whole}</diff>\n\n<found>\n{listed}\n</found>")], 1)[0]
@@ -256,6 +262,8 @@ class Review:
             try:
                 answer = self._next_try(task, history, news, session)
             except model.ModelError as e:
+                if claim.result == "not-tried":
+                    self.unanswered.append(f"the proof of \"{claim.title}\"")
                 claim.reason = claim.reason or f"The model gave no usable answer: {e}"
                 return
             session = answer.session_id or None
@@ -332,6 +340,7 @@ class Review:
             answer = self.meter.ask("checking proofs", "\n\n".join(parts), cwd=self.view, schema=ask.JUDGEMENT, most=0.5,
                                     tools=READ, max_turns=30)
         except model.ModelError:
+            self.unanswered.append(f"the check of \"{claim.title}\"")
             return ""
         reply = answer.data if isinstance(answer.data, dict) else {}
         reason = clean(str(reply.get("reason") or "")).strip()
@@ -374,6 +383,7 @@ class Review:
             answer = self.meter.ask("checking the rest", f"{self.about}\n\nYour task: {ask.SHORT.format(most=most)}\n\n"
                                     f"<claims>\n{listed}\n</claims>", cwd=self.view, schema=ask.SHORTLIST, most=1.0, tools=READ)
         except model.ModelError as e:
+            self.unanswered.append("the last check of the bugs that could not be shown")
             self.notes.append(f"The bugs that could not be shown were not checked a second time, so they are not listed: {e}")
             return
         for item in self._items(answer.data, "keep")[:most]:
@@ -405,4 +415,5 @@ class Review:
             return str(e)
         finally:
             self.notes += self.bench.notes
-        return self.meter.stopping or self.meter.used_up
+        missing = f"the model gave no answer for {', '.join(self.unanswered)}" if self.unanswered else ""
+        return self.meter.stopping or self.meter.used_up or missing

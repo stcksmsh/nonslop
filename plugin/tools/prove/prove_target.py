@@ -14,7 +14,7 @@ from typing import Any
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parents[1] / "scripts")]
 
-from prove_store import Fatal, cache_root, digest
+from prove_store import Fatal, Usage, cache_root, digest
 
 nonslop_config = importlib.import_module("nonslop_config")  # in another directory, where type checkers do not look
 
@@ -135,7 +135,7 @@ def _origin(cwd: Path) -> tuple[str, str, str]:
     code, url = nonslop_config.git_out(["remote", "get-url", "origin"], cwd)
     found = re.search(r"(?:([\w.-]+)(?::\d+)?[/:](?:.*/)?)?([\w.-]+)/([\w.-]+?)(?:\.git)?/?$", url) if code == 0 else None
     if not found:
-        raise Fatal("This repository has no `origin` on GitHub, so the number does not say which pull request is meant. "
+        raise Usage("This repository has no `origin` on GitHub, so the number does not say which pull request is meant. "
                     "Give its full address, https://github.com/<owner>/<repository>/pull/<number>.")
     host = found[1] if found[1] and "github" in found[1] else "github.com"
     return host, found[2], found[3]
@@ -190,13 +190,13 @@ def _ends(top: Path, wanted: str | None) -> tuple[str, str]:
     elif wanted:
         head_name = wanted
     if base_name is None:
-        raise Fatal(f"There is no branch `{default}` to compare with. Say what to compare: `nonslop prove <base>..<head>`.")
+        raise Usage(f"There is no branch `{default}` to compare with. Say what to compare: `nonslop prove <base>..<head>`.")
     # A branch that exists only on the remote is meant when no local one has the name.
     base_name, head_name = (f"origin/{name}" if _commit(top, name) is None and _commit(top, f"origin/{name}") else name
                             for name in (base_name, head_name))
     for name in (base_name, head_name):
         if _commit(top, name) is None:
-            raise Fatal(f"`{name}` is not a branch, tag or commit here. Give a range such as `main..my-branch`, a pull request "
+            raise Usage(f"`{name}` is not a branch, tag or commit here. Give a range such as `main..my-branch`, a pull request "
                         "number, or nothing to review the current branch.")
     return base_name, head_name
 
@@ -204,12 +204,12 @@ def _ends(top: Path, wanted: str | None) -> tuple[str, str]:
 def _local(cwd: Path, wanted: str | None, dirty: bool) -> Target:
     top = nonslop_config.worktree_root(cwd)
     if top is None:
-        raise Fatal(f"{cwd} is not in a git repository. Go to a project, or give the address of a pull request.")
+        raise Usage(f"{cwd} is not in a git repository. Go to a project, or give the address of a pull request.")
     if _commit(top, "HEAD") is None:
         raise Fatal("This repository has no commits yet, so there is nothing to compare with.")
     base_name, head_name = _ends(top, wanted)
     if dirty and head_name != "HEAD":
-        raise Fatal("--dirty adds the uncommitted changes of the current branch, so the range must end at HEAD.")
+        raise Usage("--dirty adds the uncommitted changes of the current branch, so the range must end at HEAD.")
     head = _commit(top, head_name) or ""
     base = _merge_base(top, _commit(top, base_name) or "", head, (base_name, head_name))
     code, branch = nonslop_config.git_out(["symbolic-ref", "--short", "-q", "HEAD"], top)
@@ -238,7 +238,7 @@ def find(cwd: Path, wanted: str | None, dirty: bool) -> Target:
     pull = re.fullmatch(r"(?:([\w.-]+)/([\w.-]+)#|#?)(\d{1,7})", wanted or "")
     address = PULL_URL.fullmatch(wanted or "")
     if (pull or address) and dirty:
-        raise Fatal("--dirty reviews the uncommitted changes in this directory, and does not go with a pull request.")
+        raise Usage("--dirty reviews the uncommitted changes in this directory, and does not go with a pull request.")
     if address:
         return _pull(address[1].removeprefix("www."), address[2], address[3], int(address[4]))
     if not pull:
@@ -246,7 +246,7 @@ def find(cwd: Path, wanted: str | None, dirty: bool) -> Target:
     if pull[1]:
         return _pull("github.com", pull[1], pull[2], int(pull[3]))
     if nonslop_config.worktree_root(cwd) is None:
-        raise Fatal("This is not a git repository, so the number does not say which pull request is meant. Give its full "
+        raise Usage("This is not a git repository, so the number does not say which pull request is meant. Give its full "
                     "address, https://github.com/<owner>/<repository>/pull/<number>.")
     return _pull(*_origin(cwd), int(pull[3]))
 

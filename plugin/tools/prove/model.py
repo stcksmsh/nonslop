@@ -157,7 +157,7 @@ def ask(prompt: str, *, cwd: Path, tools: list[str], schema: dict | None = None,
         _running.discard(proc.pid)
     reply = _parse(out)
     if not reply:
-        said = (err.strip() or out.strip())[-500:]
+        said = (err.strip() or out.strip())[-500:] or "it printed nothing"
         if "unknown option" in said:
             raise ModelUnusable(f"This needs a newer Claude Code: run `claude update`. It said: {said}")
         raise _failure(f"the model program failed with code {proc.returncode}: {said}")

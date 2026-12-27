@@ -22,7 +22,7 @@ import prove_stack
 import prove_target
 from prove_review import DEPTHS, Review
 from prove_run import Bench, clean
-from prove_store import Fatal, Meter, digest, opened, read_json, write_json
+from prove_store import Fatal, Meter, Usage, digest, opened, read_json, write_json
 
 sandbox = importlib.import_module("sandbox")
 
@@ -190,7 +190,7 @@ def cmd_prove(argv: list[str]) -> int:
             say(f"written to {prove_report.post(target, prove_report.markdown(report))}")
     except Fatal as e:
         print(f"nonslop prove: {e}", file=sys.stderr)
-        return 1
+        return 2 if isinstance(e, Usage) else 1
     except KeyboardInterrupt:
         print("nonslop prove: stopped. The same command goes on from here.", file=sys.stderr)
         return 130

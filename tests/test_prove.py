@@ -39,15 +39,21 @@ if kind == "findings":
     angle = next(name for name, words in {"lines": "line by line, every file", "flow": "by what people do",
                  "guards": "broken protection", "contracts": "no longer fit", "gaps": "Find what they missed"}.items()
                  if words in prompt)
+    if angle in plan.get("broken", []):
+        sys.exit("overloaded")
     data = {"findings": plan["read"].get(angle, [])}
 elif kind == "groups":
     data = {"groups": plan.get("groups", [])}
 elif kind == "decision":
+    if title in plan.get("broken", []):
+        sys.exit("overloaded")
     tries = plan["prove"].get(title) or [{"decision": "cannot", "reason": "needs a real shop"}]
     data = tries[min(int(turn), len(tries) - 1)]
 elif kind == "verdict":
     data = plan.get("judge", {}).get(title, {"verdict": "real", "severity": "high", "reason": "It breaks a caller."})
 else:
+    if "rest" in plan.get("broken", []):
+        sys.exit("overloaded")
     numbers = re.findall(r"\\[(\\d+)\\] (.*)", prompt.split("<claims>")[1])
     data = {"keep": [{"number": int(n), "reason": "Line 1 shows it."} for n, t in numbers if t in plan.get("keep", [])]}
 print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "", "structured_output": data,
@@ -303,6 +309,32 @@ def limits(work: Path) -> None:
           and "not finished" in out, (running.returncode, out, err))
 
 
+def unanswered(work: Path) -> None:
+    """What the model did not answer was not reviewed, and must not look as if it was."""
+    play = Play(work, "unanswered")
+    commit(play.repo, {"shop.py": OLD}, "Start")
+    commit(play.repo, {"shop.py": NEW}, "Faster")
+    readers = ["lines", "flow", "guards", "contracts"]
+    play.plan(broken=readers)
+    done = play.prove("HEAD~1..HEAD")
+    check("no reader answered: no result, and the reason", done.returncode == 1 and not done.stdout
+          and "Nothing was reviewed" in done.stderr and "overloaded" in done.stderr, done.stdout + done.stderr)
+    title = "first crashes on an empty list"
+    play.plan(read={"lines": [claim(title, 2)]}, prove={title: [proof(CRASH)]}, broken=["flow", title])
+    part = play.report("HEAD~1..HEAD")
+    check("one reader and one proof without an answer: not finished", part["exit"] == 1 and part["complete"] is False
+          and "the reader for flow" in part["stopped"] and title in part["stopped"], part)
+    calls = len(play.calls())
+    play.plan(read={"lines": [claim(title, 2)]}, prove={title: [proof(CRASH)]})
+    whole = play.report("HEAD~1..HEAD")
+    check("the same command asks only for what is missing", whole["complete"] is True and results(whole) == {title: "proven"}
+          and [call["kind"] for call in play.calls()[calls:]] == ["findings", "decision", "verdict"], play.calls()[calls:])
+    play.plan(read={"lines": [claim("needs a shop", 2)]}, broken=["rest"])
+    late = play.report("HEAD~1..HEAD", "--fresh")
+    check("nor is it finished when the bugs without a proof were not checked", late["exit"] == 1 and late["complete"] is False
+          and "last check" in late["stopped"], late)
+
+
 def hostile(work: Path) -> None:
     """A project that attacks whoever reviews it."""
     play = Play(work, "hostile")
@@ -372,6 +404,8 @@ def messages(work: Path) -> None:
     (play.repo / "shop.py").write_text(NEW)
     says("uncommitted work is pointed out", "--dirty", said())
     says("an unknown name", "is not a branch", said("nope"))
+    check("a wrong command is exit 2, a review that cannot be made 1", play.prove("nope").returncode == 2
+          and play.prove("--dirty", NONSLOP_MODEL_CMD="no-such-claude").returncode == 1)
     says("no model program", "Install Claude Code", said("--dirty", NONSLOP_MODEL_CMD="no-such-claude"))
     says("no sandbox", "there is none here", said("--dirty", NONSLOP_SANDBOX="docker", DOCKER_HOST="unix:///nowhere"))
     says("a wrong option", "invalid amount", said("--max-cost", "free"))
@@ -388,6 +422,7 @@ def body(work: Path) -> None:
         return
     verdicts(work)
     limits(work)
+    unanswered(work)
     hostile(work)
     messages(work)
 

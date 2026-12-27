@@ -31,6 +31,10 @@ class Fatal(RuntimeError):
     """Nothing useful can be done. Its text tells the user what to do."""
 
 
+class Usage(Fatal):
+    """The command asks for something that cannot be meant."""
+
+
 # ---- files ----
 
 def cache_root() -> Path:
