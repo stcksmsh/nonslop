@@ -2635,7 +2635,7 @@ def judged_advice(fs: list[Finding], diffs: dict[str, FileDiff], root: Path, cfg
     kept = []
     for f in fs:
         d = diffs.get(f.file)
-        if f.sev != "block" and d and f.rule in advice.LEAVE_ALONE:
+        if f.sev != "block" and d:
             if f.file not in places:
                 try:
                     lines = (root / f.file).read_text(errors="replace").splitlines()
@@ -2643,7 +2643,7 @@ def judged_advice(fs: list[Finding], diffs: dict[str, FileDiff], root: Path, cfg
                     lines = []
                 places[f.file] = advice.Place(f.file, lang_of(f.file, root), lines, d.added, len(d.removed),
                                               is_test_path(f.file), cfg["large_file_lines"])
-            if not advice.worth_saying(f.rule, f.line, places[f.file], blocked.get(f.file, set())):
+            if f.rule != "stray-file" and advice.written_by_a_tool(places[f.file]) or not advice.worth_saying(f.rule, f.line, places[f.file], blocked.get(f.file, set())):
                 continue
         kept.append(f)
     return advice.joined(kept)
