@@ -336,7 +336,10 @@ def local_check(repo: Repo, config: dict, command: str) -> tuple[Callable[[str],
         if not failures:
             return Outcome(True)
         (folder / "failure.txt").write_text("\n".join(failures) + "\n", encoding="utf-8")
-        return Outcome(False, failures[0].splitlines()[0], str(folder))
+        why = failures[0].splitlines()[0]
+        if command:  # as it was typed, without the shell around it
+            why = why.replace(config["commands"]["check"], command)
+        return Outcome(False, why, str(folder))
 
     return check, command or ", ".join(str(config.get("commands", {}).get(name, name)) for name in names)
 

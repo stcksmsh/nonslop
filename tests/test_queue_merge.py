@@ -66,8 +66,9 @@ def splitting(work: Path) -> None:
     check("in a group of eight, only the change that breaks it is set aside", done.returncode == 1
           and [one["name"] for one in found["aside"]] == ["c5"] and len(found["ready"]) == 7, done.stdout + done.stderr)
     check("with fewer runs than testing each one alone", found["tests"] < 8, found["tests"])
-    check("the reason and a log are kept", "the checks fail" in found["aside"][0]["aside"]
-          and Path(found["aside"][0]["log"]).is_dir(), found["aside"])
+    why = found["aside"][0]["aside"]
+    check("the reason names the command as it was typed, and a log is kept", f"`{CHECK}`" in why and "sh -c" not in why
+          andPath(found["aside"][0]["log"]).is_dir(), found["aside"])
     tree = git(repo, "ls-tree", "--name-only", found["commit"]).split()
     check("the tested commit holds the seven and not the eighth", "bad" not in tree and all(f"{name}.txt" in tree for name in names
                                                                                             if name != "c5"), tree)
