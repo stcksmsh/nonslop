@@ -6,6 +6,8 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+from oldnew.sources import MODULE_LEVEL
+
 SHOWN_DIFFERENCES, SHOWN_LINES, SHOWN_MISSED = 12, 12, 8
 NOT_PROOF = "This is evidence, not proof: it says what was tried, and an input nobody tried can still differ."
 NEVER_SEEN = ("Not looked at in any comparison: the network and other programs (calls to them are stopped), threads, "
@@ -66,7 +68,8 @@ def headline(result: dict) -> str:
 def gaps(result: dict) -> list[str]:
     """What the comparison did not cover, in full sentences."""
     said = []
-    never = sorted(set(result.get("changed", [])) - set(result.get("called", [])) - set(result.get("calls_by_name", {})))
+    never = sorted(set(result.get("changed", [])) - set(result.get("called", [])) - set(result.get("calls_by_name", {}))
+                   - {MODULE_LEVEL})
     if never and result["verdict"] not in ("refused",):
         said.append(f"Changed, but not called directly (only through the functions listed above, if at all): "
                     f"{', '.join(never)}.")
@@ -205,20 +208,31 @@ def differences(page: Page, result: dict) -> None:
             page.add("p", f"{len(found) - SHOWN_DIFFERENCES} more are in the JSON output.")
 
 
+def advice(result: dict) -> str:
+    """What helps when nothing says which side is right: often no caller ever passes such an input."""
+    if result.get("as_program") or Path(result["path"]).suffix != ".py" or not any(
+            each["side"] == "unclear" and each.get("script") for each in result.get("differences", [])):
+        return ""
+    return ("If no caller passes such an input, say so with a type annotation in both versions: inputs that do not fit "
+            "the annotations are not counted.")
+
+
 def evidence(page: Page, result: dict) -> None:
     page.add("p", headline(result))
     page.add("p", tried(result))
     if result["verdict"] == "no difference found":
         page.add("p", NOT_PROOF)
     differences(page, result)
+    page.add("p", advice(result))
     calls = result.get("calls_by_name") or {}
     strength = (result.get("strength") or {}).get("by_definition") or {}
     if calls or (strength and not result.get("as_program")):
         page.add("h3", "What was called")
         names = sorted(calls.keys() | strength.keys(), key=lambda name: -calls.get(name, 0))
-        page.add("table", (("function", "calls", "planted faults exposed"), [
-            (f"`{name}`", f"{calls[name]:,}" if name in calls else "only through others",
-             "{} of {}".format(*strength[name]) if name in strength else "none planted") for name in names]))
+        rows = [(f"`{name}`", f"{calls[name]:,}" if name in calls else "only through others",
+                 "{} of {}".format(*strength[name]) if name in strength else "none planted") for name in names]
+        columns = 3 if strength else 2
+        page.add("table", (("function", "calls", "planted faults exposed")[:columns], [row[:columns] for row in rows]))
     missed = (result.get("strength") or {}).get("not_caught") or []
     if missed and result["verdict"] != "different":
         page.add("h3", "Planted faults the inputs did not expose")
@@ -385,13 +399,15 @@ def terminal(result: dict) -> str:
             lines.append(f"      looks wrong: {SIDES[each['side']]}; {each['why']}")
     if result["verdict"] == "slower" and result["speed"].get("worst_input"):
         lines += ["", f"    {cut(result['speed']['worst_input'])}"]
+    if hint := advice(result):
+        lines += ["", f"  {hint}"]
     more = len(result.get("differences", [])) - 5
     if more > 0:
         lines.append(f"\n    {more} more; see --report or --json")
     unusual = result.get("on_unusual_inputs") or []
     if unusual:
-        lines += ["", f"  {count(len(unusual), 'more difference')} only on inputs the code was probably not made for, not counted; "
-                      f"for example {cut(unusual[0]['input'], 120)}"]
+        lines += ["", f"  {count(len(unusual), 'more difference')} only on inputs the code was probably not made for, not "
+                      "counted; for example:", *(f"    {text}" for text in unusual[0]["input"].splitlines()[:SHOWN_LINES])]
     said = tried(result)
     lines += ["", f"  {said}"] if said else []
     if result["verdict"] == "no difference found":

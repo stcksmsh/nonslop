@@ -245,7 +245,7 @@ class Comparison:
             returns = self.plan.returns.get(target_of(case, step)) if difference.what == "result" else None
             side, why = judge.verdict(difference.what, difference.texts, None, returns, broken)
         return {"input": show_case(case), "step": step + 1, "steps": len(case), "what": difference.what,
-                "old": difference.texts[0], "new": difference.texts[1], "side": side, "why": why,
+                "old": in_words(difference.texts[0]), "new": in_words(difference.texts[1]), "side": side, "why": why,
                 "times_seen": difference.count, "target": target_of(case, step),
                 "script": reproducer(case, self.old_version.module)}
 
@@ -308,7 +308,9 @@ class Comparison:
             self.measure_speed()
             self.try_slow_ones_again()
         self.result["differences"] = promised + self.described(self.search.found, ENOUGH_DIFFERENCES, 0.4)
-        self.result["on_unusual_inputs"] = self.described(self.search.unusual, MOST_UNUSUAL, 0.1)
+        counted = {report["input"] for report in self.result["differences"]}
+        self.result["on_unusual_inputs"] = [report for report in self.described(self.search.unusual, MOST_UNUSUAL, 0.1)
+                                            if report["input"] not in counted]
         self.facts()
 
     def described(self, differences: dict[tuple, Difference], most: int, share: float) -> list[dict]:
@@ -356,6 +358,10 @@ class Comparison:
                 worker.close()
         self.result["seconds"] = round(time.monotonic() - self.started, 1)
         return self.result
+
+
+def in_words(text: str) -> str:
+    return text.replace("raises crash", "raises TypeError or AttributeError")
 
 
 def largest(case: tuple) -> int:

@@ -15,6 +15,7 @@ TEXTUAL = ("str", "match", "chars", "json")
 LISTS = {"list": ("list",), "vtuple": ("tuple",), "iter": ("iter",), "set": ("set", "fset"), "fset": ("set", "fset")}
 VALUES = {"int": (int,), "float": (int, float, complex), "bytes": (bytes,), "bool": (bool,), "none": (type(None),)}
 MADE_ITERATOR = ("made", "iterator")
+PLAIN = ("or", (("str",), ("float",), ("bytes",), ("bool",), ("none",)))
 Named = tuple[tuple[str, tuple], ...]
 
 
@@ -62,6 +63,21 @@ def fits_inside(shape: tuple, recipe: tuple, exact: bool) -> bool:
         return all(fits(shape[1], key, exact) and fits(shape[2], item, exact) for key, item in recipe[1])
     known = dict(shape[1])
     return all(key[0] == "v" and fits(known.get(key[1], ("any",)), item, exact) for key, item in recipe[1])
+
+
+def closed(shape: tuple) -> tuple:
+    """The shape with plain values only for fields of a dict or record that nothing in the code asks more of."""
+    if shape[0] == "record":
+        return "record", tuple((key, field(inner)) for key, inner in shape[1])
+    if shape[0] == "dict":
+        return "dict", shape[1], field(shape[2])
+    if shape[0] in ("or", "tuple"):
+        return shape[0], tuple(map(closed, shape[1]))
+    return (shape[0], closed(shape[1])) if shape[0] in LISTS else shape
+
+
+def field(shape: tuple) -> tuple:
+    return PLAIN if shape[0] in ("any", "same") else closed(shape)
 
 
 def holds_lists(shape: tuple) -> bool:
@@ -178,6 +194,8 @@ class Meant:
         """A one-shot iterator, a float where whole numbers fit too, or a collection where nothing asks for one."""
         if not param.evidence:
             return recipe[0] != "v"
+        if recipe != param.default and not any(fits(closed(shape), recipe, False) for shape in param.evidence):
+            return True
         kinds = {shape[0] for shape in param.evidence}
         return (recipe[0] == "iter" or recipe == MADE_ITERATOR) and len(kinds) > 1 or (
             recipe[0] == "v" and type(recipe[1]) is float and "int" in kinds)

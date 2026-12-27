@@ -7,7 +7,7 @@ from collections.abc import Callable
 
 from .generate import Generator
 from .meant import UNUSUAL, Meant
-from .recipes import step_inputs, walk
+from .recipes import drop_step, step_inputs, walk
 from .worker import Worker
 
 BATCH_SECONDS = 0.3
@@ -34,8 +34,10 @@ class Difference:
     counts: bool = True  # False when the code does not seem to be meant for the input
 
     def signature(self) -> tuple:
-        return (NUMBER.sub("", self.what), target_of(self.case, self.step), *(kind_of(text) for text in self.texts),
-                self.counts)
+        return *self.form(), self.counts
+
+    def form(self) -> tuple:
+        return NUMBER.sub("", self.what), target_of(self.case, self.step), *map(kind_of, self.texts)
 
 
 def target_of(case: tuple, index: int) -> str:
@@ -163,12 +165,25 @@ class Search:
     def examine(self, case: tuple, look_often: bool) -> bool:
         """Notes the difference, if any; False when the case is set aside as one the code is not meant for."""
         difference = self.look(case, look_often)
+        if difference and not difference.counts:
+            difference = self.without_the_rest(difference)
         counts = difference is None or difference.counts
         self.examined += counts
         self.set_aside += not counts
         if difference:
             self.note(difference, self.found if counts else self.unusual)
         return counts
+
+    def without_the_rest(self, difference: Difference) -> Difference:
+        """Drops steps the difference does not need: an odd input there says nothing about the one that shows it."""
+        for index in range(difference.step - 1, -1, -1):
+            less = drop_step(difference.case, index)
+            found = self.look(less, difference.look_often) if less else None
+            if found and found.form() == difference.form():
+                difference = found
+                if found.counts:
+                    break
+        return difference
 
     def note(self, difference: Difference, found: dict[tuple, Difference]) -> None:
         case, look_often = difference.case, difference.look_often

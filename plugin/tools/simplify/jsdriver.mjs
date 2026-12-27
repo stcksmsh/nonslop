@@ -832,7 +832,8 @@ class Comparison {
       Object.assign(result, { inputs: this.ran, calls: this.calls, inputs_from_tests: 0, outcomes: this.outcomes, calls_by_name: this.byName,
         skipped_too_slow_in_old: this.limited, skipped_changing_answers: this.unstable })
       result.differences = [...promised, ...await this.described(this.found, ENOUGH, 0.4)]
-      result.on_unusual_inputs = await this.described(this.unusual, 3, 0.1)
+      const counted = new Set(result.differences.map((each) => each.input))
+      result.on_unusual_inputs = (await this.described(this.unusual, 3, 0.1)).filter((each) => !counted.has(each.input))
       if (result.differences.length || this.found.size) return { ...result, verdict: 'different' }
       if (result.speed && result.speed.worst_ratio > job.max_slowdown) return { ...result, verdict: 'slower',
         reason: `the new version takes ${result.speed.worst_ratio} times as long on some input (${job.max_slowdown} is allowed)` }

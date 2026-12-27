@@ -202,11 +202,17 @@ def no_false_alarms(work: Path) -> None:
              "        if row['name'] != '':\n            found.append(row['name'])\n    return found\n")
     fewer = ("import json\n\n\ndef names(path: str) -> list[str]:\n    with open(path) as file:\n"
              "        return [row['name'] for row in json.load(file)['rows'] if row['name'] != '']\n")
-    write(work, {"sizes.py": sizes, "sizes2.py": short, "names.py": names, "names2.py": fewer,
+    rows = ("def owners(rows):\n    found = []\n    for row in rows:\n        if row['owner'] not in found:\n"
+            "            found.append(row['owner'])\n    found.sort()\n    return found\n")
+    write(work, {"sizes.py": sizes, "sizes2.py": short, "names.py": names, "names2.py": fewer, "rows.py": rows,
+                 "rows2.py": "def owners(rows):\n    return sorted({row['owner'] for row in rows})\n",
+                 "rows3.py": "def owners(rows):\n    return sorted({row['owner'] for row in rows if row['owner']})\n",
                  "names3.py": fewer.replace(" if row['name'] != ''", " if row['name'].strip()")})
     for old, new, wanted, why in (
             ("sizes.py", "sizes2.py", "no difference found", "lists nested deeper than the annotation says do not count"),
             ("names.py", "names2.py", "no difference found", "code that reads JSON gets files it can use"),
+            ("rows.py", "rows2.py", "no difference found", "a list in a field that nothing asks a list for does not count"),
+            ("rows.py", "rows3.py", "different", "a field left out when it is empty"),
             ("names.py", "names3.py", "different", "a mistake that shows only with a fitting JSON file")):
         _, data = compared(work, old, new, "--seconds", "20")
         check(why, data["results"][0]["verdict"] == wanted, data["results"][0])
