@@ -10,13 +10,13 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import keep_sources  # noqa: E402
 from keep_change import accept, add_item, inside_agent, retire  # noqa: E402
-from keep_check import count, notes, problems, replay, requirement_line, unmet_text  # noqa: E402
+from keep_check import (SHORT, count, missing_lines, notes, problems, replay, requirement_line,  # noqa: E402
+                        unmet_text)
 from keep_learn import freeze_all, is_open_check, learn_file, learn_text, open_checks  # noqa: E402
 from keep_store import KEEP, KeepError, Store, call_of, digest, dump, find_root, slug  # noqa: E402
 
 SPECS = r"(?:readme|spec\w*|requirements?|prd|usage|task|request)\.(?:md|markdown|rst|txt)"
 NOT_SPECS = {"requirements.txt"}
-SHORT = 12  # lines of a list that is cut in the middle of a longer report
 
 ABOUT = """Remembers what the program does right, and says so when it no longer does.
 
@@ -254,17 +254,6 @@ def model_lines(made: list[dict], refused: list[str], cost: float) -> list[str]:
         if "why" in one:
             lines += [f"  may be a bug: {one['check']['title']}: {one['why']}", *(f"    {line}" for line in one["lines"])]
     return lines + [f"  not run: {why}" for why in refused]
-
-
-def missing_lines(store: Store, missing: dict[str, dict]) -> list[str]:
-    if not missing:
-        return []
-    lines = [f"{count(len(missing), 'requirement')} without a check:",
-             *(f"  {requirement_line(store, name)}" for name in list(missing)[:SHORT])]
-    if len(missing) > SHORT:
-        lines.append(f"  and {len(missing) - SHORT} more: nonslop keep list --open")
-    return [*lines, f"Tie a check to one with `nonslop keep add --proves {next(iter(missing))} -- COMMAND`; one that no "
-            "run can show: `nonslop keep retire ID --because WHY`"]
 
 
 # -- add

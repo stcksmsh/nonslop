@@ -150,9 +150,43 @@ def well_formed(check: object) -> bool:
                for step in check["step"])
 
 
-class Store:
+class Local:
+    """What keep remembers on this machine about the project at `root`, outside the record."""
+
     def __init__(self, root: Path) -> None:
         self.root = root
+
+    def local(self) -> Path:
+        """The folder: in the repository's own .git, so every worktree shares it."""
+        common = git(["rev-parse", "--path-format=absolute", "--git-common-dir"], self.root)
+        if common:
+            return Path(common) / "nonslop-keep"
+        state = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state"
+        return Path(state) / "nonslop" / "keep" / digest(str(self.root))[:16]
+
+    def on_branch(self, name: str) -> str:
+        """The state `name` of the branch that is checked out: what the program does on one says nothing about another."""
+        branch = git(["symbolic-ref", "-q", "HEAD"], self.root) or str(self.root)
+        return f"{name}-{digest(branch)[:12]}"
+
+    def state(self, name: str) -> dict:
+        try:
+            found = json.loads((self.local() / f"{name}.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return found if isinstance(found, dict) else {}
+
+    def save_state(self, name: str, data: dict) -> None:
+        path = self.local() / f"{name}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fresh = path.with_suffix(f".{os.getpid()}")
+        fresh.write_text(json.dumps(data), encoding="utf-8")
+        fresh.replace(path)
+
+
+class Store(Local):
+    def __init__(self, root: Path) -> None:
+        super().__init__(root)
         self.folder = root / KEEP
         self.checks: dict[str, dict] = {}
         self.requests: dict[str, dict] = {}
@@ -262,14 +296,6 @@ class Store:
 
     # -- what stays on this machine
 
-    def local(self) -> Path:
-        """A folder outside the record: in the repository's own .git, so every worktree shares it."""
-        common = git(["rev-parse", "--path-format=absolute", "--git-common-dir"], self.root)
-        if common:
-            return Path(common) / "nonslop-keep"
-        state = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state"
-        return Path(state) / "nonslop" / "keep" / digest(str(self.root))[:16]
-
     def settings_digest(self) -> str:
         return digest({name: self.settings[name] for name in RUNNING if name in self.settings})
 
@@ -308,20 +334,6 @@ class Store:
             self.trust([settings])
         self.trust([wanted[name] for name in made])
         return set(wanted) if foreign else missing - made
-
-    def state(self, name: str) -> dict:
-        try:
-            found = json.loads((self.local() / f"{name}.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {}
-        return found if isinstance(found, dict) else {}
-
-    def save_state(self, name: str, data: dict) -> None:
-        path = self.local() / f"{name}.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fresh = path.with_suffix(f".{os.getpid()}")
-        fresh.write_text(json.dumps(data), encoding="utf-8")
-        fresh.replace(path)
 
 
 def today() -> str:

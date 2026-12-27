@@ -9,6 +9,7 @@ from keep_run import run_checks
 from keep_store import Store, call_of, digest, first_line
 
 SHOWN = 4  # names of checks with the same change
+SHORT = 12  # lines of a list that is cut in the middle of a longer report
 
 
 def stated_mark(check: dict) -> str:
@@ -26,7 +27,8 @@ def replay(store: Store, names: list[str] | None = None, *, budget: float | None
     started = time.monotonic()
     active = store.active()
     chosen = {name: active[name] for name in (active if names is None else names)}
-    last = store.state("last")
+    remembered = store.on_branch("last")
+    last = store.state(remembered)
     urgent = set(last.get("urgent", ()))
     met = {name: mark for name, mark in last.get("met", {}).items() if name in active}
     # an example never met yet comes last: it takes three runs and tells the least
@@ -73,7 +75,7 @@ def replay(store: Store, names: list[str] | None = None, *, budget: float | None
     report["groups"] = grouped(store, changes)
     report["seconds"] = round(time.monotonic() - started, 2)
     if names is None:
-        store.save_state("last", {"met": met, "urgent": [*(one["id"] for one in changes), *report["late"]]})
+        store.save_state(remembered, {"met": met, "urgent": [*(one["id"] for one in changes), *report["late"]]})
     return report
 
 
@@ -209,6 +211,17 @@ def unmet_text(report: dict) -> str:
     for one in waiting:
         lines += [f"  {one['title']}  ({one['id']})", *bullet_lines(one["found"], "    ")]
     return "\n".join(lines) + "\n"
+
+
+def missing_lines(store: Store, missing: dict[str, dict]) -> list[str]:
+    if not missing:
+        return []
+    lines = [f"{count(len(missing), 'requirement')} without a check:",
+             *(f"  {requirement_line(store, name)}" for name in list(missing)[:SHORT])]
+    if len(missing) > SHORT:
+        lines.append(f"  and {len(missing) - SHORT} more: nonslop keep list --open")
+    return [*lines, f"Tie a check to one with `nonslop keep add --proves {next(iter(missing))} -- COMMAND`; one that no "
+            "run can show: `nonslop keep retire ID --because WHY`"]
 
 
 def notes(report: dict) -> list[str]:
