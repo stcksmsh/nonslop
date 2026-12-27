@@ -5,6 +5,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 from run_project import Stop
 
@@ -44,9 +45,9 @@ def read(name: str) -> str:
         raise Stop(f"{name} could not be read: {error}") from None
 
 
-def ask_github(main: Path, path: str) -> dict | list:
+def ask_github(main: Path, path: str, *fields: str) -> Any:
     try:
-        done = subprocess.run(["gh", "api", path], cwd=main, capture_output=True, text=True, timeout=60, check=False)
+        done = subprocess.run(["gh", "api", path, *fields], cwd=main, capture_output=True, text=True, timeout=60, check=False)
         if done.returncode != 0:
             raise Stop(f"GitHub could not be asked: {done.stderr.strip()[-300:]}")
         return json.loads(done.stdout)

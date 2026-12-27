@@ -18,12 +18,14 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import statistics
 import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from pathlib import Path
 
 import run_seal
@@ -36,6 +38,7 @@ from run_model import contract, duration, end_leftovers, models, program_missing
 from run_project import Stop, open_project
 
 RUN = [sys.executable, str(Path(__file__).resolve().parent / "run_cli.py")]
+NO_REQUEST = "no text from before the work says what was asked for"
 SEALED_SHARE = 3  # one task in three, the newest
 KNOWN = ("run", "plain", "workflow")
 PLACE = "NONSLOP_REPLAY_PLACE"  # marks every process of an attempt
@@ -70,6 +73,9 @@ def parser() -> argparse.ArgumentParser:
     build.add_argument("--test", metavar="CMD", help="the command that judges; `{tests}` stands for the hidden test files "
                                                      "(default: the project's own checks)")
     build.add_argument("--prepare", metavar="CMD", help="run before it with access to package registries, e.g. `npm ci`")
+    build.add_argument("--own-text", action="store_true",
+                       help="where no issue says what was asked for, take the text of the change itself. It is written after "
+                            "the work and may tell how it was done")
     build.add_argument("--timeout", type=float, default=900, metavar="SECONDS", help="for one run of the tests (default 900)")
     run = steps.add_parser("run", help="let setups try the tasks", allow_abbrev=False)
     run.add_argument("folder")
@@ -142,9 +148,12 @@ def build(args: argparse.Namespace) -> int:
     main, ref = project.main, project.base_ref
     changes = run_tasks.merged(main, project.base, ref, args.source)[-(args.newest or 0):]
     left_out: dict[str, int] = {}
-    usable = []
+    usable, dropped = [], 0
     for change in changes:
         why = run_tasks.unusable(main, ref, change)
+        if not why:
+            change["text"], change["from"], fewer = run_tasks.request_of(main, change, args.own_text)
+            why, dropped = "" if change["text"] else NO_REQUEST, dropped + fewer
         if why:
             left_out[why] = left_out.get(why, 0) + 1
         else:
@@ -152,6 +161,13 @@ def build(args: argparse.Namespace) -> int:
     say(f"{len(changes)} merged changes on {ref}, {len(usable)} may make a task")
     if run_tree.must(["rev-parse", "--is-shallow-repository"], main).strip() == "true":
         say("  note: this copy holds only the latest history, so older changes are left out. For all: git fetch --unshallow")
+    if left_out.get(NO_REQUEST):
+        say(f"  note: {left_out[NO_REQUEST]} name no issue whose text is known to be older than the work on them. To use the text "
+            "of the change itself there, which is written after the work and may tell how it was done: --own-text")
+    if own := sum(change["from"] == run_tasks.OWN_WORDS for change in usable):
+        say(f"  note: {own} have their own text as the request. It was written after the work and may tell how it was done")
+    if dropped:
+        say(f"  note: {dropped} comments on issues are left out, because they were written or edited after the work began")
     if args.list:
         for change in usable:
             say(f"  {change['merged_at'][:10]}  #{change['number']}  {change['title']}")
@@ -178,9 +194,8 @@ def build(args: argparse.Namespace) -> int:
             left_out[why] = left_out.get(why, 0) + 1
             continue
         name = f"{'pr' if 'ask' in change else 'change'}-{change['number']}"
-        text, taken_from = run_tasks.request_of(main, change)
-        tasks.append({"id": name, "title": change["title"], "merged_at": change["merged_at"], "request": text,
-                      "request_from": taken_from, "start": run_tree.commit_of(main, f"{change['commit']}^1")})
+        tasks.append({"id": name, "title": change["title"], "merged_at": change["merged_at"], "request": change["text"],
+                      "request_from": change["from"], "start": run_tree.commit_of(main, f"{change['commit']}^1")})
         answers[name] = hidden
     tell_left_out(left_out)
     if len(tasks) < SEALED_SHARE:
@@ -189,7 +204,7 @@ def build(args: argparse.Namespace) -> int:
     digest = run_seal.seal(out, key, {name: answers[name] for name in sealed})
     write_json(out / "open.json", {name: held for name, held in answers.items() if name not in sealed})
     write_json(out / "tasks.json", {"repository": str(main), "how": how, "made": time.strftime("%Y-%m-%d"),
-                                    "sealed_sha256": digest, "left_out": left_out,
+                                    "sealed_sha256": digest, "left_out": left_out, "comments_left_out": dropped,
                                     "tasks": [{**task, "sealed": task["id"] in sealed} for task in tasks]})
     (out / "checked.jsonl").unlink(missing_ok=True)
     say(f"\n{len(tasks)} tasks in {out}\n  open     {len(tasks) - len(sealed)}, for building and trying out\n"
@@ -270,7 +285,32 @@ def attempts(args: argparse.Namespace) -> int:
 
 def price(attempt: dict) -> float:
     """What an attempt cost at most: one that was cut off, or made a call without a price, the most it was allowed."""
-    return attempt["each"] if attempt.get("unpriced", True) else attempt["cost_usd"]
+    return max(attempt["each"], attempt.get("cost_usd", 0.0)) if attempt.get("unpriced", True) else attempt["cost_usd"]
+
+
+def config_at(source: Path, commit: str) -> dict | None:
+    code, text = run_tree.git(["show", f"{commit}:.nonslop.toml"], source)[:2]
+    try:
+        return tomllib.loads(text) if code == 0 else None
+    except tomllib.TOMLDecodeError:
+        return {}
+
+
+def out_of_reach(folders: list[Path]) -> tuple[list[str], str]:
+    """What to put before a command so that it finds `folders` empty and sees no process but its own, or why that is not
+    possible here. The second `unshare` gives up the right to undo the first."""
+    folders = [folder for folder in folders if not any(folder != other and folder.is_relative_to(other) for other in folders)]
+    hide = " && ".join(['mount -t tmpfs tmpfs "$1" && shift'] * len(folders))
+    try:
+        prefix = ["unshare", "--user", "--map-root-user", "--mount", "--pid", "--fork", "--kill-child", "--mount-proc", "--",
+                  "sh", "-c", f"{hide} && exec unshare --user --map-user={os.getuid()} --map-group={os.getgid()} -- \"$@\"", "sh",
+                  *map(str, folders)]
+        done = subprocess.run([*prefix, "ls", "-A", *map(str, folders)], cwd="/", capture_output=True, text=True, timeout=30,
+                              check=False)
+    except (AttributeError, OSError, subprocess.TimeoutExpired) as error:  # Windows has no user numbers
+        return [], str(error)
+    empty = not [line for line in done.stdout.splitlines() if line and not line.endswith(":")]
+    return (prefix, "") if done.returncode == 0 and empty else ([], done.stderr.strip()[-200:] or "the folders could still be read")
 
 
 def try_tasks(args: argparse.Namespace, folder: Path, data: dict) -> int:
@@ -282,11 +322,13 @@ def try_tasks(args: argparse.Namespace, folder: Path, data: dict) -> int:
     wanted = [(task, setup) for task in reversed(tasks) for setup in args.setup if (task["id"], setup, tuple(chosen)) not in done]
     if not all(run_tree.commit_of(source, task["start"]) for task in tasks):
         raise Stop(f"the repository the tasks were made from is not at {source} any more, or has lost their commits")
-    unfit = [pair for pair in wanted if pair[1] == "workflow"
-             and run_tree.git(["cat-file", "-e", f"{pair[0]['start']}:.nonslop.toml"], source)[0] != 0]
-    wanted = [pair for pair in wanted if pair not in unfit]
-    if unfit:
-        say(f"{len(unfit)} tasks are not for `workflow`: the project had no .nonslop.toml yet")
+    for setup, unfit, why in (("workflow", lambda config: config is None, "the project had no .nonslop.toml yet"),
+                              ("run", lambda config: (config or {}).get("merge", {}).get("coordinator") == "ask",
+                               "the project leaves merging to its owner, whom a replay cannot ask")):
+        out = [pair for pair in wanted if pair[1] == setup and unfit(config_at(source, pair[0]["start"]))]
+        wanted = [pair for pair in wanted if pair not in out]
+        if out:
+            say(f"{len(out)} tasks are not for `{setup}`: {why}")
     kind = "sealed" if args.sealed else "open"
     if not wanted:
         say(f"Nothing is left to try with these {len(tasks)} {kind} tasks. See: nonslop run replay score {args.folder}")
@@ -309,6 +351,12 @@ def try_tasks(args: argparse.Namespace, folder: Path, data: dict) -> int:
         if "outcome" not in entry and Path(entry["place"]).name.startswith("replay-"):
             end_leftovers(entry["place"], PLACE, Path(entry["place"]))
             shutil.rmtree(entry["place"], ignore_errors=True)
+    trees = [line.removeprefix("worktree ") for line in run_tree.must(["worktree", "list", "--porcelain"], source).splitlines()
+             if line.startswith("worktree ")]
+    args.hide, why = out_of_reach([folder, *(tree for tree in map(Path, trees) if tree.is_dir())])
+    if why:
+        say(f"  note: agents with a shell could read the answers in {folder} and the repository at {source}: they cannot be "
+            f"kept out of reach here ({why})")
     if args.sealed:
         hidden = run_seal.unseal(folder, Path(args.key).expanduser(), data["sealed_sha256"], " ".join(args.setup))
     else:
@@ -337,7 +385,7 @@ def attempt(folder: Path, source: Path, task: dict, hidden: dict, setup: str, ar
     log = folder / "attempts.jsonl"
     with tempfile.TemporaryDirectory(prefix="replay-", ignore_cleanup_errors=True) as place:
         entry = {"attempt": number, "task": task["id"], "sealed": task["sealed"], "setup": setup, "models": sorted(args.model),
-                 "each": args.each, "place": place, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+                 "each": args.each, "place": place, "hidden": bool(args.hide), "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
         append(log, entry)
         repo = run_tasks.cut(source, task["start"], Path(place) / "project")
         request = Path(place) / "request.txt"
@@ -346,6 +394,8 @@ def attempt(folder: Path, source: Path, task: dict, hidden: dict, setup: str, ar
         started, before = time.monotonic(), dict(os.environ)
         os.environ.clear()
         os.environ.update(shut_off(before, Path(place)))
+        if args.hide and setup in KNOWN:
+            os.environ["NONSLOP_MODEL_CMD"] = f"{shlex.join(args.hide)} {before.get('NONSLOP_MODEL_CMD') or 'claude'}"
         try:
             result = SETUPS.get(setup, own_command)(repo, request, setup, args)
         finally:
@@ -442,7 +492,7 @@ def workflow(repo: Path, request: Path, setup: str, args: argparse.Namespace) ->
 
 
 def own_command(repo: Path, request: Path, setup: str, args: argparse.Namespace) -> dict:
-    done = subprocess.run(["sh", "-c", setup.partition("=")[2]], cwd=repo, stdout=subprocess.PIPE, text=True, check=False,
+    done = subprocess.run([*args.hide, "sh", "-c", setup.partition("=")[2]], cwd=repo, stdout=subprocess.PIPE, text=True, check=False,
                           env={**os.environ, "REPLAY_REQUEST": str(request), "REPLAY_BUDGET": str(args.each)})
     cost = None
     with contextlib.suppress(json.JSONDecodeError, KeyError, TypeError, IndexError, ValueError):
@@ -497,6 +547,7 @@ def row(sealed: bool, setup: str, names: tuple[str, ...], entries: list[dict]) -
             "passed_first_time": sum(first) if first else None,
             "median_seconds": statistics.median(entry["seconds"] for entry in tried) if tried else None,
             "cut_off_or_broken": len(entries) - len(tried),
+            "answers_in_reach": sum(not entry.get("hidden") for entry in entries),
             "without_a_price": sum(entry.get("unpriced", True) for entry in entries)}
 
 
@@ -515,6 +566,8 @@ def told(found: dict) -> str:
     if found["without_a_price"]:
         out.append(f"    but                  {found['without_a_price']} attempt(s) with calls of unknown cost, each counted at its cap; "
                    f"${found['cost_usd']:.2f} is known")
+    if found["answers_in_reach"]:
+        out.append(f"    but                  {found['answers_in_reach']} attempt(s) could read the answers on this machine")
     if found["cut_off_or_broken"]:
         out.append(f"    also                 {found['cut_off_or_broken']} cut off or broken, not counted as tried; their cost is in the sum")
     return "\n".join(out)

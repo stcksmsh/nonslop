@@ -5,12 +5,13 @@ Run: python3 tests/test_run_replay.py
 """
 import json
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
 from harness import run
 from run_fake import Case, change, check, counts, git, plans, repo, reviews
-from test_run_crash import running
+from test_run_crash import programs, running, start, wait_for
 
 SANDBOX = '''import json, os, signal, subprocess, sys
 from types import SimpleNamespace
@@ -27,6 +28,7 @@ def run(cmd, workdir, *, image=None, timeout=300, network=False, env=None):
     done = subprocess.run(cmd, cwd=workdir, env={**os.environ, **(env or {})}, capture_output=True, text=True, timeout=timeout)
     return SimpleNamespace(code=done.returncode, out=done.stdout, err=done.stderr, seconds=0.1, timed_out=False, backend="none")
 '''
+FAKE = Path(__file__).resolve().with_name("run_fake.py")
 WORDS = ("one", "two", "three", "four", "five", "six")
 TEST = "python3 -m unittest -q {tests}"
 
@@ -80,7 +82,8 @@ class Replay(Case):
             self.commits = merged_changes(self.repo)
 
     def build(self, *more: str):
-        return self.run("replay", "build", "--out", str(self.tasks), "--key", str(self.key), "--test", TEST, *more)
+        return self.run("replay", "build", "--out", str(self.tasks), "--key", str(self.key), "--test", TEST,
+                        "--own-text", *more)
 
     def attempt(self, *more: str):
         return self.run("replay", "run", str(self.tasks), *more)
@@ -93,14 +96,14 @@ class Replay(Case):
         return len(path.read_text().splitlines()) if path.is_file() else 0
 
 
-def does(word: str, right: bool = True, cost: float = 0.1, **more: object) -> dict:
+def does(word: str, right: bool = True, cost: float | None = 0.1, **more: object) -> dict:
     """What a model answers that adds `word`."""
     return {"for": f"Add {word}", "files": added(word, right), "cost": cost, "repeat": True, **more}
 
 
 def test_build(work: Path) -> Replay:
     case = Replay(work)
-    done = case.run("replay", "build", "--list")
+    done = case.run("replay", "build", "--list", "--own-text")
     check("--list shows what would do and why the rest does not, and writes nothing",
           done.returncode == 0 and "Add six (#15)" in done.stdout and "it changed no code" in done.stdout
           and "it changed no test" in done.stdout and "bookkeeping" in done.stdout and case.boxed() == 0, done.stdout + done.stderr)
@@ -146,6 +149,107 @@ def test_given_list(work: Path) -> None:
     check("tasks from a list of pull requests, with the requests it names",
           [task["id"] for task in data["tasks"]] == ["pr-13", "pr-14", "pr-15"]
           and data["tasks"][0]["request"] == "I need four, please", done.stdout + done.stderr)
+
+
+FAKE_GH = '''
+import json, os, sys
+args = sys.argv[1:]
+if args[:2] != ["api", "graphql"]:
+    path = args[1].replace("repos/{owner}/{repo}/", "")
+    if path.startswith("pulls?"):
+        print(json.dumps(json.loads(os.environ["PULLS"]) if path.endswith("page=1") else []))
+    else:
+        print(json.dumps([{"commit": {"author": {"date": f"2026-01-{day}T00:00:00Z"}}} for day in (10, 11)]))
+    sys.exit(0)
+number = next(arg for arg in args if arg.startswith("number="))[7:]
+found = json.loads(os.environ["ISSUES"]).get(number)
+print(json.dumps({"data": {"repository": {"issue": found}}}))
+if not found:
+    sys.exit(f"gh: Could not resolve to an Issue with the number of {number}.")
+'''
+
+
+def test_issue_text(work: Path) -> None:
+    """The work began on 10 January, by its first commit. What an issue said later may hold the answer."""
+    case = Replay(work)
+    git(work, "clone", "-q", "--bare", str(case.repo), str(work / "origin.git"))
+    git(case.repo, "config", f"url.{work / 'origin.git'}.insteadOf", "https://github.com/me/it.git")
+    git(case.repo, "remote", "add", "origin", "https://github.com/me/it.git")
+    git(case.repo, "fetch", "-q", "origin")
+    (work / "bin").mkdir()
+    (work / "bin" / "gh").write_text(f"#!{sys.executable}{FAKE_GH}")
+    (work / "bin" / "gh").chmod(0o755)
+
+    def said(text: str, day: int, edited: int = 0, who: str = "OWNER") -> dict:
+        return {"body": text, "createdAt": f"2026-01-{day:02}T00:00:00Z", "authorAssociation": who, "author": {"login": "ann"},
+                "lastEditedAt": f"2026-01-{edited:02}T00:00:00Z" if edited else None}
+
+    def issue(title: str, body: dict, *comments: dict, renamed: tuple = ()) -> dict:
+        return {**body, "title": title, "comments": {"nodes": list(comments)},
+                "timelineItems": {"nodes": [{"createdAt": f"2026-01-{day:02}T00:00:00Z", "previousTitle": old} for day, old in renamed]}}
+
+    issues = {
+        "1": issue("Fixed by returning one", said("I need one.", 1, edited=9), said("Early", 5), said("During", 12),
+                   said("Edited", 5, edited=20), said("Stranger", 5, who="NONE"),
+                   renamed=((3, "First name"), (15, "No one"), (16, "Other"))),
+        "2": issue("No two", said("Edited later.", 1, edited=12)),
+        "3": issue("No three", said("Written later.", 10)),
+        "4": issue("No four", said("I need four.", 2)),
+        "6": issue("No six", said("I need six.", 2))}
+    text = {"one": "Closes #1", "two": "Fixes #2", "three": "Fixes #3", "four": "Fixes #4", "five": "Fixes #5", "six": "Resolves #6"}
+    pulls = [{"number": n + 10, "title": f"Add {word}", "body": f"{text[word]}\nReturn the word.",
+              "merge_commit_sha": case.commits[word], "created_at": "2026-01-13T00:00:00Z",
+              "merged_at": f"2026-01-2{n}T00:00:00Z"} for n, word in enumerate(WORDS)]
+    case.env |= {"PATH": f"{work / 'bin'}:{case.env['PATH']}", "PULLS": json.dumps(pulls), "ISSUES": json.dumps(issues)}
+    done = case.run("replay", "build", "--out", str(case.tasks), "--key", str(case.key), "--test", TEST)
+    check("tasks are made from issues", done.returncode == 0, done.stdout + done.stderr)
+    data = json.loads((case.tasks / "tasks.json").read_text())
+    requests = {task["id"]: task["request"] for task in data["tasks"]}
+    check("a task holds what its issue said before the work on it began", requests.get("pr-10")
+          == "No one\n\nI need one.\n\nComment by ann:\nEarly", str(requests) + done.stdout + done.stderr)
+    check("... and the change is left out where that is not known", list(requests) == ["pr-10", "pr-13", "pr-15"], str(requests))
+    check("what was left out is counted", sum(data["left_out"].values()) == 3 and data["comments_left_out"] == 2
+          and "2 comments" in done.stdout and "--own-text" in done.stdout, str(data["left_out"]) + done.stdout)
+    listed = case.run("replay", "build", "--list").stdout
+    check("--list counts them the same way", "Add four" in listed and "Add two" not in listed, listed)
+    done = case.run("replay", "build", "--list", "--own-text")
+    check("--own-text takes the change's own words instead", "Add two" in done.stdout and "written after" in done.stdout, done.stdout)
+    case.env["PULLS"] = json.dumps([{**pull, "body": "No issue."} for pull in pulls])
+    listed = case.run("replay", "build", "--list").stdout
+    check("a change that names no issue has no earlier words", "0 may make a task" in listed, listed)
+
+
+def test_out_of_reach(work: Path, built: Replay) -> None:
+    """An agent with a shell finds neither the tasks' answers nor the repository they are from."""
+    case = Replay(work, built)
+    (work / "look.sh").write_text(
+        f"echo \"tasks: $(cat {case.tasks}/open.json 2>&1 | head -c 200)\"\necho \"source: $(ls -A {case.repo})\"\n"
+        f"umount {case.repo} 2>/dev/null; umount {case.tasks} 2>/dev/null\n"
+        f"echo \"again: $(ls -A {case.repo}) $(ls -A {case.tasks})\"\n"
+        "echo \"others: $(cat /proc/[0-9]*/cmdline | tr '\\0' ' ' | awk 'index($0, ENVIRON[\"TOLD\"]) {n++} END {print n + 0}')\"\n")
+    case.env["TOLD"] = "replay run"
+    can = subprocess.run(["unshare", "--user", "--map-root-user", "--mount", "true"], capture_output=True, check=False).returncode == 0
+    case.attempt("--setup", f"mine=sh {work / 'look.sh'} > {work}/mine", "--tasks", "1", "--spend", "9")
+    # The model program itself looks around, as its shell would.
+    case.env["NONSLOP_MODEL_CMD"] = f"sh {work / 'model.sh'}"
+    (work / "model.sh").write_text(f"sh {work / 'look.sh'} > {work}/plain\nexec {sys.executable} {FAKE} \"$@\"\n")
+    case.script({"plain": [does("four")]})
+    done = case.attempt("--setup", "plain", "--tasks", "1", "--spend", "19")
+    check("the attempt is judged as ever", "accepted: the hidden tests pass" in done.stdout, done.stdout + done.stderr)
+    for name in ("mine", "plain") if can else ():
+        seen = (work / name).read_text()
+        check(f"{name}: the answers and the source are out of reach", "No such file" in seen and "source: \n" in seen
+              and "again:  \n" in seen and "others: 0" in seen, seen)
+    (work / "none").mkdir()
+    (work / "none" / "unshare").write_text("#!/bin/sh\necho 'unshare: not permitted' >&2; exit 1\n")
+    (work / "none" / "unshare").chmod(0o755)
+    case.env["PATH"] = f"{work / 'none'}:{case.env['PATH']}"
+    done = case.attempt("--setup", f"open=sh {work / 'look.sh'} > {work}/open", "--tasks", "1", "--spend", "29")
+    check("where this cannot be done it is said, and the score says so too", "not permitted" in done.stdout
+          and "could read the answers" in done.stdout.split("Open tasks")[1], done.stdout + done.stderr)
+    check("... and the look itself finds them there", "test_four" in (work / "open").read_text(), (work / "open").read_text())
+    rows = {row["setup"].partition("=")[0]: row["answers_in_reach"] for row in case.scores()["setups"]}
+    check("... for those attempts only", rows == {"mine": int(not can), "plain": int(not can), "open": 1}, str(rows))
 
 
 def test_price(work: Path, built: Replay) -> None:
@@ -201,9 +305,12 @@ def test_setups(work: Path, built: Replay) -> None:
 
 def test_cap_and_crash(work: Path, built: Replay) -> None:
     case = Replay(work, built)
-    case.script({"plain": [does("four", kill=True, repeat=False), *(does(word, cost=0.5) for word in WORDS)]})
-    done = case.attempt("--setup", "plain", "--each", "1", "--spend", "3")
-    check("the replay was killed", done.returncode == -9)
+    case.script({"plain": [does("four", sleep=100, repeat=False), *(does(word, cost=0.5) for word in WORDS)]})
+    going = start(case, "replay", "run", str(case.tasks), "--setup", "plain", "--each", "1", "--spend", "3")
+    wait_for(case, "plain")
+    going.kill()
+    going.communicate()
+    check("the replay was killed, and its model program was not", bool(programs(case)))
     done = case.attempt("--setup", "plain", "--each", "1")
     check("the price tells what the killed attempt may have cost", "up to $1.00 for the attempts already made" in done.stdout
           and "--spend 5" in done.stdout, done.stdout)
@@ -220,7 +327,8 @@ def test_cap_and_crash(work: Path, built: Replay) -> None:
     # 1.00 for the killed one, then 0.50 each: after three more the sum is 2.50 and a fourth might pass 3.
     check("the cap counts everything in the folder, and stops before it could be passed",
           done.returncode == 1 and "Stopped before attempt 4 of 4" in done.stdout and len(case.calls()) == 4, done.stdout + done.stderr)
-    check("the killed attempt's folder is gone", not list((work / "tmp").iterdir()))
+    check("the killed attempt's folder is gone, and its model program with it", not list((work / "tmp").iterdir())
+          and not programs(case), str(programs(case)))
     done = case.attempt("--setup", "plain", "--each", "1", "--spend", "4")
     row = case.scores()["setups"][0]
     check("a higher cap goes on from there", done.returncode == 0 and row["accepted"] == 4 and row["cut_off_or_broken"] == 1
@@ -230,12 +338,14 @@ def test_cap_and_crash(work: Path, built: Replay) -> None:
 
 
 def test_shared_programs(work: Path, built: Replay) -> None:
-    """What an attempt left running in its folder is ended, a program for the whole machine is not."""
+    """What an attempt left running in its folder is ended, a program for the whole machine is not. The checks of `run`
+    can start both."""
     case = Replay(work, built)
-    (work / "agent.sh").write_text(
+    case.script({"planner": [{**plans(change("Add four", ("four.py", "test_four.py"))), "for": "Add four"}]})
+    (work / "check.sh").write_text(
         f"setsid sleep 120 </dev/null >/dev/null 2>&1 & echo $! > {work}/inside\n"
         f"cd /; setsid sleep 120 </dev/null >/dev/null 2>&1 & echo $! > {work}/shared\n")
-    done = case.attempt("--setup", f"mine=sh {work / 'agent.sh'}", "--tasks", "1", "--spend", "9")
+    done = case.attempt("--setup", "run", "--check", f"sh {work / 'check.sh'}", "--tasks", "1", "--spend", "9")
     left = [running(work / name) for name in ("inside", "shared")]
     check("an attempt's own programs end with it and shared ones do not", left == [False, True], (left, done.stdout + done.stderr))
 
@@ -323,10 +433,23 @@ def test_workflow(work: Path, built: Replay) -> None:
           and len(wired.calls("workflow")) == 1, done.stdout + done.stderr)
 
 
+def test_owner_merges(work: Path) -> None:
+    """Where merging is the owner's, `run` has nobody to ask in a replay."""
+    case = Replay(work)
+    commit(case.repo, {".nonslop.toml": '[commands]\n[merge]\ncoordinator = "ask"\n'}, "Wire it")
+    for word in ("seven", "eight", "nine"):
+        commit(case.repo, added(word), f"Add {word}")
+    case.build("--newest", "3")
+    done = case.attempt("--setup", "run", "--spend", "90")
+    check("`run` is not tried where only the owner merges, and that is said", done.returncode == 0 and not case.calls()
+          and "leaves merging to its owner" in done.stdout and "Nothing is left" in done.stdout, done.stdout + done.stderr)
+
+
 def body(work: Path) -> None:
     built = test_build(work / "build")
-    test_given_list(work / "given")
-    for test in (test_price, test_setups, test_cap_and_crash, test_shared_programs, test_sealed, test_own_command, test_no_chance, test_workflow):
+    for alone in (test_given_list, test_issue_text, test_owner_merges):
+        alone(work / alone.__name__)
+    for test in (test_price, test_setups, test_cap_and_crash, test_shared_programs, test_out_of_reach, test_sealed, test_own_command, test_no_chance, test_workflow):
         test(work / test.__name__, built)
 
 

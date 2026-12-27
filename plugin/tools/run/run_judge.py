@@ -4,8 +4,6 @@ Both are the same as for a coordinator's slice. The verdict of a review is worke
 reviewer cannot call a change clean and list a must-fix finding in the same answer.
 """
 
-from pathlib import Path
-
 import run_checks
 import run_pack
 import run_plan

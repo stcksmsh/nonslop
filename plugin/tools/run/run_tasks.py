@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import tempfile
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 
 import run_input
@@ -28,6 +29,11 @@ CLOSES = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+#(\d+)\b",
 AFTERWARDS = re.compile(r"^#+\s.*\b(check(s|ed)?|verif\w*|test(s|ed|ing)?( plan)?|review\w*|results?)\b", re.IGNORECASE)
 ATTRIBUTION = re.compile(r"^(co-authored-by:|claude-session:|.*generated with \[?claude code|https://claude\.ai/code/).*$",
                          re.IGNORECASE | re.MULTILINE)
+OWN_WORDS = "the change's own text"
+ISSUE = """query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) {
+  issue(number: $number) { title body createdAt lastEditedAt
+    comments(first: 100) { nodes { body createdAt lastEditedAt authorAssociation author { login } } }
+    timelineItems(first: 100, itemTypes: RENAMED_TITLE_EVENT) { nodes { ... on RenamedTitleEvent { createdAt previousTitle } } } } } }"""
 # The box may run as another user, whom git would refuse the folder.
 BOX_ENV = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.directory", "GIT_CONFIG_VALUE_0": "*"}
 
@@ -52,7 +58,8 @@ def merged(main: Path, base: str, ref: str, source: str) -> list[dict]:
             pulls += found
             page += 1
     changes = [{"number": pull.get("number", 0), "title": pull.get("title", ""), "body": pull.get("body") or "",
-                "commit": pull["merge_commit_sha"], "merged_at": pull["merged_at"], "request": pull.get("request", ""),
+                "commit": pull["merge_commit_sha"], "merged_at": pull["merged_at"], "created_at": pull.get("created_at"),
+                "request": pull.get("request", ""),
                 "ask": not source}
                for pull in pulls if pull.get("merged_at") and (pull.get("base") or {}).get("ref", base) == base]
     return sorted(changes, key=lambda change: change["merged_at"])
@@ -70,16 +77,50 @@ def from_history(main: Path, ref: str) -> list[dict]:
             for number, (sha, when, title, body) in enumerate(rows, 1)]
 
 
-def request_of(main: Path, change: dict) -> tuple[str, str]:
-    """What was asked for, and where that text is from. The issue a pull request closes is closest to what an owner
-    says; a change's own text is written after the work, and tells a worker more."""
+def request_of(main: Path, change: dict, own_text: bool) -> tuple[str, str, int]:
+    """What was asked for, where that text is from ("" when there is none), and how many comments were left out of it.
+    A change's own text is written after the work and may tell how it was done, so it is only used when that was asked for."""
     if change.get("request"):
-        return change["request"], "given"
+        return change["request"], "given", 0
     if change.get("ask") and (found := CLOSES.search(change["body"])):
-        try:
-            return run_input.issue(main, "", int(found[1]))["text"], "issue"
-        except Stop:
-            pass  # moved or deleted: the pull request's own text is still there
+        text, dropped = issue_before(main, int(found[1]), began(main, change))
+        if text:
+            return text, "issue", dropped
+    return (own_words(change), OWN_WORDS, 0) if own_text else ("", "", 0)
+
+
+def began(main: Path, change: dict) -> datetime:
+    """When work on a pull request had begun at the latest: its first commit, or its opening."""
+    commits = run_input.ask_github(main, f"repos/{{owner}}/{{repo}}/pulls/{change['number']}/commits?per_page=100")
+    return min(map(datetime.fromisoformat, [change["created_at"], *(entry["commit"]["author"]["date"] for entry in commits)]))
+
+
+def issue_before(main: Path, number: int, when: datetime) -> tuple[str, int]:
+    """An issue as it is known to have read before `when`, "" when that is not known, and how many comments by the
+    project's own people are not in it. GitHub tells when a text was last edited, but not what it said before."""
+    try:
+        found = run_input.ask_github(main, "graphql", "-F", "owner={owner}", "-F", "name={repo}", "-F", f"number={number}",
+                                     "-f", f"query={ISSUE}")
+    except Stop as stop:
+        if "Could not resolve to an" in str(stop):
+            return "", 0  # moved, deleted, or no issue but a pull request
+        raise
+    issue = found["data"]["repository"]["issue"]
+
+    def earlier(entry: dict) -> bool:
+        return datetime.fromisoformat(entry["lastEditedAt"] or entry["createdAt"]) < when
+
+    if not earlier(issue):
+        return "", 0
+    later = [entry for entry in issue["timelineItems"]["nodes"] if datetime.fromisoformat(entry["createdAt"]) >= when]
+    title = later[0]["previousTitle"] if later else issue["title"]
+    inside = [entry for entry in issue["comments"]["nodes"] if entry["authorAssociation"] in run_input.INSIDERS]
+    said = [f"Comment by {(entry['author'] or {}).get('login', 'someone')}:\n{entry['body']}" for entry in inside if earlier(entry)]
+    return "\n\n".join([title, issue["body"], *said]).strip(), len(inside) - len(said)
+
+
+def own_words(change: dict) -> str:
+    """The text of the change itself, without what it says about how it was checked."""
     kept, skipping = [], 0
     for line in ATTRIBUTION.sub("", change["body"]).splitlines():
         level = len(line) - len(line.lstrip("#")) if re.match(r"#+\s", line) else 0
@@ -88,7 +129,7 @@ def request_of(main: Path, change: dict) -> tuple[str, str]:
         if not skipping:
             kept.append(line)
     title = re.sub(r"\s*\(#\d+\)$", "", change["title"])
-    return f"{title}\n\n{chr(10).join(kept).strip()}".strip(), "the change's own text"
+    return f"{title}\n\n{chr(10).join(kept).strip()}".strip()
 
 
 # ---------------------------------------------------------------- one change as a task

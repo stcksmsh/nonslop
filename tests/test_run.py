@@ -156,7 +156,7 @@ def test_unpriced(work: Path) -> None:
                         ("a cost of 0", {"answer": {}, "cost": 0})):
         case = Case(work / name, {"planner": [plans(cost=0.05)], "builder": [{**entry, "repeat": True}]})
         hurried(case)
-        case.run("--budget", "0.2", "add a shout function")
+        out = case.run("--budget", "0.2", "add a shout function")
         for _ in range(3):
             out = case.run("--resume")
         check(f"{name}: calls without a price never pass the cap", capped(case) <= 0.35 + 1e-6 and len(case.calls("builder")) == 1
