@@ -181,27 +181,27 @@ class Runner:
         except (ValueError, KeyError, TypeError) as error:
             raise RunFailed("The review ended without a result.", raw[-400:].decode(errors="replace")) from error
         listed = findings.get("findings") if isinstance(findings, dict) else findings
-        if findings is None or (code != 0 and not listed):  # the engine exits with 1 for findings and for a failure
+        stopped = isinstance(findings, dict) and findings.get("complete") is False
+        # The engine exits with 1 for findings, for a review it could not finish, and for a failure.
+        if findings is None or (code != 0 and not listed and not stopped):
             raise RunFailed("The review ended without a result.", f"exit code {code}: {error[-400:]}")
         return Outcome(findings, {str(bug): str(verdict) for bug, verdict in verdicts.items()}, seconds)
 
-    def sweep(self, running: set[str]) -> int:
-        """Removes what a stopped worker left behind; `running` holds `<job>.<attempt>` of what still has a worker.
+    def sweep(self, running: Callable[[], set[str]]) -> int:
+        """Removes what a stopped worker left behind; `running` gives `<job>.<attempt>` of what still has a worker.
 
-        The relay's name is part of the label because a second installation may share this Docker host.
+        It is asked after Docker, so a review that starts meanwhile is not taken for a leftover. The relay's name is part
+        of the label because a second installation may share this Docker host.
         """
-        removed, mine = 0, f"{self.config.relay}/"
-        shown = f'{{{{.Names}}}} {{{{.Label "{LABEL}"}}}}'
-        for line in self.docker("ps", "--all", "--filter", f"label={LABEL}", "--format", shown).stdout.splitlines():
-            name, _, label = line.partition(" ")
-            if label.startswith(mine) and label.removeprefix(mine) not in running:
-                self.docker("rm", "--force", name)
-                removed += 1
-        shown = shown.replace(".Names", ".Name")
-        for line in self.docker("network", "ls", "--filter", f"label={LABEL}", "--format", shown).stdout.splitlines():
-            name, _, label = line.partition(" ")
-            if label.startswith(mine) and label.removeprefix(mine) not in running:
-                self.remove_network(name)
+        shown = f'{{{{.Name}}}} {{{{.Label "{LABEL}"}}}}'
+        found = [(kind, *line.partition(" ")[::2]) for kind, words in (
+            ("container", ("ps", "--all", "--format", shown.replace(".Name", ".Names"))),
+            ("network", ("network", "ls", "--format", shown)))
+            for line in self.docker(*words, "--filter", f"label={LABEL}").stdout.splitlines()]
+        alive, mine, removed = running(), f"{self.config.relay}/", 0
+        for kind, name, label in found:
+            if label.startswith(mine) and label.removeprefix(mine) not in alive:
+                self.docker("rm", "--force", name) if kind == "container" else self.remove_network(name)
                 removed += 1
         return removed
 

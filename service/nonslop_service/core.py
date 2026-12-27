@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from .config import MICROS, Config, micros
 from .crypto import Vault, load_vault
 from .db import Database, new_id, settings_of
+from .findings import SHOWN, Report
 from .github import GitHub
 from .jobs import Queue
 
@@ -254,7 +255,7 @@ class Service:
                 self.db.run("UPDATE bugs SET checked_sha = ? WHERE id = ? AND repo_id = ? AND pr = ?",
                             head, bug, repo_id, number)
 
-    def store_result(self, job, review, findings: list[dict], verdicts: dict[str, str], seconds: float) -> bool:
+    def store_result(self, job, review, report: Report, verdicts: dict[str, str], seconds: float) -> bool:
         """Saves all a review found, queues its comments and ends its job in one step: a crash leaves all or nothing.
 
         False means the job was cancelled or given to another worker meanwhile, and nothing was saved.
@@ -269,15 +270,16 @@ class Service:
             if review["cause"] == "merge":
                 self.ship(review["repo_id"], review["pr"])
             unproven = []
-            for finding in findings:
+            for finding in report.found:
                 if finding["fingerprint"] in muted:
                     continue
-                if finding["proof"]["status"] == "proven":
+                if finding["proof"]["status"] in SHOWN:
                     self.save_bug(review, finding, now)
                 else:
                     unproven.append({key: finding[key] for key in ("title", "severity", "file", "line", "why")})
-            self.db.run("UPDATE reviews SET state = 'done', unproven = ?, seconds = ?, finished = ? WHERE id = ?",
-                        json.dumps(unproven), seconds, now, review["id"])
+            self.db.run("UPDATE reviews SET state = 'done', unproven = ?, notes = ?, reason = ?, seconds = ?, finished = ? "
+                        "WHERE id = ?", json.dumps(unproven), json.dumps(report.notes), report.stopped or None, seconds, now,
+                        review["id"])
             self.queue.add("publish", review["account_id"], review["repo_id"], review["pr"], review["id"])
             self.queue.finish(job)
         return True

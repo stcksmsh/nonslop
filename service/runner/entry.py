@@ -59,7 +59,8 @@ def place(repo: Path, files: dict[str, str]) -> None:
 def recheck(repo: Path, job: dict) -> dict[str, str]:
     """Runs the proofs of known bugs on the base, where they must pass, and on the head, which decides.
 
-    A proof that cannot run, or that does not pass on the base any more, says nothing: `unknown`.
+    A proof that cannot run, or that does not pass on the base any more, says nothing: `unknown`. The proof of a bug in new
+    code never passed on the base, so there the head decides alone.
     """
     sys.path.insert(0, str(TOOLS / "sandbox"))
     import sandbox
@@ -83,8 +84,9 @@ def recheck(repo: Path, job: dict) -> dict[str, str]:
             codes[bug["id"]].append(code)
             shutil.rmtree(copy)
     verdicts = {}
+    new = {bug["id"] for bug in job["bugs"] if bug["proof"]["status"] == "new-code"}
     for bug_id, (base, head) in codes.items():
-        if base != 0 or head in (NOT_FOUND, TIMED_OUT):
+        if (base != 0 and bug_id not in new) or head in (NOT_FOUND, TIMED_OUT):
             verdicts[bug_id] = "unknown"
         else:
             verdicts[bug_id] = "open" if head else "fixed"

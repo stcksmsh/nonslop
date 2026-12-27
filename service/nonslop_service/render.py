@@ -10,6 +10,9 @@ from collections.abc import Callable
 LIMIT = 60_000
 SPECIAL = re.compile(r"([\\*_{}\[\]()#!|~<>&$])")
 CODE_SPAN = re.compile(r"(`[^`\n]+`)")
+SHOWS = {"proven": "This command fails with the pull request and passes without it",
+         "new-code": "This command fails with the pull request and passes with the suggested fix. The code is new, so there is "
+                     "no old version to compare with"}
 
 
 def prose(value: str) -> str:
@@ -48,7 +51,7 @@ def finding_body(finding: dict, footer: str = "") -> str:
     blocks = [f"**{prose(finding['title'])}** ({finding['severity']})", prose(finding["why"])]
     if proof["command"]:
         command = fence(cut(shlex.join(proof["command"]), 4000), "sh")
-        blocks.append(f"This command fails with the pull request and passes without it:\n\n{command}")
+        blocks.append(f"{SHOWS[proof['status']]}:\n\n{command}")
     if proof["files"]:
         share = 24_000 // len(proof["files"])
         blocks.append(folded("The test", "\n\n".join(f"{code(path)}\n\n{fence(cut(body, share))}"
@@ -73,13 +76,15 @@ def listing(bugs: list[dict], most: int = 40) -> str:
     return "\n".join([*lines, f"- and {len(bugs) - most} more"] if len(bugs) > most else lines)
 
 
-def summary(bugs: list[dict], unproven: list[dict], fixed: int = 0) -> str:
+def summary(bugs: list[dict], unproven: list[dict], fixed: int = 0, stopped: str = "", notes: list[str] | None = None) -> str:
     """The text of the check: what is proven now, what got fixed, and what the engine suspects but could not prove."""
-    blocks = [listing(bugs) if bugs else "Nothing in this pull request could be shown to break."]
+    blocks = [f"This review did not finish: {prose(stopped)}. What is below was finished."] if stopped else []
+    blocks.append(listing(bugs) if bugs else "Nothing in this pull request could be shown to break.")
     if fixed:
         blocks.append(f"{count(fixed, 'earlier bug')} of this pull request no longer {'fails' if fixed == 1 else 'fail'}.")
     if unproven:
         blocks.append(folded(f"{count(len(unproven), 'suspicion')} without proof", listing(unproven)))
+    blocks += [prose(note) for note in notes or ()]
     return "\n\n".join(blocks)
 
 

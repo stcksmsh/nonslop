@@ -2,9 +2,11 @@
 import hashlib
 import json
 import re
+from dataclasses import dataclass
 from pathlib import PurePosixPath
 
 SEVERITIES = ("high", "medium", "low")
+SHOWN = ("proven", "new-code")
 MAX_FINDINGS = 100
 MAX_PROOF = 200_000
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]")
@@ -12,6 +14,13 @@ CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]")
 
 class BadFindings(Exception):
     """The engine's answer does not follow the findings contract."""
+
+
+@dataclass
+class Report:
+    found: list[dict]
+    stopped: str = ""  # why the engine did not finish, when it did not
+    notes: tuple[str, ...] = ()  # what it says it left out
 
 
 def text(value: object, limit: int) -> str:
@@ -51,9 +60,10 @@ def proof_of(raw: object) -> dict:
         raise BadFindings("proof.command is not a list of words")
     if sum(map(len, files.values())) + sum(map(len, command)) > MAX_PROOF:
         raise BadFindings("a proof is too large")
-    proven = raw.get("status") == "proven" and bool(command)
+    # A bug in new code has no old version to compare with: its proof fails now and passes with the suggested fix.
+    status = "new-code" if raw.get("result") == "new-code" else raw.get("status")
     return {"files": {repo_path(path): exact(body) for path, body in files.items()},
-            "command": [exact(word) for word in command], "status": "proven" if proven else "unproven",
+            "command": [exact(word) for word in command], "status": status if command and status in SHOWN else "unproven",
             "output_head": text(raw.get("output_head") or "", 8000), "output_base": text(raw.get("output_base") or "", 8000)}
 
 
@@ -72,8 +82,8 @@ def one(raw: object) -> dict:
             "proof": proof_of(raw.get("proof")), "fingerprint": fingerprint(file, title)}
 
 
-def parse(raw: object) -> list[dict]:
-    """The engine prints a list of findings, or an object with the list under `findings`."""
+def parse(raw: object) -> Report:
+    """The engine prints an object with the list under `findings`, or only the list."""
     if isinstance(raw, str):
         try:
             raw = json.loads(raw)
@@ -83,4 +93,9 @@ def parse(raw: object) -> list[dict]:
     if not isinstance(listed, list):
         raise BadFindings("the engine printed no list of findings")
     found = {item["fingerprint"]: item for item in map(one, listed[:MAX_FINDINGS])}
-    return sorted(found.values(), key=lambda item: SEVERITIES.index(item["severity"]))
+    ordered = sorted(found.values(), key=lambda item: SEVERITIES.index(item["severity"]))
+    if not isinstance(raw, dict):
+        return Report(ordered)
+    stopped = "" if raw.get("complete", True) else text(raw.get("stopped") or "it ended early", 300)
+    notes = raw.get("notes")
+    return Report(ordered, stopped, tuple(text(note, 500) for note in notes[:20]) if isinstance(notes, list) else ())

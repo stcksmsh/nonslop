@@ -82,6 +82,8 @@ class Queue:
             self.finish(row, state, row["error"] if row["cancel"] else error)
             if row["kind"] == "review":
                 self.close_review(row, state, reason or error)
+                if row["cancel"]:  # the worker may have opened the check after the cancellation closed it
+                    self.add("publish", row["account_id"], row["repo_id"], row["pr"], row["review_id"])
             return state
 
     def drop(self, job, state: str, reason: str) -> None:

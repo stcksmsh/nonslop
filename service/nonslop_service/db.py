@@ -53,7 +53,7 @@ CREATE TABLE IF NOT EXISTS reviews (
   id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
   repo_id BIGINT NOT NULL REFERENCES repos(id) ON DELETE CASCADE, pr INTEGER NOT NULL,
   title TEXT NOT NULL, author TEXT NOT NULL, head_sha TEXT NOT NULL, base_sha TEXT, cause TEXT NOT NULL,
-  state TEXT NOT NULL, reason TEXT, check_run BIGINT, unproven TEXT NOT NULL DEFAULT '[]',
+  state TEXT NOT NULL, reason TEXT, check_run BIGINT, unproven TEXT NOT NULL DEFAULT '[]', notes TEXT NOT NULL DEFAULT '[]',
   key_source TEXT, cost BIGINT NOT NULL DEFAULT 0, seconds DOUBLE PRECISION,
   created DOUBLE PRECISION NOT NULL, finished DOUBLE PRECISION);
 CREATE INDEX IF NOT EXISTS reviews_account ON reviews (account_id, created);

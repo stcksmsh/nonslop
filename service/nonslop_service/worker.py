@@ -112,24 +112,27 @@ class Worker:
             api = self.github.repo(installation, repo["id"], checks="write")
             self.save_check(review, repo["name"], api, fresh=job["attempts"] == 1, status="in_progress", output={
                 "title": "Review running", "summary": "Looking for bugs in this pull request and proving each with a test."})
-        bugs = [{"id": bug["id"], "proof": {key: bug["proof"][key] for key in ("files", "command")}}
+        bugs = [{"id": bug["id"], "proof": {key: bug["proof"][key] for key in ("files", "command", "status")}}
                 for bug in self.real_bugs(repo["id"], review["pr"])]
         if rechecks and not bugs:
-            self.save(job, review, [], {}, 0)
+            self.save(job, review, findings.Report([]), {}, 0)
             return
         source_code = {"url": f"{self.config.github_url}/{repo['name']}.git", "head": review["head_sha"], "base": base,
                        "depth": commits + 1, "token": self.github.token(installation, repo["id"], contents="read")}
         settings = settings_of(account)
+        cap = settings["review_cap"] or self.config.review_cap
+        if source == "service" and not self.config.self_hosted:
+            cap = min(cap, self.config.review_cap)
         try:
-            done = self.runner.run(job, source_code, bugs, [] if rechecks else shlex.split(self.config.engine),
-                                   {} if rechecks else self.model_env(review, settings, source), settings["packages"],
+            done = self.runner.run(job, source_code, bugs, [] if rechecks else self.engine(cap),
+                                   {} if rechecks else self.model_env(review, settings, source, cap), settings["packages"],
                                    lambda: not self.stopping.is_set() and self.queue.beat(job))
         finally:
             revoke_tokens(self.service, review["id"])
-        self.save(job, review, [] if rechecks else findings.parse(done.findings), done.verdicts, done.seconds)
+        self.save(job, review, findings.Report([]) if rechecks else findings.parse(done.findings), done.verdicts, done.seconds)
 
-    def save(self, job: dict, review, found: list[dict], verdicts: dict[str, str], seconds: float) -> None:
-        if not self.service.store_result(job, review, found, verdicts, seconds):
+    def save(self, job: dict, review, report: findings.Report, verdicts: dict[str, str], seconds: float) -> None:
+        if not self.service.store_result(job, review, report, verdicts, seconds):
             raise Stopped()
 
     def outdated(self, job: dict, review, pull: dict) -> bool:
@@ -146,12 +149,14 @@ class Worker:
             self.service.request_review(review["repo_id"], pull, review["cause"])
         return True
 
-    def model_env(self, review, settings: dict, source: str) -> dict[str, str]:
+    def engine(self, cap: float) -> list[str]:
+        """The engine is told to end a little before the hard limits, so that a review they cut short still has a result."""
+        minutes = max(1, self.config.job_timeout / 60 * 0.9)
+        return [*shlex.split(self.config.engine), "--max-cost", f"{cap * 0.9:.2f}", "--max-minutes", f"{minutes:.0f}"]
+
+    def model_env(self, review, settings: dict, source: str, cap: float) -> dict[str, str]:
         """All the engine gets: a token that is worth this one review, and where to spend it."""
         model = settings["model"] if settings["model"] in self.config.models else self.config.default_model
-        cap = settings["review_cap"] or self.config.review_cap
-        if source == "service" and not self.config.self_hosted:
-            cap = min(cap, self.config.review_cap)
         token = issue_token(self.service, review["id"], review["account_id"], source, model, micros(cap))
         return {"ANTHROPIC_BASE_URL": f"http://{self.config.relay_address}", "ANTHROPIC_API_KEY": token,
                 "NONSLOP_MODEL": model}
@@ -182,8 +187,11 @@ class Worker:
             return ("failure" if bugs else "neutral"), title, \
                 (f"{render.summary(bugs, [], fixed) if bugs else 'The proofs of the earlier bugs pass now.'}\n\nReviews on "
                  "every push are turned off, so nobody looked for new bugs. `/nonslop review` does.")
-        return ("failure" if bugs else "success"), render.headline(bugs), \
-            render.summary(bugs, json.loads(review["unproven"]), fixed)
+        stopped = review["reason"] or ""
+        text = render.summary(bugs, json.loads(review["unproven"]), fixed, stopped, json.loads(review["notes"]))
+        if stopped and not bugs:
+            return "neutral", "The review did not finish", text
+        return ("failure" if bugs else "success"), render.headline(bugs), text
 
     def publish(self, job: dict) -> None:
         """Brings the pull request in line with the database. Every step may be repeated, so a crash posts nothing twice."""
@@ -302,8 +310,10 @@ class Worker:
             maintenance.daily_backup(self.service)
 
     def sweep(self) -> None:
-        running = {f"{row['id']}.{row['attempts']}" for row in
-                   self.db.all("SELECT id, attempts FROM jobs WHERE state = 'running'")}
+        def running() -> set[str]:
+            return {f"{row['id']}.{row['attempts']}" for row in
+                    self.db.all("SELECT id, attempts FROM jobs WHERE state = 'running'")}
+
         try:
             self.runner.sweep(running)
         except RunFailed as failed:
