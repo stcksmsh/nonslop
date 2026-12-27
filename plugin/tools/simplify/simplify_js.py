@@ -68,6 +68,10 @@ def template_end(source: str, start: int) -> int:
                 if source[at] == "`":
                     at = template_end(source, at)
                     continue
+                match = TOKEN.match(source, at)
+                if match and match.lastgroup in ("string", "comment"):  # a bracket in there is only text
+                    at = match.end()
+                    continue
                 depth += {"{": 1, "}": -1}.get(source[at], 0)
                 at += 1
         else:

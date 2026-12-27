@@ -13,7 +13,7 @@ A recipe is one of
   ("file", text)                      an open file with that content
   ("var", n)                          the result of step n of the same case
 A case is a tuple of steps, each ("call", target, args, kwargs) or ("op", n, operation, args, kwargs). The targets
-"!sleep", "!stdin" and "!set name" act on the world around the code, "=name" is an object the module has made.
+"!sleep", "!stdin", "!argv" and "!set name" act on the world around the code, "=name" is an object the module has made.
 """
 import collections
 import importlib
@@ -317,6 +317,8 @@ def show_step(step: tuple) -> str:
         return f"time.sleep({show(step[2][0])})"
     if step[1] == "!stdin":
         return f"sys.stdin = io.StringIO({show(step[2][0])})"
+    if step[1] == "!argv":
+        return f"sys.argv = {['program', *(str(arg[1]) for arg in step[2])]!r}"
     if step[0] == "call" and step[1].startswith("!set "):
         return f"m.{step[1][5:]} = {show(step[2][0])}"
     if step[0] == "call" and step[1].startswith("="):

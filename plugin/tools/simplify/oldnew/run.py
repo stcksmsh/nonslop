@@ -49,6 +49,8 @@ def special(name: str, args: list, module: types.ModuleType) -> Any:
         controls.guard.clock += args[0]
     elif name.startswith("!set "):
         setattr(module, name[5:], args[0])
+    elif name == "!argv":
+        controls.sys.argv = ["program", *map(str, args)]
     else:
         controls.sys.stdin = controls.io.StringIO(args[0])
 

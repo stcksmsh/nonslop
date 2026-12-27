@@ -1,6 +1,8 @@
 """Subtly wrong rewrites: each one is the correct rewrite of a module (modules/NAME/new.py) with one plausible mistake.
 
-They were written before the comparison was run on them; none was changed or dropped because it was missed.
+The comparison was improved while looking at which of these it missed, so a count over them says how well it does on
+mistakes it was tuned for; later.py holds the ones written afterwards. One entry was replaced, by the one about a title
+of exactly the longest length.
 Each entry: kind of mistake, module, what goes wrong, text to replace, replacement.
 """
 

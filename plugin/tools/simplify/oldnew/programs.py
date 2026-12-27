@@ -23,6 +23,12 @@ MOST_UNSTABLE = 0.2
 MOST_DIFFERENCES = 10
 LEAST_PLANTED = 15
 REPLAYED = 150  # cases a planted fault gets to show itself
+SWAPS = {"==": "!=", "!=": "==", "<=": "<", ">=": ">", "&&": "||", "||": "&&", "true": "false", "false": "true",
+         "-eq": "-ne", "-ne": "-eq", "-lt": "-le", "-le": "-lt", "-gt": "-ge", "-ge": "-gt", "-z": "-n", "-n": "-z",
+         " < ": " <= ", " > ": " >= ", " + ": " - ", " - ": " + "}
+SIGNS = re.compile("|".join(rf"(?<![\w-]){re.escape(sign)}(?![\w-])" if sign[-1].isalpha() else re.escape(sign)
+                            for sign in SWAPS))
+QUOTED = re.compile(r"""(?:"[^"\n]+"|'[^'\n]+')""")
 FILE_NAMES = ("a.txt", "b.txt", "data.json", "data.csv")
 PLAIN = ("", "a", "b", "abc", "A b", "0", "1", "2", "3", "7", "10", "-1", "1.5", "100", "x=1", "a,b", "a:b", "é", "-", "--",
          "missing.txt", ".", "true", "null", "2024-02-29")
@@ -64,6 +70,27 @@ def without_trace(text: str) -> str:
     text = re.sub(r"Traceback \(most recent call last\):\n(?:[ \t].*\n)+", "Traceback\n", text)
     text = re.sub(r"(?m)^\S*\.[mc]?[jt]s:\d+\n(?:.*\n){1,4}?\n", "", text)
     return re.sub(r"(?m)^\s+at .*\n", "", text)
+
+
+def text_faults(source: str, most: int, seed: int) -> list[tuple[dict, str]]:
+    """Small changes to a program in a language this tool cannot read. Some break it altogether; those do not count."""
+    lines, found = source.splitlines(keepends=True), []
+    for number, line in enumerate(lines):
+        words = line.strip()
+        if not re.search(r"\w", words) or words.startswith(("#", "//", "--", "/*", "*")):
+            continue
+        changed = [("line left out", words, "nothing", "\n")]
+        changed += [("condition or operator", match[0], SWAPS[match[0]],
+                     line[:match.start()] + SWAPS[match[0]] + line[match.end():]) for match in SIGNS.finditer(line)]
+        changed += [("number", match[0], str(int(match[0]) + 1), line[:match.start()] + str(int(match[0]) + 1) +
+                     line[match.end():]) for match in re.finditer(r"(?<![\w.$])[0-9]{1,9}(?![\w.])", line)]
+        changed += [("text", match[0], match[0][0] + "x" + match[0][1:], line[:match.start() + 1] + "x" +
+                     line[match.start() + 1:]) for match in QUOTED.finditer(line)]
+        found += [({"line": number + 1, "in": "program", "kind": kind, "before": f"{before}   in   {words[:80]}",
+                    "after": after}, "".join([*lines[:number], text, *lines[number + 1:]]))
+                  for kind, before, after, text in changed]
+    random.Random(seed).shuffle(found)
+    return found[:most]
 
 
 class Program:
@@ -160,7 +187,7 @@ class Maker:
 
     def altered(self, text: str) -> str:
         lines = text.splitlines(keepends=True)
-        action = self.random.choice(("new", "drop", "double", "add", "join"))
+        action = self.random.choice(("new", "drop", "double", "add", "join", "case", "case"))
         if action == "new" or not lines:
             return self.text()
         at = self.random.randrange(len(lines))
@@ -170,6 +197,8 @@ class Maker:
             lines.insert(at, lines[at])
         elif action == "add":
             lines.insert(at, self.word() + "\n")
+        elif action == "case":  # the same line again, as some options see it
+            lines.insert(at, lines[at].swapcase())
         else:
             lines[at] = lines[at].rstrip("\n")
         return "".join(lines)
@@ -315,7 +344,9 @@ class Comparison:
             return [({key: each[key] for key in ("line", "in", "kind", "before", "after")}, each["text"])
                     for each in self.job["faults"]]
         if not self.job["old"]["path"].endswith(".py"):
-            return []
+            if not self.job["sandboxed"]:  # a script that loses its `cd` line can delete the wrong files
+                return []
+            return text_faults(self.sources[0], self.job["mutants"], self.job["seed"])
         found = mutants.planted_text(self.sources[0], self.job["mutants"], self.job["seed"])
         return [({"line": each.line, "in": each.owner or "top level", "kind": each.kind, "before": each.before,
                   "after": each.after}, text) for each, text in found]
@@ -328,15 +359,22 @@ class Comparison:
         end = max(self.until(0.95), time.monotonic() + self.job["seconds"] * 0.3)
         random.Random(self.job["seed"]).shuffle(faults)  # time may run out, and the rest should be a fair sample
 
+        readable = self.job["old"]["path"].endswith(".py") or bool(self.job.get("faults"))
+
         def noticed(tree: Path, text: str) -> bool | None:
             program = Program(tree, self.job["old"]["path"], self.command, self.area)
             program.program.write_text(text, encoding="utf-8")
+            same = different = False
             for case in cases:
                 if time.monotonic() > end:
                     return None
                 if self.difference(self.known[case], program.run(case)):
+                    different = True
+                else:
+                    same = True
+                if different and (same or readable):
                     return True
-            return False
+            return None if different else False  # nothing works any more: no test of the inputs
 
         def work(tree: Path, mine: list[tuple[dict, str]]) -> list[tuple[dict, bool | None]]:
             return [(each, noticed(tree, text)) for each, text in mine]
@@ -393,9 +431,10 @@ class Comparison:
             return {**out, "verdict": "slower", "reason": f"the new version takes {out['speed']['worst_ratio']} times as long "
                     f"on some large input ({self.job['max_slowdown']} is allowed)"}
         if not faults:
-            return {**out, "verdict": "refused", "reason": f"{ran} inputs gave the same outcome, but in this language no "
-                    "faults can be planted, so there is no telling how much that means"}
-        if not strength or strength["planted"] < min(LEAST_PLANTED, len(faults)):
+            return {**out, "verdict": "refused", "reason": f"{ran} inputs gave the same outcome, but no fault was planted: "
+                    + ("nothing in the program can be changed for that" if self.job["sandboxed"] else "in a language this "
+                       "tool cannot read that is only safe in a sandbox") + ". So there is no telling how much it means"}
+        if not strength or strength["planted"] < min(LEAST_PLANTED, len(faults) // 2):
             return {**out, "verdict": "refused", "reason": f"{ran} inputs gave the same outcome, but the time was too short "
                     "to measure how much that means; give more --seconds"}
         out["strength"] = strength

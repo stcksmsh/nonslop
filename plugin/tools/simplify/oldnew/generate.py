@@ -564,13 +564,23 @@ class Generator:
             return ("call", f"!set {name}", (("v", not value[1]) if type(value[1]) is bool else self.tweak(value),), ())
         if self.random.random() < 0.7:
             return ("call", "!sleep", (("v", self.random.choice((0.5, 1, 5, 10, 59, 60, 61, 3600, 86400))),), ())
-        return ("call", "!stdin", (("v", self.text()),), ())
+        return self.asked_for(self.random.choice(self.plan.asks or ("!stdin",)))
+
+    def asked_for(self, step: str) -> tuple:
+        """Text on standard input, or command line arguments: options the code names, and values for them."""
+        if step == "!stdin":
+            return ("call", step, (("v", self.text()),), ())
+        rng, options = self.random, [word for word in self.words if re.fullmatch("--?[A-Za-z][\\w-]*", word)]
+        return ("call", step, tuple(
+            ("v", rng.choice(options) if options and rng.random() < 0.5 else str(rng.choice(INTS)) if rng.random() < 0.4
+             else rng.choice(self.words + list(WORDS))) for _ in range(rng.choice((0, 1, 1, 2, 2, 3, 4)))), ())
 
     def function_case(self, name: str) -> tuple:
         rng = self.random
         steps = [self.call(name)]
         if rng.random() < (0.15 if self.plan.settings else 0.02):
             steps.insert(0, self.world_step())
+        steps[:0] = [self.asked_for(step) for step in self.plan.asks if rng.random() < 0.9]
         if rng.random() < (0.8 if self.plan.stateful else 0.2):
             names = [*self.favour, *self.helpers]
             for _ in range(rng.choice((1, 2, 3, 4, 5, 7) if self.plan.stateful else (1, 1, 2, 3, 4))):

@@ -213,7 +213,7 @@ def evidence(page: Page, result: dict) -> None:
     differences(page, result)
     calls = result.get("calls_by_name") or {}
     strength = (result.get("strength") or {}).get("by_definition") or {}
-    if calls or strength:
+    if calls or (strength and not result.get("as_program")):
         page.add("h3", "What was called")
         names = sorted(calls.keys() | strength.keys(), key=lambda name: -calls.get(name, 0))
         page.add("table", (("function", "calls", "planted faults exposed"), [

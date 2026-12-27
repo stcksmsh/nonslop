@@ -24,7 +24,7 @@ def imports(case: tuple, parts: list[tuple]) -> list[str]:
     if any(part[0] == "file" for part in parts):
         names.add("io")
     for step in case:
-        names |= {"!stdin": {"io", "sys"}, "!sleep": {"time"}}.get(step[1], set())
+        names |= {"!stdin": {"io", "sys"}, "!sleep": {"time"}, "!argv": {"sys"}}.get(step[1], set())
         if step[0] == "op" and step[2] in ("__copy__", "__deepcopy__"):
             names.add("copy")
     return sorted(names)

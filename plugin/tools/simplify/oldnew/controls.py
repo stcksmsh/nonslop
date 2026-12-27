@@ -283,7 +283,7 @@ class World:
         self.following = random.random()
         random.seed(seed)
         guard.effects = []
-        sys.stdin = io.StringIO("")
+        sys.stdin, sys.argv = io.StringIO(""), ["program"]
         guard.active = True
 
     def next_step(self) -> None:

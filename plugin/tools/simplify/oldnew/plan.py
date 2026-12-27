@@ -62,6 +62,7 @@ class Plan:
     errors: list[str]  # exceptions the module defines or catches, for callbacks to raise
     settings: dict[str, tuple]  # simple public module variables that functions read -> their value
     stateful: bool  # functions change module-level data, so calls after each other matter
+    asks: tuple[str, ...]  # what it takes from outside its parameters: "!argv", "!stdin"
 
 
 class Planner:
@@ -297,7 +298,13 @@ class Planner:
         if self.listed is not None:
             promises["__all__"] = ", ".join(sorted(self.listed))
         return Plan(functions, classes, promises, returns, self.patterns(), self.errors(), self.settings(),
-                    self.stateful())
+                    self.stateful(), self.asks())
+
+    def asks(self) -> tuple[str, ...]:
+        words = {part.id if isinstance(part, ast.Name) else part.attr for part in ast.walk(self.tree)
+                 if isinstance(part, (ast.Name, ast.Attribute))}
+        return tuple(step for step, signs in (("!argv", {"argv", "parse_args", "parse_known_args"}),
+                                              ("!stdin", {"stdin", "input"})) if words & signs)
 
     def errors(self) -> list[str]:
         """Exceptions a caller's callback could raise that this code treats in its own way."""
