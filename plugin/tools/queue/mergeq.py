@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import shlex
 import shutil
 import sys
 import time
@@ -68,6 +69,15 @@ class Run:
     seconds: float = 0
     trouble: str = ""  # what stopped the run without any change being to blame
     landed: bool = False
+    moved: bool = False  # the main branch did, after the changes were tested on it
+
+
+def keep(folder: Path) -> None:
+    """Makes the queue's folder, invisible to git where the project does not ignore its scratch folder."""
+    folder.mkdir(parents=True, exist_ok=True)
+    note = folder / ".gitignore"
+    if not note.exists():
+        note.write_text("*\n", encoding="utf-8")
 
 
 class Repo:
@@ -127,13 +137,6 @@ class Repo:
 
     # ------------------------------------------------------------ the list
 
-    def keep(self) -> None:
-        """Makes the folder, invisible to git where the project does not ignore its scratch folder."""
-        self.folder.mkdir(parents=True, exist_ok=True)
-        note = self.folder / ".gitignore"
-        if not note.exists():
-            note.write_text("*\n", encoding="utf-8")
-
     def waiting(self) -> list[Change]:
         known = Change.__dataclass_fields__
         return [Change(**{key: value for key, value in item.items() if key in known})
@@ -141,7 +144,7 @@ class Repo:
 
     @contextlib.contextmanager
     def editing(self) -> Iterator[list[Change]]:
-        self.keep()
+        keep(self.folder)
         with slices.locked(self.changes):
             found = self.waiting()
             yield found
@@ -176,7 +179,7 @@ class Repo:
     @contextlib.contextmanager
     def running(self) -> Iterator[None]:
         """One run at a time. The system frees the lock of a run that was killed."""
-        self.keep()
+        keep(self.folder)
         with (self.folder / "run.lock").open("w") as handle:
             if fcntl:
                 try:
@@ -189,6 +192,14 @@ class Repo:
                 if time.time() - log.stat().st_mtime > LOG_AGE_S:
                     shutil.rmtree(log, ignore_errors=True)
             yield
+
+    def checkout_of(self, branch: str) -> Path | None:
+        """The worktree that has the branch checked out."""
+        for entry in git_out(["worktree", "list", "--porcelain"], self.root)[1].split("\n\n"):
+            lines = entry.splitlines()
+            if f"branch refs/heads/{branch}" in lines:
+                return Path(lines[0].removeprefix("worktree "))
+        return None
 
     def drop_tree(self, tree: Path) -> None:
         git_out(["worktree", "remove", "--force", str(tree)], self.root, 120)
@@ -265,7 +276,7 @@ class Combiner:
                 self.base_fails = base
                 return good
         if len(group) == 1:
-            others = f" together with {', '.join(change.name for change in good)}" if good else ""
+            others = f" when it is added to {', '.join(change.name for change in good)}" if good else ""
             group[0].aside, group[0].log = f"the checks fail{others}: {outcome.why}", outcome.log
             return good
         middle = len(group) // 2
@@ -304,8 +315,8 @@ def local_check(repo: Repo, config: dict, command: str) -> tuple[Callable[[str],
     """(tests one commit in a fresh worktree, what it runs). The gates run whole here whatever [queue] says: this is
     the last look before the main branch."""
     config = {**config, "queue": {}}
-    if command:
-        config = {**config, "commands": {"check": command}, "done": {"run": ["check"]}, "verify": {}}
+    if command:  # as typed, so with a shell, which the project's own commands do without
+        config = {**config, "commands": {"check": f"sh -c {shlex.quote(command)}"}, "done": {"run": ["check"]}, "verify": {}}
     verify = config.get("verify", {})
     names = verify.get("run") or config.get("done", {}).get("run", [])
     if not names:
@@ -338,7 +349,7 @@ def screen(repo: Repo, changes: list[Change], base_sha: str, config: dict) -> tu
         if repo.contains(base_sha, change.sha):
             there.append(change)
         elif change.aside:
-            pass  # hubq.refresh() found the pull request closed or changed
+            pass  # by an earlier run, until it is added again, or by hubq.refresh() just now
         elif now and now != change.sha:
             change.aside = f"it has new commits since it was added: `nonslop queue add {change.name}` takes them"
         elif problems := repo.unproven(change, config):
@@ -348,14 +359,15 @@ def screen(repo: Repo, changes: list[Change], base_sha: str, config: dict) -> tu
     return todo, there
 
 
-def prepare(repo: Repo, changes: list[Change], base_sha: str, config: dict, check: Callable[[str], Outcome],
-            prefix: str, squash: bool, say: Callable[[str], None]) -> Run:
-    """Finds which of `changes` pass together on `base_sha` and leaves the result on a local branch."""
-    run, started = Run(repo.base, base_sha, branch=f"{prefix}{repo.base}"), time.monotonic()
-    if run.branch == repo.base or git_out(["check-ref-format", "--branch", run.branch], repo.root)[0] != 0:
+def prepare(repo: Repo, changes: list[Change], config: dict, combiner: Combiner, prefix: str) -> Run:
+    """Finds which of `changes` pass together and leaves the result on a local branch."""
+    base_sha, started = combiner.base_sha, time.monotonic()
+    run = Run(repo.base, base_sha, branch=f"{prefix}{repo.base}")
+    if git_out(["check-ref-format", "--branch", run.branch], repo.root)[0] != 0:
         raise QueueError(f"[queue].branch_prefix gives `{run.branch}`, which cannot be the queue's branch")
+    if where := repo.checkout_of(run.branch):
+        raise QueueError(f"`{run.branch}` is the queue's own branch, and it is checked out in {where}: switch that to another")
     todo, run.already = screen(repo, changes, base_sha, config)
-    combiner = Combiner(repo, base_sha, check, squash, say)
     run.ready = combiner.sort(todo)
     if combiner.base_fails:
         run.trouble = f"{repo.base} itself fails the checks, so no change was blamed: {combiner.base_fails.why}" + (
@@ -379,28 +391,29 @@ def drop(repo: Repo, gone: list[Change]) -> None:
         listed[:] = [change for change in listed if (change.name, change.sha) not in names]
 
 
+def push(repo: Repo, commit: str, branch: str) -> str:
+    """Pushes without force: "" when done, else why not."""
+    code, out = passes.git(["push", "--porcelain", "origin", f"{commit}:refs/heads/{branch}"], repo.root)
+    if code == 0:
+        return ""
+    reason = next((line for line in out.decode(errors="replace").splitlines() if line.startswith("!")), "")
+    return "origin refused the push" + (f": {reason.split(chr(9))[-1]}" if reason else "")
+
+
 def land(repo: Repo, run: Run) -> str:
     """Moves the main branch to the tested commit: "" when done, else why not. Never forces."""
     if repo.origin:
         # git refuses it when the branch has moved: the tested commit does not contain the new one.
-        code, out = passes.git(["push", "--porcelain", "origin", f"{run.commit}:refs/heads/{repo.base}"], repo.root)
-        if code != 0:
-            reason = next((line for line in out.decode(errors="replace").splitlines() if line.startswith("!")), "")
-            return "origin refused the push" + (f": {reason.split(chr(9))[-1]}" if reason else "")
+        if why := push(repo, run.commit, repo.base):
+            return why
         git_out(["fetch", "-q", "origin", repo.base], repo.root, 120)
-    else:
-        for entry in git_out(["worktree", "list", "--porcelain"], repo.root)[1].split("\n\n"):
-            lines = entry.splitlines()
-            if f"branch refs/heads/{repo.base}" in lines:
-                where = Path(lines[0].removeprefix("worktree "))
-                if git_out(["merge", "--ff-only", "-q", run.commit], where, 120)[0] != 0:
-                    return (f"{repo.base} is checked out in {where}, and files changed there are in the way. Commit "
-                            f"them, or run `git merge --ff-only {run.branch}` there yourself")
-                break
-        else:
-            if git_out(["update-ref", "-m", "nonslop queue", f"refs/heads/{repo.base}", run.commit, run.base_sha],
-                       repo.root)[0] != 0:
-                return f"{repo.base} moved meanwhile"
+    elif where := repo.checkout_of(repo.base):
+        if git_out(["merge", "--ff-only", "-q", run.commit], where, 120)[0] != 0:
+            return (f"{repo.base} is checked out in {where}, and files changed there are in the way. Commit them, or "
+                    f"run `git merge --ff-only {run.branch}` there yourself")
+    elif git_out(["update-ref", "-m", "nonslop queue", f"refs/heads/{repo.base}", run.commit, run.base_sha],
+                 repo.root)[0] != 0:
+        return f"{repo.base} moved meanwhile"
     run.landed = True
     drop(repo, run.ready)
     return ""

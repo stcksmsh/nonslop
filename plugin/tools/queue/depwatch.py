@@ -338,18 +338,25 @@ READS_TREE = {"add", "diff", "status", "ls-files", "hash-object", "check-ignore"
 # Settings with which git starts other programs
 STARTS_PROGRAMS = re.compile(rb"hookspath|fsmonitor|textconv|sshcommand|\[\s*(?:filter|alias|include|includeif)\b|external|"
                              rb"gpg|editor|\bcommand\b|pager|helper", re.IGNORECASE)
+# The same settings where a command names one, as in `git config alias.x` or `git -c alias.x=`
+PROGRAM_KEY = re.compile(r"(filter|alias|include|includeif|gpg|credential|pager)\.|diff\..*(external|textconv|command)|"
+                         r"merge\..*driver|core\.(hookspath|fsmonitor|sshcommand|editor|pager|worktree)", re.IGNORECASE)
+# Variables of git that name no other program and no other repository
+PLAIN_GIT = re.compile(r"GIT_((AUTHOR|COMMITTER)_(NAME|EMAIL|DATE)|TERMINAL_PROMPT|OPTIONAL_LOCKS|SSL_\w+|"
+                       r"CONFIG_(GLOBAL|SYSTEM|NOSYSTEM))")
 
 
-def git_call(seen: Seen, argv: list[str], cwd: str, root: str) -> None:
+def git_call(seen: Seen, argv: list[str], cwd: str, root: str, env: dict[str, str]) -> None:
     """What a git call started by a watched Python process uses, or a doubt when that cannot be told."""
+    odd = [name for name in env if name.startswith("GIT_") and not PLAIN_GIT.fullmatch(name)]
+    if odd or any(PROGRAM_KEY.match(word) for word in argv[1:]):
+        seen.doubt("blind", f"git was started with {odd[0]} set" if odd else "git was told to start another program")
     at, i, sub = cwd, 1, ""
     while i < len(argv):
         word = argv[i]
         if word == "-C" and i + 1 < len(argv):
             at, i = joined(at, argv[i + 1]), i + 2
         elif word == "-c" and i + 1 < len(argv):
-            if STARTS_PROGRAMS.search(argv[i + 1].encode()):
-                seen.doubt("blind", "git was told to start another program")
             i += 2
         elif word in ("--no-pager", "--no-optional-locks", "--literal-pathspecs", "-P"):
             i += 1
@@ -363,9 +370,14 @@ def git_call(seen: Seen, argv: list[str], cwd: str, root: str) -> None:
     top = at
     while not os.path.lexists(os.path.join(top, ".git")) and os.path.dirname(top) != top:
         top = os.path.dirname(top)
-    home = os.path.expanduser("~")
-    outside = [os.environ.get("GIT_CONFIG_GLOBAL") or os.path.join(home, ".gitconfig"), "/etc/gitconfig",
-               os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config"), "git", "config")]
+    if os.path.isfile(os.path.join(top, ".git")):
+        seen.doubt("blind", "git was used in a linked worktree or submodule, whose settings are elsewhere")
+    home = env.get("HOME") or "/"
+    outside = [env["GIT_CONFIG_GLOBAL"]] if env.get("GIT_CONFIG_GLOBAL") else [
+        os.path.join(home, ".gitconfig"),
+        os.path.join(env.get("XDG_CONFIG_HOME") or os.path.join(home, ".config"), "git", "config")]
+    if env.get("GIT_CONFIG_NOSYSTEM", "").lower() not in ("1", "true", "yes", "on"):
+        outside.append(env.get("GIT_CONFIG_SYSTEM") or "/etc/gitconfig")
     for config in [os.path.join(top, ".git", "config"), *outside]:
         try:
             with open(config, "rb") as handle:
@@ -399,7 +411,7 @@ def hooked(argv: list[str], env_ok: bool) -> bool:
     return env_ok
 
 
-def child_call(seen: Seen, argv: list[str], cwd: str, env_ok: bool, root: str) -> int:
+def child_call(seen: Seen, argv: list[str], cwd: str, env_ok: bool, root: str, env: dict[str, str]) -> int:
     """Notes a program that a watched Python process started. Returns how many more watched processes to expect."""
     program = shutil.which(argv[0]) or joined(cwd, argv[0])
     seen.add("files", program)
@@ -415,7 +427,7 @@ def child_call(seen: Seen, argv: list[str], cwd: str, env_ok: bool, root: str) -
     if is_python(chain[0]) and hooked(chain, env_ok):
         return 1
     if os.path.basename(argv[0]) == "git":
-        git_call(seen, argv, cwd, root)
+        git_call(seen, argv, cwd, root, env)
     else:
         seen.doubt("blind", f"started `{os.path.basename(argv[0])}`, which cannot be watched here (strace can)")
     return 0
@@ -450,7 +462,8 @@ def from_hooks(folder: Path, root: str, seen: Seen) -> Seen:
         elif kind == "doubt":
             seen.doubt(*rest)
         elif kind == "run":
-            expected += child_call(seen, *rest, root)
+            argv, cwd, env_ok, for_git = rest
+            expected += child_call(seen, argv, cwd, env_ok, root, dict(pair.split("=", 1) for pair in for_git))
     if started < expected:
         seen.doubt("blind", f"{expected - started} Python process(es) ran without the hooks")
     return seen

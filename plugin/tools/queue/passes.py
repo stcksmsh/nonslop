@@ -28,6 +28,7 @@ import time
 import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from depwatch import Seen
 
@@ -77,12 +78,14 @@ class Tree:
     def _identity(self) -> tuple[str, str]:
         """Digest of every file git does not ignore, and the commit. Empty outside a repository."""
         code, out = git(["rev-parse", "HEAD", "HEAD^{tree}"], self.root)
+        self.new: frozenset[str] = frozenset()  # files git neither has nor ignores
         if code != 0:
             return "", ""
         head, tree = out.decode().split()
         _, changed = git(["diff", "HEAD", "--binary", "--no-ext-diff", "--no-textconv"], self.root)
         _, new = git(["ls-files", "--others", "--exclude-standard", "-z"], self.root)
-        names = [os.fsdecode(name) for name in new.split(b"\0") if name]
+        names = [os.fsdecode(name) for name in new.split(b"\0") if name and b"__pycache__" not in name]
+        self.new = frozenset(names)
         if not changed and not names:
             return tree, head
         parts = [tree, digest(changed), *(f"{name}\0{self.value('f:' + name)}" for name in sorted(names))]
@@ -282,7 +285,7 @@ class Store:
                 found += self.read(path.read_bytes())[0]
         return found
 
-    def note(self, name: str, value: object = None) -> object:
+    def note(self, name: str, value: object = None) -> Any:
         """Reads, or with `value` writes, one signed fact about the store: when everything last ran, which units
         must always run."""
         path = self.folder / f"{name}.json"

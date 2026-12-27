@@ -20,6 +20,8 @@ _log = {"pid": 0, "fd": -1}
 _LOOKS = ("stat", "lstat", "access", "readlink", "statvfs")
 _real = {name: getattr(os, name) for name in (*_LOOKS, "open", "write", "getcwd", "getpid") if hasattr(os, name)}
 _ROOTS = tuple(os.path.realpath(p) + os.sep for p in {sys.prefix, sys.base_prefix, sys.exec_prefix})
+# What taking a note can meet: odd arguments, a full disk, an interpreter that is shutting down
+_ERRORS = (OSError, ValueError, TypeError, AttributeError, LookupError, RuntimeError, MemoryError)
 _BINARY = (".so", ".pyd", ".dylib")
 
 
@@ -94,15 +96,20 @@ def _program(args):
     env_ok = env is None or (_get(env, "NONSLOP_WATCH_LOG") == _FOLDER
                              and _HERE in (_get(env, "PYTHONPATH") or "").split(os.pathsep))
     folder = _real["getcwd"]() if cwd is None else _full(cwd)
-    _put("run", [os.fsdecode(word) for word in argv], folder, env_ok)
+    env = os.environ if env is None else env
+    for_git = [f"{name}={_get(env, name)}" for name in map(os.fsdecode, env)
+               if name in ("HOME", "XDG_CONFIG_HOME") or name.startswith("GIT_")]
+    _put("run", [os.fsdecode(word) for word in argv], folder, env_ok, for_git)
 
 
 def _get(env, name):
-    try:
-        found = env.get(name, env.get(name.encode()))
-        return os.fsdecode(found) if found is not None else None
-    except TypeError:
-        return None
+    for key in (name, name.encode()):  # a dict given to Popen may have either; os.environ refuses bytes
+        try:
+            if (found := env.get(key)) is not None:
+                return os.fsdecode(found)
+        except TypeError:
+            continue
+    return None
 
 
 def _connect(address):
@@ -169,10 +176,10 @@ def _guarded(function, *args):
     _state.busy = True
     try:
         function(*args)
-    except Exception as error:
+    except _ERRORS as error:
         try:
             _put("doubt", "blind", f"the hooks failed: {type(error).__name__}: {error}")
-        except Exception:
+        except _ERRORS:
             os.environ["NONSLOP_WATCH_LOG"] = ""  # nothing can be written: a child must not look watched
     finally:
         _state.busy = False

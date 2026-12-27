@@ -87,7 +87,7 @@ def _text(value: object) -> bool:
 
 def _command(value: object) -> bool:
     try:
-        return _text(value) and bool(shlex.split(value))
+        return isinstance(value, str) and bool(shlex.split(value))
     except ValueError:  # a quote without its pair
         return False
 
@@ -212,6 +212,9 @@ class Runner:
 
     def run(self, full: bool = False, log_dir: Path | None = None, say: Callable[[Result], None] = lambda _: None,
             deadline: float | None = None) -> Report:
+        parent = self.root / self.scratch if self.scratch else None
+        if parent:  # before the first look, or the folder itself would count as a change made by the tests
+            parent.mkdir(parents=True, exist_ok=True)
         started, ignored = time.monotonic(), self.tree.ignored()
         plan, why_full = self.plan(full)
         report = Report([one for one, _ in plan], why_full)
@@ -272,8 +275,6 @@ class Runner:
     def _execute(self, unit: str, kind: str, deadline: float | None) -> tuple[int, bytes, float, depwatch.Seen | None]:
         """(exit code, output, seconds, what it used when it passed)."""
         parent = self.root / self.scratch if self.scratch else None
-        if parent:
-            parent.mkdir(parents=True, exist_ok=True)
         folders = {"{tmp}": os.path.realpath(tempfile.mkdtemp(prefix="nonslop-test-")),
                    "{scratch}": os.path.realpath(tempfile.mkdtemp(prefix="test-run-", dir=parent))}
         env = dict(self.template)
@@ -319,7 +320,9 @@ class Runner:
                 report.disagreements.append(f"{one.unit}: {always[one.unit]}")
             self.store.note("always", always)
         if after.id != self.tree.id or after.git_state() != self.tree.git_state() or after.ignored() != ignored:
-            report.unrecorded = "files in the checkout changed while the tests ran, so no pass was recorded"
+            left = sorted(after.new - self.tree.new) + sorted(map(os.fsdecode, after.ignored() - ignored))
+            report.unrecorded = "files in the checkout changed while the tests ran" + (
+                f" (new: {', '.join(left[:3])}{' and others' if left[3:] else ''})" if left else "") + ", so no pass was recorded"
             return
         records, trusted = [], set()
         by_unit = {one.unit: one for one in report.results}
