@@ -85,6 +85,9 @@ def add_item(store: Store, item: dict) -> dict:
     why, lines = (one["why"], []) if one["why"] else unfit(check, one["runs"])
     if not why:
         why, lines = keep_only(one["step"], contains)
+    for step in one["step"]:
+        if step.get("quiet") and step.get("exit"):
+            why = f"the step before it, `{name_step(step)}`, ends with exit code {step['exit']}"
     if why:
         return {"why": why, "lines": lines, "check": check}
     old = store.checks.get(check["id"], {})
@@ -135,14 +138,18 @@ def inside_agent() -> bool:
 
 def asked(store: Store, words: str, but: list[str]) -> str:
     """Where a request says `words`: a requirement's id, a file or "your messages", "" when there is no request at all.
-    Raises KeepError when none says them. The requirements in `but`, which the check itself stands for, do not count."""
+    Raises KeepError when none says them, or when they belong to a requirement in `but`, which the check stands for."""
     quote = plain(words)
     known = store.requirements()
     prompts = store.state("prompts").get("said", [])
     if len(quote.split()) >= QUOTE:
-        for name, one in known.items():
-            if name not in but and quote in plain(f"{one['text']} {one.get('shows', '')}"):
-                return name
+        says = [name for name, one in known.items() if quote in plain(f"{one['text']} {one.get('shows', '')}")]
+        for name in says:
+            if name in but:
+                raise KeepError(f"{words!r} is {name}, which asks for the recorded behaviour. Quote what asks for the new "
+                                "one; if nothing does, the difference is a break: fix the code, or ask the user")
+        if says:
+            return says[-1]
     for said in prompts:
         if quote == plain(said["text"]) or len(quote.split()) >= QUOTE and quote in plain(said["text"]):
             return "your messages"
@@ -182,13 +189,34 @@ def tell_user(store: Store, line: str) -> None:
 
 def accept(store: Store, names: list[str], because: str = "", *, old_was_wrong: str = "",
            unsteady: bool = False) -> list[dict]:
-    """Records what the checks' calls give now as what is wanted. One outcome per check, `why` when it was not done."""
-    entries = {name: {"when": today(), "because": "it changes from run to run"} if unsteady else
-               reason(store, store.checks[name], because, old_was_wrong) for name in names}
+    """Records what the checks' calls give now as what is wanted. One outcome per check, `why` when it was not done.
+
+    A check whose file holds a merge conflict needs no reason when the program does what one of its sides says.
+    """
+    entries, other_sides = {}, {}
+    for name in names:
+        check = store.checks[name]
+        if name in store.others and not old_was_wrong and not because:
+            other_sides[name] = store.others[name]
+        elif unsteady:
+            entries[name] = {"when": today(), "because": "it changes from run to run"}
+        elif because or old_was_wrong:
+            entries[name] = reason(store, check, because, old_was_wrong)
+        else:
+            raise KeepError(f"say why {name} may change, with --because")
     outcomes = []
     for name, one in record(store, [store.checks[name] for name in names], times=10 if unsteady else 5).items():
         check = store.checks[name]
         why = one["why"] or crashed(check, one["runs"])
+        if name in other_sides:
+            other = other_sides[name]
+            if not why and all(any(judge(side, run) for run in one["runs"]) for side in (check, other)):
+                why = "the program does what neither side of the merge says; give the reason with --because"
+            if not why:
+                store.save_check({**check, "step": one["step"], "wrote": one["wrote"], "recorded": today(),
+                                  **{key: joined(check, other, key) for key in ("proves", "changed")}})
+            outcomes.append({"id": name, "why": why})
+            continue
         if not why and unsteady and all(judge(check, run) for run in one["runs"]):
             why = "none of 10 runs gave what is recorded, so this is a change and not chance"
         open_yet = any(is_open(step) or "shown" in step for step in check["step"])
@@ -204,6 +232,11 @@ def accept(store: Store, names: list[str], because: str = "", *, old_was_wrong: 
             tell_user(store, f"`{check['title']}`: recorded anew, because the old behaviour was wrong: {old_was_wrong}")
         outcomes.append({"id": name, "why": ""})
     return outcomes
+
+
+def joined(ours: dict, theirs: dict, key: str) -> list:
+    mine = ours.get(key, [])
+    return [*mine, *(one for one in theirs.get(key, []) if one not in mine)]
 
 
 def crashed(check: dict, runs: list[dict]) -> str:
@@ -226,6 +259,8 @@ def retire(store: Store, name: str, because: str) -> str:
         check = store.checks[name]
         if "retired" in check:
             raise KeepError(f"{name} is already retired: {check['retired']['because']}")
+        if check["from"] != "observed":  # somebody asked for it, so an agent has to show who no longer does
+            entry = reason(store, check, because, "")
         store.save_check({**check, "retired": entry})
         for one in check.get("proves", []):
             if known.get(one, {}).get("kind") in ("example", "bug"):

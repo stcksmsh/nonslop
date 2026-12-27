@@ -157,6 +157,7 @@ class Store:
         self.checks: dict[str, dict] = {}
         self.requests: dict[str, dict] = {}
         self.others: dict[str, dict] = {}  # the other side of a check whose file holds a merge conflict
+        self.conflicts: list[str] = []
         self.broken: list[str] = []
         self.settings = self._settings()
         for path in sorted((self.folder / "checks").glob("*.toml")):
@@ -183,7 +184,10 @@ class Store:
         """The versions the file holds: one, or both sides of a merge conflict; none when it cannot be read."""
         try:
             text = path.read_text(encoding="utf-8")
-            return [tomllib.loads(one) for one in sides(text) or (text,)]
+            both = sides(text)
+            if both:
+                self.conflicts.append(path.relative_to(self.root).as_posix())
+            return [tomllib.loads(one) for one in both or (text,)]
         except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as error:
             self.broken.append(f"{path.relative_to(self.root).as_posix()} cannot be read: {error}")
             return []
@@ -244,7 +248,7 @@ class Store:
     def unproven(self) -> dict[str, dict]:
         """The requirements in force that no check in force is tied to."""
         proven = {one for check in self.active().values() for one in check.get("proves", [])}
-        return {name: one for name, one in self.requirements().items() if name not in proven and "retired" not in one}
+        return {name: one for name, one in self.requirements().items() if name not in proven and not {"retired", "replaced"} & one.keys()}
 
     def find(self, name: str) -> str:
         """The full id of the check or requirement that `name` is, or is the start of."""

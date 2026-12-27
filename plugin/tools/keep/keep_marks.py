@@ -185,9 +185,11 @@ def only_clock_moved(expected: str, actual: str, days: int) -> bool:
 
 def difference(expected: str, actual: str, room: int = 12) -> list[str]:
     """The lines that differ, `- ` recorded and `+ ` now, at most `room` of them."""
-    want = expected.split("\n")
+    if expected.endswith("\n") and actual.endswith("\n") or not (expected and actual):
+        expected, actual = expected.removesuffix("\n"), actual.removesuffix("\n")
+    want = expected.split("\n") if expected else []
     masked = [line for line in want if "<<" in line]
-    got = [next((mask for mask in masked if line_matches(mask, line)), line) for line in actual.split("\n")]
+    got = [next((mask for mask in masked if line_matches(mask, line)), line) for line in actual.split("\n") if actual]
     out = [line for line in difflib.ndiff(want, got) if line[:2] in ("- ", "+ ")]
     if not out:
         return ["  the same lines in another order"]
@@ -271,8 +273,10 @@ def _shown_differs(step: dict, seen: dict) -> list[str]:
         found += [f"- exit code {shown['exit']}", f"+ exit code {seen['exit']}"]
     if "out" not in shown:
         return found
-    streams = (seen["out"], seen.get("raises", "")) if "raises" in seen else (
-        seen["out"], seen.get("err", ""), seen["out"] + seen.get("err", ""), seen.get("err", "") + seen["out"])
+    out, err = seen["out"], seen.get("err", "")
+    streams = (out, err, out + err, err + out)
+    if seen.get("raises"):
+        streams = seen["raises"], out + seen["raises"]
     if not loosely(shown["out"], *streams):
         got = next((text for text in streams if text), "")
         found += difference(shown["out"].rstrip("\n"), got.rstrip("\n"))
@@ -282,6 +286,9 @@ def _shown_differs(step: dict, seen: dict) -> list[str]:
 def _field(expected: str, actual: str, any_order: bool, days: int) -> list[str]:
     if matches(expected, actual, any_order) or only_clock_moved(expected, actual, days):
         return []
+    inner = re.fullmatch(r"<<any file>>([\s\S]*)<<any file>>", expected)
+    if inner:  # recorded with --contains
+        return [f"- (contains) {line}" for line in inner[1].split("\n")] + [f"+ {line}" for line in actual.split("\n")[:12]]
     return difference(expected, actual)
 
 
@@ -301,6 +308,14 @@ def judge(check: dict, seen: dict, days: int = 0, ignore: tuple[str, ...] = ()) 
     steps = check["step"]
     for number, (step, now) in enumerate(zip(steps, seen["steps"], strict=True), 1):
         at = f"step {number} " if len(steps) > 1 else ""
+        unforeseen = now.get("raises") and not step.get("raises") and not step.get("shown", {}).get("raises")
+        if now.get("crash"):  # what is missing after it says nothing more
+            said = now.get("err") or now.get("raises") or now.get("reply") or now.get("out", "")
+            differs(f"{at}crashes", ["+ " + said.strip().split("\n")[-1]])
+            return found
+        if unforeseen and re.match("from |import ", step["python"]):
+            differs(f"{at}raises", ["+ " + now["raises"]])
+            return found
         if step.get("quiet"):
             continue
         for code in ("exit", "status"):
@@ -308,6 +323,8 @@ def judge(check: dict, seen: dict, days: int = 0, ignore: tuple[str, ...] = ()) 
                 differs(f"{at}{'exit code' if code == 'exit' else code}", [f"- {step[code]}", f"+ {now[code]}"])
         if "shown" in step:
             differs(f"{at}output", _shown_differs(step, now))
+            if found and unforeseen:
+                return found
         elif not step.get("exit_only"):
             for key, name in FIELDS:
                 if key in step or now.get(key) and not is_open(step):
@@ -317,7 +334,7 @@ def judge(check: dict, seen: dict, days: int = 0, ignore: tuple[str, ...] = ()) 
             got = seen["files"].get(name, seen["wrote"].get(name, "(no such file)"))
             if not loosely(text, got):
                 differs(f"file {name}", difference(text.rstrip("\n"), got.rstrip("\n")))
-        return found
+        return prepared(steps, seen["steps"], found)
     wrote, written = dict(check.get("wrote", {})), dict(seen["wrote"])
     for mask in [name for name in wrote if "<<" in name and name not in written]:
         name = next((name for name in written if name not in wrote and line_matches(mask, name)), None)
@@ -332,7 +349,19 @@ def judge(check: dict, seen: dict, days: int = 0, ignore: tuple[str, ...] = ()) 
             differs(f"file {name}", ["- not written", "+ written"])
         else:
             differs(f"file {name}", _field(wrote[name], written[name], False, days))
-    return found
+    return prepared(steps, seen["steps"], found)
+
+
+def prepared(steps: list[dict], seen: list[dict], found: list[dict]) -> list[dict]:
+    """The differences, after what went wrong in a step that only prepares: it is no difference by itself, but it
+    explains the ones that follow."""
+    before = []
+    for number, (step, now) in enumerate(zip(steps, seen, strict=True), 1):
+        if found and step.get("quiet") and now.get("exit", 0) != step.get("exit", 0):
+            said = (now.get("err") or now.get("out", "")).strip().split("\n")[-1]
+            before.append({"where": f"step {number} (only prepares)",
+                           "lines": [f"- exit code {step.get('exit', 0)}", f"+ exit code {now['exit']}: {said}"]})
+    return before + found
 
 
 def is_open(step: dict) -> bool:
@@ -351,7 +380,7 @@ def settle(steps: list[dict], runs: list[dict]) -> tuple[list[dict], dict[str, s
             values = {one[code] for one in seen if code in one}
             if len(values) > 1 and not step.get("quiet"):
                 return [], {}, f"its {code} changes from run to run: {', '.join(map(str, sorted(values, key=str)))}"
-            if values and not step.get("quiet"):
+            if values and (not step.get("quiet") or code == "exit" and values != {0} and len(values) == 1):
                 now[code] = values.pop()
         if not (step.get("quiet") or step.get("exit_only")):
             for key, _ in FIELDS:

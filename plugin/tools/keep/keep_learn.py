@@ -9,6 +9,7 @@ from pathlib import Path
 
 from keep_marks import is_open, judge
 from keep_requests import Example, read_request
+from keep_replay import NO_SERVER
 from keep_run import record
 from keep_store import CALL, KeepError, Store, call_of, check_id, digest, first_line, name_step, slug, title, today
 
@@ -34,9 +35,13 @@ def unfit(check: dict, runs: list[dict]) -> tuple[str, list[str]]:
     """Why what the program did cannot be recorded for this check, and the lines that show it; "" when it can."""
     for run in runs:
         for step, seen in zip(check["step"], run["steps"], strict=True):
-            if step.get("quiet"):
-                continue
             name = name_step(step)
+            if seen.get("reply") == NO_SERVER:
+                return NO_SERVER, []
+            if step.get("quiet") and seen.get("raises"):
+                return f"`{name}` fails", ["+ " + seen["raises"]]
+            if step.get("quiet") and not seen.get("crash") and seen.get("exit") not in ("timeout", 126, 127):
+                continue
             if seen.get("exit") == "timeout":
                 return f"`{name}` did not end in time", []
             if seen.get("exit") in (126, 127) and "exit" not in step.get("shown", {}):
@@ -217,14 +222,14 @@ def stated(example: Example) -> dict[str, str]:
     return {**({"shows": "\n".join(parts)} if parts else {}), "stated": mark}
 
 
-def learn_text(store: Store, name: str, source: str, text: str, *, run: bool = True) -> dict:
-    """Enters a request into the ledger. What it did: requirement ids by kind, and what became of each example."""
+def learn_text(store: Store, name: str, source: str, text: str) -> dict:
+    """Enters a request into the ledger and runs nothing. What is new: the counts, and ids of rules and checks."""
     found = read_request(text, store.root)
     request = store.requests.get(name) or {"name": name, "source": source, "learned": today(), "requirement": []}
     mine = request["requirement"]
     everywhere = {plain(one["text"]) for one in store.requirements().values() if "replaced" not in one}
     report: dict = {"request": name, "examples": 0, "rules": [], "changed": [], "known": 0, "gone": [],
-                    "left_out": found.left_out, "outcomes": {}}
+                    "left_out": found.left_out}
     present = {plain(one.text) for one in found.examples} | {plain(text) for _, text, _ in found.rules}
     new: list[tuple[Example, str]] = []
 
@@ -258,31 +263,23 @@ def learn_text(store: Store, name: str, source: str, text: str, *, run: bool = T
         store.save_request(request)
     else:
         del store.requests[name]
-    touched = []
     for example, proof in new:
         check = make_check(example.step, origin="request", proves=[proof], files=example.files,
                            shown_files=example.shown_files)
-        what = put(store, check, proof)
         report["examples"] += 1
-        if what == "known":
-            continue
-        mine_now = next(one for one in store.checks.values() if proof in one.get("proves", []))
-        touched.append(mine_now)
-        if what == "changed":
-            report["changed"].append(mine_now["id"])
-    if run:
-        report["outcomes"] = freeze_all(store, touched)
+        if put(store, check, proof) == "changed":
+            report["changed"].append(next(one["id"] for one in store.checks.values() if proof in one.get("proves", [])))
     return report
 
 
-def learn_file(store: Store, path: Path, *, run: bool = True) -> dict:
+def learn_file(store: Store, path: Path) -> dict:
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as error:
         raise KeepError(f"{path} cannot be read: {error}") from error
     path = path.resolve()
     source = path.relative_to(store.root).as_posix() if path.is_relative_to(store.root) else path.name
-    return learn_text(store, request_name(store, source), source, text, run=run)
+    return learn_text(store, request_name(store, source), source, text)
 
 
 def is_open_check(check: dict) -> bool:

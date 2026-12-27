@@ -26,6 +26,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from keep_marks import CRASH, judge, marked, plain_errors, pretty_json  # noqa: E402
 
+NO_SERVER = "say how the server starts, on the port in $PORT: `nonslop keep learn --serve COMMAND`"
 TEXT_LIMIT = 64_000  # longer output is compared by its hash
 FILE_LIMIT = 16_000
 RUNAWAY = 200_000_000  # a program that has printed this many bytes is stopped
@@ -165,7 +166,7 @@ class Stage:
                "PYTHONHASHSEED": str(seed), "PYTHONIOENCODING": "utf-8", "GOTELEMETRY": "off",
                "PYTHONDONTWRITEBYTECODE": "1",
                **{name: str(real / place) for name, place in CACHES.items() if (real / place).is_dir()}}
-        if (self.project / "src").is_dir() and (self.project / "pyproject.toml").is_file():
+        if (self.project / "src").is_dir() and not (self.project / "src" / "__init__.py").exists():
             env["PYTHONPATH"] = str(self.project / "src")
         return {**env, **self.settings.get("env", {})}
 
@@ -263,7 +264,7 @@ class Stage:
         """Starts the project's server for this check. "" when it answers, else what went wrong."""
         command = self.settings.get("serve")
         if not command:
-            return "no `serve` command is set in .nonslop/keep/keep.toml"
+            return NO_SERVER
         self.port = self.settings.get("port", 0)
         if not self.port:
             with socket.socket() as probe:
