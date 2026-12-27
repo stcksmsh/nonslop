@@ -42,10 +42,15 @@ def test_killed_at_every_step(work: Path) -> None:
             return answer
         return step
 
-    # Every third step tries both sides of the calls in turn; NONSLOP_TEST_DEEP=1 tries each step.
-    stride, point, wrong = 1 if os.environ.get("NONSLOP_TEST_DEEP") else 3, 0, 0
+    # The containers write nothing to the database or to GitHub, so one answer of theirs serves all steps.
+    site.pull(repo, files={"calc.py": f"{BROKEN}# first\n"})
+    answers, real_run = [], site.worker.runner.run
+    site.worker.runner.run = lambda *args: answers.append(real_run(*args)) or answers[-1]
+    site.drain()
+    site.worker.runner.run = lambda *args: answers[0]
+    point = wrong = 0
     while point < 400:
-        point += stride
+        point += 1
         pull = site.pull(repo, files={"calc.py": f"{BROKEN}# {point}\n"})
         for (owner_, name), real in originals.items():
             setattr(owner_, name, fragile(real))
@@ -74,8 +79,25 @@ def test_killed_at_every_step(work: Path) -> None:
             check(f"one comment, one bug and one check after a kill at step {point}", ok=False, detail=found)
         if alive:
             break
-    check(f"the steps up to the last, {point}, were tried", 30 < point < 400 and not wrong, point)
+    check(f"every one of the {point} steps was tried", 30 < point < 400 and not wrong, point)
     check("no token of a dead worker is left", site.db.value("SELECT COUNT(*) AS v FROM model_tokens") == 0)
+    site.close()
+
+
+def test_a_job_that_was_lost(work: Path) -> None:
+    """What a worker says about a job that another one has by now changes nothing."""
+    site = Site(work)
+    site.project()
+    queue = site.service.queue
+    queue.add("command", site.account("olga")["id"], 1, 1)
+    first = queue.claim(("command",))
+    second = queue.claim(("command",), now=time.time() + 90000)
+    if second is None:  # it rests a little before the next try
+        second = queue.claim(("command",), now=time.time() + 180000)
+    check("a job of a dead worker is given out again", second and second["id"] == first["id"] and second["attempts"] == 2, second)
+    check("the first worker can neither end it, nor renew it, nor give it back",
+          (queue.finish(first), queue.beat(first), queue.retry(first, "x")) == (False, False, "lost"))
+    check("the second one can", queue.beat(second) and queue.finish(second))
     site.close()
 
 

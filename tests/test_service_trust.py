@@ -94,6 +94,37 @@ def test_a_proven_bug_keeps_failing(work: Path) -> None:
     site.close()
 
 
+def test_a_fix_counts_without_a_key(work: Path) -> None:
+    """Running the old commands costs no model call, so it needs neither a key nor what is left of a plan."""
+    for late in (False, True):
+        fix_without_a_key(work / str(late), late)
+
+
+def fix_without_a_key(work: Path, late: bool) -> None:
+    """The key goes before the push, or `late`, when the review is already waiting."""
+    work.mkdir()
+    site = Site(work, NONSLOP_BILLING="off", NONSLOP_ANTHROPIC_API_KEY="")
+    site.claude.say = {"findings": [FINDING]}
+    repo = site.project()
+    site.give_key("olga")
+    pull = site.pull(repo)
+    site.drain()
+    steps = [lambda: site.db.run("UPDATE accounts SET model_key = NULL, model_key_hint = NULL"),
+             lambda: site.push(repo, pull, {"calc.py": GOOD})]
+    for step in reversed(steps) if late else steps:
+        step()
+    for _ in range(4):
+        site.drain(later=36000)
+    check("the fix is seen although no new review can run", site.db.value("SELECT state AS v FROM bugs") == "fixed",
+          [tuple(row) for row in site.db.all("SELECT state, cause, reason FROM reviews")])
+    run = site.check(pull)
+    check("the check no longer fails, gives no all-clear and says why nobody looked", run["conclusion"] == "neutral"
+          and "no model key" in run["output"]["summary"], run)
+    check("only one check is posted for the commit", sum(one["head_sha"] == pull["head"]["sha"]
+                                                         for one in site.github.checks.values()) == 1)
+    site.close()
+
+
 def test_history_needs_no_clock(work: Path) -> None:
     """A review shows the bugs that were open when it ended, also when every time in the database is the same."""
     site = Site(work)
@@ -326,6 +357,17 @@ def test_late_news_of_an_installation(work: Path) -> None:
     site.close()
 
 
+def test_a_repository_is_added(work: Path) -> None:
+    site = Site(work)
+    repo = site.project()
+    more = site.github.repo("olga", "more")
+    payload = site.github.pull_event("opened", repo, {"number": 1, "user": {"login": "olga"}})[1]
+    site.deliver("installation_repositories", payload | {"action": "added", "repositories_added": [site.github.public(more)]})
+    names = [row["name"] for row in site.db.all("SELECT name FROM repos ORDER BY name")]
+    check("a repository added to the app is listed before its first pull request", names == ["olga/calc", "olga/more"], names)
+    site.close()
+
+
 # Fair shares
 
 def test_accounts_take_turns(work: Path) -> None:
@@ -352,6 +394,10 @@ def test_accounts_take_turns(work: Path) -> None:
             site.pull(repo, author=login, files={"n.py": f"{number}\n"})
     held = [ids[site.claim()["account_id"]] for _ in range(2)]
     check("with one review running the next place goes to somebody else", sorted(held) == ["nina", "olga"], held)
+    site.db.run("UPDATE jobs SET state = 'done' WHERE state = 'running' AND account_id = ?", site.account("nina")["id"])
+    site.db.run("UPDATE jobs SET started = 5 WHERE state = 'running'")
+    site.pull(repo, author="nina", files={"n.py": "again\n"})
+    check("also when that review began long ago", ids[site.claim()["account_id"]] == "nina")
     site.close()
 
 

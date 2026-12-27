@@ -262,10 +262,21 @@ class Service:
                 self.db.insert("reviews", **review, state="skipped", reason=refusal.reason, finished=now,
                                open_bugs=still_open(self.db, repo_id, pull["number"]))
                 self.queue.add("publish", account["id"], repo_id, pull["number"], review["id"])
+                self.recheck_instead(account, repo, pull, cause)
                 return review["id"]
             self.db.insert("reviews", **review, state="queued")
             self.queue.add("review", account["id"], repo_id, pull["number"], review["id"], delay)
             return review["id"]
+
+    def recheck_instead(self, account, repo, pull: dict, cause: str) -> None:
+        """Without a key, a seat or budget there is no review, but a fixed bug must not keep the check failing for that."""
+        if cause in RECHECKS or not self.open_bugs(repo["id"], pull["number"]):
+            return
+        try:
+            self.admit(account, repo, pull, "recheck", time.time())
+        except Refusal:
+            return
+        self.request_review(repo["id"], pull, "recheck", self.config.push_delay)
 
     def pushed(self, repo_id: int, pull: dict) -> None:
         """A new commit: a whole review, or with reviews on push turned off only another run of the open bugs' proofs."""

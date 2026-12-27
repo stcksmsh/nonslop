@@ -97,7 +97,7 @@ class Worker:
         account = self.service.account(job["account_id"])
         if review is None or review["state"] not in ("queued", "running"):
             return
-        rechecks = review["cause"] in RECHECKS
+        rechecks, pull = review["cause"] in RECHECKS, None
         try:
             installation = self.service.check_access(account, repo)
             reader = self.github.reader(installation, repo["id"])
@@ -107,7 +107,10 @@ class Worker:
             self.service.admit(account, repo, pull, review["cause"], time.time())
             source = "" if rechecks else self.service.key_source(account, time.time())
         except Refusal as refusal:
-            self.queue.drop(job, "skipped", refusal.reason)
+            with self.db.tx():
+                self.queue.drop(job, "skipped", refusal.reason)
+                if pull:
+                    self.service.recheck_instead(account, repo, pull, review["cause"])
             return
         base, commits = self.github.merge_base(reader, repo["name"], pull["base"]["sha"], review["head_sha"])
         self.db.run("UPDATE reviews SET state = 'running', base_sha = ?, key_source = ? WHERE id = ? "
@@ -184,7 +187,8 @@ class Worker:
         said = render.outcome(review["state"], len(bugs), recheck, done and bool(reason))
         if done and recheck:
             text = (f"{render.summary(bugs, [], fixed) if bugs else 'The proofs of the earlier bugs pass now.'}\n\nThis was "
-                    "only another run of the earlier bugs' proofs: nobody looked for new bugs. `/nonslop review` does.")
+                    "only another run of the earlier bugs' proofs: nobody looked for new bugs. "
+                    f"{self.why_no_review(review) or '`/nonslop review` does.'}")
         elif done:
             text = render.summary(bugs, json.loads(review["unproven"]), fixed, reason, json.loads(review["notes"]))
         else:
@@ -194,12 +198,23 @@ class Worker:
                 text += f"\n\nProven before, and nothing shows yet that it is fixed:\n\n{render.listing(bugs)}"
         return said.conclusion, said.title, text
 
+    def why_no_review(self, recheck) -> str | None:
+        return self.db.value("SELECT reason AS v FROM reviews WHERE repo_id = ? AND pr = ? AND head_sha = ? "
+                             "AND state = 'skipped' ORDER BY created DESC", recheck["repo_id"], recheck["pr"], recheck["head_sha"])
+
+    def superseded(self, review) -> bool:
+        """A review that never ran posts no check when another one of the same commit does."""
+        return review["state"] == "skipped" and not review["check_run"] and self.db.one(
+            "SELECT id FROM reviews WHERE repo_id = ? AND pr = ? AND head_sha = ? AND created > ? AND cause <> 'merge'",
+            review["repo_id"], review["pr"], review["head_sha"], review["created"]) is not None
+
     def publish(self, job: dict) -> None:
         """Brings the pull request in line with the database. Every step may be repeated, so a crash posts nothing twice."""
         review = self.db.one("SELECT * FROM reviews WHERE id = ?", job["review_id"])
         repo = self.db.one("SELECT * FROM repos WHERE id = ?", job["repo_id"])
         account = self.service.account(job["account_id"])
-        if review is None or review["state"] in ("queued", "running") or review["cause"] == "merge":
+        if review is None or review["state"] in ("queued", "running") or review["cause"] == "merge" \
+                or self.superseded(review):
             return
         try:
             installation = self.service.check_access(account, repo)
