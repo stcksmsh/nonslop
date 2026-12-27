@@ -215,7 +215,8 @@ def http_step(lines: list[str]) -> dict:
     answer = next((i for i, line in enumerate(lines) if i and re.match(r"HTTP/[\d.]+ \d{3}", line.strip())), len(lines))
     asked = lines[1:answer]
     blank = next((i for i, line in enumerate(asked) if not re.match(r"[\w-]+: ", line)), len(asked))
-    headers = dict(line.split(": ", 1) for line in asked[:blank] if not line.lower().startswith(("host:", "content-length:")))
+    headers = dict(line.split(": ", 1) for line in asked[:blank]
+                   if not line.lower().startswith(("host:", "content-length:")))
     body = "\n".join(asked[blank:]).strip("\n")
     step: dict = {"request": f"{first[1]} {first[2]}"}
     step |= ({"headers": headers} if headers else {}) | ({"body": body} if body else {})
@@ -358,7 +359,8 @@ class Reader:
                 continue
             if re.match(r"(?:cd|export|source|\.) ", command):
                 folder = re.fullmatch(r"cd (\S+)", command)
-                if not folder or (self.root / folder[1]).is_dir() or any("mkdir" in step["run"] for step in steps if "run" in step):
+                if not folder or (self.root / folder[1]).is_dir() or any(
+                        "mkdir" in step["run"] for step in steps if "run" in step):
                     before.append(command)
                 continue
             step = curl_step(command) or {"run": " && ".join([*before, command])}

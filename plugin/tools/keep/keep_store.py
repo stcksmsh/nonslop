@@ -16,7 +16,8 @@ CALL = ("run", "request", "headers", "body", "python", "stdin")
 KNOWN = {"build": str, "serve": str, "python": str, "where": str, "image": str, "link": list, "pass_env": list,
          "ignore": list, "programs": list, "env": dict, "port": int, "budget": int, "step_timeout": int,
          "serve_timeout": int, "build_timeout": int, "learn_prompts": bool, "ask_for_checks": bool}
-ORDER = ("title", "from", "recorded", "proves", "timeout", "files", "step", "wrote", "exact", "shown_files", "changed", "retired")
+ORDER = ("title", "from", "recorded", "proves", "timeout", "files", "step", "wrote", "exact", "shown_files", "changed",
+         "retired")
 
 
 class KeepError(Exception):
@@ -176,6 +177,21 @@ class Local:
             return {}
         return found if isinstance(found, dict) else {}
 
+    def files(self) -> dict[str, str]:
+        """A digest of the text of each check's file."""
+        return {path.stem: digest(path.read_text(encoding="utf-8", errors="replace"))
+                for path in sorted((self.root / KEEP / "checks").glob("*.toml"))}
+
+    def by_hand(self, before: dict[str, str]) -> list[str]:
+        """The checks whose files changed since `before`, or are gone, without a keep command having done it."""
+        now, known = self.files(), self._trusted()
+        return [name for name, mark in before.items()
+                if now.get(name) != mark and (now.get(name) or digest(["removed", name])) not in known]
+
+    def _trusted(self) -> set[str]:
+        path = self.local() / "trusted"
+        return set(path.read_text(encoding="utf-8").split()) if path.is_file() else set()
+
     def save_state(self, name: str, data: dict) -> None:
         path = self.local() / f"{name}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -249,13 +265,14 @@ class Store(Local):
     def save_check(self, check: dict) -> None:
         self.checks[check["id"]] = check
         self.others.pop(check["id"], None)
-        self._write(self.folder / "checks" / f"{check['id']}.toml",
-                    {name: check[name] for name in ORDER if check.get(name)})
-        self.trust([digest(call_of(check))])
+        text = self._write(self.folder / "checks" / f"{check['id']}.toml",
+                           {name: check[name] for name in ORDER if check.get(name)})
+        self.trust([digest(call_of(check)), digest(text)])
 
     def remove_check(self, name: str) -> None:
         del self.checks[name]
         (self.folder / "checks" / f"{name}.toml").unlink()
+        self.trust([digest(["removed", name])])
 
     def save_request(self, request: dict) -> None:
         self.requests[request["name"]] = request
@@ -263,11 +280,12 @@ class Store(Local):
                     {name: item for name, item in request.items() if name != "name" and item != ""})
 
     @staticmethod
-    def _write(path: Path, data: dict) -> None:
+    def _write(path: Path, data: dict) -> str:
         text = dump(data)
         tomllib.loads(text)  # never leave a file behind that cannot be read back
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
+        return text
 
     # -- reading
 
@@ -282,7 +300,8 @@ class Store(Local):
     def unproven(self) -> dict[str, dict]:
         """The requirements in force that no check in force is tied to."""
         proven = {one for check in self.active().values() for one in check.get("proves", [])}
-        return {name: one for name, one in self.requirements().items() if name not in proven and not {"retired", "replaced"} & one.keys()}
+        return {name: one for name, one in self.requirements().items()
+                if name not in proven and not {"retired", "replaced"} & one.keys()}
 
     def find(self, name: str) -> str:
         """The full id of the check or requirement that `name` is, or is the start of."""
@@ -307,10 +326,6 @@ class Store(Local):
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("a", encoding="utf-8") as handle:  # appended, so two sessions cannot lose each other's
                 handle.write("".join(one + "\n" for one in new))
-
-    def _trusted(self) -> set[str]:
-        path = self.local() / "trusted"
-        return set(path.read_text(encoding="utf-8").split()) if path.is_file() else set()
 
     def strangers(self, checks: list[dict]) -> set[str]:
         """The ids of checks that were not made on this machine; all of them when the settings were not.

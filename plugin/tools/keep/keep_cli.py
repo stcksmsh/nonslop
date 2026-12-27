@@ -291,7 +291,8 @@ def cmd_add(store: Store, args: argparse.Namespace) -> int:
             lines += [f"not recorded: {one['check']['title']}: {one['why']}", *(f"  {line}" for line in one["lines"])]
         else:
             lines += [f"{'recorded again' if one['again'] else 'recorded'}: {one['check']['title']}  ({one['id']})",
-                      *(f"  {line}" for line in seen_lines(one["check"])), *([f"  note: {one['note']}"] * bool(one["note"]))]
+                      *(f"  {line}" for line in seen_lines(one["check"])),
+                      *([f"  note: {one['note']}"] * bool(one["note"]))]
     say(args, [{name: part for name, part in one.items() if name != "check"} for one in results], lines)
     return 1 if any("why" in one for one in results) else 0
 
@@ -423,13 +424,22 @@ def cmd_list(store: Store, args: argparse.Namespace) -> int:
     waiting = {name for name, check in checks.items() if is_open_check(check) and "retired" not in check}
     missing = store.unproven()
     lines, rows = [], []
+
+    def state_of(name: str, one: dict, tied: list[str]) -> str:
+        if "retired" in one:
+            return "retired"
+        if "replaced" in one and not tied:
+            return f"replaced by {one['replaced']}"
+        if name in missing:
+            return "no check"
+        return "not met" if waiting & set(tied) else "checked"
+
     for request in store.requests.values():
         block = []
         for one in request["requirement"]:
             name = f"{request['name']}#{one['id']}"
             tied = [check for check, data in checks.items() if name in data.get("proves", [])]
-            state = ("retired" if "retired" in one else f"replaced by {one['replaced']}" if "replaced" in one and not tied
-                     else "no check" if name in missing else "not met" if waiting & set(tied) else "checked")
+            state = state_of(name, one, tied)
             if state.startswith(("retired", "replaced")) and not args.retired or args.open and state not in (
                     "no check", "not met"):
                 continue

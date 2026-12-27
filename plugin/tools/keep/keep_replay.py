@@ -31,12 +31,14 @@ TEXT_LIMIT = 64_000  # longer output is compared by its hash
 FILE_LIMIT = 16_000
 RUNAWAY = 200_000_000  # a program that has printed this many bytes is stopped
 NOISE = ("__pycache__", ".git", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".DS_Store")
-HOME_NOISE = (".cache", ".npm", ".config/go", ".config/configstore", ".node_repl_history", ".python_history", ".gitconfig")
+HOME_NOISE = (".cache", ".npm", ".config/go", ".config/configstore", ".node_repl_history", ".python_history",
+              ".gitconfig")
 # Where toolchains keep downloads and build results, by default below the home directory that a check does not see.
 CACHES = {"GOCACHE": ".cache/go-build", "GOPATH": "go", "CARGO_HOME": ".cargo", "RUSTUP_HOME": ".rustup",
           "npm_config_cache": ".npm", "UV_CACHE_DIR": ".cache/uv", "PIP_CACHE_DIR": ".cache/pip",
           "DOTNET_CLI_HOME": ".dotnet-home", "GRADLE_USER_HOME": ".gradle", "BUNDLE_USER_HOME": ".bundle",
           "VOLTA_HOME": ".volta", "PYENV_ROOT": ".pyenv", "RBENV_ROOT": ".rbenv", "DENO_DIR": ".cache/deno"}
+FILES_PER_CHECK = 500  # about as long to copy as one check takes to run
 
 
 class OutOfTime(Exception):
@@ -349,7 +351,8 @@ class Stage:
                     step[key] = clean(step[key])
         given = check.get("files", {})
         wrote, now = {}, {}
-        for top, old, noise, prefix in ((self.project, before, self.noise, ""), (self.home, home_before, HOME_NOISE, "~/")):
+        for top, old, noise, prefix in ((self.project, before, self.noise, ""),
+                                        (self.home, home_before, HOME_NOISE, "~/")):
             after = snapshot(top, noise)
             for name in {*old, *after}:
                 if old.get(name, 0) == after.get(name, 0) or (old.get(name) or after.get(name)) is None:
@@ -475,7 +478,10 @@ def replay(job: dict, emit: Callable[[dict], None]) -> None:
         except BaseException as error:
             problems.append(error)
 
-    several = 1 if settings.get("port") else min(4, os.cpu_count() or 1, waiting.qsize())
+    # each one more needs a copy of the project, which in a large one takes longer than it saves
+    files = sum(state is not None for state in snapshot(base, ()).values())
+    worth = 1 + waiting.qsize() * FILES_PER_CHECK // max(files, 1)
+    several = 1 if settings.get("port") else min(4, os.cpu_count() or 1, waiting.qsize(), worth)
     workers = [threading.Thread(target=work, args=(number,)) for number in range(several)]
     for worker in workers:
         worker.start()

@@ -47,7 +47,8 @@ def unfit(check: dict, runs: list[dict]) -> tuple[str, list[str]]:
             if seen.get("exit") in (126, 127) and "exit" not in step.get("shown", {}):
                 return f"`{name}` cannot run here", ["+ " + last_line(seen["err"])]
             if seen.get("crash"):
-                return f"`{name}` crashes", ["+ " + last_line(seen.get("err") or seen.get("raises") or seen.get("reply", ""))]
+                said = seen.get("err") or seen.get("raises") or seen.get("reply", "")
+                return f"`{name}` crashes", ["+ " + last_line(said)]
             stated = step.get("shown", {})
             if not stated and seen.get("exit"):
                 return (f"`{name}` ends with exit code {seen['exit']}; if that is right, add it with "

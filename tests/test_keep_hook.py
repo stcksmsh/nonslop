@@ -185,6 +185,15 @@ def test_messages(work: Path) -> None:
     check("what an agent takes out without a request is told to the user", done.returncode == 0
           and "it seemed unused" in done.stdout, done)
     check("once", silent(hook(folder, "stop")))
+    path = folder / f".nonslop/keep/checks/{name}.toml"
+    path.write_text(path.read_text().replace("3.00", "4.00"))
+    edit(folder, "+ int(sys.argv[3])", "+ int(sys.argv[3]) + 1")
+    done = hook(folder, "stop")
+    check("so is a record edited by hand to fit", done.returncode == 0 and "by hand" in done.stdout and name in done.stdout, done)
+    hook(folder, "prompt", session="later", prompt="x")
+    path.unlink()
+    done = hook(folder, "stop", session="later")
+    check("and a check whose file was deleted", done.returncode == 0 and "by hand" in done.stdout, done)
 
     folder = project(work, "learning", settings="learn_prompts = true\nask_for_checks = true\n")
     text = "Add `mul`.\n\n```\n$ python3 calc.py mul 2 3\n6\n```\n\n- `mul` must refuse a word with an error.\n"

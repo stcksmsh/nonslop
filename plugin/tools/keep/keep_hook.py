@@ -77,7 +77,8 @@ def on_prompt(hook_input: dict) -> int:
         lines.insert(0, f"This project keeps a record of what it already does right ({KEEP}, {behaviours}). "
                         "`nonslop keep check` replays it and shows only what changed.")
     # taken after the request was entered, which is no change the agent made
-    store.save_state(name, {**state, "began": tree_state(root), "sent": [], "broken": []})
+    store.save_state(name, {**state, "began": tree_state(root), "sent": [], "broken": [],
+                            "files": store.files(), "branch": store.on_branch("")})
     if lines:
         print("\n".join(lines))
     return 0
@@ -142,6 +143,8 @@ def on_stop(hook_input: dict) -> int:
         text, broken, told = look(Store(root), state)
     except KeepError as error:
         text, broken, told = f"The record of what this project does cannot be used: {error}\n", {"settings": str(error)}, []
+    if state.get("branch") == local.on_branch("") and (edited := local.by_hand(state["files"])):
+        told.append("changed without a keep command, by hand or by a merge: " + ", ".join(edited))
     sent, before = state.get("sent", []), state.get("broken", [])
     if broken and tree not in sent and before.count(sorted(broken)) < SENT_BACK and len(sent) < SENT_BACK_IN_ALL:
         # saved first: an agent sent back by a hook that cannot remember it would never get to stop

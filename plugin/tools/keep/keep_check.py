@@ -97,8 +97,7 @@ def grouped(store: Store, changes: list[dict]) -> list[dict]:
     for one in changes:
         lines = [line for part in one["found"] for line in part["lines"]]
         crash = crash_line(one["found"])
-        mark: object = crash or (frozenset(part["where"].split(" ")[-1] for part in one["found"]),
-                                                changed_words(lines))
+        mark: object = crash or (frozenset(part["where"].split(" ")[-1] for part in one["found"]), changed_words(lines))
         group = groups.setdefault(mark, {"checks": [], "found": one["found"]})
         shorter = sum(len(part["lines"]) for part in one["found"]) < sum(len(part["lines"]) for part in group["found"])
         if shorter:
@@ -179,8 +178,8 @@ def count(number: int, thing: str) -> str:
 
 WHAT_NOW = """Lines with - are recorded, lines with + are what the program does now. For each one decide which it is:
   a break     nothing asked for it: fix the program, then run `nonslop keep check`
-  wanted      nonslop keep accept IDS --because "the words of the request that ask for it"
-  not needed  nonslop keep retire ID --because "why this behaviour can go"
+  wanted      nonslop keep accept {ids} --because "the words of the request that ask for it"
+  not needed  nonslop keep retire {ids} --because "why this behaviour can go"
 """
 
 
@@ -196,7 +195,9 @@ def problems(store: Store, report: dict) -> str:
         lines += [f"{count(checks, 'recorded behaviour')} changed{f', in {ways} ways' if 1 < ways else ''}.", ""]
         for number, group in enumerate(report["groups"], 1):
             lines += [*group_text(store, number, group), ""]
-        lines.append(WHAT_NOW)
+        names = " ".join(one["id"] for group in report["groups"] for one in group["checks"])
+        # one change in a few checks: the lines can be copied as they are
+        lines.append(WHAT_NOW.format(ids=names if ways == 1 and checks <= SHOWN else "IDS"))
     if report["unreadable"]:
         lines += [*report["unreadable"], ""]
     return "\n".join(lines)
