@@ -18,7 +18,7 @@ FLOATS = (0.0, -0.0, 0.5, 1.0, -1.0, 1.5, 2.5, -2.5, 0.1, 0.2, 0.3, 0.7, 1 / 3, 
 ODD_FLOATS = (1e16, 1e22, 1e308, 5e-324, float("inf"), float("-inf"), float("nan"))
 STUCK = 0.35  # how much less likely a choice becomes each time it leads to a case that never ends
 WORDS = ("a", "b", "ab", "abc", "foo", "bar", "Hello", "WORLD", "x1", "a_b", "a-b", "a.b", "0", "1", "42", "-1", "3.14",
-         "007", "true", "None", "foo bar", "it's", '"', "'", "\\", "\\n", "a=b", "k: v", "/a/b", "../x", "a@b.c", "#x",
+         "007", "true", "None", "foo bar", "foo-bar", "one--two", "end.", "it's", '"', "'", "\\", "\\n", "a=b", "k: v", "/a/b", "../x", "a@b.c", "#x",
          "[x]", "{x}", "%s", "$x", "*", "?")
 ODD = ("é", "ß", "ẞ", "İ", "ı", "ﬁ", "中", "😀", "e\u0301", "\xa0", "\u2028", "\u2003", "\x00", "\x0b", "\x0c", "\x1c",
        "\x85", "\r", "\ufeff", "²", "٣", "Ⅷ", "\ud800", "ǅ", "σς")
@@ -175,12 +175,12 @@ class Generator:
     def make_match(self, shape: tuple, depth: int, key: str) -> tuple:
         if self.random.random() < 0.15:
             return self.make_str(shape, depth, key)
-        found = ("v", self.fitting(shape[1]))
+        found = ("v", self.fitting((shape[1], 0)))
         return self.tweak(found) if self.random.random() < 0.2 else found
 
-    def fitting(self, pattern: str) -> str:
+    def fitting(self, pattern: tuple[str, int]) -> str:
         try:
-            return self.matching(PARSER.parse(pattern))
+            return self.matching(PARSER.parse(*pattern))
         except (re.error, ValueError, OverflowError):
             return self.random.choice(WORDS)
 
@@ -205,6 +205,8 @@ class Generator:
                 out.append(self.matching(what[-1]))
             elif name == "ATOMIC_GROUP":
                 out.append(self.matching(what))
+            elif name == "ASSERT" and rng.random() < 0.8:
+                out.append(self.matching(what[1]))
             elif name == "BRANCH":
                 out.append(self.matching(rng.choice(what[1])))
             elif name == "GROUPREF" and out:

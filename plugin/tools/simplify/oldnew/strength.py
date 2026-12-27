@@ -12,7 +12,7 @@ from .plan import Plan
 from .search import Search
 from .worker import LoadError, Version, Worker, read_message, write_message
 
-STAGES = (30, 150, 600, 10_000)
+STAGE = 500
 
 
 @dataclasses.dataclass
@@ -91,7 +91,7 @@ def measure(version: Version, world: object, focus: set[str], pool: Pool, plan: 
     literals = sources.literals([source])
 
     def by_pool() -> Callable[[int], object]:
-        return lambda index: from_pool(versions[index], world, planted[index][0].line, pool)
+        return lambda index: from_pool(versions[index], world, planted[index][0].line, pool, plan.promises)
 
     results = spread(len(planted), processes, by_pool)
     alive = [index for index, answer in sorted(results.items()) if answer == "alive"]
@@ -112,8 +112,6 @@ def measure(version: Version, world: object, focus: set[str], pool: Pool, plan: 
                 generator = Generator(plan, literals, (near or pool.cases)[:60], seed + index, wanted)
                 other = Worker(versions[index], world)
                 try:
-                    if other.ask_or(None, "promises") != plan.promises:
-                        return "promise"
                     search = Search(old, other, apart, generator)
                     search.explore(time.monotonic() + each, 1)
                     return next((d.case for d in search.found.values()), "alive")
@@ -125,23 +123,22 @@ def measure(version: Version, world: object, focus: set[str], pool: Pool, plan: 
     return tally([mutant for mutant, _ in planted], results)
 
 
-def from_pool(version: Version, world: object, line: int, pool: Pool) -> object:
-    """The first case of the pool that notices this fault, "alive", or None when the module does not even load."""
+def from_pool(version: Version, world: object, line: int, pool: Pool, promises: dict[str, str]) -> object:
+    """The first case of the pool that notices this fault, "promise" when a name or signature shows it, "alive", or None
+    when the module does not even load."""
     try:
         worker = Worker(version, world)
     except LoadError:
         return None
     try:
+        if worker.ask_or(None, "promises") != promises:
+            return "promise"
         order = [index for index, lines in enumerate(pool.lines) if line in lines] or list(range(len(pool.cases)))
-        begin = 0
-        for size in STAGES:
-            part = order[begin:begin + size]
-            for index, answer in zip(part, worker.run([pool.cases[i] for i in part]), strict=True):
-                if answer[0] != pool.digests[index]:
-                    return pool.cases[index]
-            begin += size
-            if begin >= len(order):
-                break
+        for begin in range(0, len(order), STAGE):
+            part = order[begin:begin + STAGE]
+            index = worker.first_other([pool.cases[i] for i in part], [pool.digests[i] for i in part])
+            if index is not None:
+                return pool.cases[part[index]]
         return "alive"
     finally:
         worker.close()

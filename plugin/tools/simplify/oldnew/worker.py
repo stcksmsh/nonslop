@@ -17,6 +17,7 @@ import signal
 import struct
 import subprocess
 import sys
+import time
 import traceback
 from pathlib import Path
 
@@ -28,6 +29,7 @@ from .run import FAILED, Runner
 HANGS_AFTER = 30.0  # seconds of wall time without finishing a case, for code that waits without using the processor
 LIMIT = (b"limit", "l", False)
 COLLECT_EVERY = 500
+MOST_STUCK = 0.2
 
 
 @dataclasses.dataclass
@@ -109,18 +111,34 @@ class Service:
 
     def run(self, cases: list[tuple], look_often: bool = False) -> list[tuple[bytes, str, bool]]:
         """Per case: a digest of all observations, one letter per step for how it went, and whether new code ran."""
-        found, coverage = [], self.project.coverage
+        found = []
+        started, stuck = time.process_time(), 0.0
         for index, case in enumerate(cases):
             self.progress[:8] = struct.pack("!Q", index)
-            coverage.begin()
-            seen = self.observed(case, look_often)
-            fresh = coverage.end()
-            digest = hashlib.blake2b(repr(seen).encode("utf-8", "surrogatepass"), digest_size=8).digest()
-            found.append((digest, "l" if self.project.limit else outcomes(seen), fresh))
-            self.count += 1
-            if self.count % COLLECT_EVERY == 0:
-                gc.collect()
+            found.append(self.once(case, look_often))
+            stuck += self.runner.limit if "l" in found[-1][1] else 0.0
+        if stuck > (time.process_time() - started) * MOST_STUCK:  # do not spend the time on cases that never end
+            self.runner.limit = max(self.runner.limit / 2, self.version.limit / 8)
         return found
+
+    def once(self, case: tuple, look_often: bool = False) -> tuple[bytes, str, bool]:
+        coverage = self.project.coverage
+        coverage.begin()
+        seen = self.observed(case, look_often)
+        fresh = coverage.end()
+        digest = hashlib.blake2b(repr(seen).encode("utf-8", "surrogatepass"), digest_size=8).digest()
+        self.count += 1
+        if self.count % COLLECT_EVERY == 0:
+            gc.collect()
+        return digest, "l" if self.project.limit else outcomes(seen), fresh
+
+    def first_other(self, cases: list[tuple], digests: list[bytes]) -> int | None:
+        """The index of the first case that does not give the expected digest."""
+        for index, (case, digest) in enumerate(zip(cases, digests, strict=True)):
+            self.progress[:8] = struct.pack("!Q", index)
+            if self.once(case)[0] != digest:
+                return index
+        return None
 
     def see(self, case: tuple, look_often: bool = False, recursion: int = 1000) -> tuple[list, str]:
         """All observations of one case in full."""
@@ -323,6 +341,13 @@ class Worker:
             return []
         self.begin_run(cases, look_often)
         return self.finish_run()
+
+    def first_other(self, cases: list[tuple], digests: list[bytes]) -> int | None:
+        try:
+            return self.ask("first_other", cases, digests)
+        except WorkerDied as death:
+            self.restart()
+            return death.case
 
     def see(self, case: tuple, look_often: bool = False, recursion: int = 1000) -> tuple[list, str]:
         try:

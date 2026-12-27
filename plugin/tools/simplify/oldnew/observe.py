@@ -12,6 +12,7 @@ import io
 import itertools
 import re
 import types
+import zlib
 
 from . import controls, recipes
 
@@ -26,6 +27,15 @@ CRASHES = (TypeError, AttributeError)
 
 class CaseTimeout(BaseException):
     """The case ran longer than allowed. Not an Exception, so the code under test does not swallow it."""
+
+
+def rest(values: object, start: int) -> str:
+    """Items past the limit are not written out, but simple ones still have to be the same."""
+    if not isinstance(values, (list, tuple)):
+        return ", and more"
+    left = values[start:]
+    simple = all(type(value) in PLAIN or type(value) is float for value in left)
+    return f", and {len(left)} more" + (f" ({zlib.crc32(repr(left).encode('utf-8', 'replace')):x})" if simple else "")
 
 
 class Encoder:
@@ -63,7 +73,7 @@ class Encoder:
     def items(self, values: object, depth: int) -> None:
         for count, value in enumerate(values):
             if count >= MOST_ITEMS or len(self.parts) > MOST_PARTS:
-                self.parts.append(", and more")
+                self.parts.append(rest(values, count))
                 return
             if count:
                 self.parts.append(", ")
@@ -130,6 +140,10 @@ class Encoder:
             self.attributes(value, depth)
         elif isinstance(value, enum.Enum):
             out.append(f"{kind.__qualname__}.{value.name}")
+        elif isinstance(value, re.Pattern):
+            out.append(f"regex {value.pattern!r} {value.flags}")
+        elif isinstance(value, re.Match):
+            out.append(f"match {value.span()} {value.groups()!r} of {value.string!r}")
         elif isinstance(value, types.ModuleType):
             out.append(f"module {value.__name__}")
         elif isinstance(value, types.MethodType):

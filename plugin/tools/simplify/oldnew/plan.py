@@ -51,7 +51,7 @@ class Plan:
     classes: dict[str, ClassPlan]
     promises: dict[str, str]  # public name -> its signature or value as text
     returns: dict[str, tuple]
-    patterns: list[str]  # regular expressions of the module: text that fits them reaches more of its code
+    patterns: list[tuple[str, int]]  # regular expressions and flags; text that fits them reaches more code
 
 
 class Planner:
@@ -274,16 +274,18 @@ class Planner:
                     plan = classes.setdefault(kind, self.class_plan(kind, type(value)))
                     plan.constructors.append(Operation(f"={name}", []))
                 promises[name] = encoder.text(value)
+        if self.listed is not None:
+            promises["__all__"] = ", ".join(sorted(self.listed))
         return Plan(functions, classes, promises, returns, self.patterns())
 
-    def patterns(self) -> list[str]:
+    def patterns(self) -> list[tuple[str, int]]:
         values = [value for space in (self.module, *self.class_names) for value in vars(space).values()]
-        found = [value.pattern for value in values if isinstance(value, re.Pattern) and isinstance(value.pattern, str)]
-        found += [regex for clues in self.clues.values() for clue in clues.values() for regex in clue.regexes]
+        found = [(value.pattern, value.flags) for value in values if isinstance(value, re.Pattern) and isinstance(value.pattern, str)]
+        found += [(regex, 0) for clues in self.clues.values() for clue in clues.values() for regex in clue.regexes]
         for node in ast.walk(self.tree):
             if isinstance(node, ast.Call) and infer.dotted_name(node.func).startswith("re.") and node.args \
                     and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
-                found.append(node.args[0].value)
+                found.append((node.args[0].value, 0))
         return list(dict.fromkeys(found))[:60]
 
     def signature(self, value: object, encoder: Encoder) -> str:
