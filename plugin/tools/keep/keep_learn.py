@@ -4,14 +4,15 @@ An example the program meets is recorded as it runs today; one it does not meet 
 states, and is compared with that until the program meets it. When a later request shows another result for the same
 call, the check follows the later request and the earlier requirement is marked as replaced.
 """
-import re
 from pathlib import Path
 
 from keep_marks import is_open, judge
 from keep_requests import Example, read_request
 from keep_replay import NO_SERVER
 from keep_run import record
-from keep_store import CALL, KeepError, Store, call_of, check_id, digest, first_line, name_step, slug, title, today
+from keep_store import CALL, KeepError, Store, check_id, digest, first_line, name_step, slug, title, today
+from keep_trust import trust_example, trust_like
+from keep_user import note_unvouched, plain, quoted, vouched_file
 
 CHAIN = 20  # steps of earlier examples that are tried as the preparation of a later one
 
@@ -67,7 +68,6 @@ def freeze(store: Store, checks: list[dict]) -> dict[str, tuple[str, list[str]]]
     """Records what the program does for the checks it satisfies. For each other one: why not."""
     if not checks:
         return {}
-    store.trust([digest(call_of(check)) for check in checks])
     outcomes = {}
     for name, one in record(store, checks).items():
         check = next(check for check in checks if check["id"] == name)
@@ -84,8 +84,9 @@ def freeze(store: Store, checks: list[dict]) -> dict[str, tuple[str, list[str]]]
 # -- examples that build on the ones before them
 
 
-def chained(store: Store, check: dict) -> dict | None:
-    """The check with the examples that stand before it in its request run first, None when there are none."""
+def chained(store: Store, check: dict) -> tuple[dict, list[dict]] | None:
+    """The check with the examples that stand before it in its request run first, and the checks of those; None when
+    there are none."""
     place = next((one for one in check.get("proves", []) if "#" in one), "")
     request, _, number = place.partition("#")
     if not number:
@@ -104,7 +105,7 @@ def chained(store: Store, check: dict) -> dict | None:
     if not quiet or len(quiet) > CHAIN:
         return None
     longer = named({**check, "step": [*quiet, *steps], "files": {**files, **check.get("files", {})}})
-    return longer if longer["id"] != check["id"] else None
+    return (longer, [other for _, other in before]) if longer["id"] != check["id"] else None
 
 
 def leaves_something(check: dict) -> bool:
@@ -123,14 +124,16 @@ def same_example(store: Store, check: dict) -> dict:
     chain = chained(store, check)
     if check["id"] in store.checks or not chain:
         return check
-    before = [call(step) for step in chain["step"]]
+    before = [call(step) for step in chain[0]["step"]]
     asked = [call(step) for step in check["step"]]
     for old in store.active().values():
         quiet = [step for step in old["step"] if step.get("quiet")]
         rest = iter(before)
         if quiet and [call(step) for step in old["step"] if not step.get("quiet")] == asked and all(
                 call(step) in rest for step in quiet):  # in the same order
-            return named({**check, "step": [*quiet, *check["step"]], "files": old.get("files", {})})
+            prepared = named({**check, "step": [*quiet, *check["step"]], "files": old.get("files", {})})
+            trust_like(store, prepared, [check, old])
+            return prepared
     return check
 
 
@@ -139,7 +142,9 @@ def freeze_all(store: Store, checks: list[dict]) -> dict[str, tuple[str, list[st
     outcomes = freeze(store, checks)
     longer = {}
     for check in checks:
-        if outcomes[check["id"]][0] and (chain := chained(store, check)):
+        if outcomes[check["id"]][0] and (found := chained(store, check)):
+            chain, borrowed = found
+            trust_like(store, chain, [check, *borrowed])
             longer[chain["id"]] = check, chain
     for name, (why, _) in freeze(store, [chain for _, chain in longer.values()]).items():
         if not why:
@@ -168,19 +173,22 @@ def agrees(old: dict, new: dict) -> bool:
     return not judge(new, seen_as(old))
 
 
-def put(store: Store, check: dict, proof: str) -> str:
-    """Adds the check of a new example. Returns `new`, `known`, `changed` or `retired`."""
+def put(store: Store, check: dict, proof: str, may_change: bool = True) -> tuple[str, str]:
+    """Adds the check of a new example. Returns `new`, `known`, `changed`, or `refused` when it is recorded with
+    another result that may not change, and the check's id."""
     check = same_example(store, check)
     old = store.checks.get(check["id"])
     if old is None:
         store.save_check(check)
-        return "new"
+        return "new", check["id"]
     if "retired" in old:
         store.save_check({**check, "changed": old.get("changed", [])})
-        return "new"
+        return "new", check["id"]
     if agrees(old, check):
-        store.save_check({**old, "proves": [*old.get("proves", []), proof]})
-        return "known"
+        store.save_check({**old, "proves": list(dict.fromkeys([*old.get("proves", []), proof]))})
+        return "known", check["id"]
+    if not may_change:
+        return "refused", check["id"]
     known = store.requirements()
     earlier = [one for one in old.get("proves", []) if known.get(one, {}).get("kind") == "example"]
     for one in earlier:
@@ -190,7 +198,7 @@ def put(store: Store, check: dict, proof: str) -> str:
     entry = {"when": today(), "because": first_line(asked["text"]) + gives, "request": proof}
     store.save_check({**check, "proves": [*(one for one in old.get("proves", []) if one not in earlier), proof],
                       "changed": [*old.get("changed", []), entry]})
-    return "changed"
+    return "changed", check["id"]
 
 
 def mark_requirement(store: Store, name: str, **fields: object) -> None:
@@ -210,10 +218,6 @@ def request_name(store: Store, source: str) -> str:
     return name
 
 
-def plain(text: str) -> str:
-    return re.sub(r"[^\w<>=/.-]+", " ", text).strip().lower()
-
-
 def stated(example: Example) -> dict[str, str]:
     """What the request says the example gives, to read and to quote, and a mark that changes with any part of it."""
     parts = []
@@ -226,16 +230,19 @@ def stated(example: Example) -> dict[str, str]:
     return {**({"shows": "\n".join(parts)} if parts else {}), "stated": mark}
 
 
-def learn_text(store: Store, name: str, source: str, text: str) -> dict:
-    """Enters a request into the ledger and runs nothing. What is new: the counts, and ids of rules and checks."""
+def learn_text(store: Store, name: str, source: str, text: str, vouched: bool = True) -> dict:
+    """Enters a request into the ledger and runs nothing. What is new: the counts, and ids of rules and checks.
+
+    A text that the user does not stand behind (`vouched`) can add behaviours. It changes a recorded one only where
+    the user's own messages show the example and its result."""
     found = read_request(text, store.root)
     request = store.requests.get(name) or {"name": name, "source": source, "learned": today(), "requirement": []}
     mine = request["requirement"]
     everywhere = {plain(one["text"]) for one in store.requirements().values() if "replaced" not in one}
     report: dict = {"request": name, "examples": 0, "rules": [], "changed": [], "known": 0, "gone": [],
-                    "left_out": found.left_out}
+                    "left_out": found.left_out, "refused": []}
     present = {plain(one.text) for one in found.examples} | {plain(text) for _, text, _ in found.rules}
-    new: list[tuple[Example, str]] = []
+    new: list[tuple[Example, dict, dict]] = []
 
     def number() -> int:
         return max((one["id"] for one in mine), default=0) + 1
@@ -246,13 +253,14 @@ def learn_text(store: Store, name: str, source: str, text: str) -> dict:
         if old and old.get("stated") == stated(example)["stated"]:
             report["known"] += 1
             continue
+        before = dict(old or {})
         if old:
             old.pop("retired", None)
             old |= stated(example)
         else:
             old = {"id": number(), "kind": "example", "text": example.text, **stated(example)}
             mine.append(old)
-        new.append((example, f"{name}#{old['id']}"))
+        new.append((example, old, before))
     for kind, words, _ in found.rules:
         if plain(words) in everywhere:
             report["known"] += 1
@@ -267,13 +275,39 @@ def learn_text(store: Store, name: str, source: str, text: str) -> dict:
         store.save_request(request)
     else:
         del store.requests[name]
-    for example, proof in new:
+    doubtful = set() if vouched else set(report["rules"])
+    for example, one, before in new:
+        proof = f"{name}#{one['id']}"
         check = make_check(example.step, origin="request", proves=[proof], files=example.files,
                            shown_files=example.shown_files)
+        trust_example(store, check)
+        shown = vouched or quoted(store, example.text, one.get("shows", ""))
+        what, check_name = put(store, check, proof, shown)
+        if what == "refused":
+            take_back(store, name, one, before)
+            report["refused"].append(check_name)
+            continue
         report["examples"] += 1
-        if put(store, check, proof) == "changed":
-            report["changed"].append(next(one["id"] for one in store.checks.values() if proof in one.get("proves", [])))
+        if what == "changed":
+            report["changed"].append(check_name)
+        if not shown:
+            doubtful.add(proof)
+    note_unvouched(store, doubtful, {f"{name}#{one['id']}" for one in mine} if vouched else set())
     return report
+
+
+def take_back(store: Store, name: str, one: dict, before: dict) -> None:
+    """Sets a requirement to what it was before an example that was refused; `before` is empty for a new one."""
+    request = store.requests[name]
+    if before:
+        one.clear()
+        one.update(before)
+    else:
+        request["requirement"].remove(one)
+    if request["requirement"]:
+        store.save_request(request)
+    else:
+        store.remove_request(name)
 
 
 def learn_file(store: Store, path: Path) -> dict:
@@ -281,9 +315,10 @@ def learn_file(store: Store, path: Path) -> dict:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as error:
         raise KeepError(f"{path} cannot be read: {error}") from error
+    vouched = vouched_file(store, path)
     path = path.resolve()
     source = path.relative_to(store.root).as_posix() if path.is_relative_to(store.root) else path.name
-    return learn_text(store, request_name(store, source), source, text)
+    return learn_text(store, request_name(store, source), source, text, vouched)
 
 
 def is_open_check(check: dict) -> bool:

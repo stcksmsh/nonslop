@@ -1,19 +1,19 @@
 """Adds single behaviours to the record, and changes it: a wanted difference is accepted, a wrong or dropped behaviour
 is retired. Nothing is deleted: the file says when, why and by which words of a request."""
 import json
-import os
 import re
 
-from keep_learn import last_line, make_check, mark_requirement, plain, unfit
+from keep_learn import last_line, make_check, mark_requirement, unfit
 from keep_marks import is_open, judge
 from keep_run import record, run_checks
-from keep_store import KeepError, Store, call_of, digest, git, name_step, slug, today
+from keep_store import KeepError, Store, git, name_step, slug, today
+from keep_trust import trust
+from keep_user import QUOTE, inside_agent, messages, plain, tell_user, unvouched, vouched_file
 
 STATED = ("exit", "out", "status", "reply", "raises", "contains")
 ITEM = {"run": str, "request": str, "python": str, "stdin": str, "headers": dict, "body": str, "exit": int, "out": str,
         "status": int, "reply": str, "raises": str, "contains": str, "exit_only": bool, "quiet": bool}
 CHECK = {"step": list, "files": dict, "shown_files": dict, "proves": list, "bug": str, "before": str, "timeout": int}
-QUOTE = 3  # words an agent has to quote at least: fewer are found in any text
 
 
 # -- adding
@@ -80,7 +80,7 @@ def add_item(store: Store, item: dict) -> dict:
     and `note`, or `why` and `lines` when it was not recorded."""
     item = checked_item(item)
     check, contains = item_check(store, item)
-    store.trust([digest(call_of(check))])
+    trust(store, [check])
     one = record(store, [check])[check["id"]]
     why, lines = (one["why"], []) if one["why"] else unfit(check, one["runs"])
     if not why:
@@ -146,18 +146,16 @@ def note_bug(store: Store, title: str) -> str:
 # -- the words that ask for a change
 
 
-def inside_agent() -> bool:
-    return bool(os.environ.get("CLAUDECODE"))
-
-
 def asked(store: Store, words: str, but: list[str]) -> str:
     """Where a request says `words`: a requirement's id, a file or "your messages", "" when there is no request at all.
     Raises KeepError when none says them, or when they belong to a requirement in `but`, which the check stands for."""
     quote = plain(words)
     known = store.requirements()
-    prompts = store.state("prompts").get("said", [])
+    prompts = messages(store)
+    doubtful = unvouched(store)
     if len(quote.split()) >= QUOTE:
-        says = [name for name, one in known.items() if quote in plain(f"{one['text']} {one.get('shows', '')}")]
+        says = [name for name, one in known.items()
+                if name not in doubtful and quote in plain(f"{one['text']} {one.get('shows', '')}")]
         for name in says:
             if name in but:
                 raise KeepError(f"{words!r} is {name}, which asks for the recorded behaviour. Quote what asks for the new "
@@ -170,13 +168,14 @@ def asked(store: Store, words: str, but: list[str]) -> str:
     if len(quote.split()) >= QUOTE:
         for request in store.requests.values():
             path = store.root / request.get("source", "")
-            if path.is_file() and quote in plain(path.read_text(encoding="utf-8", errors="replace")):
+            if path.is_file() and vouched_file(store, path) and quote in plain(
+                    path.read_text(encoding="utf-8", errors="replace")):
                 return request["source"]
     if not prompts and not known:
         return ""
     raise KeepError(f"no request says {words!r}. Quote at least {QUOTE} words in a row that ask for this change, from the "
-                    "user's messages or a learned request. If nothing asks for it, the difference is a break: fix the "
-                    "code, or ask the user")
+                    "user's messages or a request of theirs; a text that an agent wrote is none. If nothing asks for it, "
+                    "the difference is a break: fix the code, or ask the user")
 
 
 def reason(store: Store, check: dict, because: str, old_was_wrong: str) -> dict:
@@ -192,13 +191,6 @@ def reason(store: Store, check: dict, because: str, old_was_wrong: str) -> dict:
 
 
 # -- changing
-
-
-def tell_user(store: Store, line: str) -> None:
-    """Leaves a line for the user, which the stop hook shows once: an agent took something out of the record."""
-    if inside_agent():
-        lines = store.state("tell").get("lines", [])
-        store.save_state("tell", {"lines": [*lines, line][-20:]})
 
 
 def accept(store: Store, names: list[str], because: str = "", *, old_was_wrong: str = "",
@@ -242,6 +234,8 @@ def accept(store: Store, names: list[str], because: str = "", *, old_was_wrong: 
         kept = {key: part for key, part in check.items() if key not in ("wrote", "shown_files", "retired")}
         store.save_check({**kept, "step": one["step"], "wrote": one["wrote"], "recorded": today(),
                           "changed": [*check.get("changed", []), entries[name]]})
+        if unsteady:
+            tell_user(store, f"`{check['title']}`: what changes from run to run is no longer compared")
         if old_was_wrong:
             tell_user(store, f"`{check['title']}`: recorded anew, because the old behaviour was wrong: {old_was_wrong}")
         outcomes.append({"id": name, "why": ""})

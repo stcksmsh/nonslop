@@ -6,12 +6,13 @@ import sys
 import time
 from pathlib import Path
 
+import test_keep
 from harness import PLUGIN, run
+from test_keep import check
+from test_keep import keep as typed
 
 HOOK = PLUGIN / "tools" / "keep" / "keep_hook.py"
 KEEP_CLI = "import sys; sys.path.insert(0, sys.argv.pop(1)); from keep_cli import cmd_keep; sys.exit(cmd_keep(sys.argv[1:]))"
-passed, failed = 0, 0
-
 PROGRAM = """import random, sys, time
 if sys.argv[1] == "add":
     print(int(sys.argv[2]) + int(sys.argv[3]))
@@ -22,16 +23,6 @@ SUM = "print(int(sys.argv[2]) + int(sys.argv[3]))"
 DIFFERENCE = "print(int(sys.argv[2]) - int(sys.argv[3]))"
 SUB = 'elif sys.argv[1] == "sub":'
 MUL = 'elif sys.argv[1] == "mul":\n    '
-
-
-def check(name: str, condition: object, detail: object = "") -> None:
-    global passed, failed
-    if condition:
-        passed += 1
-        print(f"PASS  {name}")
-    else:
-        failed += 1
-        print(f"FAIL  {name}  {detail}")
 
 
 def hook(folder: Path, entry: str, session: str = "s", **more: object) -> subprocess.CompletedProcess[str]:
@@ -66,6 +57,7 @@ def project(work: Path, name: str, settings: str = "", recorded: bool = True) ->
     if settings:
         (folder / ".nonslop/keep").mkdir(parents=True)
         (folder / ".nonslop/keep/keep.toml").write_text(settings)
+        typed(folder, "check", "--trust", terminal=True, stdin="y\n")  # as it was written by hand
     if recorded:
         keep(folder, "add", "--", "python3 calc.py add 1 2")
         keep(folder, "add", "--", "python3 calc.py sub 5 1")
@@ -229,10 +221,11 @@ def test_wiring() -> None:
 
 
 def body(work: Path) -> None:
+    os.environ["XDG_STATE_HOME"] = str(work / "state")  # not the real one
     for test in (test_silence, test_break, test_limits, test_trouble, test_subagents, test_messages):
         test(work)
     test_wiring()
 
 
 if __name__ == "__main__":
-    sys.exit(run("keep-hook-", body, lambda: (passed, failed)))
+    sys.exit(run("keep-hook-", body, lambda: (test_keep.passed, test_keep.failed)))

@@ -8,13 +8,13 @@ import tomllib
 from datetime import date
 from pathlib import Path
 
+from keep_shape import TEXTS, check_fault, fault, request_fault
+
 KEEP = ".nonslop/keep"
 SETTINGS = f"{KEEP}/keep.toml"
-# Settings that decide what runs, or where: one that came with the repository is not trusted, see `strangers`.
-RUNNING = ("build", "serve", "python", "link", "env", "pass_env", "where", "image")
 CALL = ("run", "request", "headers", "body", "python", "stdin")
-KNOWN = {"build": str, "serve": str, "python": str, "where": str, "image": str, "link": list, "pass_env": list,
-         "ignore": list, "programs": list, "env": dict, "port": int, "budget": int, "step_timeout": int,
+KNOWN = {"build": str, "serve": str, "python": str, "where": str, "image": str, "link": [str], "pass_env": [str],
+         "ignore": [str], "programs": [str], "env": TEXTS, "port": int, "budget": int, "step_timeout": int,
          "serve_timeout": int, "build_timeout": int, "learn_prompts": bool, "ask_for_checks": bool}
 ORDER = ("title", "from", "recorded", "proves", "timeout", "files", "step", "wrote", "exact", "shown_files", "changed",
          "retired")
@@ -144,13 +144,6 @@ def find_root(start: Path) -> Path:
                  if (folder / KEEP).is_dir() or (folder / ".git").exists()), start)
 
 
-def well_formed(check: object) -> bool:
-    if not isinstance(check, dict) or not isinstance(check.get("step"), list) or not check["step"]:
-        return False
-    return all(isinstance(step, dict) and any(isinstance(step.get(kind), str) for kind in ("run", "request", "python"))
-               for step in check["step"])
-
-
 class Local:
     """What keep remembers on this machine about the project at `root`, outside the record."""
 
@@ -186,19 +179,25 @@ class Local:
         return found if isinstance(found, dict) else {}
 
     def files(self) -> dict[str, str]:
-        """A digest of the text of each check's file."""
-        return {path.stem: digest(path.read_text(encoding="utf-8", errors="replace"))
-                for path in sorted((self.root / KEEP / "checks").glob("*.toml"))}
+        """A digest of the text of each file of the record."""
+        return {f"{kind}/{path.stem}": digest(path.read_text(encoding="utf-8", errors="replace"))
+                for kind in ("checks", "requests") for path in sorted((self.root / KEEP / kind).glob("*.toml"))}
 
     def by_hand(self, before: dict[str, str]) -> list[str]:
-        """The checks whose files changed since `before`, or are gone, without a keep command having done it."""
-        now, known = self.files(), self._trusted()
+        """The files of the record that changed since `before`, or are gone, without a keep command having done it."""
+        now, known = self.files(), self._written()
         return [name for name, mark in before.items()
                 if now.get(name) != mark and (now.get(name) or digest(["removed", name])) not in known]
 
-    def _trusted(self) -> set[str]:
-        path = self.local() / "trusted"
+    def _written(self) -> set[str]:
+        path = self.local() / "written"
         return set(path.read_text(encoding="utf-8").split()) if path.is_file() else set()
+
+    def _note_written(self, mark: str) -> None:
+        path = self.local() / "written"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as handle:  # appended, so two sessions cannot lose each other's
+            handle.write(mark + "\n")
 
     def save_state(self, name: str, data: dict) -> None:
         path = self.local() / f"{name}.json"
@@ -234,8 +233,11 @@ class Store(Local):
         for name, item in settings.items():
             if name not in KNOWN:
                 raise KeepError(f"{SETTINGS}: `{name}` is no setting. Settings: {', '.join(sorted(KNOWN))}")
-            if type(item) is not KNOWN[name]:
-                raise KeepError(f"{SETTINGS}: `{name}` must be a {KNOWN[name].__name__}")
+            if why := fault(item, KNOWN[name], name):
+                raise KeepError(f"{SETTINGS}: {why}")
+        for name in settings.get("link", ()):
+            if Path(name).is_absolute() or ".." in Path(name).parts:
+                raise KeepError(f"{SETTINGS}: `link` names folders of the project, not {name}")
         return settings
 
     def _read(self, path: Path) -> list[dict]:
@@ -252,15 +254,18 @@ class Store(Local):
 
     def _load_check(self, path: Path) -> None:
         versions = self._read(path)
-        if not all(map(well_formed, versions)):
-            self.broken.append(f"{path.relative_to(self.root).as_posix()} holds no check: it needs a [[step]] with "
-                               "run, request or python")
+        if why := next(filter(None, map(check_fault, versions)), ""):
+            self.broken.append(f"{path.relative_to(self.root).as_posix()} holds no check: {why}")
             return
         for version, place in zip(versions, (self.checks, self.others), strict=False):
             place[path.stem] = {**version, "id": path.stem}
 
     def _load_request(self, path: Path) -> None:
-        for request in reversed(self._read(path)):  # both sides of a conflict number their requirements alike: ours win
+        versions = self._read(path)
+        if why := next(filter(None, map(request_fault, versions)), ""):
+            self.broken.append(f"{path.relative_to(self.root).as_posix()} holds no request: {why}")
+            return
+        for request in reversed(versions):  # both sides of a conflict number their requirements alike: ours win
             self.requests[path.stem] = {"requirement": [], **request, "name": path.stem}
 
     # -- writing
@@ -268,32 +273,33 @@ class Store(Local):
     def save_settings(self, **changes: object) -> None:
         self.settings.update(changes)
         self._write(self.root / SETTINGS, self.settings)
-        self.trust([self.settings_digest()])
 
     def save_check(self, check: dict) -> None:
         self.checks[check["id"]] = check
         self.others.pop(check["id"], None)
-        text = self._write(self.folder / "checks" / f"{check['id']}.toml",
-                           {name: check[name] for name in ORDER if check.get(name)})
-        self.trust([digest(call_of(check)), digest(text)])
+        self._write(self.folder / "checks" / f"{check['id']}.toml", {name: check[name] for name in ORDER if check.get(name)})
 
     def remove_check(self, name: str) -> None:
         del self.checks[name]
         (self.folder / "checks" / f"{name}.toml").unlink()
-        self.trust([digest(["removed", name])])
+        self._note_written(digest(["removed", f"checks/{name}"]))
 
     def save_request(self, request: dict) -> None:
         self.requests[request["name"]] = request
         self._write(self.folder / "requests" / f"{request['name']}.toml",
                     {name: item for name, item in request.items() if name != "name" and item != ""})
 
-    @staticmethod
-    def _write(path: Path, data: dict) -> str:
+    def remove_request(self, name: str) -> None:
+        del self.requests[name]
+        (self.folder / "requests" / f"{name}.toml").unlink()
+        self._note_written(digest(["removed", f"requests/{name}"]))
+
+    def _write(self, path: Path, data: dict) -> None:
         text = dump(data)
         tomllib.loads(text)  # never leave a file behind that cannot be read back
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
-        return text
+        self._note_written(digest(text))
 
     # -- reading
 
@@ -320,43 +326,6 @@ class Store(Local):
         if len(found) > 1:
             raise KeepError(f"{name} fits {len(found)} records: {', '.join(found[:6])}")
         return found[0]
-
-    # -- what stays on this machine
-
-    def settings_digest(self) -> str:
-        return digest({name: self.settings[name] for name in RUNNING if name in self.settings})
-
-    def trust(self, digests: list[str]) -> None:
-        known = self._trusted()
-        new = [one for one in digests if one not in known]
-        if new:
-            path = self.local() / "trusted"
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("a", encoding="utf-8") as handle:  # appended, so two sessions cannot lose each other's
-                handle.write("".join(one + "\n" for one in new))
-
-    def strangers(self, checks: list[dict]) -> set[str]:
-        """The ids of checks that were not made on this machine; all of them when the settings were not.
-
-        A record that is not committed was written here, by hand or by the agent, unless a merge is under way.
-        """
-        known = self._trusted()
-        wanted = {check["id"]: digest(call_of(check)) for check in checks}
-        settings = self.settings_digest() if any(name in self.settings for name in RUNNING) else ""
-        missing = {name for name, mark in wanted.items() if mark not in known}
-        foreign = bool(settings) and settings not in known
-        if not missing and not foreign:
-            return set()
-        merging = git(["rev-parse", "-q", "--verify", "MERGE_HEAD"], self.root)
-        status = None if merging else git(["status", "--porcelain", "-z", "--untracked-files=all", "--", KEEP], self.root)
-        here = {entry[3:] for entry in (status or "").split("\0")}
-        prefix = git(["rev-parse", "--show-prefix"], self.root) or ""
-        made = {name for name in missing if f"{prefix}{KEEP}/checks/{name}.toml" in here}
-        if f"{prefix}{SETTINGS}" in here:
-            foreign = False
-            self.trust([settings])
-        self.trust([wanted[name] for name in made])
-        return set(wanted) if foreign else missing - made
 
 
 def today() -> str:

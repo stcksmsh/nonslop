@@ -9,11 +9,14 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import keep_sources  # noqa: E402
-from keep_change import accept, add_item, inside_agent, retire  # noqa: E402
-from keep_check import (SHORT, count, missing_lines, notes, problems, replay, requirement_line,  # noqa: E402
-                        unmet_text)
+from keep_change import accept, add_item, retire  # noqa: E402
+from keep_check import (FOR_AGENT, SHORT, TO_TRUST, count, missing_lines, notes, problems, replay,  # noqa: E402
+                        requirement_line, unmet_text)
 from keep_learn import freeze_all, is_open_check, learn_file, learn_text, open_checks  # noqa: E402
-from keep_store import KEEP, KeepError, Store, call_of, digest, dump, find_root, slug  # noqa: E402
+from keep_marks import visible  # noqa: E402
+from keep_store import KEEP, KeepError, Store, dump, find_root, slug  # noqa: E402
+from keep_trust import ask_user, change_settings, untrusted, waiting  # noqa: E402
+from keep_user import inside_agent, messages, tell_user  # noqa: E402
 
 SPECS = r"(?:readme|spec\w*|requirements?|prd|usage|task|request)\.(?:md|markdown|rst|txt)"
 NOT_SPECS = {"requirements.txt"}
@@ -104,7 +107,8 @@ def parser() -> argparse.ArgumentParser:
     one.add_argument("--strict", action="store_true",
                      help="also fail when an example is not met or a requirement has no check")
     one.add_argument("--trust", action="store_true",
-                     help="run checks that came from another machine here, without the sandbox")
+                     help="show what came from elsewhere, and let it run on this machine without the sandbox (asks "
+                          "you, in a terminal)")
 
     one = command("accept", "record a changed behaviour as wanted")
     one.add_argument("ids", nargs="+", metavar="ID", help="ids from `nonslop keep check`, or `all` that changed")
@@ -141,7 +145,7 @@ def cmd_keep(argv: list[str]) -> int:
         store = Store(find_root(Path.cwd()))
         for name in ("serve", "build"):
             if getattr(args, name, None):
-                store.save_settings(**{name: getattr(args, name)})
+                change_settings(store, **{name: getattr(args, name)})
         return run(store, args)
     except KeepError as error:
         print(json.dumps({"error": str(error)}) if args.json else f"nonslop keep: {error}",
@@ -150,7 +154,8 @@ def cmd_keep(argv: list[str]) -> int:
 
 
 def say(args: argparse.Namespace, data: object, lines: list[str]) -> None:
-    print(json.dumps(data, indent=2, ensure_ascii=False) if args.json else "\n".join(lines).rstrip("\n"))
+    text = "\n".join(lines).rstrip("\n")  # what a check or the program says may hold codes that a terminal acts on
+    print(json.dumps(data, indent=2, ensure_ascii=False) if args.json else "\n".join(map(visible, text.split("\n"))))
 
 
 def need_record(store: Store) -> None:
@@ -174,10 +179,13 @@ def cmd_learn(store: Store, args: argparse.Namespace) -> int:
     reports = []
     for path in files:
         if str(path) == "-":
-            reports.append(learn_text(store, slug(args.name or "request"), args.name or "", sys.stdin.read()))
+            reports.append(learn_text(store, slug(args.name or "request"), args.name or "", sys.stdin.read(),
+                                      not (inside_agent() and messages(store))))
         else:
             reports.append(learn_file(store, path))
     lines = [line for report in reports for line in learned(store, report)]
+    for report in reports:
+        tell_changes(store, report)
     data: dict = {"requests": reports}
     if args.functions:
         data["functions"] = found = {}
@@ -199,11 +207,15 @@ def cmd_learn(store: Store, args: argparse.Namespace) -> int:
     if args.bugs is not None:
         data["bugs"] = new = keep_sources.learn_bugs(store, args.bugs)
         lines.append(f"{count(len(new), 'fixed bug')} found in the history")
-    waiting = open_checks(store)
-    done = freeze_all(store, waiting)
+    unmet = open_checks(store)
+    done = freeze_all(store, unmet)
     data["examples"] = outcomes(done)
-    if waiting:
-        lines += outcome_lines(store, done, "of the requests not met yet (- is what the request says)")
+    held = [name for name in untrusted(store, unmet) if done.get(name, ("",))[0]]
+    tried = {name: one for name, one in done.items() if name not in held}
+    if tried:
+        lines += outcome_lines(store, tried, "of the requests not met yet (- is what the request says)")
+    if held:
+        lines += held_lines(store, held)
     if args.with_model:
         made, refused, cost = keep_sources.model_checks(store)
         data["model"] = {"made": made, "refused": refused, "cost_usd": cost}
@@ -224,9 +236,29 @@ def learned(store: Store, report: dict) -> list[str]:
     for one in report["changed"]:
         entry = store.checks[one]["changed"][-1]
         lines.append(f"  changes a recorded behaviour: {store.checks[one]['title']} (now {entry['request']})")
+    for one in report["refused"]:
+        lines.append(f"  not changed: `{store.checks[one]['title']}` ({one}) is recorded with another result, and the user "
+                     "neither wrote the new one nor named this text as it is now. If they asked for it: "
+                     f'nonslop keep accept {one} --because "their words". If not, ask them')
     lines += [f"  no longer in it: {requirement_line(store, one)}" for one in report["gone"]]
     lines += [f"  not used: {one}" for one in report["left_out"]]
     return lines
+
+
+def tell_changes(store: Store, report: dict) -> None:
+    """What an agent changed by learning a text is never only between the agent and the record."""
+    for one in report["changed"]:
+        entry = store.checks[one]["changed"][-1]
+        tell_user(store, f"`{store.checks[one]['title']}`: another result is expected now, because {entry['request']} "
+                         f"says so: {entry['because']}")
+    for one in report["gone"]:
+        tell_user(store, f"no longer asked for, because {report['request']} was learned again without it: "
+                         f"{requirement_line(store, one)}")
+
+
+def held_lines(store: Store, names: list[str]) -> list[str]:
+    return [f"{count(len(names), 'example')} not run: more than a plain call of this project's program, or not let in on "
+            f"this machine: {waiting(store, names)}", f"  {FOR_AGENT if inside_agent() else TO_TRUST}"]
 
 
 def outcomes(done: dict) -> list[dict]:
@@ -355,14 +387,15 @@ def seen_lines(check: dict) -> list[str]:
 
 
 def cmd_check(store: Store, args: argparse.Namespace) -> int:
-    need_record(store)
-    if args.trust:
-        store.trust([store.settings_digest(), *(digest(call_of(check)) for check in store.checks.values())])
+    if not args.trust:  # the settings can wait for a yes before there is a check
+        need_record(store)
     names = None
     if args.ids:
         names = [name for name in map(store.find, args.ids) if name in store.active()]
         if not names:
             raise KeepError("these are requirements or retired checks; none of them runs")
+    if args.trust:
+        ask_user(store, [store.checks[name] for name in names or store.active()])
     report = replay(store, names)
     missing = store.unproven() if args.strict else {}
     bad = bool(report["build"] or report["groups"] or report["unreadable"])
@@ -373,7 +406,8 @@ def cmd_check(store: Store, args: argparse.Namespace) -> int:
     if missing:
         parts.append("\n".join(missing_lines(store, missing)))
     good = report["passed"] + len(report["met"])
-    parts.append("\n".join([f"{count(good, 'behaviour')} unchanged ({report['seconds']:.1f} s)", *notes(report)]))
+    parts.append("\n".join([f"{count(good, 'behaviour')} unchanged ({report['seconds']:.1f} s)",
+                            *notes(store, report, agent=inside_agent())]))
     say(args, report, parts)
     return 1 if bad else 0
 

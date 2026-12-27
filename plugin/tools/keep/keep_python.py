@@ -10,25 +10,35 @@ import json
 import sys
 
 
+class Caught:
+    """Keeps what the project's own code raises, which is the step's result."""
+    error: BaseException | None = None
+
+    def __enter__(self) -> "Caught":
+        return self
+
+    def __exit__(self, kind: object, error: BaseException | None, trace: object) -> bool:
+        self.error = error
+        return isinstance(error, (Exception, SystemExit))
+
+
 def run(source: str, names: dict) -> dict:
     out = io.StringIO()
     result = {"out": "", "raises": ""}
-    with contextlib.redirect_stdout(out):
-        try:
-            tree = ast.parse(source)
-            last = tree.body[-1] if tree.body else None
-            if isinstance(last, ast.Expr):
-                tree.body.pop()
-            exec(compile(tree, "<step>", "exec"), names)
-            if isinstance(last, ast.Expr):
-                value = eval(compile(ast.Expression(last.value), "<step>", "eval"), names)
-                if value is not None:
-                    print(repr(value))
-        except (Exception, SystemExit) as error:  # whatever the project's own code raises is the result
-            text = str(error)
-            kind = type(error)
-            home = "" if kind.__module__ in ("builtins", "__main__") else kind.__module__ + "."
-            result["raises"] = f"{home}{kind.__qualname__}" + (f": {text}" if text else "")
+    with contextlib.redirect_stdout(out), Caught() as caught:
+        tree = ast.parse(source)
+        last = tree.body[-1] if tree.body else None
+        if isinstance(last, ast.Expr):
+            tree.body.pop()
+        exec(compile(tree, "<step>", "exec"), names)
+        if isinstance(last, ast.Expr):
+            value = eval(compile(ast.Expression(last.value), "<step>", "eval"), names)
+            if value is not None:
+                print(repr(value))
+    if caught.error is not None:
+        text, kind = str(caught.error), type(caught.error)
+        home = "" if kind.__module__ in ("builtins", "__main__") else kind.__module__ + "."
+        result["raises"] = f"{home}{kind.__qualname__}" + (f": {text}" if text else "")
     result["out"] = out.getvalue()
     return result
 

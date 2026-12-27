@@ -26,7 +26,7 @@ HEX = r"(?:0x[0-9a-fA-F]+|[0-9a-f]{6,}|[0-9A-F]{6,})"
 # What each mark matches. A mark not listed here stands only for itself.
 WILD = {"any": r"[^\n]*?", "lines": r"[\s\S]*?", "time": f"(?:{TIME}|{EPOCH})", "uuid": UUID, "num": f"-?{NUMBER}",
         "hex": HEX, "any file": r"[\s\S]*"}
-MARK = re.compile(r"<<(?:any file|any|lines|time|uuid|num|hex|dir|home|tmp|port|lt|sha256 [0-9a-f]{64})>>")
+MARK = re.compile(r"<<(?:any file|any|lines|time|uuid|num|hex|dir|home|tmp|port|secret|lt|sha256 [0-9a-f]{64})>>")
 TOKEN = re.compile(rf"{MARK.pattern}|{TIME}|{UUID}|0x[0-9a-fA-F]+|\d+\.\d+|\w+|\s+|.", re.DOTALL)
 NOW = re.compile(rf"{TIME}|{EPOCH}")
 TOOK = re.compile(r"(?i)(\b(?:in|took|elapsed|duration|time)\b[:=]?\s*)\d+\.\d+(?=\s*(?:ms|s|sec|secs|seconds)\b)")
@@ -58,6 +58,12 @@ def read_time(text: str) -> datetime | None:
         except (ValueError, TypeError, IndexError):
             return None
     return found if found.tzinfo else found.replace(tzinfo=UTC)
+
+
+def visible(line: str) -> str:
+    """A line for a terminal: what one would act on is written out, so nothing in it can hide or change the rest."""
+    return "".join(char if char.isprintable() or char == "\t" else char.encode("unicode_escape").decode("ascii")
+                   for char in line)
 
 
 def is_now(text: str, now: datetime) -> bool:
@@ -232,11 +238,10 @@ def pretty_json(text: str) -> str | None:
     """JSON in one fixed layout with sorted keys, None when `text` is not a JSON object or list."""
     try:
         value = json.loads(text)
-    except ValueError:
+        return json.dumps(value, indent=1, sort_keys=True, ensure_ascii=False) if isinstance(
+            value, (dict, list)) else None
+    except (ValueError, RecursionError):  # the second for a text that nests very deep
         return None
-    if not isinstance(value, (dict, list)):
-        return None
-    return json.dumps(value, indent=1, sort_keys=True, ensure_ascii=False)
 
 
 def only_added(recorded: str, now: str) -> bool:

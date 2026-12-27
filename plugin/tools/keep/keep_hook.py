@@ -27,9 +27,13 @@ from nonslop_config import (BUILDER, git_deadline, handback_report, last_handbac
                             start_dir, tree_state)
 
 sys.path.insert(0, str(PLUGIN_ROOT / "tools" / "keep"))
-from keep_check import count, missing_lines, notes, problems, replay, stated_mark, unmet_text  # noqa: E402
+from keep_check import LATE, count, missing_lines, notes, problems, replay, stated_mark, unmet_text  # noqa: E402
 from keep_learn import learn_text  # noqa: E402
-from keep_store import KEEP, KeepError, Local, Store, digest, find_root, slug  # noqa: E402
+from keep_marks import visible  # noqa: E402
+from keep_replay import snapshot  # noqa: E402
+from keep_run import LINKED, ignored  # noqa: E402
+from keep_store import KEEP, KeepError, Local, Store, digest, find_root, git, slug, title  # noqa: E402
+from keep_trust import settings_trusted  # noqa: E402
 
 BUDGET_S = 20  # for the replay; `budget` in the settings changes it, up to what hooks.json allows the hook
 LONGEST_S = 90
@@ -38,6 +42,9 @@ SENT_BACK_IN_ALL = 6  # times per turn whatever broke, for a program whose failu
 PROMPTS = 20
 PROMPT_SIZE = 100_000
 KEPT_S = 14 * 24 * 3600  # how long the state of a session stays
+NO_BUILD = "the project still does not build, so none of its recorded behaviour was checked"
+NO_RECORD = "nothing was checked, as the record cannot be used"
+UNCHECKED = (LATE, NO_BUILD, NO_RECORD)  # said at every stop: silence would mean that nothing broke
 MADE_BY_MACHINE = re.compile(r"\s*<(?:task-notification|system-reminder|local-command|command-name|wake\b)")
 FAILURES = (AttributeError, KeepError, LookupError, OSError, RuntimeError, TypeError, ValueError,
             subprocess.SubprocessError)
@@ -53,6 +60,17 @@ def session_state(hook_input: dict, root: Path) -> str:
     return "session-" + digest([hook_input.get("session_id", ""), str(root)])[:16]
 
 
+def tree_of(root: Path) -> str:
+    """Changes whenever the project does. Where git has nothing to compare with, by the sizes and times of the files."""
+    if git(["rev-parse", "--verify", "-q", "HEAD"], root) and not ignored(root):
+        return tree_state(root)
+    return digest(sorted(snapshot(root, (*LINKED, ".claude")).items()))
+
+
+def shown(text: str) -> str:
+    return "\n".join(map(visible, text.split("\n")))
+
+
 # -- when the user writes
 
 
@@ -65,9 +83,9 @@ def on_prompt(hook_input: dict) -> int:
     lines = []
     if text.strip() and not MADE_BY_MACHINE.match(text):
         said = store.state("prompts").get("said", [])
-        again = {"text": text[:PROMPT_SIZE]} in said
-        store.save_state("prompts", {"said": [*said, {"text": text[:PROMPT_SIZE]}][-PROMPTS:]})
-        if store.settings.get("learn_prompts") and not again:
+        again = any(one["text"] == text[:PROMPT_SIZE] for one in said)
+        store.save_state("prompts", {"said": [*said, {"text": text[:PROMPT_SIZE], "when": time.time()}][-PROMPTS:]})
+        if store.settings.get("learn_prompts") and settings_trusted(store) and not again:
             lines = entered(store, text)
     name = session_state(hook_input, root)
     state = store.state(name)
@@ -77,10 +95,13 @@ def on_prompt(hook_input: dict) -> int:
         lines.insert(0, f"This project keeps a record of what it already does right ({KEEP}, {behaviours}). "
                         "`nonslop keep check` replays it and shows only what changed.")
     # taken after the request was entered, which is no change the agent made
-    store.save_state(name, {**state, "began": tree_state(root), "sent": [], "broken": [],
+    tree = tree_of(root)
+    if tree != state.get("judged"):  # changed between the turns, perhaps repaired: a break from here on is a new one
+        state["let_go"] = {}
+    store.save_state(name, {**state, "began": tree, "fine": "", "sent": [], "broken": [],
                             "files": store.files(), "branch": store.on_branch("")})
     if lines:
-        print("\n".join(lines))
+        print(shown("\n".join(lines)))
     return 0
 
 
@@ -96,7 +117,7 @@ def entered(store: Store, text: str) -> list[str]:
             f"{count(len(report['rules']), 'rule')}.")
     if report["changed"]:
         line += f" It changes {count(len(report['changed']), 'recorded behaviour')}: " + "; ".join(
-            store.checks[one]["title"] for one in report["changed"][:4]) + "."
+            title(store.checks[one]) for one in report["changed"][:4]) + "."
     return [line]
 
 
@@ -133,77 +154,89 @@ def on_stop(hook_input: dict) -> int:
     if root is None:
         return 0
     git_deadline(15)
-    tree = tree_state(root)
+    tree = tree_of(root)
     local = Local(root)  # readable when the record is not
     name = session_state(hook_input, root)
     state = local.state(name)
     if tree in (state.get("began"), state.get("fine")):
         return finish(local, [])
+    let_go = state.get("let_go", {})
     try:
-        text, broken, told = look(Store(root), state)
+        text, broken, told, let_go = look(Store(root), let_go)
     except KeepError as error:
         text, broken, told = f"The record of what this project does cannot be used: {error}\n", {"settings": str(error)}, []
+        if let_go.get("settings") == str(error):
+            broken, told = {}, [f"{NO_RECORD}: {error}"]
+    state |= {"judged": tree, "let_go": let_go}
     if state.get("branch") == local.on_branch("") and (edited := local.by_hand(state["files"])):
         told.append("changed without a keep command, by hand or by a merge: " + ", ".join(edited))
     sent, before = state.get("sent", []), state.get("broken", [])
     if broken and tree not in sent and before.count(sorted(broken)) < SENT_BACK and len(sent) < SENT_BACK_IN_ALL:
         # saved first: an agent sent back by a hook that cannot remember it would never get to stop
         local.save_state(name, {**state, "sent": [*sent, tree], "broken": [*before, sorted(broken)]})
-        print(f"nonslop keep: {text}", file=sys.stderr)
+        print(shown(f"nonslop keep: {text}"), file=sys.stderr)
         return 2
-    fresh = [line for line in told if line not in state.get("said", [])]
+    fresh = [line for line in told if line.startswith(UNCHECKED) or line not in state.get("said", [])]
     state |= {"said": [*state.get("said", []), *fresh][-50:]}
     if broken:
-        state["let_go"] = {**state.get("let_go", {}), **broken}
+        state["let_go"] = {**let_go, **broken}
         fresh.insert(0, f"the agent ended with {count(len(broken), 'recorded behaviour')} changed; `nonslop keep check` "
                         "shows them")
-    elif not any("not reached in time" in line for line in told):
+    elif not any(line.startswith(UNCHECKED) for line in told):
         state["fine"] = tree
     local.save_state(name, state)
     return finish(local, fresh)
 
 
-def look(store: Store, state: dict) -> tuple[str, dict[str, str], list[str]]:
-    """Replays the record. What to send the agent back with, a mark for each thing in it, and lines for the user.
-    What the agent was let go with before in this session is left out, as long as it stays the same."""
-    if not store.checks and not store.requests:
-        return "", {}, []
+def look(store: Store, let_go: dict[str, str]) -> tuple[str, dict[str, str], list[str], dict[str, str]]:
+    """Replays the record. What to send the agent back with, a mark for each thing in it, lines for the user, and what
+    is left of `let_go`. The agent was let go with that before in this session, so it is left out as long as it stays
+    the same. Once it works again it is forgotten, and breaking it a second time is a new break."""
+    if not store.checks and not store.requests and not store.broken:
+        return "", {}, [], {}
     report = replay(store, budget=min(store.settings.get("budget", BUDGET_S), LONGEST_S))
-    let_go = state.get("let_go", {})
+    now = {one["id"]: lost(group["found"]) for group in report["groups"] for one in group["checks"]}
+    now |= dict.fromkeys(report["unreadable"], "unreadable")
+    if report["build"]:  # times and sizes in what it says can differ on every run
+        now["build"] = digest(re.sub(r"\d+", "", report["build"]))[:16]
+    not_run = store.checks.keys() if report["build"] else {*report["late"], *report["skipped"]}
+    let_go = {name: mark for name, mark in let_go.items() if now.get(name) == mark or name in not_run}
     marks = {}
+    told = []
     groups = []
     for group in report["groups"]:
-        new = dict.fromkeys((one["id"] for one in group["checks"]), lost(group["found"]))
+        new = {one["id"]: now[one["id"]] for one in group["checks"]}
         if any(let_go.get(name) != mark for name, mark in new.items()):
             groups.append(group)
             marks |= new
     report["groups"] = groups
     if "build" in let_go:
         report["build"] = ""
+        told.append(NO_BUILD)
     elif report["build"]:
-        marks["build"] = "fails"
+        marks["build"] = now["build"]
     report["unreadable"] = [text for text in report["unreadable"] if text not in let_go]
     marks |= dict.fromkeys(report["unreadable"], "unreadable")
     text = problems(store, report)
     if groups:
         text += ("If only the user can decide, ask them and end your turn: this does not stop you again until you change "
                  "something.\n")
-    told = store.on_branch("told")
-    known = {name: mark for state in [*store.merged("told"), store.state(told)] for name, mark in state.items()}
+    ledger = store.on_branch("told")
+    known = {name: mark for state in [*store.merged("told"), store.state(ledger)] for name, mark in state.items()}
     fresh = {f"unmet:{one['id']}": stated_mark(store.checks[one["id"]])
              for one in report["unmet"] if not one["cannot_run"]}
     fresh = {name: mark for name, mark in fresh.items() if known.get(name) != mark}
     report["unmet"] = [one for one in report["unmet"] if one["cannot_run"] or f"unmet:{one['id']}" in fresh]
-    if waiting := unmet_text(report):
-        text += f"{waiting}Meet them, or say in your report why not. This is said once.\n"
+    if unmet := unmet_text(report):
+        text += f"{unmet}Meet them, or say in your report why not. This is said once.\n"
     if store.settings.get("ask_for_checks"):
         missing = {name: one for name, one in store.unproven().items() if f"open:{name}" not in known}
         if missing:
             text += "\n".join(missing_lines(store, missing)) + "\nThis is said once.\n"
             fresh |= dict.fromkeys((f"open:{name}" for name in missing), "told")
     if fresh:
-        store.save_state(told, {**known, **fresh})
-    return text, marks | fresh, notes({**report, "met": []})
+        store.save_state(ledger, {**known, **fresh})
+    return text, marks | fresh, told + notes(store, {**report, "met": []}, agent=False), let_go
 
 
 def lost(found: list[dict]) -> str:
@@ -216,7 +249,7 @@ def finish(local: Local, lines: list[str]) -> int:
     """Lets the agent stop, and shows the user `lines` and what the agent took out of the record."""
     lines = local.state("tell").get("lines", []) + lines
     if lines:
-        print(json.dumps({"systemMessage": "nonslop keep: " + "\n".join(lines)}))
+        print(json.dumps({"systemMessage": shown("nonslop keep: " + "\n".join(lines))}))
         local.save_state("tell", {})
     return 0
 

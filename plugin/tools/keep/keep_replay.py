@@ -4,6 +4,7 @@ Every check starts from the same files: it runs in a copy, what it changed is re
 Used as a module for checks that may run on this machine, and as a script inside the sandbox for all others, so this
 file and the two it uses (keep_marks, keep_python) are standard library only and import nothing else of nonslop.
 """
+import contextlib
 import hashlib
 import http.client
 import json
@@ -18,6 +19,8 @@ import threading
 import time
 import tomllib
 from collections.abc import Callable
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor
+from concurrent.futures import wait as wait_for
 from datetime import UTC, date, datetime
 from pathlib import Path
 from queue import Empty, SimpleQueue
@@ -30,19 +33,85 @@ NO_SERVER = "say how the server starts, on the port in $PORT: `nonslop keep lear
 TEXT_LIMIT = 64_000  # longer output is compared by its hash
 FILE_LIMIT = 16_000
 RUNAWAY = 200_000_000  # a program that has printed this many bytes is stopped
+REPLY_LIMIT = 20_000_000  # a reply is held in memory
+LATE_REPLY = "no whole reply in time"
+SECRET_SIZE = 6  # shorter values stand in too many places that are no secret
 NOISE = ("__pycache__", ".git", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".DS_Store")
 HOME_NOISE = (".cache", ".npm", ".config/go", ".config/configstore", ".node_repl_history", ".python_history",
               ".gitconfig")
 # Where toolchains keep downloads and build results, by default below the home directory that a check does not see.
-CACHES = {"GOCACHE": ".cache/go-build", "GOPATH": "go", "CARGO_HOME": ".cargo", "RUSTUP_HOME": ".rustup",
-          "npm_config_cache": ".npm", "UV_CACHE_DIR": ".cache/uv", "PIP_CACHE_DIR": ".cache/pip",
-          "DOTNET_CLI_HOME": ".dotnet-home", "GRADLE_USER_HOME": ".gradle", "BUNDLE_USER_HOME": ".bundle",
-          "VOLTA_HOME": ".volta", "PYENV_ROOT": ".pyenv", "RBENV_ROOT": ".rbenv", "DENO_DIR": ".cache/deno"}
+CACHES = {"GOCACHE": ".cache/go-build", "GOPATH": "go", "RUSTUP_HOME": ".rustup", "UV_CACHE_DIR": ".cache/uv",
+          "PIP_CACHE_DIR": ".cache/pip", "DOTNET_CLI_HOME": ".dotnet-home", "VOLTA_HOME": ".volta",
+          "PYENV_ROOT": ".pyenv", "RBENV_ROOT": ".rbenv", "DENO_DIR": ".cache/deno"}
+# These folders hold the user's logins as well, so a check gets a folder of its own with links to the parts named here.
+MIXED = {"CARGO_HOME": (".cargo", ("registry", "git", "bin")), "GRADLE_USER_HOME": (".gradle", ("caches", "wrapper")),
+         "BUNDLE_USER_HOME": (".bundle", ("cache",)), "npm_config_cache": (".npm", ("_cacache",))}
 FILES_PER_CHECK = 500  # about as long to copy as one check takes to run
 
 
 class OutOfTime(Exception):
     """The time for the whole replay is over, so this check was not replayed."""
+
+
+def timely(deadline: float) -> Callable[[str, str], object]:
+    """A file copy for shutil.copytree that ends the whole copy at the deadline."""
+    def copy(source: str, target: str) -> object:
+        if time.monotonic() >= deadline:
+            raise OutOfTime
+        return shutil.copy2(source, target, follow_symlinks=False)
+    return copy
+
+
+def kill_marked(mark: str) -> None:
+    """Kills every process that has `mark` in the environment it was started with. A program that the check started in
+    a session of its own is in no group of ours, but it still has our environment."""
+    while True:
+        found = False
+        for entry in Path("/proc").glob("[0-9]*"):  # nothing where there is no /proc
+            try:
+                handle = os.pidfd_open(int(entry.name))  # so that the number cannot come to mean another process
+            except OSError:
+                continue
+            try:
+                if mark.encode() in (entry / "environ").read_bytes().split(b"\0"):
+                    signal.pidfd_send_signal(handle, signal.SIGKILL)
+                    found = True
+            except OSError:
+                continue
+            finally:
+                os.close(handle)
+        if not found:
+            return
+        time.sleep(0.002)
+
+
+def whole_reply(connection: http.client.HTTPConnection, seconds: float, method: str, target: str, body: bytes | None,
+                headers: dict[str, str]) -> tuple[http.client.HTTPResponse, bytes]:
+    """Sends the request and reads all of the reply within `seconds`: the connection's own timeout is for each read,
+    and a reply can trickle in for ever."""
+    connection.connect()
+    line, late = connection.sock, threading.Event()
+
+    def hang_up() -> None:
+        late.set()
+        with contextlib.suppress(OSError):  # closed in this moment
+            line.shutdown(socket.SHUT_RDWR)
+
+    timer = threading.Timer(seconds, hang_up)
+    timer.start()
+    try:
+        connection.request(method, target, body, headers)
+        response = connection.getresponse()
+        data = response.read(REPLY_LIMIT + 1)
+    except (OSError, http.client.HTTPException) as error:
+        if late.is_set():
+            raise TimeoutError("timed out") from error
+        raise
+    finally:
+        timer.cancel()
+    if late.is_set():  # a reply that states no length looks complete when the line goes dead
+        raise TimeoutError("timed out")
+    return response, data
 
 
 def digest_mark(data: bytes) -> str:
@@ -133,7 +202,7 @@ class Stage:
         self.base, self.settings, self.deadline = base, settings, deadline
         self.project, self.home, self.tmp = top / "project" if copy else base, top / "home", top / "tmp"
         if copy:
-            shutil.copytree(base, self.project, symlinks=True)
+            shutil.copytree(base, self.project, symlinks=True, copy_function=timely(deadline))
         self.noise = tuple(settings.get("links", ()))
         for name, target in settings.get("links", {}).items():
             link = self.project / name
@@ -151,7 +220,27 @@ class Stage:
             path = f'PYTHONPATH="${{PYTHONPATH:+$PYTHONPATH:}}"{shlex.quote(str(self.project))}'
             program.write_text(f'#!/bin/sh\n{path} exec {shlex.join(command)} "$@"\n', encoding="utf-8")
             program.chmod(0o755)
+        self.caches = self.shared_caches(top / "caches")
         self.env = self.environment(0)
+        self.secrets = sorted({self.env[name] for name in settings.get("secrets", ())
+                               if len(self.env[name]) >= SECRET_SIZE}, key=len, reverse=True)
+
+    def shared_caches(self, own: Path) -> dict[str, str]:
+        real = Path(self.settings["home"])
+        found = {name: str(real / place) for name, place in CACHES.items() if (real / place).is_dir()}
+        for name, (place, parts) in MIXED.items():
+            for part in parts:
+                if (real / place / part).is_dir():
+                    (own / place).mkdir(parents=True, exist_ok=True)
+                    (own / place / part).symlink_to(real / place / part)
+                    found[name] = str(own / place)
+        return found
+
+    def hidden(self, text: str) -> str:
+        """`text` without the values that the user's own environment gave to the program."""
+        for secret in self.secrets:
+            text = text.replace(secret, "<<secret>>")
+        return text
 
     def fresh(self) -> None:
         for place in (self.home, self.tmp):
@@ -159,15 +248,13 @@ class Stage:
             place.mkdir(parents=True)
 
     def environment(self, seed: int) -> dict[str, str]:
-        real = Path(self.settings["home"])
         tools = [str(self.project / name) for name in (".venv/bin", "venv/bin", "node_modules/.bin")
                  if (self.project / name).is_dir()]
         env = {"PATH": os.pathsep.join([str(self.programs), *tools, self.settings["path"]]), "HOME": str(self.home),
                "TMPDIR": str(self.tmp), "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "TZ": "UTC", "USER": "user",
                "LOGNAME": "user", "TERM": "dumb", "NO_COLOR": "1", "COLUMNS": "80", "LINES": "24",
                "PYTHONHASHSEED": str(seed), "PYTHONIOENCODING": "utf-8", "GOTELEMETRY": "off",
-               "PYTHONDONTWRITEBYTECODE": "1",
-               **{name: str(real / place) for name, place in CACHES.items() if (real / place).is_dir()}}
+               "PYTHONDONTWRITEBYTECODE": "1", **self.caches}
         if (self.project / "src").is_dir() and not (self.project / "src" / "__init__.py").exists():
             env["PYTHONPATH"] = str(self.project / "src")
         return {**env, **self.settings.get("env", {})}
@@ -306,15 +393,17 @@ class Stage:
         seconds = max(0.01, min(self.limit, self.deadline - time.monotonic()))
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=seconds)
         try:
-            connection.request(method, target, body.encode() if body is not None else None, headers)
-            response = connection.getresponse()
-            data = response.read(RUNAWAY)
+            response, data = whole_reply(connection, seconds, method, target,
+                                         body.encode() if body is not None else None, headers)
         except (OSError, http.client.HTTPException) as error:
             if time.monotonic() >= self.deadline:
                 raise OutOfTime from error
-            return {**failed, "reply": f"no reply: {type(error).__name__}: {error}"}
+            why = LATE_REPLY if isinstance(error, TimeoutError) else f"no reply: {type(error).__name__}: {error}"
+            return {**failed, "reply": why}
         finally:
             connection.close()
+        if len(data) > REPLY_LIMIT:
+            return {**failed, "reply": f"the reply is longer than {REPLY_LIMIT} bytes"}
         try:
             text = data.decode() if len(data) <= TEXT_LIMIT else digest_mark(data)
         except UnicodeDecodeError:
@@ -329,6 +418,8 @@ class Stage:
             except (ProcessLookupError, PermissionError):
                 pass
             process.wait()
+        if self.started:
+            kill_marked(f"TMPDIR={self.tmp}")
         self.started.clear()
 
     def read(self, check: dict, steps: list[dict], before: dict, home_before: dict, words: str,
@@ -340,7 +431,7 @@ class Stage:
             places[f":{self.port}"] = "port"
 
         def clean(text: str) -> str:
-            text = marked(text, places, words, clock)
+            text = marked(text, dict.fromkeys(self.secrets, "secret") | places, words, clock)
             return text.replace("<<port>>", ":<<port>>")
 
         for step in steps:
@@ -366,7 +457,7 @@ class Stage:
                     wrote[clean(shown)] = clean(text) if not text.startswith("<<") else text
         for name in check.get("shown_files", {}):
             path = self.place(name)
-            now[name] = file_text(path) if path.is_file() else "(no such file)"
+            now[name] = self.hidden(file_text(path)) if path.is_file() else "(no such file)"
         return {"steps": steps, "wrote": wrote, "files": now}
 
     def earlier(self, shown: str, name: str, given: dict[str, str]) -> str | None:
@@ -409,7 +500,7 @@ def build(job: dict, base: Path, top: Path, deadline: float) -> str:
         done = stage.command(command, None)
     finally:
         stage.stop_all()
-    said = (done["err"].strip() + "\n" + done["out"].strip()).strip().replace(str(base) + "/", "")
+    said = stage.hidden(done["err"].strip() + "\n" + done["out"].strip()).strip().replace(str(base) + "/", "")
     return "" if done["exit"] == 0 else f"`{command}` ended with {done['exit']}\n" + "\n".join(said.split("\n")[-15:])
 
 
@@ -435,7 +526,7 @@ def replay(job: dict, emit: Callable[[dict], None]) -> None:
             waiting.put((check, seed))
     runs: dict[str, list] = {check["id"]: [] for check in checks}
     lock = threading.Lock()
-    problems: list[BaseException] = []
+    stop = threading.Event()
 
     def compare(stage: Stage, check: dict) -> dict:
         days = (date.today() - date.fromisoformat(check["recorded"])).days if "recorded" in check else 0
@@ -446,14 +537,14 @@ def replay(job: dict, emit: Callable[[dict], None]) -> None:
             again = stage.run_check(check, attempt, patience=2)
             if not judge(check, again, days, ignore):
                 return {"id": check["id"], "found": [], "unsteady": found, "seen": again}
-            if any(step.get("exit") == "timeout" for step in again["steps"]):
+            if any(step.get("exit") == "timeout" or step.get("reply") == LATE_REPLY for step in again["steps"]):
                 break  # one longer wait is enough
         return {"id": check["id"], "found": found, "unsteady": [], "seen": seen}
 
     def work(number: int) -> None:
+        stage = None
         try:
-            stage = None
-            while not problems and time.monotonic() < deadline:
+            while not stop.is_set() and time.monotonic() < deadline:
                 try:
                     check, seed = waiting.get_nowait()
                 except Empty:
@@ -466,7 +557,7 @@ def replay(job: dict, emit: Callable[[dict], None]) -> None:
                             emit(result)
                         continue
                     seen = stage.run_check(check, seed)
-                except ValueError as error:  # a file name that leaves the project
+                except (ValueError, OSError) as error:  # one check that cannot run must not keep the others from it
                     result = {"id": check["id"], "error": str(error)}
                     with lock:
                         emit(result)
@@ -477,20 +568,19 @@ def replay(job: dict, emit: Callable[[dict], None]) -> None:
                         emit({"id": check["id"], "runs": runs[check["id"]]})
         except OutOfTime:
             return
-        except BaseException as error:  # raised again below, once every thread is done
-            problems.append(error)
 
     # each one more needs a copy of the project, which in a large one takes longer than it saves
     files = sum(state is not None for state in snapshot(base, ()).values())
     worth = 1 + waiting.qsize() * FILES_PER_CHECK // max(files, 1)
     several = 1 if settings.get("port") else min(4, os.cpu_count() or 1, waiting.qsize(), worth)
-    workers = [threading.Thread(target=work, args=(number,)) for number in range(several)]
+    with ThreadPoolExecutor(max(1, several)) as pool:
+        workers = [pool.submit(work, number) for number in range(several)]
+        try:
+            wait_for(workers, return_when=FIRST_EXCEPTION)
+        finally:
+            stop.set()
     for worker in workers:
-        worker.start()
-    for worker in workers:
-        worker.join()
-    if problems:
-        raise problems[0]
+        worker.result()
 
 
 def main() -> None:

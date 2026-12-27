@@ -7,9 +7,13 @@ from keep_marks import changed_words, judge, tokens
 from keep_replay import NO_SERVER
 from keep_run import run_checks
 from keep_store import Store, call_of, digest, first_line
+from keep_trust import settings_trusted, untrusted, waiting
 
+LATE = "not reached in time"
 SHOWN = 4  # names of checks with the same change
 SHORT = 12  # lines of a list that is cut in the middle of a longer report
+FOR_AGENT = "Whether they may run is for the user to decide; say in your report that these were not checked"
+TO_TRUST = "To let them run here, type `nonslop keep check --trust` in a terminal of your own: it shows each one and asks"
 
 
 def stated_mark(check: dict) -> str:
@@ -206,11 +210,11 @@ def problems(store: Store, report: dict) -> str:
 
 def unmet_text(report: dict) -> str:
     """The examples of requests that the program does not meet, "" when there are none."""
-    waiting = [one for one in report["unmet"] if not one["cannot_run"]]
-    if not waiting:
+    unmet = [one for one in report["unmet"] if not one["cannot_run"]]
+    if not unmet:
         return ""
-    lines = [f"{count(len(waiting), 'example')} of the requests not met yet (- is what the request says):"]
-    for one in waiting:
+    lines = [f"{count(len(unmet), 'example')} of the requests not met yet (- is what the request says):"]
+    for one in unmet:
         lines += [f"  {one['title']}  ({one['id']})", *bullet_lines(one["found"], "    ")]
     return "\n".join(lines) + "\n"
 
@@ -226,8 +230,8 @@ def missing_lines(store: Store, missing: dict[str, dict]) -> list[str]:
             "run can show: `nonslop keep retire ID --because WHY`"]
 
 
-def notes(report: dict) -> list[str]:
-    """One line for each thing that is no break but worth knowing."""
+def notes(store: Store, report: dict, *, agent: bool) -> list[str]:
+    """One line for each thing that is no break but worth knowing, for the user or for an agent."""
     lines = []
     cannot: dict[str, list[str]] = {}
     for one in report["unmet"]:
@@ -243,10 +247,13 @@ def notes(report: dict) -> list[str]:
     for name, why in report["skipped"].items():
         reasons.setdefault(why, []).append(name)
     for why, names in reasons.items():
-        lines.append(f"not run: {count(len(names), 'check')} made on another machine, which need the sandbox ({why}). "
-                     "Read them in .nonslop/keep, then `nonslop keep check --trust` runs them here")
+        lines.append(f"not run: {count(len(names), 'check')}: {why}")
+        if held := [name for name in names if name in untrusted(store, store.checks.values())]:
+            settings = "" if settings_trusted(store) else "the settings in .nonslop/keep/keep.toml and "
+            lines.append(f"  {settings}what {count(len(held), 'check')} would run came from elsewhere and was never let in "
+                         f"on this machine: {waiting(store, held)}. {FOR_AGENT if agent else TO_TRUST}")
     if report["late"]:
-        lines.append(f"not reached in time: {count(len(report['late']), 'check')}")
+        lines.append(f"{LATE}: {count(len(report['late']), 'check')}, which come first next time")
     if report["conflicts"]:
         settled = (f"; `nonslop keep accept {' '.join(report['sides'])}` keeps the side that the program follows"
                    if report["sides"] else "")

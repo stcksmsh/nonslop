@@ -12,19 +12,11 @@ from pathlib import Path
 from keep_change import add_item
 from keep_learn import freeze, make_check
 from keep_marks import MARK
-from keep_replay import entry_points
-from keep_requests import RUNNERS, segments
 from keep_run import listed_files, record
-from keep_store import KeepError, Store, call_of, digest, git, slug, today
+from keep_store import KeepError, Store, git, slug, today
+from keep_trust import PURE, imports, own_call, plain_python, trust
 
 SESSION_LIMIT = 40
-TESTERS = {"pytest", "unittest", "tox", "nox", "mypy", "ruff", "black", "flake8", "coverage", "pip", "venv", "build",
-           "compileall", "py_compile", "http.server", "doctest"}
-# Modules that only compute: a function whose module needs nothing else can be called with made-up values.
-PURE = set(("__future__ abc array base64 binascii bisect calendar cmath collections colorsys contextlib copy csv "
-            "dataclasses datetime decimal difflib enum fractions functools graphlib hashlib heapq html io ipaddress "
-            "itertools json keyword locale math numbers operator pprint re statistics string struct textwrap time "
-            "tokenize types typing unicodedata zlib zoneinfo").split())
 VALUES = {"str": ["", "a b", "Hello, World"], "int": [0, 1, -1, 12], "float": [0.0, 1.5, -2.25], "bool": [False, True],
           "bytes": [b"", b"ab"], "list[str]": [[], ["b", "a", "b"]], "list[int]": [[], [3, 1, 2, 1]],
           "list[float]": [[], [2.5, 1.0]], "list": [[], [3, 1, 2]], "dict": [{}, {"a": 1}], "dict[str,int]": [{}, {"b": 2, "a": 1}],
@@ -35,34 +27,6 @@ WRONG_CALL = re.compile(r"(?:TypeError|AttributeError|ImportError|ModuleNotFound
 FIX = re.compile(r"\b(?:fix(?:e[sd])?|bug(?:s|fix)?|regression|hotfix|crash(?:e[sd])?)\b", re.IGNORECASE)
 NO_FIX = re.compile(r"\b(?:typos?|lint\w*|ci|tests?|docs?|readme|format\w*|typing|types?|flaky|build|changelog|merge)\b",
                     re.IGNORECASE)
-
-
-def own_call(store: Store, command: str) -> bool:
-    """Whether the line does nothing but call the project's own program with words: no pipe, redirection, second
-    command or inline code."""
-    if re.search(r"[|&;<>()`\n]|\$[({]", re.sub(r"'[^']*'", "", re.sub(r'"[^"$`]*"', "", command))):
-        return False
-    parts = segments(command)
-    if not parts or len(parts) != 1:
-        return False
-    words = parts[0]
-    while words and re.match(r"[A-Z_]+=", words[0]):
-        words = words[1:]
-    if not words or any(re.match(r"(?:--?[\w-]+=)?(?:/|~|\.\./)", word) for word in words[1:]):
-        return False  # a path of this machine is no part of the project
-    head, rest = words[0], words[1:]
-    if head in ("go", "cargo"):
-        return rest[:1] == ["run"]
-    if head in store.settings.get("programs", ()) or head in entry_points(store.root):
-        return True
-    if head.rsplit("/", 1)[-1] in RUNNERS and "/" not in head:
-        if rest[:1] == ["-m"] and len(rest) > 1:
-            place = store.root / rest[1].split(".")[0]
-            return rest[1] not in TESTERS and any(
-                path.exists() for path in (place, place.with_suffix(".py"), store.root / "src" / place.name))
-        return bool(rest) and not rest[0].startswith("-") and (store.root / rest[0]).is_file() and not re.match(
-            r"(?:.*/)?(?:test_|conftest)|tests?/", rest[0])
-    return "/" in head and not head.startswith(("/", "~", "..")) and (store.root / head).is_file()
 
 
 # -- a session's own commands
@@ -99,7 +63,7 @@ def learn_commands(store: Store, commands: list[str]) -> dict[str, tuple[str, li
     """Records each command as it behaves now. A failing one counts too, unless it crashes."""
     checks = [make_check([{"run": command}], origin="observed", proves=[]) for command in commands]
     checks = [check for check in checks if check["id"] not in store.checks]
-    store.trust([digest(call_of(check)) for check in checks])
+    trust(store, checks)
     outcomes: dict[str, tuple[str, list[str]]] = {}
     expected = []
     for name, one in (record(store, checks) if checks else {}).items():
@@ -121,16 +85,6 @@ def module_of(path: str) -> str:
     if parts[0] == "src":
         parts = parts[1:]
     return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
-
-
-def imports(tree: ast.Module) -> set[str]:
-    found = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            found |= {name.name for name in node.names}
-        elif isinstance(node, ast.ImportFrom):
-            found.add("." * node.level + (node.module or ""))
-    return found
 
 
 def needs(store: Store, path: str, seen: set[str], part: ast.Module | None = None) -> set[str]:
@@ -250,7 +204,7 @@ def learn_functions(store: Store, path: str) -> dict:
             without[name] = (f"it uses {', '.join(sorted(outside))}, so it is not called with made-up values"
                              if outside else "no call with plain values was found")
     checks = {name: make_check(steps, origin="observed", proves=[]) for name, steps in plans.items()}
-    store.trust([digest(call_of(check)) for check in checks.values()])
+    trust(store, list(checks.values()))
     found = record(store, list(checks.values())) if checks else {}
     final = {}
     for name, check in checks.items():
@@ -264,7 +218,7 @@ def learn_functions(store: Store, path: str) -> dict:
         final[name] = make_check([check["step"][0], *steady], origin="observed", proves=[])
         final[name]["title"] = f"{module_of(path)}.{name}"
     fresh = [check for check in final.values() if check["id"] not in store.checks]
-    store.trust([digest(call_of(check)) for check in fresh])
+    trust(store, fresh)
     for name, one in (record(store, fresh) if fresh else {}).items():
         check = next(check for check in fresh if check["id"] == name)
         if not one["why"]:
@@ -372,18 +326,6 @@ def not_plain(store: Store, step: dict) -> str:
     """Why a step written by a model is not run: it is more than a call of the project's own program."""
     if "run" in step and not own_call(store, step["run"]):
         return f"`{step['run']}` is no plain call of the project's program"
-    if "python" in step:
-        try:
-            tree = ast.parse(step["python"])
-        except SyntaxError as error:
-            return f"`{step['python']}`: {error}"
-        for name in imports(tree):
-            place = name.split(".")[0]
-            if name.startswith(".") or place not in PURE and not any(
-                    (top / part).exists() for top in (store.root, store.root / "src") for part in (place, place + ".py")):
-                return f"`{step['python']}` imports {name}, which is no module of the project"
-        for node in ast.walk(tree):
-            word = getattr(node, "id", None) or getattr(node, "attr", None) or ""
-            if word in ("open", "eval", "exec", "compile", "getattr", "setattr", "vars", "globals") or "__" in word:
-                return f"`{step['python']}` uses {word}"
+    if "python" in step and (why := plain_python(store, step["python"])):
+        return f"`{step['python']}`: {why}"
     return ""

@@ -11,6 +11,7 @@ import time
 import tomllib
 import types
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 from harness import PLUGIN, run
@@ -63,19 +64,26 @@ def check(name: str, condition: object, detail: object = "") -> None:
         print(f"FAIL  {name}  {detail}")
 
 
-def keep(folder: Path, *argv: str, stdin: str = "", agent: bool = False, **env: str) -> tuple[int, str]:
-    """The command as a person runs it in `folder`, or as an agent does."""
-    said = io.StringIO()
+class Terminal(io.StringIO):
+    def isatty(self) -> bool:
+        return True
+
+
+def keep(folder: Path, *argv: str, stdin: str = "", agent: bool = False, terminal: bool = False,
+         **env: str) -> tuple[int, str]:
+    """The command as a person runs it in `folder`, or as an agent does. With `terminal`, `stdin` is typed at one."""
+    kind = Terminal if terminal else io.StringIO
+    said = kind()
     surroundings = {name: item for name, item in os.environ.items() if name not in ("CLAUDECODE", "NONSLOP_KEEP_WHERE")}
     surroundings |= env | ({"CLAUDECODE": "1"} if agent else {})
     with (mock.patch.dict(os.environ, surroundings, clear=True), contextlib.chdir(folder),
           contextlib.redirect_stdout(said), contextlib.redirect_stderr(said),
-          mock.patch.object(sys, "stdin", io.StringIO(stdin))):
+          mock.patch.object(sys, "stdin", kind(stdin))):
         code = cmd_keep(list(argv))
     return code, said.getvalue()
 
 
-def data(folder: Path, *argv: str, **more: str) -> dict:
+def data(folder: Path, *argv: str, **more: Any) -> dict:
     return json.loads(keep(folder, *argv, "--json", agent=False, **more)[1])
 
 
@@ -261,6 +269,7 @@ elif kind == "rare":
     path.unlink()
     path.with_name("p-rare.toml").write_text(text.split("[[step]]")[0] + "[[step]]\nrun = 'python3 p.py rare'\nexit = 0\n"
                                              'out = """\nok\n"""\n')
+    keep(folder, "check", "p-rare", "--trust", terminal=True, stdin="y\n")  # as it was written by hand
     tries = [keep(folder, "check", "p-rare") for _ in range(4)]
     check("a flaky one is named unsteady, and not as a break", any("unsteady" in said for _, said in tries), tries)
     code, said = keep(folder, "accept", "p-rare", "--unsteady")
@@ -511,7 +520,7 @@ def test_strangers(work: Path) -> None:
     with mock.patch.dict(sys.modules, sandbox=types.SimpleNamespace(run=none, SandboxUnavailable=Unavailable)):
         code, said = keep(theirs, "check")
         check("a check from elsewhere does not run here without the sandbox",
-              not mark.exists() and "made on another machine" in said and code == 0, said)
+              not mark.exists() and "came from elsewhere" in said and code == 0, said)
         check("strict does not pass over it", keep(theirs, "check", "--strict")[0] == 1)
     with mock.patch.dict(sys.modules, sandbox=types.SimpleNamespace(run=sandboxed, SandboxUnavailable=Unavailable)):
         code, said = keep(theirs, "check")
@@ -519,12 +528,12 @@ def test_strangers(work: Path) -> None:
         code, said = keep(folder, "check", NONSLOP_KEEP_WHERE="sandbox")
         check("NONSLOP_KEEP_WHERE=sandbox runs one's own checks there too", len(boxed) == 2 and code == 0, said)
     mark.unlink(missing_ok=True)
-    code, said = keep(theirs, "check", "--trust")
+    code, said = keep(theirs, "check", "--trust", terminal=True, stdin="y\n")
     check("--trust runs it here", code == 0 and mark.exists(), said)
     for kind, name in (("relative", "../../escape"), ("absolute", work / "escape")):
         (theirs / ".nonslop/keep/checks/out.toml").write_text(
             f'title = "x"\nfrom = "observed"\n[files]\n"{name}" = "x"\n[[step]]\nrun = "true"\n')
-        code, said = keep(theirs, "check", "--trust")
+        code, said = keep(theirs, "check", "--trust", terminal=True, stdin="y\n")
         check(f"a check cannot place files outside its copy by {kind} path",
               "not inside the project" in said and not (work / "escape").exists(), said)
 
@@ -658,6 +667,7 @@ def test_model(work: Path) -> None:
 
 
 def body(work: Path) -> None:
+    os.environ["XDG_STATE_HOME"] = str(work / "state")  # not the real one
     for test in (test_first_use, test_errors, test_requests, test_reader, test_noise, test_files, test_http, test_functions,
                  test_languages, test_accept, test_bugs, test_batch_and_session, test_strangers,
                  test_given_file_over_a_link, test_merges,
