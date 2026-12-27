@@ -129,10 +129,10 @@ class Keeper:
 
     def recover(self) -> str:
         """Takes back an undo that a crash or power cut stopped half way."""
-        saved = os.path.join(self.directory, "saved", "after-crash")
+        saved = os.path.join(self.directory, "saved", time.strftime("%Y%m%d-%H%M%S-after-crash"))
         found = undo_restore.recover(self.store, saved)
         if found is not None and found[0] == "done":
-            return ""
+            return "\n  ".join(found[1])
         plan = self.store.get("undo_databases")
         trouble = found[1] if found else []
         if plan:
@@ -144,7 +144,7 @@ class Keeper:
         if found is None and not trouble:
             return ""
         text = "an undo was cut off half way (crash or power cut); everything is back to before that undo"
-        return f"{text}, except: {'; '.join(trouble)}" if trouble else text
+        return "\n  ".join([f"{text}, except:", *trouble]) if trouble else text
 
     def begin_history(self) -> None:
         """The state now is the starting point, not a change somebody made."""

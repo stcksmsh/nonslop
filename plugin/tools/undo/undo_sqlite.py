@@ -10,6 +10,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -17,6 +18,8 @@ HEADER = b"SQLite format 3\0"
 SIDES = ("-wal", "-shm", "-journal")
 WAL_VERSION = 2
 BUSY = 2.0
+# Counters SQLite moves with every write, also one that changes nothing: change counter, schema cookie, version mark.
+COUNTERS = ((24, 28), (40, 44), (92, 100))
 
 
 class Locked(Exception):
@@ -55,6 +58,19 @@ def uri(path: str, mode: str) -> str:
     return Path(path).absolute().as_uri() + f"?mode={mode}"
 
 
+def plain(data: bytes) -> bytes:
+    """The image without its counters, so that equal content is equal bytes."""
+    head = bytearray(data[:100])
+    for start, end in COUNTERS:
+        head[start:end] = bytes(end - start)
+    return bytes(head) + data[100:]
+
+
+def alike(a: bytes, b: bytes) -> bool:
+    """The same content, whatever the journal mode (bytes 18 and 19): a database in use keeps the mode it has."""
+    return len(a) == len(b) and a[:18] == b[:18] and a[20:] == b[20:]
+
+
 def at_rest(path: str) -> bytes | None:
     """The bytes of a WAL-mode database nobody has open (it has no -wal file), None when it is in use or changes."""
     before = os.stat(path)
@@ -74,37 +90,124 @@ def image(path: str) -> bytes:
         # Opening one that is at rest would create its -wal and -shm files in the project.
         data = at_rest(path)
         if data is not None:
-            return data
+            return plain(data)
     conn = sqlite3.connect(uri(path, "ro"), uri=True, timeout=BUSY, isolation_level=None)
     try:
-        conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
-        return conn.serialize()
-    except sqlite3.OperationalError as error:
-        raise Locked(str(error)) from error
+        return serialized(conn)
     finally:
         conn.close()
 
 
-def write_live(path: str, data_path: str) -> None:
-    """Replaces the content of the database at `path` with the database file `data_path`, as one transaction that
-    connected applications see on their next read."""
-    source = sqlite3.connect(uri(data_path, "ro") + "&immutable=1", uri=True)
-    target = sqlite3.connect(uri(path, "rw"), uri=True, timeout=BUSY, isolation_level=None)
-    deadline = time.monotonic() + BUSY
-
-    def give_up(status: int, _remaining: int, _total: int) -> None:
-        # Python repeats the copy for as long as somebody holds the database, whatever the timeout says
-        if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) and time.monotonic() > deadline:
-            raise Locked("database is locked")
-
+def serialized(conn: sqlite3.Connection) -> bytes:
     try:
-        source.backup(target, progress=give_up)
-        target.execute("SELECT count(*) FROM sqlite_master").fetchone()
+        conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
+        return plain(conn.serialize())
     except sqlite3.OperationalError as error:
         raise Locked(str(error)) from error
+
+
+def source_of(data: bytes) -> sqlite3.Connection:
+    """The image as a database in memory, of at least two pages: a copy of a single page cannot be paused."""
+    source = sqlite3.connect(":memory:", isolation_level=None, check_same_thread=False)
+    source.deserialize(data[:18] + b"\1\1" + data[20:])     # one in WAL mode cannot be opened in memory
+    if source.execute("PRAGMA page_count").fetchone()[0] < 2:
+        source.execute("CREATE TABLE undo_page(x)")
+        source.execute("DROP TABLE undo_page")
+    return source
+
+
+def written(data: bytes) -> bytes:
+    """What `image` gives after a Grip has put `data` in place, except for the journal mode."""
+    source = source_of(data)
+    try:
+        return plain(source.serialize())
     finally:
-        target.close()
         source.close()
+
+
+class Grip:
+    """Keeps writers out of a database from the moment its present content is read until `data` has replaced it, as one
+    transaction that connected applications see on their next read. Without `commit` nothing is changed.
+
+    While it is held, nothing in this process may open the file by itself: closing it would drop SQLite's locks."""
+
+    def __init__(self, path: str, data: bytes) -> None:
+        self.path = path
+        self.source = source_of(data)
+        self.expected = plain(self.source.serialize())
+        self.reader = self.target = None
+        self.held, self.answered = threading.Event(), threading.Event()
+        self.go = self.done = False
+        self.error: Exception | None = None
+        self.deadline = time.monotonic() + BUSY
+        self.thread = threading.Thread(target=self.copy, daemon=True)
+        try:
+            self.target = sqlite3.connect(uri(path, "rw"), uri=True, timeout=BUSY, isolation_level=None,
+                                          check_same_thread=False)
+            if self.wal():
+                self.reader = sqlite3.connect(uri(path, "ro"), uri=True, timeout=BUSY, isolation_level=None)
+                self.thread.start()
+                self.held.wait()
+                if self.error is not None:
+                    raise self.error
+            self.now = serialized(self.reader or self.target)
+        except BaseException:
+            self.close()
+            raise
+
+    def wal(self) -> bool:
+        """In WAL mode only a transaction keeps writers out. In the other modes the connection can keep its lock."""
+        try:
+            if self.target.execute("PRAGMA journal_mode").fetchone()[0] == "wal":
+                return True
+            self.target.execute("PRAGMA locking_mode = EXCLUSIVE").fetchone()
+            self.target.execute("BEGIN EXCLUSIVE")
+            self.target.execute("COMMIT")
+            return False
+        except sqlite3.OperationalError as error:
+            raise Locked(str(error)) from error
+
+    def copy(self) -> None:
+        """Runs in its own thread: SQLite's copy takes the write lock with its first page and is paused there."""
+        try:
+            self.source.backup(self.target, pages=1, progress=self.pause)
+            self.done = True
+        except (sqlite3.Error, Locked) as error:
+            self.error = error if isinstance(error, Locked) else Locked(str(error))
+        finally:
+            self.held.set()
+
+    def pause(self, status: int, _remaining: int, _total: int) -> None:
+        if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            # Python repeats the copy for as long as somebody holds the database, whatever the timeout says
+            if time.monotonic() > self.deadline:
+                raise Locked("database is locked")
+        elif not self.held.is_set():
+            self.held.set()
+            self.answered.wait()
+            if not self.go:
+                raise Locked("given up")
+            self.deadline = time.monotonic() + BUSY
+
+    def commit(self) -> None:
+        self.go = True
+        self.answered.set()
+        if self.reader is None:
+            self.held.set()
+            self.thread.start()
+        self.thread.join()
+        if not self.done:
+            raise self.error or Locked("the copy did not end")
+        if not alike(serialized(self.reader or self.target), self.expected):
+            raise Locked("a program wrote to it at once")
+
+    def close(self) -> None:
+        self.answered.set()
+        if self.thread.ident is not None:
+            self.thread.join()
+        for conn in (self.reader, self.target, self.source):
+            if conn is not None:
+                conn.close()
 
 
 def names_of(pid: str) -> str:
@@ -149,3 +252,13 @@ def openers(paths: set[str]) -> dict[str, list[str]] | None:
                 found.setdefault(line[1:], []).append(who)
         return found
     return None
+
+
+def users(paths: list[str]) -> tuple[dict[str, list[str]] | None, dict[str, list[str]]]:
+    """The programs that have each database open, or None when this system cannot say; and those that still have a
+    deleted file open which had the same name."""
+    found = openers({path + side for path in paths for side in ("", *SIDES)})
+    if found is None:
+        return None, {}
+    here = {path: sorted({who for side in ("", *SIDES) for who in found.get(path + side, [])}) for path in paths}
+    return here, {path: sorted(set(found.get(path + " (deleted)", []))) for path in paths}

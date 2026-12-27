@@ -323,9 +323,13 @@ class Databases:
                         continue
                     if not committed and fresh is not None and Saved(self.store, fresh).manifest["tables"]:
                         continue  # not the empty one the undo had made
-                    if committed and fresh is not None and not self.equal(fresh, then):
-                        name = self.export(fresh, os.path.join(folder, server_name(path)))
-                        notes.append(f"{server_name(path)} was written to since; that state is in {name}")
+                    if committed and not self.equal(fresh, then):   # somebody's rows, which must not be written over
+                        note = f"{server_name(path)} was written to since and stays as it is"
+                        if now is not None:
+                            note += f"; its state from before the undo is in " \
+                                    f"{self.export(now, os.path.join(folder, server_name(path)))}"
+                        notes.append(note)
+                        continue
                     change.prepare([(path, fresh, now)])
                     change.commit()
             except (ServerError, OSError, StoreError) as error:
