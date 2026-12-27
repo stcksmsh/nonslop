@@ -1,12 +1,16 @@
 """Which ruff codes the slop checks report under a project's own ruff settings, and how often."""
+import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 from harness import PLUGIN, run
 
 sys.path.insert(0, str(PLUGIN / "tools" / "slopstop"))
+import advice
+import semantic
 import slop
 
 passed = failed = 0
@@ -41,7 +45,77 @@ def found(root: Path, committed: dict[str, str], edited: dict[str, str]) -> list
     return slop.run_checks(root, slop.collect_diff(root, "base", "HEAD"), slop.load_config(root), fast=True)
 
 
+def lines_run(call: Callable[[], object]) -> int:
+    """How many lines of the checks `call` runs."""
+    n = 0
+
+    def on(frame, event: str, _arg):
+        nonlocal n
+        if not frame.f_code.co_filename.startswith(str(slop.KIT)):
+            return None
+        n += event == "line"
+        return on
+    before = sys.gettrace()
+    sys.settrace(on)
+    try:
+        call()
+    finally:
+        sys.settrace(before)
+    return n
+
+
+def chars_searched(call: Callable[[], object]) -> int:
+    """How many characters `call` gives to `re.search`."""
+    n, search = 0, re.search
+
+    def counting(pattern, text, *flags):
+        nonlocal n
+        n += len(text)
+        return search(pattern, text, *flags)
+    re.search = counting
+    try:
+        call()
+    finally:
+        re.search = search
+    return n
+
+
+def functions(n: int, code: str) -> str:
+    return "".join(f'def part{i}(rows):\n    """Sort rows by weight {i}."""\n{code}\n\n' for i in range(n))
+
+
+def growth(work: Path) -> None:
+    """Twice the input may take about twice the work, counted and not timed."""
+    def documented(n: int):
+        lines = functions(n, "    return rows").splitlines()
+        return lambda: semantic.semantic_checks("a.py", "python", dict(enumerate(lines, 1)), lines,
+                                                lambda *_: 0, lambda *_: [], {})
+
+    def alike(n: int):
+        root = work / f"alike{n}"
+        root.mkdir()
+        text = functions(n, "    for r in rows:\n        if r.ok:\n            total = r.a + r.b\n        else:\n"
+                            "            total = r.c\n        send(total, r)\n    return total")
+        write(root, {"a.py": text})
+        added = {"a.py": set(range(1, text.count("\n") + 1))}
+        return lambda: semantic.clone_checks(root, added, ["a.py"], {}, root / "cache")
+
+    def swallowing(n: int):
+        lines = functions(n, "    try:\n        rows.close()\n    except OSError:\n        pass").splitlines()
+        place = advice.Place("a.py", "python", lines, {}, 0, True, 0)
+        return lambda: [advice.swallow_is_cleanup(place, i) for i, line in enumerate(lines, 1) if "except" in line]
+
+    for name, count, case, n in (
+            ("functions with a docstring", lines_run, documented, 200),
+            ("functions that are alike", lines_run, alike, 60),
+            ("handlers that swallow an error", lines_run, swallowing, 100),
+            ("quotes in one Rust line", chars_searched, lambda n: lambda: slop.split_line("'\"" * n, "rust"), 2000)):
+        one, two = count(case(n)), count(case(2 * n))
+        check(f"twice the {name} take about twice the work", 0 < two < 2.5 * one, f"{one}, then {two}")
+
+
 def body(work: Path) -> None:
+    growth(work)
     if not shutil.which("ruff"):
         print("SKIP ruff is not installed")
         return
@@ -55,6 +129,10 @@ def body(work: Path) -> None:
     rules = {f.rule for f in found(work / "by_hand", {"ruff.toml": '[lint]\nselect = ["T201"]\n', "a.py": old},
                                    {"a.py": old + "\n\n" + old.replace("show", "tell")})}
     check("a code its files already break is not reported when people must fix it", "ruff:T201" not in rules, rules)
+
+    side = "<<<<<<< HEAD\nx = 1\n=======\nx = 2\n>>>>>>> theirs\n"
+    rules = {f.rule for f in found(work / "conflict", {"a.py": "y = 0\n" + side}, {"a.py": "y = 0\n" + side + side})}
+    check("a merge conflict left in is reported, also where the file had one", "ruff:invalid-syntax" in rules, rules)
 
     many = "import os\n\n" + "".join(f"P{i} = os.path.join('a', 'b{i}')\n" for i in range(4))
     joins = [f for f in found(work / "many", {"ruff.toml": '[lint]\nselect = ["PTH118"]\n'}, {"b.py": many})
@@ -80,6 +158,8 @@ def body(work: Path) -> None:
           "ruff:F632" in rules and not rules & {"ruff:T201", "ruff:UP006", "ruff:UP035"}, rules)
     rules = {f.rule for f in found(work / "raised", {"d.py": "", ".slop.toml": '[slop]\nblock = ["ruff:T201"]\n'}, {"d.py": taste})}
     check("a project that blocks on a ruff code keeps every code it had", {"ruff:T201", "ruff:F632"} <= rules, rules)
+    kept = {f.rule for f in found(work / "prefix", {"d.py": "", ".slop.toml": '[slop]\nblock = ["ru*"]\n'}, {"d.py": taste}) if f.sev == "block"}
+    check("so does one that blocks on the start of their names", {"ruff:T201", "ruff:F632"} <= kept, kept)
 
 
 if __name__ == "__main__":

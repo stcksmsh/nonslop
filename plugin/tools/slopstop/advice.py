@@ -15,10 +15,29 @@ from dataclasses import dataclass
 from functools import cached_property
 from typing import TypeVar
 
-import defects
-
-FUNCS = defects.FUNCS
+FUNCS = (ast.FunctionDef, ast.AsyncFunctionDef)
+COMMENT = {"python": "#", "bash": "#", "ruby": "#", "lua": "--"}
+ASSERTION = re.compile(r"_?(?:assert|expect|check|verify|validate|raises|warns|fail)")
 Placed = TypeVar("Placed", bound=ast.stmt | ast.expr | ast.excepthandler)
+
+
+def comment_of(line: str, mark: str) -> str:
+    """What follows `mark` outside a string."""
+    quote = ""
+    i = 0
+    while i < len(line):
+        ch = line[i]
+        if quote:
+            if ch == "\\":
+                i += 1
+            elif ch == quote:
+                quote = ""
+        elif ch in "\"'`":
+            quote = ch
+        elif line.startswith(mark, i) and (i == 0 or line[i - 1] != ":"):
+            return line[i + len(mark):]
+        i += 1
+    return ""
 
 
 @dataclass
@@ -44,13 +63,35 @@ class Place:
     def line(self, n: int) -> str:
         return self.lines[n - 1] if 0 < n <= len(self.lines) else ""
 
+    @cached_property
+    def held(self) -> dict[tuple[type, ...], dict[int, ast.AST]]:
+        return {}
+
     def around(self, n: int, kinds: tuple[type[Placed], ...]) -> Placed | None:
         """The innermost node of `kinds` that holds line n."""
-        held = [x for x in self.tree if isinstance(x, kinds) and x.lineno <= n <= (x.end_lineno or x.lineno)]
-        return max(held, key=lambda x: x.lineno, default=None)
+        if kinds not in self.held:  # one walk for the file, not one for each finding
+            by_line = self.held[kinds] = {}
+            for x in sorted((x for x in self.tree if isinstance(x, kinds)), key=lambda x: x.lineno, reverse=True):
+                for k in range(x.lineno, (x.end_lineno or x.lineno) + 1):
+                    by_line.setdefault(k, x)
+        return self.held[kinds].get(n)
+
+    @cached_property
+    def tried(self) -> dict[ast.AST | None, ast.Try]:
+        """The `try` of each `except`."""
+        return {h: t for t in self.tree if isinstance(t, ast.Try) for h in t.handlers}
+
+    @cached_property
+    def cells(self) -> bool:
+        """A script that a notebook program shows cell by cell."""
+        return self.lang == "python" and any(CELL.match(t) for t in self.lines)
+
+    @cached_property
+    def by_a_tool(self) -> bool:
+        return any(BY_A_TOOL.search(t[:500]) and re.match(r"\s*(?:[#*;]|//|/\*|<!--|--)", t) for t in self.lines[:20])
 
     def comment(self, n: int) -> str:
-        return defects.split_comment(self.line(n), defects.COMMENT.get(self.lang or "", "//"))[1].strip()
+        return comment_of(self.line(n), COMMENT.get(self.lang or "", "//")).strip()
 
     def explained(self, n: int) -> bool:
         """A comment of three words or more on the line, or alone on the one above."""
@@ -90,13 +131,18 @@ def test_means_no_crash(p: Place, n: int) -> bool:
     return bool(SMOKE.search(said))
 
 
+def is_assertion(node: ast.AST) -> bool:
+    if not isinstance(node, ast.Call):
+        return isinstance(node, ast.Assert)
+    return bool(ASSERTION.match(getattr(node.func, "attr", "") or getattr(node.func, "id", "")))
+
+
 def swallow_is_cleanup(p: Place, n: int) -> bool:
     """An `except` around no assertion cannot hide a failed one."""
     if p.lang != "python":
         return False
-    handler = p.around(n, (ast.ExceptHandler,))
-    held = [t for t in p.tree if isinstance(t, ast.Try) and handler in t.handlers]
-    return bool(held) and not any(map(defects.asserted, held[0].body)) and not any(isinstance(s, ast.Assert) for s in held[0].body)
+    tried = p.tried.get(p.around(n, (ast.ExceptHandler,)))
+    return tried is not None and not any(is_assertion(x) for s in tried.body for x in ast.walk(s))
 
 
 def fallback_is_the_answer(p: Place, n: int) -> bool:
@@ -108,7 +154,7 @@ def fallback_is_the_answer(p: Place, n: int) -> bool:
     if handler is None or handler.type is None:
         return False
     caught = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
-    return not any(defects.dotted(c) in ("Exception", "BaseException") for c in caught)
+    return not any(getattr(c, "id", "") in ("Exception", "BaseException") for c in caught)
 
 
 def words_are_about_the_product(p: Place, n: int) -> bool:
@@ -171,6 +217,18 @@ def dependency_is_not_a_choice(p: Place, n: int) -> bool:
     return bool(re.search(r"//\s*indirect|[\"']@types/|[\"'](?:file|link|workspace|portal):", p.line(n)))
 
 
+CELL = re.compile(r"# (?:%%|In\[|COMMAND ---|Databricks notebook source)")
+
+
+def shown_by_a_notebook(p: Place, n: int) -> bool:
+    """A value alone on a line of a notebook cell: the notebook shows it."""
+    fn = p.around(n, FUNCS)
+    if fn is None:
+        return p.cells
+    marks = [d.func if isinstance(d, ast.Call) else d for d in fn.decorator_list]
+    return any(isinstance(m, ast.Attribute) and m.attr == "cell" for m in marks)
+
+
 LEAVE_ALONE: dict[str, Callable[[Place, int], bool]] = {
     "stub-added": stub_is_a_refusal,
     "py-stub-body": lambda p, n: p.path.endswith(".pyi"),
@@ -183,7 +241,7 @@ LEAVE_ALONE: dict[str, Callable[[Place, int], bool]] = {
     "hedge-comment": words_are_about_the_product,
     "emoji-comment": emoji_is_in_a_string,
     "ts-as-any": reads_one_member,
-    "ruff:B018": lambda p, n: p.test,
+    "ruff:B018": lambda p, n: p.test or shown_by_a_notebook(p, n),
     "rs-let-underscore-call": discard_is_usual,
     "go-blank-call": discard_is_usual,
     "sh-or-true": shell_failure_is_usual,
@@ -197,10 +255,6 @@ FALLBACKS = re.compile(r"^(?:py-except-fallback|js-catch-fallback)")
 # The words code generators put at the top of what they write.
 BY_A_TOOL = re.compile(r"@generated\b|\bauto(?:matically)?[- ]?generated\b|\bgenerated by\b.*\bdo not (?:edit|modify)|"
                        r"\bcode generated\b.*\bdo not edit", re.I)
-
-
-def written_by_a_tool(p: Place) -> bool:
-    return any(BY_A_TOOL.search(t) and re.match(r"\s*(?:[#*;]|//|/\*|<!--|--)", t) for t in p.lines[:20])
 
 
 def worth_saying(rule: str, n: int, place: Place, blocked: set[int]) -> bool:
@@ -265,22 +319,9 @@ def fixes_itself(f) -> bool:
 # steps. Where there were too few matches to count, the step is a judgement: 2 means the code does not do
 # what it says, 0 means a matter of style.
 WORTH = {
-    "comment-mismatch": 2, "doc-mismatch": 2, "effect-no-cleanup": 2, "missing-await": 2, "missing-interpolation": 2,
-    "mocked-subject": 2, "same-branches": 2, "stray-file": 2, "unclosed-body": 2, "unknown-attribute": 2,
-    "unreachable-code": 2, "unused-function": 2, "weak-test": 2, "assert-swallowed": 2, "py-test-no-assert": 2,
+    "assert-swallowed": 2, "py-test-no-assert": 2,
     "ruff:F841": 2, "ruff:F821": 2, "ruff:ERA001": 2, "ruff:T100": 2, "ruff:RUF006": 2, "ruff:S113": 2,
     "file-too-large": 0, "function-growth": 0, "thin-wrapper": 0, "single-impl-trait": 0,
-    **dict.fromkeys((  # traps.py, slips.py and facts.py
-        "always-true", "async-callback", "blocking-sleep", "changed-in-loop", "defer-in-loop", "discarded-result",
-        "extra-page", "guessable-secret", "half-await", "ignored-option", "key-too-short", "late-wait", "lost-exit-code",
-        "lost-in-subshell", "lost-path", "month-from-zero", "never-asserted", "not-a-tuple", "open-pattern",
-        "shadowed-variable", "spent-generator", "text-sort", "timer-not-cleared", "unawaited-list", "unchanged-state",
-        "unhandled-choice", "unit-mismatch", "unlocked-map", "unread-error", "unread-option", "unread-variable",
-        "value-in-sql", "whole-number", "wrong-date-format",
-        "changed-props", "dropped-context", "dropped-timezone", "false-is-true", "lost-error", "new-timer-each-draw",
-        "no-timeout", "part-of-duration", "path-prefix", "secret-in-log", "split-character", "unchecked-response",
-        "uncommitted-write", "unsorted-groups",
-    ), 2),
 }
 STYLE = re.compile(r"^ruff:(?:I|UP|LOG|PLR(?!0124)|B9|RET|SIM|ARG|C901|T20|PIE|FA|Q|E|W|D|N|COM|ANN|PT|PTH|TRY|EM)\d*")
 

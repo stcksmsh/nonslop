@@ -1222,8 +1222,12 @@ def _string_span(line: str, i: int, lang: str | None) -> tuple[int, int, int] | 
         lang == "bash" and c == "'" and line[i - 1:i] != "$") and not (lang == "csharp" and line[i - 1:i] == "@")
     if lang == "cpp" and line[i - 1:i] == "R":
         return None
-    if lang == "rust" and c == '"' and (raw := re.search(r"\bb?r(#*)$", line[:i])):
-        close, escapes = '"' + raw[1], False
+    if lang == "rust" and c == '"':
+        k = i
+        while k and line[k - 1] == "#":
+            k -= 1
+        if re.search(r"\bb?r$", line[max(0, k - 3):k]):  # not the whole line: this runs for each quote in it
+            close, escapes = '"' + "#" * (i - k), False
     j = i + len(opening)
     while j < len(line) and not line.startswith(close, j):
         j += 2 if escapes and line[j] == "\\" else 1
@@ -2210,7 +2214,7 @@ def a_ruff(root, files, cfg):
     py = [f for f in files if lang_of(f, root) == "python"]
     if not py or not have("ruff"):
         return []
-    raised = any(b.startswith(("ruff:", "*", "ruff*")) for b in cfg["block"])
+    raised = any(b.startswith("ruff:") or b.endswith("*") and "ruff:".startswith(b[:-1]) for b in cfg["block"])
     select = ",".join([RUFF_SELECT, *([RUFF_ONCE] if raised else [])])
     tries = [["--extend-select", f"{select},{RUFF_BUGS}"], ["--extend-select", select]]
     if not raised and not picks_ruff_codes(root, py):
@@ -2219,7 +2223,7 @@ def a_ruff(root, files, cfg):
     for codes in tries:
         r = sh(["ruff", "check", "--no-fix", "--output-format", "json", *codes,
                 "--exit-zero", "--no-cache", *py], root, timeout=60)  # no .ruff_cache/ left in the project
-        if r.stdout.strip():
+        if r.stdout.strip() or r.returncode == 124:  # too slow once is too slow again
             break
     out = []
     for it in json.loads(r.stdout or "[]"):
@@ -2592,39 +2596,6 @@ def semantic_findings(root: Path, diffs: dict[str, FileDiff], live: list[str], c
     return out
 
 
-def defect_findings(root: Path, diffs: dict[str, FileDiff], live: list[str], fast: bool) -> list[Finding]:
-    """Advice about code that is likely wrong and files that do not belong. See defects.py."""
-    import defects
-    out: list[Finding] = []
-    memo: dict[str, int] = {}
-
-    def uses(name: str) -> int:
-        if name not in memo:
-            r = sh(["git", "grep", "--untracked", "-w", "-F", "-h", "-c", "-e", name], root, timeout=20)
-            memo[name] = sum(map(int, r.stdout.split()))
-        return memo[name]
-
-    for p in live:
-        if diffs[p].new_file:
-            try:
-                beside = {e.name for e in os.scandir((root / p).parent)} - {Path(p).name}
-            except OSError:
-                beside = set()
-            if stray := defects.stray_file(p, beside):
-                out.append(Finding("stray-file", p, min(diffs[p].added), stray[0], sev="warn", hint=stray[1], text=p))
-        lang = lang_of(p, root)
-        if not lang:
-            continue
-        try:
-            lines = (root / p).read_text(errors="replace").splitlines()
-            for rule, n, msg, hint in defects.defect_checks(p, lang, diffs[p].added, lines, is_test_path(p),
-                                                            None if fast else uses):
-                out.append(Finding(rule, p, n, msg, sev="warn", hint=hint, text=lines[n - 1] if n <= len(lines) else ""))
-        except (ArithmeticError, AttributeError, LookupError, OSError, RuntimeError, SyntaxError, TypeError, ValueError) as e:
-            # a file one check cannot read must not hide what the others say
-            print(f"slop: defect checks failed on {p}: {e}", file=sys.stderr)
-    return out
-
 def judged_advice(fs: list[Finding], diffs: dict[str, FileDiff], root: Path, cfg: dict) -> list[Finding]:
     """`fs` without the advisories people leave alone and with repeats joined; blocking findings pass as they are."""
     import advice
@@ -2633,12 +2604,9 @@ def judged_advice(fs: list[Finding], diffs: dict[str, FileDiff], root: Path, cfg
     for f in fs:
         if f.sev == "block":
             blocked.setdefault(f.file, set()).add(f.line)
-    typed = {(f.file, f.line) for f in fs if f.rule == "pyright:reportAttributeAccessIssue"}
     kept = []
     for f in fs:
         d = diffs.get(f.file)
-        if f.rule == "unknown-attribute" and (f.file, f.line) in typed:
-            continue  # the type checker says the same
         if f.sev != "block" and d:
             if f.file not in places:
                 try:
@@ -2647,16 +2615,17 @@ def judged_advice(fs: list[Finding], diffs: dict[str, FileDiff], root: Path, cfg
                     lines = []
                 places[f.file] = advice.Place(f.file, lang_of(f.file, root), lines, d.added, len(d.removed),
                                               is_test_path(f.file), cfg["large_file_lines"])
-            if f.rule != "stray-file" and advice.written_by_a_tool(places[f.file]) or not advice.worth_saying(f.rule, f.line, places[f.file], blocked.get(f.file, set())):
+            if places[f.file].by_a_tool or not advice.worth_saying(f.rule, f.line, places[f.file], blocked.get(f.file, set())):
                 continue
         kept.append(f)
     return advice.joined(kept)
 
 def broken_before(findings: list[Finding], diffs: dict[str, FileDiff]) -> set[str]:
     """Codes that only the project's own ruff settings switch on, and that unchanged lines of the same files
-    already break: the project does not hold itself to them."""
+    already break: the project does not hold itself to them. Text that does not parse is not such a code: it is
+    often a merge conflict somebody left in."""
     ours = re.compile(rf"ruff:(?:{'|'.join(f'{RUFF_SELECT},{RUFF_BUGS}'.split(','))})\d*$")
-    return {f.rule for f in findings if f.tool == "ruff" and not ours.match(f.rule) and f.file in diffs
+    return {f.rule for f in findings if f.tool == "ruff" and not ours.match(f.rule) and f.rule != "ruff:invalid-syntax" and f.file in diffs
             and f.line not in diffs[f.file].added}
 
 def run_checks(root: Path, diffs: dict[str, FileDiff], cfg: dict, fast: bool) -> list[Finding]:
@@ -2669,7 +2638,6 @@ def run_checks(root: Path, diffs: dict[str, FileDiff], cfg: dict, fast: bool) ->
     judge_names(findings, root, diffs)
     live = [p for p, d in diffs.items() if not d.deleted and d.added and (root / p).is_file()]
     findings += semantic_findings(root, diffs, live, cfg, fast)
-    findings += defect_findings(root, diffs, live, fast)
     if not fast:  # a diff of one edited file cannot tell a moved function from a new one
         findings += growth_findings(root, everything, cfg)
     for adapter in FAST + ([] if fast else SLOW):
