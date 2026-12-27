@@ -1,5 +1,6 @@
 """What can be called in a module and with what: made by looking at the loaded module and its source."""
 import ast
+import builtins
 import dataclasses
 import enum
 import functools
@@ -21,6 +22,9 @@ NOT_OPERATIONS = {"__init__", "__new__", "__class_getitem__", "__init_subclass__
                   "__setattr__", "__delattr__", "__del__", "__reduce__", "__reduce_ex__", "__getstate__",
                   "__setstate__", "__sizeof__", "__dir__", "__format__", "__subclasshook__", "__set_name__"}
 
+CHANGING = {"append", "add", "update", "pop", "popleft", "popitem", "clear", "remove", "discard", "insert", "extend",
+            "setdefault", "sort"}
+
 
 @dataclasses.dataclass
 class Param:
@@ -30,6 +34,8 @@ class Param:
     default: tuple | None
     shapes: list[tuple[float, tuple]]
     inner: "list[Param]" = dataclasses.field(default_factory=list)  # what **kwargs is handed on to
+    annotated: tuple | None = None  # the shape its annotation promises
+    evidence: tuple[tuple, ...] = ()  # shapes that its use in the code and its default speak for
 
 
 @dataclasses.dataclass
@@ -52,6 +58,9 @@ class Plan:
     promises: dict[str, str]  # public name -> its signature or value as text
     returns: dict[str, tuple]
     patterns: list[tuple[str, int]]  # regular expressions and flags; text that fits them reaches more code
+    errors: list[str]  # exceptions the module defines or catches, for callbacks to raise
+    settings: dict[str, tuple]  # simple public module variables that functions read -> their value
+    stateful: bool  # functions change module-level data, so calls after each other matter
 
 
 class Planner:
@@ -83,7 +92,7 @@ class Planner:
             self.clues[name] = dict(names)
             if arguments.vararg:
                 names[arguments.vararg.arg] = self.clues[name]["*"] = Clue()
-            usage = infer.Usage(names, attributes, receiver)
+            usage = infer.Usage(names, attributes, receiver, node.body)
             for _ in range(2):  # names bound late in a loop body are known on the second pass
                 for statement in node.body:
                     usage.visit(statement)
@@ -110,6 +119,7 @@ class Planner:
                     clue.kinds[kind] = max(clue.kinds[kind], amount)
                 clue.picks |= source.picks
                 clue.members |= source.members
+                clue.mapped |= source.mapped
                 clue.regexes = list(dict.fromkeys(clue.regexes + source.regexes))
                 for name, inner in source.keys.items():
                     clue.keys.setdefault(name, inner)
@@ -155,7 +165,7 @@ class Planner:
             if kind == "rest" and clue is not None:
                 clue = clue.inside
             found.append(Param(parameter.name, kind, required and kind in ("positional", "keyword"), default,
-                               self.shapes(parameter, hints.get(parameter.name), clue)))
+                               *self.shapes(parameter, hints.get(parameter.name), clue)))
             if kind == "options":
                 given = {p.name for p in found}
                 found[-1].inner = [p for p in self.handed_on(path, parameter.name) if p.name not in given]
@@ -173,15 +183,18 @@ class Planner:
                     return [p for p in self.params(target, target_path, bound=False) or [] if p.kind != "rest"]
         return []
 
-    def shapes(self, parameter: inspect.Parameter, hint: object, clue: Clue | None) -> list[tuple[float, tuple]]:
+    def shapes(self, parameter: inspect.Parameter, hint: object,
+               clue: Clue | None) -> tuple[list[tuple[float, tuple]], list, tuple | None, tuple]:
+        """Weighted shapes to try, and what the annotation and the code's own use say on their own."""
         found: dict[tuple, float] = {}
+        annotated = None if hint is None else infer.from_annotation(hint, self.class_names)
+        annotated = None if annotated == ANY else annotated
 
         def add(weight: float, shape: tuple | None) -> None:
             for part in shape[1] if shape and shape[0] == "or" else (shape,):
                 if part and part != ANY:
                     found[part] = found.get(part, 0) + weight
-        if hint is not None:
-            add(8, infer.from_annotation(hint, self.class_names))
+        add(8, annotated)
         if clue is not None:
             wanted = infer.shape_of(clue, self.members)
             options = wanted[1] if wanted[0] == "or" else (wanted,)
@@ -196,10 +209,11 @@ class Planner:
                     set: ("set", ANY)}.get(type(default)))
             if callable(default):
                 add(3, ("fn",))
+        evidence = tuple(found) + ((infer.NONE,) if default is None and found else ())
         guess = infer.by_name(parameter.name)
         add(1.0 if found else 3.0, guess)
         found[ANY] = 0.4 if found else 1.0
-        return [(weight, shape) for shape, weight in found.items()]
+        return [(weight, shape) for shape, weight in found.items()], [], annotated, evidence
 
     def operation(self, name: str, function: object, path: str, *, bound: bool) -> Operation | None:
         params = self.params(function, path, bound=bound)
@@ -230,10 +244,11 @@ class Planner:
                 operations.append(self.operation(member, value, path, bound=True))
         made_with = self.params(kind, f"{self.owner_of_init(kind)}.__init__", bound=False) or []
         for attribute in self.plain_attributes(kind):
-            same = next((p.shapes for p in made_with if p.name == attribute), None) or self.shapes(
+            same = next((p for p in made_with if p.name == attribute), None)
+            about = (same.shapes, [], same.annotated, same.evidence) if same else self.shapes(
                 inspect.Parameter(attribute, inspect.Parameter.POSITIONAL_ONLY), None,
                 self.attributes.get(name, {}).get(attribute))
-            operations.append(Operation(f"set {attribute}", [Param(attribute, "positional", True, None, same)]))
+            operations.append(Operation(f"set {attribute}", [Param(attribute, "positional", True, None, *about)]))
         first = [] if inspect.isabstract(kind) else [Operation("", made_with)]
         return ClassPlan(name, first + constructors, operations)
 
@@ -276,7 +291,39 @@ class Planner:
                 promises[name] = encoder.text(value)
         if self.listed is not None:
             promises["__all__"] = ", ".join(sorted(self.listed))
-        return Plan(functions, classes, promises, returns, self.patterns())
+        return Plan(functions, classes, promises, returns, self.patterns(), self.errors(), self.settings(),
+                    self.stateful())
+
+    def errors(self) -> list[str]:
+        """Exceptions a caller's callback could raise that this code treats in its own way."""
+        caught = {infer.dotted_name(part) for node in ast.walk(self.tree) if isinstance(node, ast.ExceptHandler)
+                  and node.type for part in (node.type.elts if isinstance(node.type, ast.Tuple) else [node.type])}
+        found = [f"builtins:{name}" for name in sorted(caught) if isinstance(vars(builtins).get(name), type)
+                 and issubclass(vars(builtins)[name], Exception)]
+        return found + [f":{name}" for kind, name in self.class_names.items() if issubclass(kind, Exception)]
+
+    def settings(self) -> dict[str, tuple]:
+        """Variables such as `verbose = False` that a caller may switch; names in capitals are constants."""
+        read = {n.id for name, node in self.defined.items() if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                for n in ast.walk(node) if isinstance(n, ast.Name)}
+        return {name: ("v", value) for name, value in vars(self.module).items()
+                if name in self.defined and name in read and not name.startswith("_") and not name.isupper()
+                and type(value) in (bool, int, float, str, type(None))}
+
+    def stateful(self) -> bool:
+        shared = {name for name, node in self.defined.items() if "." not in name
+                  and isinstance(node, (ast.Assign, ast.AnnAssign))}
+        for node in ast.walk(self.tree):
+            changed = None
+            if isinstance(node, ast.Global):
+                return True
+            if isinstance(node, ast.Subscript) and not isinstance(node.ctx, ast.Load):
+                changed = node.value
+            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in CHANGING:
+                changed = node.func.value
+            if isinstance(changed, ast.Name) and changed.id in shared:
+                return True
+        return False
 
     def patterns(self) -> list[tuple[str, int]]:
         values = [value for space in (self.module, *self.class_names) for value in vars(space).values()]

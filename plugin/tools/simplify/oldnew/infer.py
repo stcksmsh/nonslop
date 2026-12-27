@@ -135,6 +135,7 @@ class Clue:
         self.given_to: list[tuple[str, int | str]] = []
         self.pair: list[Clue] = []
         self.regexes: list[str] = []
+        self.mapped = False  # looked up with keys that come from the value itself or were found to be in it
         self._inside: Clue | None = None
 
     @property
@@ -157,8 +158,15 @@ CLASS_KINDS = {"str": "str", "int": "int", "float": "float", "bytes": "bytes", "
 class Usage(ast.NodeVisitor):
     """Collects clues for the parameters of one function from its body."""
 
-    def __init__(self, names: dict[str, Clue], attributes: dict[str, Clue], receiver: str | None) -> None:
+    def __init__(self, names: dict[str, Clue], attributes: dict[str, Clue], receiver: str | None,
+                 body: list[ast.stmt]) -> None:
         self.names, self.attributes, self.receiver = names, attributes, receiver
+        self.lookups = {(ast.dump(node.value), ast.unparse(node.slice)) for statement in body
+                        for node in ast.walk(statement) if isinstance(node, ast.Subscript)}
+
+    def looked_up(self, owner: ast.AST, key: ast.AST) -> bool:
+        """Whether the code reads owner[key] for a name `key`."""
+        return isinstance(key, ast.Name) and (ast.dump(owner), key.id) in self.lookups
 
     def clue(self, node: ast.AST) -> Clue | None:
         """The clue an expression stands for, when it is a parameter or a part of one."""
@@ -172,6 +180,7 @@ class Usage(ast.NodeVisitor):
                 return None
             if isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str):
                 owner.kinds["dict"] += 2
+                owner.mapped = True
                 return owner.keys.setdefault(node.slice.value, Clue())
             return owner.inside
         if isinstance(node, (ast.NamedExpr, ast.Starred)):
@@ -227,7 +236,10 @@ class Usage(ast.NodeVisitor):
             target, source = target.elts[1], source.args[0]
         self.note(source, "looped", 2)
         owner = self.clue(source)
-        if owner is not None:
+        if owner is not None and self.looked_up(source, target):
+            owner.mapped = True
+            self.bind(target, owner.keys.setdefault("", Clue()))
+        elif owner is not None:
             self.bind(target, owner.inside)
 
     def visit_For(self, node: ast.For) -> None:
@@ -268,6 +280,8 @@ class Usage(ast.NodeVisitor):
     def visit_Compare(self, node: ast.Compare) -> None:
         sides = [node.left, *node.comparators]
         for one, operator, other in zip(sides, node.ops, sides[1:], strict=False):
+            if isinstance(operator, (ast.In, ast.NotIn)) and self.looked_up(other, one) and self.clue(other):
+                self.clue(other).mapped = True
             for side, against in ((one, other), (other, one)):
                 self.compared(side, operator, against, side is one)
         self.generic_visit(node)
@@ -421,8 +435,29 @@ def shape_of(clue: Clue, members: dict[str, set[str]], depth: int = 0) -> tuple:
         shared = clue.members & own
         if shared and len(shared) * 2 >= len(clue.members) and not shared <= METHOD_KIND.keys():
             found.append((3.0 * len(shared), ("object", name)))
-    found.sort(key=lambda pair: -pair[0])
+    if clue.mapped:
+        found.append((4.0, dict_shape(clue, members, depth)))
+    ruled_out = impossible(clue)
+    found = [pair for pair in sorted(found, key=lambda pair: -pair[0]) if pair[1][0] not in ruled_out]
     return either([shape for _, shape in found[:6]])
+
+
+def impossible(clue: Clue) -> set[str]:
+    """Shapes that the operations on a value rule out, although others of its operations would allow them."""
+    kinds = clue.kinds
+    if clue.mapped:
+        return {"list", "vtuple", "tuple", "str", "iter", "set", "fset"}
+    if kinds["changeable"]:
+        return {"vtuple", "tuple", "str", "iter", "set", "fset"}
+    gone = set()
+    if kinds["indexed"] or kinds["sliced"]:
+        gone |= {"iter", "set", "fset"}
+    elif kinds["sized"]:
+        gone.add("iter")
+    if clue._inside and any(clue._inside.kinds[kind] for kind in (
+            "number", "int", "float", "pair", "dict", "indexed", "changeable", "fn")):
+        gone.add("str")
+    return gone
 
 
 def dict_shape(clue: Clue, members: dict[str, set[str]], depth: int) -> tuple:

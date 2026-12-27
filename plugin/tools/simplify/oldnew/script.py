@@ -1,5 +1,5 @@
 """Writes a case as a small program of its own, so that a difference can be seen without this tool."""
-from .recipes import show_step, step_inputs, uses, walk
+from .recipes import show_steps, step_inputs, uses, walk
 
 NESTED = '''def nested(count):
     found = []
@@ -11,8 +11,10 @@ FILE_WITH = '''def file_with(text):
     with open(handle, "w", encoding="utf-8", errors="surrogatepass", newline="") as opened:
         opened.write(text)
     return name'''
-RAISING = '''def raising_callback(*args):
-    raise RuntimeError("callback")'''
+RAISING = '''def raising(kind):
+    def callback(*args):
+        raise kind("callback")
+    return callback'''
 
 
 def imports(case: tuple, parts: list[tuple]) -> list[str]:
@@ -33,19 +35,19 @@ def reproducer(case: tuple, module: str) -> str:
     parts = [part for step in case for recipe in step_inputs(step) for part in walk(recipe)]
     needed = imports(case, parts)
     blocks = ["\n".join([*(f"import {name}" for name in needed), *([""] if needed else []), f"import {module} as m"])]
-    helpers = {NESTED: "nest", FILE_WITH: ("path", "text"), RAISING: ("fn", "raise")}
-    blocks += [text for text, kind in helpers.items() if any(kind in (part[0], part[:2]) for part in parts)]
+    helpers = {NESTED: ("nest", ""), FILE_WITH: ("path", "text"), RAISING: ("fn", "raise")}
+    blocks += [text for text, (kind, which) in helpers.items()
+               if any(part[0] == kind and str(part[1]).startswith(which) for part in parts)]
     used = set().union(*(uses(step) for step in case))
-    lines = [line for index, step in enumerate(case) for line in shown(index, step, index in used)]
+    lines, texts = show_steps(case)
+    lines += [line for index, step in enumerate(case) for line in shown(index, step, texts[index], index in used)]
     return "\n\n\n".join(blocks) + "\n\n" + "\n".join(lines) + "\n"
 
 
-def shown(index: int, step: tuple, used: bool) -> list[str]:
-    if step[1] == "!sleep":
-        return [f"time.sleep({step[2][0][1]!r})"]
-    if step[1] == "!stdin":
-        return [f"sys.stdin = io.StringIO({step[2][0][1]!r})"]
-    text, name = show_step(step).replace("new_directory()", "tempfile.mkdtemp()"), f"r{index + 1}"
+def shown(index: int, step: tuple, text: str, used: bool) -> list[str]:
+    if step[0] == "call" and step[1].startswith("!"):
+        return [text]
+    text, name = text.replace("new_directory()", "tempfile.mkdtemp()"), f"r{index + 1}"
     if step[0] == "op" and step[2].startswith(("set ", "__set", "__del")):
         body = [f"    {text}"]
     elif step[0] == "op" and step[2] in ("__iadd__", "__isub__", "__ior__", "__iand__"):

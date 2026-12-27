@@ -42,10 +42,12 @@ def operate(owner: object, name: str, args: list, kwargs: dict) -> object:
     return getattr(owner, name)(*args, **kwargs)
 
 
-def special(name: str, args: list) -> None:
-    """Steps that act on the controlled world instead of the code: time passes, input arrives."""
+def special(name: str, args: list, module: types.ModuleType) -> None:
+    """Steps that act on the controlled world instead of the code: time passes, input arrives, a setting is switched."""
     if name == "!sleep":
         controls.guard.clock += args[0]
+    elif name.startswith("!set "):
+        setattr(module, name[5:], args[0])
     else:
         controls.sys.stdin = controls.io.StringIO(args[0])
 
@@ -126,7 +128,7 @@ class Runner:
                 seen.append((index, "result", "not run, an earlier step failed"))
                 return FAILED
             if name.startswith("!"):
-                special(name, args)
+                special(name, args, self.project.module)
                 return None
             before = len(build.calls)
             if step[0] == "op":
@@ -185,7 +187,7 @@ class Runner:
                 kwargs = {key: value for (key, _), value in zip(step[-1], values[split:], strict=True)}
                 started = controls.real_process_time()
                 if name.startswith(("!", "=")):
-                    result = special(name, values) if name[0] == "!" else self.target(name[1:])
+                    result = special(name, values, self.project.module) if name[0] == "!" else self.target(name[1:])
                 elif step[0] == "op":
                     result = operate(results[step[1]], name, values[:split], kwargs)
                 else:

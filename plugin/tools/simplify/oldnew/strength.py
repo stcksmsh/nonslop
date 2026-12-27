@@ -8,6 +8,7 @@ from collections.abc import Callable
 
 from . import mutants, sources
 from .generate import Generator
+from .meant import LIKELY, UNUSUAL, Meant
 from .plan import Plan
 from .search import Search
 from .worker import LoadError, Version, Worker, read_message, write_message
@@ -34,16 +35,22 @@ class Pool:
     cases: list[tuple]
     digests: list[bytes]
     lines: list[set[int]]
-    unstable: bool
+    lost: int  # cases left out because the old version is too slow on them or changes its answer
 
 
-def make_pool(cases: list[tuple], old: Worker, apart: Worker) -> Pool:
-    """Leaves out cases the old version does not finish or answers differently from one process to the next."""
+def make_pool(cases: list[tuple], old: Worker, apart: Worker, meant: Meant | None) -> Pool:
+    """Leaves out cases the old version does not finish or answers differently from one process to the next, and those
+    whose differences would not count in the comparison either."""
     here, there = old.run(cases), apart.run(cases)
     keep = [index for index, (a, b) in enumerate(zip(here, there, strict=True)) if a[0] == b[0] and "l" not in a[1]]
+    lost = len(cases) - len(keep)
+    if meant:
+        known = old.ask_or(None, "resolved", [cases[index] for index in keep]) or [cases[index] for index in keep]
+        keep = [index for index, case in zip(keep, known, strict=True)
+                if meant.grade(case) > (LIKELY if "c" in here[index][1] else UNUSUAL)]
     kept = [cases[index] for index in keep]
     lines = old.ask_or(None, "lines", kept) or [set() for _ in kept]
-    return Pool(kept, [here[index][0] for index in keep], lines, len(keep) < len(cases))
+    return Pool(kept, [here[index][0] for index in keep], lines, lost)
 
 
 def spread(count: int, processes: int, work: Callable[[], Callable[[int], object]]) -> dict[int, object]:
@@ -82,7 +89,8 @@ def spread(count: int, processes: int, work: Callable[[], Callable[[int], object
 
 
 def measure(version: Version, world: object, focus: set[str], pool: Pool, plan: Plan, wanted: set[str], *, most: int,
-            seconds: float, processes: int, seed: int) -> Strength:
+            seconds: float, processes: int, seed: int,
+            meant: Meant | None) -> Strength:
     source = version.source()
     started = time.monotonic()
     planted = mutants.planted(source, os.path.join(os.path.realpath(version.root), version.path), focus, most, seed)
@@ -101,7 +109,7 @@ def measure(version: Version, world: object, focus: set[str], pool: Pool, plan: 
 
         def by_hunt() -> Callable[[int], object]:
             old = Worker(version, world)
-            apart = Worker(version, world, apart=True) if pool.unstable else None
+            apart = Worker(version, world, apart=True) if pool.lost else None
 
             def hunt(number: int) -> object:
                 index = alive[number]
@@ -112,7 +120,7 @@ def measure(version: Version, world: object, focus: set[str], pool: Pool, plan: 
                 generator = Generator(plan, literals, (near or pool.cases)[:60], seed + index, wanted)
                 other = Worker(versions[index], world)
                 try:
-                    search = Search(old, other, apart, generator)
+                    search = Search(old, other, apart, generator, meant)
                     search.explore(time.monotonic() + each, 1)
                     return next((d.case for d in search.found.values()), "alive")
                 finally:

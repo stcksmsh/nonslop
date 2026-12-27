@@ -50,6 +50,7 @@ class Generator:
         self.words = strings or list(WORDS[:4])
         self.letters = "".join(sorted({c for s in strings if len(s) < 8 for c in s})) or "ab"
         self.scale = 1
+        self.raising = [f"raise {name}" for name in plan.errors]
 
     # ---- choosing
 
@@ -311,6 +312,8 @@ class Generator:
         return self.tweak(chosen) if self.random.random() < 0.15 else chosen
 
     def make_fn(self, shape: tuple, depth: int, key: str) -> tuple:
+        if self.raising and self.random.random() < 0.12:
+            return ("fn", self.random.choice(self.raising))
         return ("fn", self.random.choice(FN_KINDS))
 
     def make_path(self, shape: tuple, depth: int, key: str) -> tuple:
@@ -433,6 +436,10 @@ class Generator:
         return tuple(steps)
 
     def world_step(self) -> tuple:
+        if self.plan.settings and self.random.random() < 0.7:
+            name = self.random.choice(list(self.plan.settings))
+            value = self.plan.settings[name]
+            return ("call", f"!set {name}", (("v", not value[1]) if type(value[1]) is bool else self.tweak(value),), ())
         if self.random.random() < 0.7:
             return ("call", "!sleep", (("v", self.random.choice((0.5, 1, 5, 10, 59, 60, 61, 3600, 86400))),), ())
         return ("call", "!stdin", (("v", self.text()),), ())
@@ -440,11 +447,11 @@ class Generator:
     def function_case(self, name: str) -> tuple:
         rng = self.random
         steps = [self.call(name)]
-        if rng.random() < 0.02:
+        if rng.random() < (0.15 if self.plan.settings else 0.02):
             steps.insert(0, self.world_step())
-        if rng.random() < 0.2:
+        if rng.random() < (0.8 if self.plan.stateful else 0.2):
             names = [*self.favour, *self.helpers]
-            for _ in range(rng.choice((1, 1, 2, 3, 4))):
+            for _ in range(rng.choice((1, 2, 3, 4, 5, 7) if self.plan.stateful else (1, 1, 2, 3, 4))):
                 other = name if rng.random() < 0.3 else rng.choice(names)
                 steps.append(self.feed(self.call(other), len(steps)))
         return tuple(steps)

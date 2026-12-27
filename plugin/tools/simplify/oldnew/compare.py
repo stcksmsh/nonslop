@@ -8,6 +8,7 @@ import time
 
 from . import controls, harvest, judge, sources, speed, strength
 from .generate import Generator
+from .meant import Meant
 from .recipes import show_case, step_inputs, walk
 from .script import reproducer
 from .search import Difference, Search, target_of
@@ -15,6 +16,7 @@ from .shrink import shortest
 from .worker import LoadError, Version, Worker, imports_of, preload
 
 ENOUGH_DIFFERENCES = 6
+MOST_UNUSUAL = 3
 POOL_RANDOM = 3000
 MOST_UNSTABLE = 0.2
 
@@ -116,21 +118,23 @@ class Comparison:
                       for name in sources.mentioned_in(source, self.focus)}
         self.generator = Generator(self.plan, sources.literals([*known, *tests[:5]]), [], self.settings.seed,
                                    self.wanted | attributes)
+        self.meant = None if self.settings.strict else Meant(self.plan, seeds)
         if self.versions[1]:
             self.new = self.worker(self.versions[1])
 
     def promises(self) -> list[dict]:
         """Names, signatures and values that other code may rely on."""
         old, new = self.plan.promises, self.new.ask("promises")
-        return [{"input": f"m.{name}", "what": "name, signature or value", "old": old.get(name, "not there"),
+        self.result["new_public_names"] = sorted(new.keys() - old.keys())
+        return [{"input": f"m.{name}", "what": "name, signature or value", "old": old[name],
                  "new": new.get(name, "not there"), "side": "unclear", "times_seen": 1, "target": name,
-                 "why": "other code may rely on this name as it was" if name in old else "this public name is new"}
-                for name in sorted(old.keys() | new.keys()) if old.get(name) != new.get(name)]
+                 "why": "other code may rely on this name as it was"}
+                for name in sorted(old) if old.get(name) != new.get(name)]
 
     # ---- comparing
 
     def explore(self) -> None:
-        self.search = Search(self.old, self.new or self.old, self.apart, self.generator)
+        self.search = Search(self.old, self.new or self.old, self.apart, self.generator, self.meant)
         olds, _ = self.search.compare(self.seeds)
         for case, old in zip(self.seeds, olds, strict=True):
             if "l" not in old[1]:
@@ -144,17 +148,16 @@ class Comparison:
         cases = list(dict.fromkeys([*self.generator.corpus, *fresh]))
         if len(cases) > 2 * POOL_RANDOM:
             cases = random.Random(self.settings.seed).sample(cases, 2 * POOL_RANDOM)
-        pool = strength.make_pool(cases, self.old, self.apart)
+        pool = strength.make_pool(cases, self.old, self.apart, self.meant)
         if self.new:
             self.search.compare(pool.cases)
-        if len(pool.cases) < len(cases) * (1 - MOST_UNSTABLE):
-            lost = len(cases) - len(pool.cases)
-            raise Refused(f"on {lost} of {len(cases)} inputs the old version does not finish in time or answers "
+        if pool.lost > len(cases) * MOST_UNSTABLE:
+            raise Refused(f"on {pool.lost} of {len(cases)} inputs the old version does not finish in time or answers "
                           "differently from one run to the next, so a real difference could not be told from noise")
         self.strength = strength.measure(
             self.versions[0], self.world, self.focus & sources.codes(self.sources[0]).keys(), pool, self.plan,
             self.wanted, most=self.settings.mutants, seconds=max(self.at(0.8) - time.monotonic(), 5.0),
-            processes=self.settings.processes, seed=self.settings.seed)
+            processes=self.settings.processes, seed=self.settings.seed, meant=self.meant)
         for case in self.strength.killers:
             self.generator.keep(case)
         if self.new:
@@ -250,14 +253,17 @@ class Comparison:
         if not self.search.found and not promised:
             self.search.explore(self.at(0.9), 1)
             self.measure_speed()
-        found = sorted(self.search.found.values(), key=lambda d: (len(d.case), -d.count))[:ENOUGH_DIFFERENCES]
-        share = max(3.0, self.settings.seconds * 0.4 / max(1, len(found)))
-        described = {}
-        for difference in found:
-            report = self.describe(difference, time.monotonic() + share)
-            described.setdefault((report["input"], report["what"]), report)
-        self.result["differences"] = promised + list(described.values())
+        self.result["differences"] = promised + self.described(self.search.found, ENOUGH_DIFFERENCES, 0.4)
+        self.result["on_unusual_inputs"] = self.described(self.search.unusual, MOST_UNUSUAL, 0.1)
         self.facts()
+
+    def described(self, differences: dict[tuple, Difference], most: int, share: float) -> list[dict]:
+        found = sorted(differences.values(), key=lambda d: (len(d.case), -d.count))[:most]
+        each, reports = max(2.0, self.settings.seconds * share / max(1, len(found))), {}
+        for difference in found:
+            report = self.describe(difference, time.monotonic() + each)
+            reports.setdefault((report["input"], report["what"]), report)
+        return list(reports.values())
 
     def verdict(self) -> str:
         if self.result["differences"]:

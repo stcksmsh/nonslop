@@ -5,10 +5,12 @@ import re
 import time
 
 from .generate import Generator
+from .meant import UNUSUAL, Meant
 from .worker import Worker
 
 BATCH_SECONDS = 0.3
 MOST_EXAMINED = 300
+MOST_SET_ASIDE = 100
 OUTCOME = re.compile(r"raises [\w.]+|limit|not run|nothing")
 NUMBER = re.compile(r"\br\d+ ")
 
@@ -22,9 +24,11 @@ class Difference:
     texts: tuple[str, str]
     look_often: bool
     count: int = 1
+    counts: bool = True  # False when the code does not seem to be meant for the input
 
-    def signature(self) -> tuple[str, str, str, str]:
-        return NUMBER.sub("", self.what), target_of(self.case, self.step), *(kind_of(text) for text in self.texts)
+    def signature(self) -> tuple:
+        return (NUMBER.sub("", self.what), target_of(self.case, self.step), *(kind_of(text) for text in self.texts),
+                self.counts)
 
 
 def target_of(case: tuple, index: int) -> str:
@@ -56,10 +60,12 @@ def first_difference(old: list[tuple[int, str, str]], new: list[tuple[int, str, 
 class Search:
     """`apart` runs the old version with other string hashes: a case it answers differently there proves nothing."""
 
-    def __init__(self, old: Worker, new: Worker, apart: Worker | None, generator: Generator | None) -> None:
-        self.old, self.new, self.apart, self.generator = old, new, apart, generator
+    def __init__(self, old: Worker, new: Worker, apart: Worker | None, generator: Generator | None,
+                 meant: Meant | None = None) -> None:
+        self.old, self.new, self.apart, self.generator, self.meant = old, new, apart, generator, meant
         self.found: dict[tuple, Difference] = {}
-        self.examined = self.ran = self.steps = self.limited = self.unstable = 0
+        self.unusual: dict[tuple, Difference] = {}  # those that do not count
+        self.examined = self.set_aside = self.ran = self.steps = self.limited = self.unstable = 0
         self.outcomes: collections.Counter = collections.Counter()
         self.targets: collections.Counter = collections.Counter()
         self.unstable_what: collections.Counter = collections.Counter()
@@ -85,11 +91,12 @@ class Search:
             self.targets.update({target_of(case, index) for index in range(len(case))})
             if "l" in old[1]:
                 self.limited += 1
-            elif old[0] != new[0] and budget and self.examined < MOST_EXAMINED:
-                budget -= 1
-                self.examined += 1
-                self.examine(case, look_often)
+            elif old[0] != new[0] and budget and self.examined < MOST_EXAMINED and self.worth_a_look(case):
+                budget -= self.examine(case, look_often)
         return olds, news
+
+    def worth_a_look(self, case: tuple) -> bool:
+        return self.set_aside < MOST_SET_ASIDE or self.meant is None or self.meant.grade(case) != UNUSUAL
 
     def look(self, case: tuple, look_often: bool) -> Difference | None:
         """The difference this case shows, or None when there is none that counts."""
@@ -102,7 +109,14 @@ class Search:
             return None
         if "l" in new_letters and not self.fair_limit(case, found[2][1]):
             return None
-        return Difference(case, *found, look_often)
+        return Difference(case, *found, look_often, counts=self.counts(case, *found))
+
+    def counts(self, case: tuple, step: int, what: str, texts: tuple[str, str]) -> bool:
+        """Later steps have no part in a difference, unless it shows only in the end."""
+        if self.meant is None:
+            return True
+        until = case if what.endswith("in the end") else case[:step + 1]
+        return self.meant.counts(self.old.ask_or([until], "resolved", [until])[0], texts)
 
     def fair_limit(self, case: tuple, text: str) -> bool:
         """The new version ran out of time or stack: it counts only when the old one was not close to that itself."""
@@ -124,19 +138,27 @@ class Search:
             self.unstable_what[target_of(case, found[0])] += 1
         return found is None
 
-    def examine(self, case: tuple, look_often: bool) -> None:
+    def examine(self, case: tuple, look_often: bool) -> bool:
+        """Notes the difference, if any; False when the case is set aside as one the code is not meant for."""
         difference = self.look(case, look_often)
-        if difference is None:
-            return
-        known = self.found.get(difference.signature())
+        counts = difference is None or difference.counts
+        self.examined += counts
+        self.set_aside += not counts
+        if difference:
+            self.note(difference, self.found if counts else self.unusual)
+        return counts
+
+    def note(self, difference: Difference, found: dict[tuple, Difference]) -> None:
+        case, look_often = difference.case, difference.look_often
+        known = found.get(difference.signature())
         if known:
             known.count += 1
             if len(case) < len(known.case):
                 difference.count = known.count
                 if self.steady(case, look_often):
-                    self.found[difference.signature()] = difference
+                    found[difference.signature()] = difference
         elif self.steady(case, look_often):
-            self.found[difference.signature()] = difference
+            found[difference.signature()] = difference
 
     def explore(self, until: float, enough: int) -> None:
         """Generated cases until the time is up or enough kinds of difference have been found."""

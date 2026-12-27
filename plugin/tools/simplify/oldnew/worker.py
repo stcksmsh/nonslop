@@ -24,6 +24,7 @@ from pathlib import Path
 from . import controls, judge, plan
 from .observe import CaseTimeout
 from .project import Project
+from .recipes import children, from_value, step_inputs, walk, with_children, with_inputs
 from .run import FAILED, Runner
 
 HANGS_AFTER = 30.0  # seconds of wall time without finishing a case, for code that waits without using the processor
@@ -150,6 +151,22 @@ class Service:
             sys.setrecursionlimit(before)
         return seen, "l" if self.project.limit else outcomes(seen)
 
+    def resolved(self, cases: list[tuple]) -> list[tuple]:
+        return [self.resolve(case) for case in cases]
+
+    def resolve(self, case: tuple) -> tuple:
+        """The case with every use of an earlier result replaced by what that result was."""
+        if not any(part[0] == "var" for step in case for recipe in step_inputs(step) for part in walk(recipe)):
+            return case
+        results = self.runner.leave_results(case)
+        known = {}
+        for index, value in enumerate(results):
+            plain = None if value is FAILED else from_value(value)
+            known[index] = plain or (("made", type(value).__name__) if self.project.owns(type(value)) else
+                                     ("made", "iterator" if hasattr(type(value), "__next__") else "other"))
+        self.project.restore_state()
+        return tuple(with_inputs(step, [replaced(recipe, known) for recipe in step_inputs(step)]) for step in case)
+
     def lines(self, cases: list[tuple]) -> list[set[int]]:
         """The lines of the module each case runs."""
         found, coverage = [], self.project.coverage
@@ -181,6 +198,13 @@ class Service:
                  self.project.owns(type(value)) for text in judge.contradictions(f"r{index + 1}", value, case)]
         self.project.restore_state()
         return found
+
+
+def replaced(recipe: tuple, known: dict[int, tuple]) -> tuple:
+    if recipe[0] == "var":
+        return known.get(recipe[1], ("made", "other"))
+    parts = children(recipe)
+    return with_children(recipe, [replaced(part, known) for part in parts]) if parts else recipe
 
 
 def outcomes(seen: list[tuple[int, str, str]]) -> str:

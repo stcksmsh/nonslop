@@ -18,6 +18,7 @@ from .observe import CRASHES, LIMITS, WITH_TEXT, Encoder
 MONITOR = getattr(sys, "monitoring", None)
 TOOL = 4
 EASY = (int, float, str, bytes, bool, type(None), tuple, frozenset, type, types.FunctionType, types.ModuleType)
+SETTINGS = (bool, int, float, str, type(None))
 SMALL = 60
 MANY_HITS = 400
 
@@ -248,7 +249,7 @@ class Project:
             space = vars(module)
             changed_names = self.global_names(module)
             for name, value in list(space.items()):
-                if name in changed_names:
+                if name in changed_names or (module is self.module and type(value) in SETTINGS and name[:1] != "_"):
                     self.state.append((name, space, value, None))
                 self.remember(name, value)
                 if isinstance(value, type) and value.__module__ == module.__name__:

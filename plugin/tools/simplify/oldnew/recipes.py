@@ -8,12 +8,14 @@ A recipe is one of
   ("dict", ((key recipe, value recipe), ...))
   ("new", "module:Name.attr", (recipe, ...), ((name, recipe), ...))   a call; module "" is the code under test
   ("ref", "module:Name.attr")         an object that exists already, such as an enum member
-  ("fn", kind)                        a callback whose calls are recorded
+  ("fn", kind)                        a callback whose calls are recorded; the same one each time within a case
   ("path", kind, text)                the name of a file made for this run ("text", "missing" or "dir")
   ("file", text)                      an open file with that content
   ("var", n)                          the result of step n of the same case
-A case is a tuple of steps, each ("call", target, args, kwargs) or ("op", n, operation, args, kwargs).
+A case is a tuple of steps, each ("call", target, args, kwargs) or ("op", n, operation, args, kwargs). The targets
+"!sleep", "!stdin" and "!set name" act on the world around the code, "=name" is an object the module has made.
 """
+import collections
 import importlib
 import io
 import os
@@ -40,7 +42,7 @@ def resolve(ref: str, modules: dict) -> object:
     return found
 
 
-def callback(kind: str, log: list) -> object:
+def callback(kind: str, log: list, error: type) -> object:
     def compare(args: tuple) -> object:
         a, b = args[0], args[-1]
         return (a > b) - (a < b)
@@ -51,12 +53,13 @@ def callback(kind: str, log: list) -> object:
         "false": lambda a: False, "neg": lambda a: -a[0] if a else 0, "first": lambda a: a[0][0] if a else None,
         "args": lambda a: a, "cmp": compare,
     }
+    kind, _, _ = kind.partition(" ")
 
     def recorded(*args: object, **kwargs: object) -> object:
         if len(log) < 200:
             log.append((kind, args, kwargs))
         if kind == "raise":
-            raise CallbackError("callback")
+            raise error("callback")
         return results[kind](args)
     recorded.__name__ = recorded.__qualname__ = f"callback_{kind}"
     return recorded
@@ -67,6 +70,7 @@ class Builder:
 
     def __init__(self, modules: dict, results: list) -> None:
         self.modules, self.results, self.calls, self.files, self.pulled = modules, results, [], 0, 0
+        self.callbacks: dict[str, object] = {}
 
     def __call__(self, recipe: tuple) -> object:
         kind = recipe[0]
@@ -117,7 +121,10 @@ class Builder:
         return resolve(ref, self.modules)
 
     def make_fn(self, kind: str) -> object:
-        return callback(kind, self.calls)
+        if kind not in self.callbacks:
+            _, _, error = kind.partition(" ")
+            self.callbacks[kind] = callback(kind, self.calls, resolve(error, self.modules) if error else CallbackError)
+        return self.callbacks[kind]
 
     def make_path(self, kind: str, text: str) -> str:
         self.files += 1
@@ -278,8 +285,9 @@ def show(recipe: tuple) -> str:
     if kind == "path":
         return {"text": f"file_with({recipe[2]!r})", "dir": "new_directory()"}.get(recipe[1], '"missing.txt"')
     return {"id": "lambda x: x", "str": "str", "len": "len", "none": "lambda *a: None", "true": "lambda *a: True",
-            "false": "lambda *a: False", "neg": "lambda x: -x", "first": "lambda x: x[0]", "raise": "raising_callback",
-            "args": "lambda *a: a", "cmp": "lambda a, b: (a > b) - (a < b)"}[recipe[1]]
+            "false": "lambda *a: False", "neg": "lambda x: -x", "first": "lambda x: x[0]", "raise": "raising(RuntimeError)",
+            "args": "lambda *a: a", "cmp": "lambda a, b: (a > b) - (a < b)"}.get(recipe[1]) or \
+        f"raising({dotted(recipe[1].partition(' ')[2])})"
 
 
 def show_inputs(args: tuple, kwargs: tuple) -> str:
@@ -303,6 +311,12 @@ OPERATORS = {
 
 
 def show_step(step: tuple) -> str:
+    if step[1] == "!sleep":
+        return f"time.sleep({show(step[2][0])})"
+    if step[1] == "!stdin":
+        return f"sys.stdin = io.StringIO({show(step[2][0])})"
+    if step[0] == "call" and step[1].startswith("!set "):
+        return f"m.{step[1][5:]} = {show(step[2][0])}"
     if step[0] == "call" and step[1].startswith("="):
         return f"m.{step[1][1:]}"
     if step[0] == "call":
@@ -318,10 +332,27 @@ def show_step(step: tuple) -> str:
     return f"{owner}.{name}({show_inputs(step[3], step[4])})"
 
 
-def show_case(case: tuple) -> str:
-    lines = []
-    used = set().union(*(uses(step) for step in case))
-    for index, step in enumerate(case):
+def shared_callbacks(case: tuple) -> dict[str, str]:
+    """Callbacks a case uses more than once: code -> name, since writing a lambda twice would make two functions."""
+    counted = collections.Counter(part for step in case for top in step_inputs(step) for part in walk(top)
+                                  if part[0] == "fn")
+    texts = [show(part) for part, count in counted.items() if count > 1]
+    return {text: f"callback{number + 1}" for number, text in enumerate(t for t in texts if "(" in t or " " in t)}
+
+
+def show_steps(case: tuple) -> tuple[list[str], list[str]]:
+    """The lines that make shared callbacks, and one line per step."""
+    shared, lines = shared_callbacks(case), []
+    for step in case:
         text = show_step(step)
-        lines.append(f"r{index + 1} = {text}" if index in used else text)
+        for code, name in shared.items():
+            text = text.replace(code, name)
+        lines.append(text)
+    return [f"{name} = {code}" for code, name in shared.items()], lines
+
+
+def show_case(case: tuple) -> str:
+    lines, texts = show_steps(case)
+    used = set().union(*(uses(step) for step in case))
+    lines += [f"r{index + 1} = {text}" if index in used else text for index, text in enumerate(texts)]
     return "\n".join(lines)

@@ -30,7 +30,7 @@ def smaller(recipe: tuple) -> Iterator[tuple]:
         yield from (("nest", n) for n in (1, 2, recipe[1] // 2, recipe[1] - 1) if 0 < n < recipe[1])
     elif kind in ("path", "file"):
         yield from ((*recipe[:-1], text) for text in shorter_text(recipe[-1]))
-    elif kind == "fn" and recipe[1] != "id":
+    elif kind == "fn" and recipe[1] not in ("id", "none"):
         yield ("fn", "id")
         yield ("fn", "none")
     parts = children(recipe)
@@ -90,7 +90,7 @@ def smaller_cases(case: tuple) -> Iterator[tuple]:
         names = [name for name, _ in step[-1]]
         for gone in range(len(names)):
             yield (*case[:index], (*step[:-1], step[-1][:gone] + step[-1][gone + 1:]), *case[index + 1:])
-        if step[-2] and not names:
+        if step[-2] and not names and not (step[0] == "op" and step[2].startswith("set ")):
             yield (*case[:index], (*step[:-2], step[-2][:-1], ()), *case[index + 1:])
         inputs = step_inputs(step)
         for place, recipe in enumerate(inputs):
