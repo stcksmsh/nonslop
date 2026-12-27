@@ -1,0 +1,308 @@
+"""The comparison from start to verdict: a job goes in, a result comes out, both plain JSON data."""
+import ast
+import dataclasses
+import os
+import random
+import tempfile
+import time
+
+from . import controls, harvest, judge, sources, speed, strength
+from .generate import Generator
+from .recipes import show_case, step_inputs, walk
+from .script import reproducer
+from .search import Difference, Search, target_of
+from .shrink import shortest
+from .worker import LoadError, Version, Worker, imports_of, preload
+
+ENOUGH_DIFFERENCES = 6
+POOL_RANDOM = 3000
+MOST_UNSTABLE = 0.2
+
+
+class Refused(Exception):
+    """The versions cannot be compared well enough; the text says why."""
+
+
+@dataclasses.dataclass
+class Settings:
+    seconds: float = 60.0
+    seed: int = 1
+    mutants: int = 120
+    min_caught: float = 0.9
+    max_slowdown: float = 2.0
+    processes: int = 2
+    limit: float = 0.2
+    strict: bool = False
+    digits: int | None = None
+    ignore: tuple[str, ...] = ()
+
+
+class Comparison:
+    def __init__(self, job: dict, area: str) -> None:
+        known = {field.name for field in dataclasses.fields(Settings)}
+        self.settings = Settings(**{name: value for name, value in job.items() if name in known})
+        self.job, self.started = job, time.monotonic()
+        self.versions = [self.version(job[side], area, side) if job.get(side) else None for side in ("old", "new")]
+        self.sources = [version.source() if version else None for version in self.versions]
+        self.workers: list[Worker] = []
+        self.new: Worker | None = None
+        self.strength: strength.Strength | None = None
+        self.result: dict = {"module": job["old"]["module"], "path": job["old"]["path"]}
+        self.world = controls.World()
+        preload(imports_of(self.versions[0], self.world))
+
+    def version(self, side: dict, area: str, name: str) -> Version:
+        settings = self.settings
+        larger = 3 if name == "new" else 1
+        return Version(side["root"], side["module"], side["path"], side.get("overlay", {}), os.path.join(area, name),
+                       tuple(self.job.get("also", ())), settings.limit * larger, (1 << 30) + (larger - 1) * (1 << 28),
+                       settings.strict, settings.digits, tuple(settings.ignore))
+
+    def at(self, share: float) -> float:
+        """The moment when this share of the time is used."""
+        return self.started + self.settings.seconds * share
+
+    def worker(self, version: Version, *, apart: bool = False) -> Worker:
+        made = Worker(version, self.world, apart=apart)
+        self.workers.append(made)
+        return made
+
+    # ---- what to compare
+
+    def set_focus(self) -> None:
+        old, new = self.sources
+        if new is None:
+            focus = set(self.job.get("focus") or sources.codes(old).keys() - {sources.MODULE_LEVEL})
+        else:
+            focus = sources.changed(old, new)
+        if not focus:
+            raise Refused("the two versions have the same code; only comments, docstrings or layout differ")
+        self.focus = focus
+        self.plan = self.old.ask("plan")
+        self.wanted = self.reachable()
+        in_both = set(sources.codes(old)) & set(sources.codes(new if new is not None else old))
+        direct = {name.split(".")[0] for name in focus} & in_both
+        if not self.wanted and direct:  # only private names changed and nothing public leads to them
+            self.versions = [version and dataclasses.replace(version, also=(*version.also, *sorted(direct)))
+                             for version in self.versions]
+            self.old.version = self.versions[0]
+            self.old.restart()
+            self.plan = self.old.ask("plan")
+            self.wanted = self.reachable()
+        if not self.wanted:
+            raise Refused("nothing that can be called in this module leads to the changed code: "
+                          + ", ".join(sorted(focus)))
+        self.result |= {"changed": sorted(focus), "called": sorted(self.wanted)}
+
+    def reachable(self) -> set[str]:
+        """What can be called and leads to the changed code, in either version."""
+        reach = set().union(*(sources.reaching(source, self.focus) for source in self.sources if source is not None))
+        return {name for name in reach if name in self.plan.functions or name.split(".")[0] in self.plan.classes}
+
+    def prepare(self) -> None:
+        try:
+            self.old = self.worker(self.versions[0])
+        except LoadError as error:
+            raise Refused(f"the old version cannot be imported: {error}") from error
+        self.set_focus()
+        self.apart = self.worker(self.versions[0], apart=True)
+        tests = self.job.get("tests", [])
+        seeds, self.expected = harvest.harvest(self.plan, self.sources[:1], tests)
+        tops = {name.split(".")[0] for name in self.wanted}
+        self.seeds = [case for case in seeds
+                      if {target_of(case, index).split(".")[0] for index in range(len(case))} & tops]
+        known = [source for source in self.sources if source is not None]
+        self.generator = Generator(self.plan, sources.literals([*known, *tests[:5]]), [], self.settings.seed,
+                                   self.wanted)
+        if self.versions[1]:
+            self.new = self.worker(self.versions[1])
+
+    def promises(self) -> list[dict]:
+        """Names, signatures and values that other code may rely on."""
+        old, new = self.plan.promises, self.new.ask("promises")
+        return [{"input": f"m.{name}", "what": "name, signature or value", "old": old.get(name, "not there"),
+                 "new": new.get(name, "not there"), "side": "unclear", "times_seen": 1, "target": name,
+                 "why": "other code may rely on this name as it was" if name in old else "this public name is new"}
+                for name in sorted(old.keys() | new.keys()) if old.get(name) != new.get(name)]
+
+    # ---- comparing
+
+    def explore(self) -> None:
+        self.search = Search(self.old, self.new or self.old, self.apart, self.generator)
+        olds, _ = self.search.compare(self.seeds)
+        for case, old in zip(self.seeds, olds, strict=True):
+            if "l" not in old[1]:
+                self.generator.keep(case)
+        self.search.explore(self.at(0.35), ENOUGH_DIFFERENCES)
+        if self.new:
+            self.search.compare(self.generator.corpus[-1500:], look_often=True)
+
+    def measure_strength(self) -> None:
+        fresh = [self.generator.case()[0] for _ in range(POOL_RANDOM)]
+        cases = list(dict.fromkeys([*self.generator.corpus, *fresh]))
+        if len(cases) > 2 * POOL_RANDOM:
+            cases = random.Random(self.settings.seed).sample(cases, 2 * POOL_RANDOM)
+        pool = strength.make_pool(cases, self.old, self.apart)
+        if self.new:
+            self.search.compare(pool.cases)
+        if len(pool.cases) < len(cases) * (1 - MOST_UNSTABLE):
+            lost = len(cases) - len(pool.cases)
+            raise Refused(f"on {lost} of {len(cases)} inputs the old version does not finish in time or answers "
+                          "differently from one run to the next, so a real difference could not be told from noise")
+        self.strength = strength.measure(
+            self.versions[0], self.world, self.focus & sources.codes(self.sources[0]).keys(), pool, self.plan,
+            self.wanted, most=self.settings.mutants, seconds=max(self.at(0.8) - time.monotonic(), 5.0),
+            processes=self.settings.processes, seed=self.settings.seed)
+        for case in self.strength.killers:
+            self.generator.keep(case)
+        if self.new:
+            self.search.compare(self.strength.killers)
+
+    def measure_speed(self) -> None:
+        """Large inputs show slower growth and recursion that runs out of stack; the slowest small ones are timed too."""
+        corpus = self.generator.corpus
+        varied = random.Random(self.settings.seed).sample(corpus, min(len(corpus), 40))
+        grown = speed.grown_cases(self.generator, varied)
+        self.search.compare(grown)
+        slow = list(dict.fromkeys(self.search.slow))[:10]
+        timing = speed.measure(self.old, self.new, [*slow, *grown, *varied], self.settings.max_slowdown,
+                               max(self.at(1.05), time.monotonic() + 5))
+        self.result["speed"] = {
+            "cases": timing.cases, "large_inputs": len(grown), "old_seconds": round(timing.old, 5),
+            "new_seconds": round(timing.new, 5), "worst_ratio": round(timing.worst, 2),
+            "worst_times": [round(seconds, 6) for seconds in timing.times],
+            "worst_input": shorten(show_case(timing.case)) if timing.case else "",
+            "worst_size": largest(timing.case) if timing.case else 0}
+
+    # ---- reporting
+
+    def describe(self, difference: Difference, until: float) -> dict:
+        case, step = difference.case, difference.step
+        expected = self.expected.get(case) if step == len(case) - 1 else None
+        side, why = judge.verdict(difference.what, difference.texts, expected, None, ([], []))
+        if expected is None or side == "unclear":
+            case = shortest(case, self.search.still(difference), max(1.0, until - time.monotonic()))
+            again = self.search.look(case, difference.look_often)
+            if again and self.search.steady(case, difference.look_often):
+                difference = dataclasses.replace(again, count=difference.count)
+            case, step = difference.case, difference.step
+            broken = tuple(worker.ask_or([], "contradictions", case) for worker in (self.old, self.new))
+            returns = self.plan.returns.get(target_of(case, step)) if difference.what == "result" else None
+            side, why = judge.verdict(difference.what, difference.texts, None, returns, broken)
+        return {"input": show_case(case), "step": step + 1, "steps": len(case), "what": difference.what,
+                "old": difference.texts[0], "new": difference.texts[1], "side": side, "why": why,
+                "times_seen": difference.count, "target": target_of(case, step),
+                "script": reproducer(case, self.versions[0].module)}
+
+    def missed_lines(self, worker: Worker, source: str) -> list[list]:
+        """Lines of the changed definitions that no input has run."""
+        known, text = sources.definitions(ast.parse(source)), source.splitlines()
+        inside = {line for name in self.focus if name in known and not isinstance(known[name], ast.ClassDef)
+                  for line in range(known[name].lineno, known[name].end_lineno + 1)}
+        return [[line, text[line - 1].strip()] for line in
+                sorted((worker.ask("possible") - worker.lines_run()) & inside)]
+
+    def facts(self) -> None:
+        """What was tried, whatever the verdict."""
+        search = self.search
+        self.result |= {
+            "inputs": search.ran, "calls": search.steps, "inputs_from_tests": len(self.seeds),
+            "outcomes": {name: search.outcomes[letter] for name, letter in (
+                ("returned", "o"), ("raised", "r"), ("wrong_type", "c"))},
+            "calls_by_name": {name: count for name, count in search.targets.most_common() if name[:1] not in "=!"},
+            "skipped_too_slow_in_old": search.limited, "skipped_changing_answers": search.unstable,
+            "old_lines_never_run": self.missed_lines(self.old, self.sources[0])}
+        if self.new:
+            self.result["new_lines_never_run"] = self.missed_lines(self.new, self.sources[1])
+        found = self.strength
+        if found:
+            self.result["strength"] = {
+                "planted": found.planted, "caught": found.caught, "share": round(found.share(), 4),
+                "by_kind": found.kinds, "by_definition": found.owners,
+                "not_caught": [{"line": m.line, "in": m.owner, "kind": m.kind, "before": m.before, "after": m.after}
+                               for m in found.survivors]}
+
+    def weaknesses(self) -> list[str]:
+        """Every reason why "no difference found" would claim too much."""
+        reasons, found, minimum = [], self.strength, self.settings.min_caught
+        if not found.planted:
+            reasons.append("no fault could be planted in the changed code, so nothing shows how strong the inputs are")
+        elif found.share() < minimum:
+            reasons.append(f"the inputs notice only {found.caught} of {found.planted} faults planted in the old code "
+                           f"({found.share():.0%}, and {minimum:.0%} is needed)")
+        missed = self.result.get("new_lines_never_run")
+        if missed:
+            reasons.append("no input runs these changed lines of the new version: "
+                           + ", ".join(str(line) for line, _ in missed[:8]))
+        if not self.result["outcomes"]["returned"]:
+            reasons.append("no generated call returned normally")
+        return reasons
+
+    def compare(self) -> None:
+        promised = self.promises()
+        self.explore()
+        if not self.search.found and not promised:
+            self.measure_strength()
+        if not self.search.found and not promised:
+            self.search.explore(self.at(0.9), 1)
+            self.measure_speed()
+        found = sorted(self.search.found.values(), key=lambda d: (len(d.case), -d.count))[:ENOUGH_DIFFERENCES]
+        share = max(3.0, self.settings.seconds * 0.4 / max(1, len(found)))
+        described = {}
+        for difference in found:
+            report = self.describe(difference, time.monotonic() + share)
+            described.setdefault((report["input"], report["what"]), report)
+        self.result["differences"] = promised + list(described.values())
+        self.facts()
+
+    def verdict(self) -> str:
+        if self.result["differences"]:
+            return "different"
+        timing = self.result["speed"]
+        if timing["worst_ratio"] > self.settings.max_slowdown:
+            self.result["reason"] = (f"the new version is {timing['worst_ratio']} times slower on some input "
+                                     f"({self.settings.max_slowdown} is allowed)")
+            return "slower"
+        weak = self.weaknesses()
+        if weak:
+            self.result["reason"] = "no difference found, but that says too little: " + "; ".join(weak)
+            return "refused"
+        return "no difference found"
+
+    def run(self) -> dict:
+        try:
+            self.prepare()
+            if self.new:
+                self.compare()
+                self.result["verdict"] = self.verdict()
+            else:
+                self.explore()
+                self.measure_strength()
+                self.facts()
+                weak = self.weaknesses()
+                self.result |= {"verdict": "refused" if weak else "strong enough", "reason": "; ".join(weak)}
+        except Refused as error:
+            self.result |= {"verdict": "refused", "reason": str(error)}
+        except LoadError as error:
+            self.result |= {"verdict": "different", "differences": [{
+                "input": f"import {self.versions[1].module}", "what": "import", "old": "works", "new": str(error),
+                "side": "new", "why": "the new version cannot be imported", "times_seen": 1, "target": ""}]}
+        finally:
+            for worker in self.workers:
+                worker.close()
+        self.result["seconds"] = round(time.monotonic() - self.started, 1)
+        return self.result
+
+
+def largest(case: tuple) -> int:
+    return max((len(part[1]) for step in case for recipe in step_inputs(step) for part in walk(recipe)
+                if len(part) > 1 and hasattr(part[1], "__len__")), default=0)
+
+
+def shorten(text: str, most: int = 300) -> str:
+    return text if len(text) <= most else f"{text[:most - 60]} ... {text[-40:]}"
+
+
+def run_job(job: dict) -> dict:
+    with tempfile.TemporaryDirectory(prefix="oldnew-", dir=job.get("area")) as area:
+        return Comparison(job, area).run()

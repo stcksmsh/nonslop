@@ -1,0 +1,441 @@
+"""What kind of values each parameter wants: from annotations, defaults, how the code uses it, and its name.
+
+A shape is a tuple: ("int",) ("float",) ("str",) ("bytes",) ("bool",) ("none",) ("any",) ("list", s) ("set", s)
+("fset", s) ("iter", s) ("tuple", (s, ...)) ("vtuple", s) ("dict", k, v) ("record", ((key, s), ...)) ("fn",) ("path",)
+("file",) ("object", class name) ("std", name) ("pick", (recipe, ...)) ("or", (s, ...)) ("json",) ("match", regex)
+("chars", (character, ...)) for text made mostly of those characters, ("same", name) for a type variable.
+"""
+import ast
+import collections
+import collections.abc
+import enum
+import inspect
+import re
+import types
+import typing
+
+from .recipes import from_value
+
+ANY = ("any",)
+STR, INT, FLOAT, BYTES, BOOL, NONE = ("str",), ("int",), ("float",), ("bytes",), ("bool",), ("none",)
+SIMPLE = {int: INT, float: FLOAT, str: STR, bytes: BYTES, bytearray: BYTES, bool: BOOL, type(None): NONE,
+          complex: FLOAT, object: ANY, typing.Any: ANY, None: NONE}
+STD = {"Decimal", "Fraction", "date", "datetime", "timedelta", "Path", "PurePath", "PosixPath", "UUID", "Pattern"}
+METHODS = {
+    "str": "split strip lstrip rstrip lower upper title startswith endswith encode replace splitlines partition "
+           "rpartition rsplit isdigit isalpha isalnum isspace isupper islower capitalize casefold swapcase ljust rjust "
+           "center zfill format join expandtabs translate removeprefix removesuffix isidentifier",
+    "bytes": "decode hex", "list": "append extend insert sort reverse",
+    "dict": "items keys values get setdefault update popitem",
+    "set": "add discard union intersection difference issubset issuperset symmetric_difference",
+    "file": "read readline readlines write seek tell close flush", "date": "isoformat strftime toordinal weekday",
+    "float": "is_integer", "fn": "__name__ __doc__ __wrapped__",
+}
+METHOD_KIND = {name: kind for kind, names in METHODS.items() for name in names.split()}
+NAMES = (
+    (r"(text|string|s|line|word|msg|message|prefix|suffix|sep|delim\w*|label|title|char|ch|c|pattern|pat|template|"
+     r"source|src|\w*_?(name|str|text|string|line|id|char|sep|word))", STR),
+    (r"(n|m|i|j|k|num|count|size|width|height|index|idx|limit|depth|length|len|offset|start|stop|end|step|lo|hi|pos|"
+     r"port|year|month|day|hour|minute|(max|min|num|n)_\w+|\w+_(size|count|len|length|width|index|limit|depth))", INT),
+    (r"(x|y|z|value|val|a|b|ratio|rate|scale|factor|amount|price|r|g|h|l|v|t|ttl|timeout|seconds|\w*_?time|now)",
+     ("or", (INT, FLOAT))),
+    (r"(path|file_?name|filepath|fname|directory|folder|\w+_(path|dir|file))", ("path",)),
+    (r"(fp|stream|fileobj|instream|handle)", ("file",)),
+    (r"(items|values|seq|sequence|iterable|iterables|data|xs|ys|lst|rows|elements|numbers|nums|array|arr|heap|"
+     r"\w+_list|names|words|lines|args)", ("list", ANY)),
+    (r"(d|dct|mapping|options|opts|config|headers|params|kwargs|env|attrs|table|\w+_(map|dict))", ("dict", STR, ANY)),
+    (r"(func|function|fn|f|callback|predicate|pred|handler|transform|cmp|default_factory|factory|action)", ("fn",)),
+    (r"(k|key|item|elem|element|node|tag|token|\w+_key)", ("or", (STR, INT))),
+    (r"(flag|verbose|strict|reverse|recursive|force|posix|ascii|((is|has|use|allow|include|keep|with)_\w+))", BOOL),
+)
+
+
+def either(shapes: list[tuple]) -> tuple:
+    flat = [part for shape in shapes for part in (shape[1] if shape[0] == "or" else (shape,))]
+    unique = tuple(dict.fromkeys(flat))
+    return unique[0] if len(unique) == 1 else ("or", unique) if unique else ANY
+
+
+def from_annotation(hint: object, classes: dict[type, str], depth: int = 0) -> tuple:
+    """The shape of a resolved type hint. `classes` names the classes of the module under test."""
+    if depth > 5 or hint in (inspect.Parameter.empty, typing.Any, typing.Self):
+        return ANY
+    if isinstance(hint, type) and hint in SIMPLE or hint is None:
+        return SIMPLE[hint]
+    origin, args = typing.get_origin(hint), typing.get_args(hint)
+
+    def inner(index: int = 0) -> tuple:
+        return from_annotation(args[index], classes, depth + 1) if index < len(args) else ANY
+    if origin in (typing.Union, types.UnionType):
+        return either([from_annotation(arg, classes, depth + 1) for arg in args])
+    if origin is typing.Literal:
+        return ("pick", tuple(from_value(arg) for arg in args))
+    if origin in (typing.Annotated, typing.Final, typing.ClassVar, typing.Required, typing.NotRequired):
+        return inner()
+    if isinstance(hint, typing.TypeVar):
+        choices = hint.__constraints__ or ((hint.__bound__,) if hint.__bound__ else ())
+        return either([from_annotation(c, classes, depth + 1) for c in choices]) if choices else ("same", hint.__name__)
+    if isinstance(hint, typing.NewType):
+        return from_annotation(hint.__supertype__, classes, depth + 1)
+    kind = origin or hint
+    if not isinstance(kind, type):
+        return ANY
+    if kind in classes:
+        return enum_shape(kind, classes) or ("object", classes[kind])
+    if kind is type:
+        return ("pick", (("ref", "builtins:int"), ("ref", "builtins:str"), ("ref", "builtins:list")))
+    if kind is tuple:
+        if len(args) == 2 and args[1] is Ellipsis:
+            return ("vtuple", inner())
+        return ("tuple", tuple(from_annotation(a, classes, depth + 1) for a in args)) if args else ("vtuple", ANY)
+    if kind is collections.abc.Callable:
+        return ("fn",)
+    return standard_shape(kind, inner)
+
+
+def standard_shape(kind: type, inner: collections.abc.Callable) -> tuple:
+    abc = collections.abc
+    if kind.__name__ in STD:
+        return ("std", kind.__name__)
+    if kind.__module__ in ("typing", "io", "_io") and "IO" in kind.__name__:
+        return ("file",)
+    if issubclass(kind, (dict, abc.Mapping)):
+        return ("dict", inner(), inner(1))
+    if issubclass(kind, frozenset):
+        return ("fset", inner())
+    if issubclass(kind, abc.Set):
+        return ("set", inner())
+    if kind in (abc.Iterator, abc.Generator):
+        return ("iter", inner())
+    if kind in (abc.Iterable, abc.Collection):
+        return ("or", (("list", inner()), ("iter", inner()), ("vtuple", inner())))
+    if issubclass(kind, abc.Sequence) or kind is collections.deque:
+        return ("or", (("list", inner()), ("vtuple", inner()))) if kind is abc.Sequence else ("list", inner())
+    if kind.__name__ in ("PathLike",):
+        return ("path",)
+    if kind.__module__ == "numbers" or kind.__name__ in ("SupportsInt", "SupportsFloat", "SupportsIndex"):
+        return ("or", (INT, FLOAT))
+    return ANY
+
+
+def enum_shape(kind: type, classes: dict[type, str]) -> tuple | None:
+    if not issubclass(kind, enum.Enum):
+        return None
+    return ("pick", tuple(("ref", f":{classes[kind]}.{name}") for name in list(kind.__members__)[:20]))
+
+
+class Clue:
+    """Evidence about one value, and about the values inside it."""
+
+    def __init__(self) -> None:
+        self.kinds: collections.Counter[str] = collections.Counter()
+        self.members: set[str] = set()
+        self.picks: dict[object, None] = {}
+        self.keys: dict[str, Clue] = {}
+        self.given_to: list[tuple[str, int | str]] = []
+        self.pair: list[Clue] = []
+        self.regexes: list[str] = []
+        self._inside: Clue | None = None
+
+    @property
+    def inside(self) -> "Clue":
+        self._inside = self._inside or Clue()
+        return self._inside
+
+
+NUMBER_CALLS = {"range", "abs", "round", "divmod", "chr", "bin", "hex", "math"}
+LOOPING_CALLS = {"list", "tuple", "sorted", "enumerate", "iter", "reversed", "min", "max", "sum", "any", "all", "map",
+                 "filter", "zip", "set", "frozenset", "join", "chain", "extend", "deque", "Counter", "reduce", "islice",
+                 "next"}
+CLASS_KINDS = {"str": "str", "int": "int", "float": "float", "bytes": "bytes", "bool": "bool", "list": "list",
+               "tuple": "vtuple", "dict": "dict", "set": "set", "frozenset": "fset", "Mapping": "dict",
+               "Sequence": "list", "Iterable": "list", "bytearray": "bytes", "complex": "float", "Number": "int",
+               "Path": "path", "PathLike": "path", "basestring": "str", "Iterator": "iter", "date": "date",
+               "datetime": "date"}
+
+
+class Usage(ast.NodeVisitor):
+    """Collects clues for the parameters of one function from its body."""
+
+    def __init__(self, names: dict[str, Clue], attributes: dict[str, Clue], receiver: str | None) -> None:
+        self.names, self.attributes, self.receiver = names, attributes, receiver
+
+    def clue(self, node: ast.AST) -> Clue | None:
+        """The clue an expression stands for, when it is a parameter or a part of one."""
+        if isinstance(node, ast.Name):
+            return self.names.get(node.id)
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == self.receiver:
+            return self.attributes.setdefault(node.attr, Clue())
+        if isinstance(node, ast.Subscript) and not isinstance(node.slice, ast.Slice):
+            owner = self.clue(node.value)
+            if owner is None:
+                return None
+            if isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str):
+                owner.kinds["dict"] += 2
+                return owner.keys.setdefault(node.slice.value, Clue())
+            return owner.inside
+        if isinstance(node, (ast.NamedExpr, ast.Starred)):
+            return self.clue(node.value)
+        if isinstance(node, ast.BoolOp):
+            return self.clue(node.values[0])
+        if isinstance(node, ast.Call) and node.args and dotted_name(node.func) in ("iter", "list", "tuple", "sorted",
+                                                                                   "reversed", "set", "deque"):
+            return self.clue(node.args[0])
+        return None
+
+    def note(self, node: ast.AST, kind: str, amount: int = 1) -> None:
+        clue = self.clue(node)
+        if clue is not None:
+            clue.kinds[kind] += amount
+
+    def bind(self, target: ast.AST, source: Clue | None) -> None:
+        """A name takes a value: from now on what is learnt about the name is learnt about the value."""
+        if source is None:
+            return
+        if isinstance(target, ast.Name):
+            known = self.names.get(target.id)
+            if known is None:
+                self.names[target.id] = source
+        elif isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name) \
+                and target.value.id == self.receiver:
+            self.attributes.setdefault(target.attr, source)
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            source.kinds["pair"] += 1
+            while len(source.pair) < len(target.elts):
+                source.pair.append(Clue())
+            for part, clue in zip(target.elts, source.pair, strict=False):
+                self.bind(part, clue)
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        for target in node.targets:
+            self.bind(target, self.clue(node.value))
+            if isinstance(target, ast.Subscript):
+                self.note(target.value, "dict" if isinstance(target.slice, ast.Constant)
+                          and isinstance(target.slice.value, str) else "changeable")
+        self.generic_visit(node)
+
+    def loop(self, target: ast.AST, source: ast.AST) -> None:
+        if isinstance(source, ast.Call) and isinstance(source.func, ast.Attribute) and source.func.attr == "items":
+            owner = self.clue(source.func.value)
+            if owner is not None and isinstance(target, ast.Tuple) and len(target.elts) == 2:
+                owner.kinds["dict"] += 2
+                self.bind(target.elts[0], owner.keys.setdefault("", Clue()))
+                self.bind(target.elts[1], owner.inside)
+                return
+        if isinstance(source, ast.Call) and dotted_name(source.func) == "enumerate" and source.args \
+                and isinstance(target, ast.Tuple) and len(target.elts) == 2:
+            target, source = target.elts[1], source.args[0]
+        self.note(source, "looped", 2)
+        owner = self.clue(source)
+        if owner is not None:
+            self.bind(target, owner.inside)
+
+    def visit_For(self, node: ast.For) -> None:
+        self.loop(node.target, node.iter)
+        self.generic_visit(node)
+
+    def visit_comprehension(self, node: ast.comprehension) -> None:
+        self.loop(node.target, node.iter)
+        self.generic_visit(node)
+
+    def visit_ListComp(self, node: ast.ListComp) -> None:
+        for generator in node.generators:
+            self.visit(generator)
+        self.generic_visit(node)
+
+    visit_SetComp = visit_GeneratorExp = visit_DictComp = visit_ListComp
+
+    def visit_With(self, node: ast.With) -> None:
+        for item in node.items:
+            self.note(item.context_expr, "file")
+        self.generic_visit(node)
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        clue = self.clue(node.value)
+        if clue is not None:
+            clue.members.add(node.attr)
+            if node.attr in METHOD_KIND:
+                clue.kinds[METHOD_KIND[node.attr]] += 2
+        self.generic_visit(node)
+
+    def visit_Subscript(self, node: ast.Subscript) -> None:
+        self.note(node.value, "sliced" if isinstance(node.slice, ast.Slice) else "indexed")
+        self.clue(node)
+        for part in ast.walk(node.slice) if isinstance(node.slice, ast.Slice) else ():
+            self.note(part, "int")
+        self.generic_visit(node)
+
+    def visit_Compare(self, node: ast.Compare) -> None:
+        sides = [node.left, *node.comparators]
+        for one, operator, other in zip(sides, node.ops, sides[1:], strict=False):
+            for side, against in ((one, other), (other, one)):
+                self.compared(side, operator, against, side is one)
+        self.generic_visit(node)
+
+    def compared(self, side: ast.AST, operator: ast.cmpop, against: ast.AST, left: bool) -> None:
+        clue = self.clue(side)
+        if isinstance(side, ast.Call) and dotted_name(side.func) == "len" and side.args:
+            self.note(side.args[0], "sized")
+        if clue is None:
+            return
+        if isinstance(operator, (ast.In, ast.NotIn)):
+            if not left:
+                clue.kinds["looped"] += 1
+                if isinstance(against, ast.Constant) and isinstance(against.value, str):
+                    clue.kinds["str" if len(against.value) == 1 else "dict"] += 1
+                    clue.keys.setdefault(against.value, Clue())
+                return
+            values = against.elts if isinstance(against, (ast.Tuple, ast.List, ast.Set)) else []
+        else:
+            values = [against]
+        for value in values:
+            if isinstance(value, ast.Constant) and value.value is not None:
+                clue.picks[value.value] = None
+                clue.kinds[type(value.value).__name__] += 1
+            elif isinstance(operator, (ast.Lt, ast.LtE, ast.Gt, ast.GtE)):
+                clue.kinds["number"] += 1
+
+    def visit_BinOp(self, node: ast.BinOp) -> None:
+        for side, other in ((node.left, node.right), (node.right, node.left)):
+            if isinstance(other, (ast.Constant, ast.JoinedStr)) and isinstance(node.op, ast.Add):
+                self.note(side, type(getattr(other, "value", "")).__name__)
+            elif isinstance(node.op, ast.Mod) and side is node.left:
+                self.note(side, "int")
+            elif not isinstance(node.op, (ast.Add, ast.BitOr, ast.BitAnd, ast.Mod)):
+                self.note(side, "number")
+        self.generic_visit(node)
+
+    def visit_AugAssign(self, node: ast.AugAssign) -> None:
+        self.note(node.value, "number")
+        self.generic_visit(node)
+
+    def visit_UnaryOp(self, node: ast.UnaryOp) -> None:
+        if isinstance(node.op, (ast.USub, ast.Invert)):
+            self.note(node.operand, "number")
+        self.generic_visit(node)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        called = self.clue(node.func)
+        if called is not None:
+            called.kinds["fn"] += 3
+        name = dotted_name(node.func)
+        last = name.rsplit(".", 1)[-1]
+        if last == "isinstance" and len(node.args) == 2:
+            kinds = node.args[1].elts if isinstance(node.args[1], ast.Tuple) else [node.args[1]]
+            for kind in kinds:
+                self.note(node.args[0], CLASS_KINDS.get(dotted_name(kind).rsplit(".", 1)[-1], "other"), 2)
+        elif last == "len" and node.args:
+            self.note(node.args[0], "sized", 2)
+        elif last in ("open", "Path") or name.startswith("os."):
+            touches = last in ("open", "Path") or not name.startswith("os.path.") or last.startswith(("is", "get", "ex"))
+            for argument in node.args[:1]:
+                self.note(argument, "path" if touches else "str", 2)
+        elif name.startswith("re."):
+            self.regex_call(node)
+        elif last == "loads":
+            self.note(node.args[0] if node.args else node, "json", 3)
+        elif last in ("int", "float") and node.args:
+            self.note(node.args[0], "digits")
+        elif last == "callable" and node.args:
+            self.note(node.args[0], "fn", 2)
+        elif last in NUMBER_CALLS or name.startswith("math."):
+            for argument in node.args:
+                self.note(argument, "int" if last == "range" else "number", 2)
+        elif last in LOOPING_CALLS and not (isinstance(node.func, ast.Attribute) and self.clue(node.func.value)):
+            for argument in node.args:
+                self.note(argument, "looped")
+        self.passed_on(node, name)
+        self.generic_visit(node)
+
+    def passed_on(self, node: ast.Call, name: str) -> None:
+        for position, argument in enumerate(node.args):
+            clue = self.clue(argument)
+            if clue is not None and name:
+                clue.given_to.append((name, position))
+        for keyword in node.keywords:
+            clue = self.clue(keyword.value)
+            if clue is not None and name and keyword.arg:
+                clue.given_to.append((name, keyword.arg))
+            if keyword.arg == "key" and clue is not None:
+                clue.kinds["fn"] += 2
+
+    def regex_call(self, node: ast.Call) -> None:
+        for position, argument in enumerate(node.args[:3]):
+            self.note(argument, "str", 2)
+            if position and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                clue = self.clue(argument)
+                if clue is not None:
+                    clue.regexes.append(node.args[0].value)
+
+
+def dotted_name(node: ast.AST) -> str:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        before = dotted_name(node.value)
+        return f"{before}.{node.attr}" if before else node.attr
+    return ""
+
+
+def shape_of(clue: Clue, members: dict[str, set[str]], depth: int = 0) -> tuple:
+    """The most likely shapes for what is known, most likely first."""
+    if depth > 4:
+        return ANY
+    kinds = clue.kinds
+    letters = tuple(v for v in clue._inside.picks if isinstance(v, str)) if clue._inside else ()
+
+    def inside() -> tuple:
+        return shape_of(clue.inside, members, depth + 1)
+    found: list[tuple[float, tuple]] = []
+    for kind, amount in kinds.items():
+        if kind in ("int", "float", "str", "bytes", "bool"):
+            found.append((amount, (kind,)))
+        elif kind == "number":
+            found += [(amount, INT), (amount * 0.6, FLOAT)]
+        elif kind == "digits":
+            found += [(amount, ("match", r"[+-]?[0-9]{1,4}(\.[0-9]{1,2})?")), (amount * 0.7, INT)]
+        elif kind in ("list", "changeable", "indexed", "sliced", "looped", "sized", "vtuple", "iter"):
+            found.append((amount * (1 if kind == "list" else 0.6), ("list", inside())))
+            if kind in ("sliced", "sized", "looped", "indexed"):
+                found.append((amount * 0.4, STR))
+            if kind in ("looped", "vtuple", "iter"):
+                found += [(amount * 0.3, ("iter", inside())), (amount * 0.3, ("vtuple", inside()))]
+            if kind == "indexed":
+                found.append((amount * 0.4, ("dict", STR, inside())))
+        elif kind == "dict":
+            found.append((amount, dict_shape(clue, members, depth)))
+        elif kind in ("set", "fset"):
+            found.append((amount, (kind, inside())))
+        elif kind in ("fn", "path", "file", "json"):
+            found.append((amount, (kind,)))
+        elif kind == "date":
+            found += [(amount, ("std", "datetime")), (amount, ("std", "date"))]
+        elif kind == "pair":
+            found.append((amount * 2, ("tuple", tuple(shape_of(part, members, depth + 1) for part in clue.pair))))
+    if letters and all(len(letter) == 1 for letter in letters):
+        found.append((6.0, ("chars", letters)))
+    if clue.picks:
+        found.append((2.0 + len(clue.picks), ("pick", tuple(("v", value) for value in clue.picks))))
+    found += [(4.0, ("match", regex)) for regex in clue.regexes[:4]]
+    for name, own in members.items():
+        shared = clue.members & own
+        if shared and len(shared) * 2 >= len(clue.members) and not shared <= METHOD_KIND.keys():
+            found.append((3.0 * len(shared), ("object", name)))
+    found.sort(key=lambda pair: -pair[0])
+    return either([shape for _, shape in found[:6]])
+
+
+def dict_shape(clue: Clue, members: dict[str, set[str]], depth: int) -> tuple:
+    named = tuple((key, shape_of(inner, members, depth + 1)) for key, inner in clue.keys.items() if key)
+    if named:
+        return ("record", named)
+    key = shape_of(clue.keys[""], members, depth + 1) if "" in clue.keys else STR
+    return ("dict", STR if key == ANY else key, shape_of(clue.inside, members, depth + 1))
+
+
+def by_name(name: str) -> tuple | None:
+    plain = name.strip("_").lower()
+    for pattern, shape in NAMES:
+        if re.fullmatch(pattern, plain):
+            return shape
+    return None

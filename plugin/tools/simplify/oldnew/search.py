@@ -1,0 +1,182 @@
+"""Runs the same cases in the old and the new version and collects the cases that end differently."""
+import collections
+import dataclasses
+import re
+import time
+
+from .generate import Generator
+from .recipes import step_inputs
+from .worker import Worker
+
+BATCH_SECONDS = 0.3
+MOST_EXAMINED = 300
+OUTCOME = re.compile(r"raises [\w.]+|limit|not run|nothing")
+NUMBER = re.compile(r"\br\d+ ")
+
+
+@dataclasses.dataclass
+class Difference:
+    """One way in which the versions differ, with a case that shows it."""
+    case: tuple
+    step: int
+    what: str
+    texts: tuple[str, str]
+    look_often: bool
+    count: int = 1
+
+    def signature(self) -> tuple[str, str, str, str]:
+        return NUMBER.sub("", self.what), target_of(self.case, self.step), *(kind_of(text) for text in self.texts)
+
+
+def target_of(case: tuple, index: int) -> str:
+    """The function, or class and operation, that a step calls."""
+    if index >= len(case):
+        return ""
+    step = case[index]
+    if step[0] == "call":
+        return step[1]
+    owner = target_of(case, step[1])
+    return f"{owner.split('.')[0]}.{step[2]}"
+
+
+def kind_of(text: str) -> str:
+    found = OUTCOME.match(text)
+    return found[0] if found else "value"
+
+
+def first_difference(old: list[tuple[int, str, str]], new: list[tuple[int, str, str]]) -> tuple[int, str, tuple] | None:
+    """Observations are compared by step and kind; the earliest that differs explains the later ones."""
+    left, right = ({(step, what): text for step, what, text in side} for side in (old, new))
+    for key in sorted(left.keys() | right.keys(), key=lambda k: (k[0], k[1] != "result")):
+        texts = left.get(key, "nothing"), right.get(key, "nothing")
+        if texts[0] != texts[1]:
+            return *key, texts
+    return None
+
+
+class Search:
+    """`apart` runs the old version with other string hashes: a case it answers differently there proves nothing."""
+
+    def __init__(self, old: Worker, new: Worker, apart: Worker | None, generator: Generator | None) -> None:
+        self.old, self.new, self.apart, self.generator = old, new, apart, generator
+        self.found: dict[tuple, Difference] = {}
+        self.examined = self.ran = self.steps = self.limited = self.unstable = 0
+        self.outcomes: collections.Counter = collections.Counter()
+        self.targets: collections.Counter = collections.Counter()
+        self.unstable_what: collections.Counter = collections.Counter()
+        self.slow: list[tuple] = []
+        self.size = 60
+        self.seen: set[int] = set()
+
+    def both(self, cases: list[tuple], look_often: bool = False) -> tuple[list, list]:
+        self.old.begin_run(cases, look_often)
+        self.new.begin_run(cases, look_often)
+        return self.old.finish_run(), self.new.finish_run()
+
+    def compare(self, cases: list[tuple], look_often: bool = False) -> tuple[list, list]:
+        """Runs the cases on both sides and looks closely at those that differ."""
+        if not cases:
+            return [], []
+        olds, news = self.both(cases, look_often)
+        budget = 40
+        for case, old, new in zip(cases, olds, news, strict=True):
+            self.ran += 1
+            self.steps += len(case)
+            self.outcomes.update(old[1])
+            self.targets.update({target_of(case, index) for index in range(len(case))})
+            if "l" in old[1]:
+                self.limited += 1
+            elif old[0] != new[0] and budget and self.examined < MOST_EXAMINED:
+                budget -= 1
+                self.examined += 1
+                self.examine(case, look_often)
+        return olds, news
+
+    def look(self, case: tuple, look_often: bool) -> Difference | None:
+        """The difference this case shows, or None when there is none that counts."""
+        old, letters = self.old.see(case, look_often)
+        if "l" in letters:
+            return None
+        new, new_letters = self.new.see(case, look_often)
+        found = first_difference(old, new)
+        if found is None:
+            return None
+        if "l" in new_letters and not self.fair_limit(case, found[2][1]):
+            return None
+        return Difference(case, *found, look_often)
+
+    def fair_limit(self, case: tuple, text: str) -> bool:
+        """The new version ran out of time or stack: it counts only when the old one was not close to that itself."""
+        if "Recursion" in text:
+            return "l" not in self.old.see(case, False, 700)[1]
+        spent = self.old.ask_or(None, "seconds", case, 1)
+        if spent is not None and spent > 0.05:
+            self.slow.append(case)
+            return False
+        return True
+
+    def steady(self, case: tuple, look_often: bool) -> bool:
+        """Whether the old version gives the same answers in another process with other string hashes."""
+        if self.apart is None:
+            return True
+        found = first_difference(self.old.see(case, look_often)[0], self.apart.see(case, look_often)[0])
+        if found:
+            self.unstable += 1
+            self.unstable_what[target_of(case, found[0])] += 1
+        return found is None
+
+    def examine(self, case: tuple, look_often: bool) -> None:
+        difference = self.look(case, look_often)
+        if difference is None:
+            return
+        known = self.found.get(difference.signature())
+        if known:
+            known.count += 1
+            if len(case) < len(known.case):
+                difference.count = known.count
+                if self.steady(case, look_often):
+                    self.found[difference.signature()] = difference
+        elif self.steady(case, look_often):
+            self.found[difference.signature()] = difference
+
+    def explore(self, until: float, enough: int) -> None:
+        """Generated cases until the time is up or enough kinds of difference have been found."""
+        while time.monotonic() < until and len(self.found) < enough and self.examined < MOST_EXAMINED:
+            started, made = time.monotonic(), []
+            for _ in range(self.size):
+                case, chosen = self.generator.case()
+                mark = hash(case)
+                if mark not in self.seen:
+                    self.seen.add(mark)
+                    made.append((case, chosen))
+            if not made:
+                self.generator.corpus = self.generator.corpus[-20:]
+                self.size += 50
+                if self.size > 5000:  # the function takes so few inputs that all of them have been tried
+                    return
+                continue
+            olds, news = self.compare([case for case, _ in made])
+            for (case, chosen), old, new in zip(made, olds, news, strict=True):
+                self.generator.learn(chosen, old[1])
+                if (old[2] or new[2]) and "l" not in old[1]:
+                    self.generator.keep(case)
+            spent = time.monotonic() - started
+            self.size = max(10, min(2000, int(self.size * min(2.0, BATCH_SECONDS / max(spent, 0.01)))))
+
+    def still(self, difference: Difference) -> object:
+        """For shrinking: which of the given cases show the same kind of difference."""
+        wanted = difference.signature()
+
+        def check(cases: list[tuple]) -> list[bool]:
+            olds, news = self.both(cases, difference.look_often)
+            shows = []
+            for case, old, new in zip(cases, olds, news, strict=True):
+                close = old[0] != new[0] and "l" not in old[1] and self.look(case, difference.look_often)
+                shows.append(bool(close) and close.signature() == wanted)
+            return shows
+        return check
+
+
+def largest_input(case: tuple) -> int:
+    return max((len(recipe[1]) for step in case for recipe in step_inputs(step)
+                if len(recipe) > 1 and hasattr(recipe[1], "__len__")), default=0)
