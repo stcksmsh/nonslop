@@ -423,6 +423,7 @@ class FakeClaude(Fake):
         self.say: object = {"findings": []}
         self.usage = {"input_tokens": 10_000, "output_tokens": 2_000, "cache_read_input_tokens": 50_000}
         self.seen: list[tuple[dict, dict]] = []
+        self.cut = 0  # how many bytes of an answer arrive before the connection breaks; 0 is all of them
 
     def raw(self, request, parts, body: bytes) -> bool:
         if parts.path == "/v1/models":  # how the settings page asks whether a customer's key works
@@ -434,7 +435,8 @@ class FakeClaude(Fake):
         said = self.say(asked) if callable(self.say) else self.say
         text = said if isinstance(said, str) else json.dumps(said)
         if not asked.get("stream"):
-            self.answer(request, 200, {"type": "message", "content": [{"type": "text", "text": text}], "usage": self.usage})
+            raw = json.dumps({"type": "message", "content": [{"type": "text", "text": text}], "usage": self.usage}).encode()
+            self.send(request, "application/json", raw)
             return True
         events = [("message_start", {"message": {"usage": self.usage | {"output_tokens": 1}}}),
                   *(("content_block_delta", {"index": 0, "delta": {"type": "text_delta", "text": text[at:at + 500]}})
@@ -442,12 +444,16 @@ class FakeClaude(Fake):
                   ("message_delta", {"delta": {"stop_reason": "end_turn"},
                                      "usage": {"output_tokens": self.usage["output_tokens"]}}), ("message_stop", {})]
         raw = "".join(f"event: {kind}\ndata: {json.dumps({'type': kind, **data})}\n\n" for kind, data in events).encode()
+        self.send(request, "text/event-stream", raw)
+        return True
+
+    def send(self, request, kind: str, raw: bytes) -> None:
         request.send_response(200)
-        request.send_header("Content-Type", "text/event-stream")
+        request.send_header("Content-Type", kind)
         request.send_header("Content-Length", str(len(raw)))
         request.end_headers()
-        request.wfile.write(raw)
-        return True
+        request.wfile.write(raw[:self.cut or None])
+        request.close_connection = bool(self.cut)
 
 
 class FakeStripe(Fake):

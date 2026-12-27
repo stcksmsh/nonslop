@@ -1,7 +1,8 @@
 """The only thing a review's container can reach: Claude's API with a real key it never sees, under a spending cap.
 
 A container holds a random token that is worth one review. The gateway swaps in the key, lowers `max_tokens` to what the
-budget still allows, books the most a call can cost before it starts and the real cost once it ends.
+budget still allows, and books the most a call can cost before it starts. Only the counts of a complete answer replace
+that by the real cost: whatever breaks in between, and whoever breaks it, the call stays booked at its maximum.
 """
 import http.client
 import json
@@ -11,6 +12,9 @@ import socketserver
 import sys
 import threading
 import time
+from collections import Counter
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlsplit
 
@@ -29,6 +33,9 @@ PASSED = ("anthropic-version", "anthropic-beta", "user-agent")
 RETURNED = ("content-type", "request-id", "retry-after")
 # These raise the price beyond the plans file, or let Anthropic's servers reach out for the container.
 DROPPED = ("mcp_servers", "container", "speed", "inference_geo", "fallbacks")
+REVIEW_CALLS = 24  # of one review at once; a caller that hung up still counts until the answer is complete
+# Anthropic turned the call away before a model ran. After any other error one may have.
+TURNED_AWAY = (*range(400, 500), 529)
 CLIENT_TOOLS = ("custom", "bash_", "text_editor_", "memory_", "computer_", "tool_search_tool_")
 
 
@@ -62,6 +69,23 @@ def reaches_out(value: object) -> bool:
 class Gateway:
     def __init__(self, service: Service) -> None:
         self.service, self.config, self.db = service, service.config, service.db
+        self.running: Counter[str] = Counter()
+        self.lock = threading.Lock()
+
+    @contextmanager
+    def one_of_few(self, review: str) -> Iterator[None]:
+        """Keeps one review from taking all of the MAX_CALLS that the others need too."""
+        with self.lock:
+            if self.running[review] >= REVIEW_CALLS:
+                raise Refused(429, "rate_limit_error", "This review makes too many calls at once.")
+            self.running[review] += 1
+        try:
+            yield
+        finally:
+            with self.lock:
+                self.running[review] -= 1
+                if not self.running[review]:
+                    del self.running[review]
 
     def token(self, headers) -> dict:
         given = headers.get("x-api-key") or headers.get("authorization", "").removeprefix("Bearer ").strip()
@@ -125,6 +149,7 @@ class Gateway:
             self.db.insert("usage", id=usage, account_id=token["account_id"], review_id=token["review_id"],
                            key_source=token["key_source"], model=body["model"], settled=0, created=time.time(),
                            cost=prompt + round(allowed * price.output))
+            self.total(token["review_id"])
         return usage
 
     def settle(self, usage: str, token: dict, model: str, tokens: dict[str, int]) -> None:
@@ -158,7 +183,7 @@ class Meter:
 
     def __init__(self) -> None:
         self.tokens: dict[str, int] = {}
-        self.rest, self.seen, self.ended = b"", 0, False
+        self.rest, self.ended = b"", False
 
     def count(self, usage: dict) -> None:
         written = usage.get("cache_creation_input_tokens") or 0
@@ -180,20 +205,23 @@ class Meter:
                 event = json.loads(line[5:])
             except ValueError:
                 continue
-            kind = event.get("type")
-            if kind == "message_start":
+            if event.get("type") == "message_start":
                 self.count(event["message"].get("usage") or {})
-            elif kind == "message_delta":
+            elif event.get("type") == "message_delta":
                 self.count(event.get("usage") or {})
-                self.ended = True
-            elif kind == "content_block_delta":
-                self.seen += sum(len(part) for part in event["delta"].values() if isinstance(part, str))
+            elif event.get("type") == "message_stop":
+                self.end()
 
-    def result(self) -> dict[str, int]:
-        """An answer cut off half-way never says what it cost, so its length stands in for the output count."""
-        if not self.ended:
-            self.tokens["output"] = max(self.tokens.get("output", 0), round(self.seen / BYTES_PER_TOKEN))
-        return self.tokens
+    def whole(self, raw: bytes) -> None:
+        """An answer that was not streamed; half of one is no JSON and leaves the price unknown."""
+        try:
+            self.count(json.loads(raw).get("usage") or {})
+        except (ValueError, AttributeError):
+            return
+        self.end()
+
+    def end(self) -> None:
+        self.ended = {"input", "output"} <= self.tokens.keys()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -246,31 +274,42 @@ class Handler(BaseHTTPRequestHandler):
         headers |= gateway.key(token) | {"content-type": "application/json", "accept-encoding": "identity"}
         if "authorization" in headers and "oauth-" not in headers.get("anthropic-beta", ""):
             headers["anthropic-beta"] = ",".join(filter(None, [headers.get("anthropic-beta"), "oauth-2025-04-20"]))
-        if path.endswith("count_tokens"):
-            self.relay(path, headers, body, Meter())
-            return
-        usage, meter = gateway.book(token, body, int(length)), Meter()
-        try:
-            status = self.relay(path, headers, body, meter)
-        except Refused:
-            gateway.drop(usage, token)
-            raise
-        except OSError:
-            gateway.settle(usage, token, body["model"], meter.result())
-            raise
-        if status == 200:
-            gateway.settle(usage, token, body["model"], meter.result())
-        else:
-            gateway.drop(usage, token)
+        with gateway.one_of_few(token["review_id"]):
+            if path.endswith("count_tokens"):
+                self.relay(self.connect(), path, headers, body, Meter())
+                return
+            usage, meter = gateway.book(token, body, int(length)), Meter()
+            try:
+                upstream = self.connect()
+            except Refused:
+                gateway.drop(usage, token)
+                raise
+            status = self.relay(upstream, path, headers, body, meter)
+            if meter.ended:
+                gateway.settle(usage, token, body["model"], meter.tokens)
+            elif status in TURNED_AWAY:
+                gateway.drop(usage, token)
+            else:
+                log.warning("review %s: a call without a price (status %s) stays booked at its maximum", token["review_id"], status)
 
-    def relay(self, path: str, headers: dict, body: dict, meter: Meter) -> int:
-        """Sends the call on and streams the answer back as it comes."""
+    def connect(self) -> http.client.HTTPConnection:
+        """Apart from sending, because a call that never left is the only failure that is surely free."""
         base = urlsplit(self.gateway.config.anthropic_api)
         kind = http.client.HTTPSConnection if base.scheme == "https" else http.client.HTTPConnection
         upstream = kind(base.hostname or "", base.port, timeout=600)
         try:
+            upstream.connect()
+        except OSError as error:
+            raise Refused(502, "api_error", "Claude's API does not answer.") from error
+        return upstream
+
+    def relay(self, upstream: http.client.HTTPConnection, path: str, headers: dict, body: dict, meter: Meter) -> int:
+        """Sends the call on and streams the answer back as it comes. It reads to the end even when the caller has left,
+        because the price comes last."""
+        try:
             try:
-                upstream.request("POST", base.path + path, json.dumps(body).encode(), headers)
+                upstream.request("POST", urlsplit(self.gateway.config.anthropic_api).path + path, json.dumps(body).encode(),
+                                 headers)
                 answer = upstream.getresponse()
             except (OSError, http.client.HTTPException) as error:
                 raise Refused(502, "api_error", "Claude's API does not answer.") from error
@@ -280,21 +319,30 @@ class Handler(BaseHTTPRequestHandler):
                 if answer.headers[name]:
                     self.send_header(name, answer.headers[name])
             self.send_header("Connection", "close")
-            self.end_headers()
+            listening = self.passed_on(self.end_headers)
             streamed = "event-stream" in (answer.headers["content-type"] or "")
             whole = b""
-            while chunk := answer.read1(65536):
-                if streamed:
-                    meter.feed(chunk)
-                else:
-                    whole += chunk
-                self.wfile.write(chunk)
-            if not streamed and answer.status == 200 and path == "/v1/messages":
-                meter.count(json.loads(whole).get("usage") or {})
-                meter.ended = True
+            try:
+                while chunk := answer.read1(65536):
+                    if streamed:
+                        meter.feed(chunk)
+                    else:
+                        whole += chunk
+                    listening = listening and self.passed_on(self.wfile.write, chunk)
+            except (OSError, http.client.HTTPException) as error:
+                log.warning("Claude's API broke off: %s", error)
+            if not streamed and answer.status == 200:
+                meter.whole(whole)
             return answer.status
         finally:
             upstream.close()
+
+    def passed_on(self, write: Callable[..., object], *args: bytes) -> bool:
+        try:
+            write(*args)
+        except OSError:
+            return False
+        return True
 
 
 class Server(socketserver.ThreadingMixIn, HTTPServer):

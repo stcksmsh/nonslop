@@ -4,13 +4,16 @@ plan does to running work. Stripe, GitHub and Claude are fakes.
 Run: python3 tests/test_service_billing.py
 """
 import json
+import socket
+import struct
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from service_checks import check, main
-from service_fakes import FINDING, Browser, FakeStripe, Site, ask
+from service_fakes import FINDING, Browser, FakeStripe, Site, ask, free_port
 
 DAY = 86400
 
@@ -393,17 +396,80 @@ def test_gateway_refusals(work: Path) -> None:
 
 
 def test_model_trouble(work: Path) -> None:
-    """Errors of the model's side cost nothing."""
+    """A call costs nothing only when the model surely did not run; otherwise the most it could cost, or its real price."""
+    from dataclasses import replace
     site, _, olga = company(work)
     told(site, buy(site, olga, 1))
-    _, token = token_for(site)
-    site.claude.trouble["POST /v1/messages"] = [529]
-    check("an overloaded model is passed on", call(site, token, message())[0] == 529)
-    site.claude.trouble["POST /v1/messages"] = ["drop"]
-    check("a lost connection is an error the client repeats", call(site, token, message())[0] in (502, 503, 529))
-    check("neither costs anything", site.db.value("SELECT COALESCE(SUM(cost), 0) AS v FROM usage") == 0,
-          site.db.all("SELECT * FROM usage"))
+    review, token = token_for(site)
+
+    def booked() -> list[tuple[int, int]]:
+        rows = [(row["cost"], row["settled"]) for row in site.db.all("SELECT cost, settled FROM usage")]
+        check("the review's total is the sum of its calls", site.db.value("SELECT cost AS v FROM reviews WHERE id = ?", review)
+              == sum(cost for cost, _ in rows), rows)
+        site.db.run("DELETE FROM usage")
+        site.db.run("UPDATE reviews SET cost = 0")
+        return rows
+
+    call(site, token, message())
+    [(real, settled)] = booked()
+    check("a normal call is settled", settled == 1)
+    for status in (529, 429, 400):
+        site.claude.trouble["POST /v1/messages"] = [status]
+        check(f"{status} is passed on and free", call(site, token, message())[0] == status and booked() == [])
+    address = site.config.anthropic_api
+    site.gateway.RequestHandlerClass.gateway.config = replace(site.config, anthropic_api=f"http://127.0.0.1:{free_port()}")
+    check("a call that never left is free", call(site, token, message())[0] == 502 and booked() == [])
+    site.gateway.RequestHandlerClass.gateway.config = replace(site.config, anthropic_api=address)
+
+    most = 4000 * site.config.prices["claude-opus-5-6"].output
+    for name, trouble in (("a lost connection", "drop"), ("an error after the work", 500), ("a gateway's timeout", 504)):
+        site.claude.trouble["POST /v1/messages"] = [trouble]
+        check(f"{name} is an error the client repeats", call(site, token, message())[0] in (500, 502, 504))
+        rows = booked()
+        check(f"{name} counts at its maximum", len(rows) == 1 and rows[0][0] > most and rows[0][1] == 0, rows)
+    for stream in (False, True):
+        site.claude.cut = 60
+        hang_up(site, token, message(stream=stream), 0)
+        rows = wait_booked(site, booked, settled=False)
+        check(f"an answer that breaks off counts at its maximum, streamed: {stream}",
+              len(rows) == 1 and rows[0][0] > most and rows[0][1] == 0, rows)
+        site.claude.cut = 0
+        site.claude.say = lambda _: (time.sleep(0.5), "x" * 3_000_000)[1]
+        hang_up(site, token, message(stream=stream), 0.1)
+        rows = wait_booked(site, booked, settled=True)
+        check(f"a caller that hangs up pays the real price, streamed: {stream}", rows == [(real, 1)], (rows, real))
+
+    # The gateway dies in the middle of a call: nothing settles it, and nothing may forget it.
+    gate = site.gateway.RequestHandlerClass.gateway
+    small = 200_000
+    _, token = token_for(site, cap=small)
+    gate.book(gate.token({"x-api-key": token}), message(max_tokens=9000), 100)
+    check("the reservation of a killed gateway still counts against the cap", call(site, token, message())[0] == 402)
     site.close()
+
+
+def hang_up(site: Site, token: str, body: dict, wait: float) -> None:
+    """Sends a call and leaves without reading the answer, as hostile code would, or reads it to the end with wait 0."""
+    raw = json.dumps(body).encode()
+    host, _, port = site.config.relay_address.rpartition(":")
+    with socket.create_connection((host, int(port)), 10) as conn:
+        conn.sendall(f"POST /v1/messages HTTP/1.1\r\nHost: x\r\nX-Api-Key: {token}\r\nContent-Length: {len(raw)}\r\n\r\n"
+                     .encode() + raw)
+        if wait:
+            time.sleep(wait)
+            conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        else:
+            while conn.recv(65536):
+                pass
+
+
+def wait_booked(site: Site, booked: Callable[[], list], settled: bool) -> list:
+    """The records once the call has ended in the gateway, which a caller who left cannot see."""
+    stop = time.time() + 10
+    while settled and time.time() < stop and not site.db.one("SELECT id FROM usage WHERE settled = 1"):
+        time.sleep(0.05)
+    time.sleep(0.2)
+    return booked()
 
 
 def test_doctor_on_prices(work: Path) -> None:
