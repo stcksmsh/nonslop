@@ -13,10 +13,12 @@ import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cached_property
+from typing import TypeVar
 
 import defects
 
 FUNCS = defects.FUNCS
+Placed = TypeVar("Placed", bound=ast.stmt | ast.expr | ast.excepthandler)
 
 
 @dataclass
@@ -42,7 +44,7 @@ class Place:
     def line(self, n: int) -> str:
         return self.lines[n - 1] if 0 < n <= len(self.lines) else ""
 
-    def around(self, n: int, kinds: tuple) -> ast.AST | None:
+    def around(self, n: int, kinds: tuple[type[Placed], ...]) -> Placed | None:
         """The innermost node of `kinds` that holds line n."""
         held = [x for x in self.tree if isinstance(x, kinds) and x.lineno <= n <= (x.end_lineno or x.lineno)]
         return max(held, key=lambda x: x.lineno, default=None)

@@ -11,7 +11,7 @@
   secret-in-log       a password or token is written to the log
   unchecked-response  `fetch` and `curl` report no error when the server answers 404 or 500
   changed-props       `sort` and `reverse` change the list the parent component still uses
-  new-timer-each-draw a debounced function made while drawing is a new one every time
+  new-timer-each-draw  a debounced function made while drawing is a new one every time
   dropped-context     Go: work for a request goes on after the request was cancelled
   no-timeout          Go: `http.Get` waits for ever
   split-character     Rust: a text cut at a byte count panics inside a letter such as é
@@ -24,7 +24,7 @@ import ast
 import re
 from collections.abc import Iterator
 
-from defects import JS, Hit, Python, Script, closing, dotted, line_at, own_nodes, touched
+from defects import Hit, Python, Script, closing, dotted, line_at, own_nodes, touched
 
 FLAG = re.compile(r"(?:^|_)(?:ENABLED?|DISABLED?|DEBUG|VERBOSE|ALLOW|USE|TRUST|SKIP|STRICT|DRY_RUN|IS)(?:_|$)|_(?:ON|OFF)$")
 SECRET = r"(?:password|passwd|secret|api_?key|private_?key|(?:access|auth|refresh|bearer|session|reset)_?token)"

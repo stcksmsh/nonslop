@@ -48,6 +48,84 @@ and shows you the list instead of looping forever. Advisory-only findings get a 
 - `near-duplicate-code` (Stop/`check` only): added block that matches existing code after renaming identifiers, numbers and strings (40-token windows, cached per git blob under `.git/slopstop/`). Needs >= 8 lines and >= 4 control-flow keywords, so declarative tables and builder-call runs are not clones.
 - `rs-empty-fn` (ast-grep) now actually fires (the old rule could never match) and skips trait impls, trait defaults and `extern` fns.
 
+**Likely defects (`defects.py`, `traps.py`, `slips.py`, `facts.py`; stdlib only, added lines only, all advisory):**
+each knows one fact and speaks when the changed code needs the opposite to be true.
+- `unknown-attribute`: a method or name the standard library does not have (`Path.read_json`)
+- `mocked-subject`: a test replaces the function it then calls, so it tests its own mock
+- `weak-test`: every assertion only says that something came back
+- `comment-mismatch`: a comment gives another limit, duration, percentage or first page than the code
+- `doc-mismatch`: the documentation names a parameter or a default the function does not have
+- `missing-await`: a coroutine or a promise assertion is started and dropped
+- `missing-interpolation`: `{name}` or `${name}` printed as it stands
+- `unreachable-code`: statements after a return, raise, break or continue
+- `same-branches`: both branches are the same, or a condition repeats itself
+- `unused-import`: TypeScript, JavaScript, Java and Kotlin (ruff does Python)
+- `unused-function`: a new function that nothing in the repository names (whole check only)
+- `effect-no-cleanup`: a React effect that starts a timer or listener and never stops it
+- `unclosed-body`: a Go HTTP response whose body is never closed
+- `stray-file`: a new file that is a tool's output, a note about the work or a second lock file
+- `unit-mismatch`: a value named after one unit goes where another is expected (`timeout=timeout_ms`)
+- `always-true`: a condition no value can change (`x != "a" or x != "b"`, an array as a condition)
+- `never-asserted`: an assertion that cannot run or compares a call with itself
+- `spent-generator`: a generator is read a second time, when it is empty
+- `changed-in-loop`: a list or dict loses items while a loop walks it
+- `unhandled-choice`: a command line option offers a choice that no code looks at
+- `text-sort`: JavaScript sorts numbers as text
+- `month-from-zero`: JavaScript months start at 0
+- `ignored-option`: `fetch` has no `timeout`
+- `lost-in-subshell`: a shell loop behind a pipe sets a variable that is read after it
+- `unread-variable`: a shell variable is set and never read
+- `key-too-short`: a cache key leaves out a parameter the cached value depends on
+- `doc-mismatch`, also: the documentation promises an order or a rounding the code does not do
+- `missing-await`, also: JavaScript: a promise from an async function of the same file is dropped
+- `discarded-result`: a string or array method gives a new value, and the line drops it
+- `not-a-tuple`: `x in ("admin")` looks for letters in one text
+- `lost-path`: joining a path that starts with `/` drops everything before it
+- `wrong-date-format`: minutes where the month belongs, or a pattern of another language
+- `value-in-sql`: a value is written into the text of a query
+- `unread-option`: a parameter such as `dry_run` or `limit` that the function never reads
+- `never-asserted`, also: a test whose only assertions sit in the `catch`, or an `expect` that checks nothing
+- `async-callback`: `.filter(async ...)` tests a promise, which is always true
+- `unawaited-list`: the promises of `map(async ...)` are used as if they were the values
+- `unchanged-state`: React gets the same array back, so it does not draw again
+- `guessable-secret`: a token or password made with a random generator that can be predicted
+- `unread-error`: Go: the error of a call that can fail is dropped
+- `shadowed-variable`: Go: `:=` in an inner block leaves the outer variable empty
+- `defer-in-loop`: Go: files stay open until the function ends
+- `late-wait`: Go: `wg.Add` inside the goroutine it counts
+- `blocking-sleep`: Rust: `thread::sleep` in an async function holds up its thread
+- `lost-exit-code`: shell: a pipe or `local` hides that the command failed
+- `half-await`: a call is awaited in one place of a file and dropped in another (Python)
+- `open-pattern`: input is refused with a pattern that only looks at its start
+- `extra-page`: a page count with one page too many when the last page is full
+- `whole-number`: a share is divided to a whole number before it is multiplied by 100
+- `unlocked-map`: Go: goroutines write to one map without a lock
+- `timer-not-cleared`: a class forgets its interval without stopping it
+- `false-is-true`: `bool("false")` is true, so a flag read from the environment is always on
+- `unsorted-groups`: `itertools.groupby` starts a new group each time the key changes
+- `path-prefix`: `startswith` also accepts a folder beside the allowed one
+- `dropped-timezone`: a time loses its zone and is then read as local time
+- `part-of-duration`: `.seconds` and `subsec_millis` give only a part of a longer time
+- `uncommitted-write`: sqlite3 forgets rows that nobody commits
+- `secret-in-log`: a password or token is written to the log
+- `unchecked-response`: `fetch` and `curl` report no error when the server answers 404 or 500
+- `changed-props`: `sort` and `reverse` change the list the parent component still uses
+- `new-timer-each-draw`: a debounced function made while drawing is a new one every time
+- `dropped-context`: Go: work for a request goes on after the request was cancelled
+- `no-timeout`: Go: `http.Get` waits for ever
+- `split-character`: Rust: a text cut at a byte count panics inside a letter such as é
+- `lost-error`: Go: `:=` in an inner block hides the `err` that is checked after it; Rust: failed items are filtered out of a function that returns `Result`
+
+**Which advice is shown (`advice.py`).** Advisories pass a filter; blocking findings never do. It drops the matches
+that people left alone in [eval/precision](https://github.com/stcksmsh/nonslop/tree/main/eval/precision) (a smoke test without an assertion, `|| true` after `grep`, a `placeholder`
+attribute, a small edit of a file that was large before, a file whose first lines say a tool wrote it), joins repeated
+ruff advice in a file into one line, and puts first the rules people act on.
+
+**Which ruff codes.** `F`, `E722`, `B0`, `BLE`, `S110`, `S112`, `ERA`, `T10` and a few that find bugs (`PLE`, `RUF006`,
+`S113`, ...), plus whatever the project's own ruff configuration selects. A code that only the project selects is
+left out where unchanged lines of the same file already break it, unless ruff can fix it itself. When `block`
+in the configuration names a ruff rule, the wider list of earlier versions applies.
+
 **Tools (used if installed, skipped silently if not; `slop doctor` shows which):**
 
 | Language | Fast (per edit) | Stop |
@@ -73,7 +151,7 @@ imports, blind except, clones) **block**. Everything else is **advisory**: shown
 git clone <your repo> ~/.local/share/slopstop
 ~/.local/share/slopstop/install.sh                 # everything
 ~/.local/share/slopstop/install.sh rust python     # or only some: rust python kotlin web lua shell cpp go shaders
-slop selftest                                      # 35 checks on seeded slop across languages
+slop selftest                                      # seeded slop across languages, and code it must leave alone
 ```
 
 User-wide (every Claude Code session on the machine), with an upgrade-proof path:
@@ -147,6 +225,8 @@ The benchmark lives in the source repository, not in the installed plugin: see
 - Semantic checks are heuristics for Rust and Python (comments/docs/fallbacks also run on other `//`/`#` languages;
   wrappers, traits and variants are Rust/Python only). Narration that paraphrases the code with different
   names (`// add v to the total` beside `acc += v`) is missed.
+- The likely-defect checks find known shapes of a mistake, not mistakes in general: most planted defects of other
+  kinds pass them. Numbers are in eval/precision.
 - `near-duplicate-code` needs structurally identical code; a copy that was restructured is not found.
 - Not detected: docstrings on non-Rust/Python languages, thin wrappers in Kotlin/TS, single-impl interfaces outside Rust.
 - Hooks use `cwd` from the hook input, so they work inside agent git worktrees.

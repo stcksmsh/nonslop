@@ -32,7 +32,7 @@ import ast
 import re
 from collections.abc import Iterator
 
-from defects import JS, Hit, Python, Script, closing, dotted, line_at, own_nodes, tests_of, touched
+from defects import JS, Hit, Python, Script, closing, dotted, line_at, own_nodes, tests_of, text_of, touched
 
 SQL = re.compile(r"\b(?:select\b.+?\bfrom|insert\s+into|update\b.+?\bset|delete\s+from)\b", re.I | re.S)
 VALUE_NEXT = re.compile(r"(?:[=<>]|\blike|\bvalues\s*\(|\bin\s*\()\s*['\"%]*$|'%?$", re.I)
@@ -44,9 +44,9 @@ NEW_TEXT = {"strip", "lstrip", "rstrip", "upper", "lower", "capitalize", "casefo
 
 
 def python_slips(names: Python, added, lines: list[str]) -> Iterator[Hit]:
-    patterns = {n.targets[0].id: n.value.args[0].value for n in names.nodes if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)
+    patterns = {n.targets[0].id: shape for n in names.nodes if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)
                 and isinstance(n.value, ast.Call) and dotted(n.value.func) == "re.compile" and n.value.args
-                and isinstance(n.value.args[0], ast.Constant) and isinstance(n.value.args[0].value, str)}
+                and (shape := text_of(n.value.args[0])) is not None}
     awaited = {ast.unparse(n.value.func) for n in names.nodes if isinstance(n, ast.Await) and isinstance(n.value, ast.Call)
                and isinstance(n.value.func, ast.Attribute)}
     for n in names.nodes:
@@ -61,7 +61,7 @@ def python_slips(names: Python, added, lines: list[str]) -> Iterator[Hit]:
             pattern = isinstance(f, ast.Attribute) and f.attr == "sub" and dotted(f.value) in patterns
             if ast.unparse(f) in awaited:
                 yield ("half-await", n.lineno, f"`{ast.unparse(f)}` is awaited elsewhere in this file, but not here, so this call may never run", "add `await`")
-            elif pure and dotted(f.value) != "os" or pattern or dotted(f) in ("re.sub", "sorted", "os.path.join"):
+            elif pure and ast.unparse(f) != "os.replace" or pattern or dotted(f) in ("re.sub", "sorted", "os.path.join"):
                 yield ("discarded-result", n.lineno, f"`{ast.unparse(f)}` gives back a new value, and this line drops it", "assign the result")
         elif isinstance(n, ast.Compare) and isinstance(n.ops[0], (ast.In, ast.NotIn)):
             c = n.comparators[0]
@@ -72,10 +72,10 @@ def python_slips(names: Python, added, lines: list[str]) -> Iterator[Hit]:
                            f"add the comma: `({c.value!r},)`")
         elif isinstance(n, ast.Call) and re.search(r"(?:^|\.)(?:path\.join|joinpath)$", dotted(n.func)):
             for a in n.args[1:] if dotted(n.func).endswith("path.join") else n.args:
-                if starts_at_root(a):
-                    yield lost_path(a.lineno, a.value)
-        elif isinstance(n, ast.BinOp) and isinstance(n.op, ast.Div) and starts_at_root(n.right):
-            yield lost_path(n.lineno, n.right.value)
+                if part := rooted(a):
+                    yield lost_path(a.lineno, part)
+        elif isinstance(n, ast.BinOp) and isinstance(n.op, ast.Div) and (part := rooted(n.right)):
+            yield lost_path(n.lineno, part)
         elif isinstance(n, ast.BinOp) and isinstance(n.op, ast.Mult) and isinstance(n.left, ast.BinOp) and isinstance(n.left.op, ast.FloorDiv) \
                 and getattr(n.right, "value", None) == 100 and not isinstance(n.left.right, ast.Constant):
             yield whole_number(n.lineno, ast.unparse(n.left))
@@ -92,7 +92,7 @@ def python_slips(names: Python, added, lines: list[str]) -> Iterator[Hit]:
                 if isinstance(v, ast.Constant):
                     before += str(v.value)
                     continue
-                name = ast.unparse(v.value)
+                name = ast.unparse(v.value) if isinstance(v, ast.FormattedValue) else ""
                 if VALUE_NEXT.search(before) and not is_marker(name):
                     yield value_in_sql(v.lineno if v.lineno in added else n.lineno, name)
                     break
@@ -105,8 +105,8 @@ def open_patterns(n: ast.If, patterns: dict[str, str]) -> Iterator[Hit]:
             continue
         f, a = dotted(t.operand.func), t.operand.args
         shape = patterns.get(f.removesuffix(".match")) if f.endswith(".match") and f != "re.match" else \
-            a[0].value if f == "re.match" and isinstance(a[0], ast.Constant) else None
-        if isinstance(shape, str) and re.search(r"(?:\]|\\w|\\d|\))(?:[+*?]|\{\d*,?\d*\})\)?$", shape):
+            text_of(a[0]) if f == "re.match" and a else None
+        if shape and re.search(r"(?:\]|\\w|\\d|\))(?:[+*?]|\{\d*,?\d*\})\)?$", shape):
             yield ("open-pattern", n.lineno, "`match` only looks at the start, so anything may follow a valid beginning", "use `fullmatch`")
 
 
@@ -121,8 +121,10 @@ def whole_number(n: int, share: str) -> Hit:
     return ("whole-number", n, f"`{share}` is cut to a whole number first, so this is 0 for any share under 1", "multiply by 100 before you divide")
 
 
-def starts_at_root(a: ast.AST) -> bool:
-    return isinstance(a, ast.Constant) and isinstance(a.value, str) and bool(re.match(r"/\w", a.value))
+def rooted(a: ast.AST) -> str | None:
+    """The text of a part that starts at the root of the disk."""
+    part = text_of(a)
+    return part if part and re.match(r"/\w", part) else None
 
 
 def lost_path(n: int, part: str) -> Hit:

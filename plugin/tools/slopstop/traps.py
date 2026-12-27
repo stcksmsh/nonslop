@@ -24,7 +24,7 @@ import ast
 import re
 from collections.abc import Iterator
 
-from defects import JS, Hit, Python, Script, closing, dotted, line_at, own_nodes, tests_of, touched
+from defects import JS, Hit, Python, Script, closing, dotted, line_at, own_nodes, tests_of, text_of, touched
 
 # --------------------------------------------------------------------------- units in names
 
@@ -63,7 +63,7 @@ def text_units(code: str, added) -> Iterator[Hit]:
             yield unit_hit(n, m[3], b, m[1], a)
 
 
-def unit_hit(n: int, value: str, has: str, target: str, wants: str) -> Hit:
+def unit_hit(n: int, value: str, has: str | None, target: str, wants: str | None) -> Hit:
     return "unit-mismatch", n, f"`{value}` holds {has}, but `{target}` takes {wants}", f"convert it to {wants} first"
 
 
@@ -73,7 +73,7 @@ SECONDS = re.compile(r"(?:^|\.)(?:sleep|wait_for|urlopen|settimeout|create_conne
 
 def python_units(names: Python, added) -> Iterator[Hit]:
     for node in names.nodes:
-        pairs: list[tuple[str, ast.AST]] = []
+        pairs: list[tuple[str, ast.expr]] = []
         if isinstance(node, ast.Assign) and len(node.targets) == 1:
             pairs = [(dotted(node.targets[0]), node.value)]
         elif isinstance(node, ast.Call):
@@ -97,7 +97,7 @@ JS_TIMER = re.compile(r"(?<![\w$])(?:setTimeout|setInterval|AbortSignal\.timeout
 def go_units(code: str, added) -> Iterator[Hit]:
     for m in GO_DURATION.finditer(code):
         has = unit(m[2])
-        if not m[1] and not m[3] and differ("nanoseconds", has) and (n := line_at(code, m.start())) in added:
+        if has and not m[1] and not m[3] and differ("nanoseconds", has) and (n := line_at(code, m.start())) in added:
             line = code.splitlines()[n - 1]
             if not re.search(r"\btime\.(?:Nano|Micro|Milli)?(?:second|Second|Minute|Hour)s?\b", line):
                 yield ("unit-mismatch", n, f"`{m[2]}` holds {has}, but a bare `time.Duration` counts nanoseconds",
@@ -319,18 +319,18 @@ def unhandled_choices(names: Python, added) -> Iterator[Hit]:
         given = {k.arg: k.value for k in call.keywords}
         options = given.get("choices")
         if not isinstance(options, (ast.List, ast.Tuple)) or not touched(call, added) \
-                or not all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in options.elts):
+                or None in (offered := [text_of(e) for e in options.elts]):
             continue
-        flags = [a.value for a in call.args if isinstance(a, ast.Constant) and isinstance(a.value, str)]
-        dest = (given["dest"].value if isinstance(given.get("dest"), ast.Constant)
-                else next((f for f in flags if f.startswith("--")), flags[0] if flags else "").lstrip("-").replace("-", "_"))
+        flags = [f for a in call.args if (f := text_of(a))]
+        dest = (text_of(given.get("dest"))
+                or next((f for f in flags if f.startswith("--")), flags[0] if flags else "").lstrip("-").replace("-", "_"))
         used = [n for n in names.nodes if isinstance(n, ast.Attribute) and n.attr == dest]
         compared = [n.left for n in names.nodes if isinstance(n, ast.Compare) and isinstance(n.ops[0], (ast.Eq, ast.NotEq))]
         if not used or any(not any(u is c for c in compared) for u in used):
             continue  # handed on: another place may look at it
         default = getattr(given.get("default"), "value", None)
-        left = [e.value for e in options.elts if texts.count(e.value) == 1 and e.value != default]
-        if left and len(left) < len(options.elts) - (default is None):
+        left = [o for o in offered if o is not None and texts.count(o) == 1 and o != default]
+        if left and len(left) < len(offered) - (default is None):
             yield ("unhandled-choice", call.lineno, f"offers `{left[0]}`, but no code looks for it, so it does what the default does",
                    f"handle `{left[0]}`, or take it out of the choices")
 
@@ -353,8 +353,8 @@ def promises(names: Python, added) -> Iterator[Hit]:
             turned = any(k.arg == "reverse" and getattr(k.value, "value", True) for k in sorts[0].keywords)
             other = re.search(r"-\w|cmp_to_key|ORDER BY", body) or any(
                 re.search(r"\breverse(?:d)?\b|\[::-1\]", ast.unparse(s)) and sorts[0] not in ast.walk(s) for s in fn.body[1:])
-            if not other and turned != bool(DOWN.search(doc)):
-                said = (DOWN.search(doc) or UP.search(doc))[0]
+            if not other and turned != bool(DOWN.search(doc)) and (words := DOWN.search(doc) or UP.search(doc)):
+                said = words[0]
                 yield ("doc-mismatch", sorts[0].lineno, f"the documentation says \"{said}\", but this sorts the other way round",
                        "add `reverse=True`" if not turned else "drop `reverse=True`, or correct the text")
         if re.search(r"\bround(?:ed|s)?\b.{0,20}\bnearest\b|\bto the nearest\b", doc, re.I):
@@ -376,11 +376,11 @@ def short_keys(names: Python, added) -> Iterator[Hit]:
         if len(params) < 2 or not touched(fn, added):
             continue
         nodes = list(own_nodes(fn))
-        put = [n for n in nodes if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Subscript)
-               and re.search(r"cache|memo", dotted(n.targets[0].value), re.I) and isinstance(n.targets[0].slice, ast.Name)]
+        put = [(t.slice.id, dotted(t.value), n.lineno) for n in nodes if isinstance(n, ast.Assign) and isinstance(t := n.targets[0], ast.Subscript)
+               and re.search(r"cache|memo", dotted(t.value), re.I) and isinstance(t.slice, ast.Name)]
         if len(put) != 1:
             continue
-        key, where = put[0].targets[0].slice.id, dotted(put[0].targets[0].value)
+        key, where, stored_at = put[0]
         made = [n for n in nodes if isinstance(n, ast.Assign) and dotted(n.targets[0]) == key]
         if len(made) > 1 or not made and key not in params:
             continue
@@ -402,7 +402,7 @@ def short_keys(names: Python, added) -> Iterator[Hit]:
         gives = any(isinstance(n, ast.Return) and n.value and (where in ast.unparse(n.value) or held & {
             x.id for x in ast.walk(n.value) if isinstance(x, ast.Name)}) for n in nodes)
         if looked_up and gives and left:
-            n = made[0].lineno if made else put[0].lineno
+            n = made[0].lineno if made else stored_at
             yield ("key-too-short", n, f"the cache key leaves out `{left[0]}`, so a call with another `{left[0]}` gets the wrong value",
                    f"put `{left[0]}` into the key")
 

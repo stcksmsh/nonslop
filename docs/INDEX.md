@@ -29,6 +29,12 @@ Start here. Pick the group, read the **Covers** and **Read when** cells, and ope
 | [docs/reference/compatibility.md](reference/compatibility.md) | the complete list of the stable and experimental surface (commands, hooks, skills, agents, `.nonslop.toml` keys, environment variables, exit codes) and the versioning policy; tests/test_surface.py checks it against the code. | you add, rename or remove a command, hook, config key or environment variable, or need to know whether a behavior may change in a release. | `tests/test_surface.py`, `plugin/hooks/hooks.json`, `plugin/cli/nonslop`, `plugin/scripts/*.py`, `plugin/templates/nonslop.toml`, `plugin/templates/nonslop.reference.toml`, `plugin/.claude-plugin/plugin.json`, `plugin/skills/*/SKILL.md`, `plugin/agents/*.md`, `plugin/tools/slopstop/slop.py`, `plugin/templates/settings.json` |
 | [docs/reference/smoke-eval.md](reference/smoke-eval.md) | the smoke eval suite in plugin/evals/ (what each case plants and which hook it targets), the commands for a capped cheap run and a full run with `claude plugin eval`, how to read cost and tokens per case, an estimated cost per case, what the smoke cannot show, and how to check which credential a run used. | you run, change or add a smoke eval case, or read the result of a smoke run. | `plugin/evals/**`, `tests/test_evals.py` |
 
+## Tools
+
+| Doc | Covers | Read when | Code |
+|---|---|---|---|
+| [docs/tools/checks.md](tools/checks.md) | what the slop checks tell you after an edit and in a full check, which findings block and which only advise, how to quiet or raise one, and what they miss. | a finding surprises you, you want to change which checks run, or you need to know how far to trust them. | `plugin/tools/slopstop/*.py`, `eval/precision/*.py`, `tests/test_checks_*.py` |
+
 ## Decisions
 
 | Doc | Covers | Read when | Code |

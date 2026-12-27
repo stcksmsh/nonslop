@@ -148,6 +148,10 @@ def value_type(node: ast.AST | None, names: Python, known: dict[str, str | None]
     return None
 
 
+def text_of(node: ast.AST | None) -> str | None:
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+
+
 def own_nodes(fn: ast.AST) -> Iterator[ast.AST]:
     """The nodes of one function without those of functions and classes inside it."""
     todo = list(ast.iter_child_nodes(fn))
@@ -169,7 +173,7 @@ def local_types(fn: ast.AST, names: Python) -> dict[str, str | None]:
                 "Path" if isinstance(ann, ast.Attribute) and ann.attr == "Path" and isinstance(ann.value, ast.Name)
                 and names.modules.get(ann.value.id) == "pathlib" else None)
         known.update({x.arg: None for x in (a.vararg, a.kwarg) if x})
-    nodes = sorted((n for n in own_nodes(fn) if hasattr(n, "lineno")), key=lambda n: (n.lineno, n.col_offset))
+    nodes = sorted((n for n in own_nodes(fn) if isinstance(n, (ast.stmt, ast.expr))), key=lambda n: (n.lineno, n.col_offset))
     plain: dict[int, str | None] = {}
     for node in nodes:
         if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
@@ -208,13 +212,13 @@ def guarded_names(names: Python) -> set[str]:
     for node in names.nodes:
         inside: list[ast.AST] = []
         if isinstance(node, ast.Call) and dotted(node.func) in ("hasattr", "getattr") and len(node.args) > 1:
-            out |= {node.args[1].value} if isinstance(node.args[1], ast.Constant) else set()
+            out |= {str(c.value) for c in node.args[1:2] if isinstance(c, ast.Constant)}
         elif isinstance(node, ast.Try) and any("AttributeError" in ast.dump(h.type) for h in node.handlers if h.type):
             inside = [node]
         elif isinstance(node, ast.If) and re.search(r"version_info|platform|'os'.*'name'", ast.dump(node.test)):
             inside = [node]
         elif isinstance(node, (ast.Assign, ast.Delete)):
-            inside = node.targets
+            inside = [*node.targets]
         out |= {n.attr for i in inside for n in ast.walk(i) if isinstance(n, ast.Attribute)}
     return out
 
@@ -250,7 +254,7 @@ def unknown_attributes(names: Python, added) -> Iterator[Hit]:
     yield from (hit for attr, hit in found if attr not in guarded)
 
 
-def touched(node: ast.AST, added) -> bool:
+def touched(node: ast.stmt | ast.expr, added) -> bool:
     return any(n in added for n in range(node.lineno, (node.end_lineno or node.lineno) + 1))
 
 
@@ -292,9 +296,9 @@ def tests_of(names: Python, added) -> list[ast.FunctionDef | ast.AsyncFunctionDe
     return [f for f in names.functions if f.name.startswith("test") and touched(f, added)]
 
 
-def asserted(fn: ast.AST) -> list[ast.AST]:
+def asserted(fn: ast.AST) -> list[ast.expr]:
     """What each assertion of a test looks at; a call named like an assertion counts as one."""
-    out: list[ast.AST] = []
+    out: list[ast.expr] = []
     for n in own_nodes(fn):
         if isinstance(n, ast.Assert):
             out.append(n.test)
@@ -652,8 +656,9 @@ class Script:
                 i = len(text) if end < 0 else end + 2
                 hidden.append((at, i))
             elif token == "/":
-                i = JS_REGEX.match(text, m.start(1)).end()
-                quoted.append((m.start(1) + 1, i - 1))
+                if r := JS_REGEX.match(text, m.start(1)):
+                    i = r.end()
+                    quoted.append((m.start(1) + 1, i - 1))
             elif token in "'\"":
                 if s := JS_QUOTED[token].match(text, at):  # none: an apostrophe in JSX text
                     i = s.end()
@@ -662,10 +667,10 @@ class Script:
             elif token == "{":
                 stack.append(False)
             elif token == "`" or (stack and stack.pop()):
-                t = JS_TEMPLATE.match(text, i)
-                hidden.append((i, t.end()))
-                i = t.end() + 1
-                if text.startswith("${", t.end()):
+                end = t.end() if (t := JS_TEMPLATE.match(text, i)) else i
+                hidden.append((i, end))
+                i = end + 1
+                if text.startswith("${", end):
                     stack.append(True)
                     i += 1
         self.quoted = blanked(text, hidden)

@@ -585,3 +585,31 @@ multi-line match does not repeat it.
 
 `README.md`: the hook table. The cases are in nonslop's `tests/test_quiet_warnings.py`; `selftest.py` is
 unchanged, as no rule changed.
+
+## 2026-12-27: advice about code that is likely wrong, and less advice people leave alone
+
+Measured on public AI-written pull requests, see nonslop's `eval/precision/README.md`. No blocking rule changed.
+
+`defects.py`, `traps.py`, `slips.py`, `facts.py`: new, all advisory. Each check reads the changed file (Python,
+JavaScript, TypeScript, Go, Rust, shell) and compares it with one fact: what a name can do, what a comment beside
+it promises, what a library documents. The docstring of each file lists its checks. They ask about the added
+lines only and say nothing about a file they cannot parse.
+
+`advice.py`: new. Drops the matches of an advisory that people left as they were (a smoke test without an
+assertion, `|| true` after `grep`, a `placeholder` attribute, a file that was large before, a file whose header
+says a tool wrote it), joins repeated ruff advice in a file into one line with the command that fixes it, and
+puts the rules people act on first, so that a cut at `max_findings` loses the least. It is never given a
+blocking finding to drop.
+
+`slop.py`: `defect_findings` and `judged_advice` call them. Ruff no longer adds `T20`, `ARG`, `PIE`, `C901`,
+`RET504`, `SIM` and `B9` of its own accord, and runs with this list alone when no ruff configuration of the
+project selects codes, because newer ruff versions select hundreds by default; a project that selects them still
+gets them, except a code its own unchanged lines already break. A project whose `block` names a ruff rule keeps
+the earlier list. New: `PLE`, `PLR0124`, `PLW0127`, `PLW0129`, `RUF006`, `S113`, `ASYNC210`, `ASYNC251`. Ruff
+findings carry a hint. A finding has `also`, the other lines of a joined one; it is in `--json`. `split_line` is
+cached, which halves the time of a check on a large change.
+
+`selftest.py`: `advised` seeds each new check with the wrong code and its corrected twin, on which nothing may be
+said; `quiet` seeds each match that is no longer reported. Both fail on the code before this change.
+
+`README.md`: the new checks, the ruff list and the file that sorts advice.

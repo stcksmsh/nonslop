@@ -154,4 +154,4 @@ def body(work: Path) -> None:
 
 
 if __name__ == "__main__":
-    sys.exit(run("checks-eval-", body, lambda: tuple(results)))
+    sys.exit(run("checks-eval-", body, lambda: (results[0], results[1])))

@@ -2620,7 +2620,8 @@ def defect_findings(root: Path, diffs: dict[str, FileDiff], live: list[str], fas
             for rule, n, msg, hint in defects.defect_checks(p, lang, diffs[p].added, lines, is_test_path(p),
                                                             None if fast else uses):
                 out.append(Finding(rule, p, n, msg, sev="warn", hint=hint, text=lines[n - 1] if n <= len(lines) else ""))
-        except Exception as e:  # a bug in a heuristic must never wedge the agent
+        except (ArithmeticError, AttributeError, LookupError, OSError, RuntimeError, SyntaxError, TypeError, ValueError) as e:
+            # a file one check cannot read must not hide what the others say
             print(f"slop: defect checks failed on {p}: {e}", file=sys.stderr)
     return out
 
