@@ -6,7 +6,6 @@ position: `[first, last]` in the list of pieces.
 """
 from __future__ import annotations
 
-import ipaddress
 import json
 import os
 import re
@@ -18,6 +17,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from zlib import crc32
 
+from undo_requests import this_computer
 from undo_restore import RestoreError
 from undo_store import CHUNK, Entry, Store, StoreError, pack, unpack
 
@@ -52,19 +52,6 @@ class Address:
     @property
     def local(self) -> bool:
         return self.host.startswith("/") or this_computer(self.host)
-
-
-def this_computer(host: str) -> bool:
-    """Whether a host is this computer itself. A name decides nothing: 127.db.example.com is somebody's server."""
-    host = host.strip("[]").rstrip(".").lower()
-    if host == "localhost" or host.endswith(".localhost"):
-        return True
-    try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
-        return False
-    address = getattr(address, "ipv4_mapped", None) or address
-    return address.is_loopback or address.is_unspecified
 
 
 def listening(port: int) -> str:

@@ -37,20 +37,49 @@ HELD = [
     # what it stands in does not matter
     "cd infra && terraform destroy", "if true; then npm publish; fi", "echo $(aws s3 rb s3://b)", "sudo -E npm publish",
     "bash -c 'npm publish'", "env X=1 npm publish", "make && npm publish", "npm test; cargo publish &",
+    # any change at a service counts, not only what is called a delete
+    "curl -X POST https://api.stripe.com/v1/refunds -d charge=ch_1", "curl -d channel=C1 -d ts=1.2 https://slack.com/api/chat.delete",
+    "curl https://api.shop.com/graphql -d '{\"query\":\"mutation { productDelete(id:1) { ok } }\"}'",
+    "curl -X POST https://api.sendgrid.com/v3/mail/send --json @mail.json", "curl -X POST https://api.example.com/x",
+    "curl -X PATCH https://api.github.com/repos/a/b -d '{\"private\":false}'", "curl -T a.zip https://files.example.com/a.zip",
+    "curl -X DELETE https://127.db.example.com/x", "curl -X DELETE http://localhost.example.com/x", "curl -K request.txt",
+    "API=https://api.example.com; curl -X POST $API/x", "curl -X POST \"$API/x\"", "wget --post-data=a=1 https://api.example.com/x",
+    "http https://api.example.com/x name=1", "aws s3 cp a s3://b/a --acl public-read", "aws lambda invoke --function-name f out",
+    "gcloud run services update web --image x", "az vm start -n x", "kubectl apply -f x.yaml", "helm upgrade web ./chart",
+    "heroku config:set A=1", "stripe refunds create --charge ch_1", "gh api repos/a/b -X PATCH -F private=false",
+    "gh repo edit a/b --visibility public", "gh pr merge 3 --squash", "gh workflow run deploy.yml", "uvx twine upload dist/*",
+    "gh api graphql -f query='mutation { deleteIssue(input: {}) { x } }'",
+    "PGHOST=db.example.com psql -c 'drop table t'", "export PGHOST=db.example.com; psql -c 'delete from t'",
+    "psql 'host=db.example.com dbname=a' -c 'update t set a=1'", "psql -h 127.db.example.com -c 'drop table t'",
+    "PGSERVICE=prod psql -f change.sql", "psql postgres://u@db.example.com/a < change.sql", "dropdb -h db.example.com app",
+    "mongosh db.example.com/app --eval 'db.a.insertOne({})'", "redis-cli -h cache.example.com set get x",
+    "python3 -c \"import requests; requests.post('https://api.stripe.com/v1/refunds')\"",
     # the person's own decisions
+    "python3 -c \"import os; os.system('nonslop undo approve 1')\"", "sqlite3 ~/.local/state/nonslop/undo/x/ledger.db",
     "nonslop undo approve 1", "python3 plugin/tools/undo/undo_cli.py approve 1", "nonslop undo clean --everything -y",
 ]
 FREE = [
     "ls", "npm test", "npm install", "npm run publish-docs", "npm publish --dry-run", "cargo publish --dry-run", "terraform plan",
-    "terraform destroy --help", "aws s3 ls", "aws s3 cp a s3://b/a", "aws ec2 describe-instances", "kubectl get pods",
+    "terraform destroy --help", "aws s3 ls", "aws s3 cp s3://b/a .", "aws ec2 describe-instances", "kubectl get pods",
     "kubectl delete pod x --dry-run=client", "docker build .", "docker rm x", "git push", "git push origin main",
     "git push -u origin topic", "gh pr create", "gh release list", "gh api repos/me/x",
-    "curl https://api.example.com/DELETE", "curl -X POST https://api.example.com/x", "curl -X DELETE http://localhost:8000/x",
+    "curl https://api.example.com/DELETE","curl -X DELETE http://localhost:8000/x",
     "curl -XDELETE http://127.0.0.1:3000/items/1", "http DELETE :8000/items/1", "psql -c 'drop table t'",
     "psql -h localhost -c 'drop table t'", "psql postgres://u@127.0.0.1/app -c 'delete from t'", "psql -h /tmp/s -c 'drop table t'",
     "ssh prod uptime", "rsync -a --delete a/ b/", "echo npm publish", "grep -r 'terraform destroy' docs",
     "git commit -m 'explain npm publish'", "cat > notes.md <<'EOF'\nnpm publish\nEOF", "rm -r build", "nonslop undo list",
-    "nonslop undo last -y", "python3 -c 'print(1)'",
+    "nonslop undo last -y", "python3 -c 'print(1)'", "echo nonslop undo approve 1",
+    # known to read, or to be taken back easily, or on this computer
+    "curl -sS -o out.json -H 'Authorization: Bearer x' https://api.example.com/v1/x?delete=1", "curl -G -d q=1 https://api.example.com/x",
+    "curl https://api.example.com/graphql -d '{\"query\":\"{ product(name: \\\"mutation\\\") { id } }\"}'",
+    "curl -X POST http://localhost:3000/x -d a=1", "API=http://localhost:3000; curl -X POST $API/x", "http :8000/x a=1",
+    "curl https://auth.example.com/oauth/token -d grant_type=client_credentials", "gcloud --project p compute instances list",
+    "az vm list -o table", "gcloud config set project x", "heroku pg:info", "heroku config", "firebase emulators:start",
+    "wrangler dev", "helm template ./chart", "stripe listen", "gh pr edit 3 --body x", "gh issue comment 3 -b x", "gh run view 3",
+    "gh api graphql -f query='query { viewer { login } }'", "kubectl -n prod logs web", "PGHOST=localhost psql -c 'drop table t'",
+    "psql -h db.example.com -c 'select * from t'", "redis-cli -h cache.example.com get x",
+    "mongosh db.example.com/app --eval 'db.a.find().limit(3)'", "python3 -c \"client.post('/items', json={})\"",
+    "python3 -c \"import requests; requests.post('http://localhost:80/x')\"",
 ]
 
 
@@ -70,6 +99,7 @@ def test_words() -> None:
     stopped = [command for command in FREE if held(command)]
     check(f"{len(FREE)} harmless ones are not", not stopped, "\n      ".join(stopped))
     tools = {"mcp__shop__delete_product": 1, "mcp__mail__sendMessage": 1, "mcp__github__merge_pull_request": 1,
+             "mcp__chat__post_message": 1, "mcp__pay__get_refund": 0,
              "mcp__shop__list_products": 0, "mcp__docs__undelete": 0, "mcp__db__get_deleted": 0, "Edit": 0}
     wrong = [tool for tool, wanted in tools.items()
              if (undo_hold.outside({"tool_name": tool, "tool_input": {"id": 7}}) is not None) != bool(wanted)]

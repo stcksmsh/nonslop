@@ -5,6 +5,7 @@ The API, its certificate and the network's own proxy are all made here; nothing 
 import contextlib
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -20,9 +21,19 @@ from harness import run
 from undo_lab import PY, UNDO, Project
 
 import undo_gateway
+import undo_requests
 
 passed = failed = 0
 HOST = "api.example.test"       # the proxy below knows it; no name server does
+RAW = r"""
+import base64, http.client, os, socket, ssl
+from urllib.parse import urlsplit
+proxy = urlsplit(os.environ["http_proxy"])
+login = "Basic " + base64.b64encode(f"{proxy.username}:{proxy.password}".encode()).decode()
+KEY = f"Proxy-Authorization: {login}\r\n".encode()
+def reach():
+    return socket.create_connection(("127.0.0.1", proxy.port))
+"""     # the start of the scripts that speak to the gateway byte by byte
 
 
 def check(label: str, ok: bool, detail: object = "") -> None:
@@ -61,7 +72,7 @@ class Api(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    do_GET = do_POST = do_PUT = do_DELETE = anything
+    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = anything
 
     def log_message(self, *_: object) -> None:
         pass
@@ -144,9 +155,9 @@ def test_requests(w: World) -> None:
         url = f"{scheme}://{HOST}"
         done = w.run(*curl, f"{url}/items?a=1")
         check(f"{scheme}: a read goes through", done.stdout == "GET /items?a=1 0" and not done.stderr, done)
-        done = w.run(*curl, "--data-binary", f"@{w.p.write('post', 'x' * 200_000)}", f"{url}/items")
-        check(f"{scheme}: a large post too", done.stdout == "POST /items 200000", done)
-        done = w.run(*curl, "-H", "Transfer-Encoding: chunked", "--data-binary", f"@{w.p.write('post', 'y' * 150_000)}", f"{url}/items")
+        done = w.run(*curl, "--data-binary", f"@{w.p.write('post', 'x' * 200_000)}", f"{url}/items", say="approve")
+        check(f"{scheme}: a large post after a yes", done.stdout == "POST /items 200000", done)
+        done = w.run(*curl, "-H", "Transfer-Encoding: chunked", "--data-binary", f"@{w.p.write('post', 'y' * 150_000)}", f"{url}/items", say="approve")
         check(f"{scheme}: and one in chunks", done.stdout == "POST /items 150000", done)
         done = w.run(*curl, "-o", str(w.p.root / "big"), "-w", "%{size_download}", f"{url}/big")
         check(f"{scheme}: and a large answer", done.stdout == "3000000", done)
@@ -156,15 +167,20 @@ def test_requests(w: World) -> None:
         done = w.run(*curl, "-X", "DELETE", "-H", "Authorization: Bearer geheim", f"{url}/items/7?token=geheim2&b=1", say="refuse")
         check(f"{scheme}: a refused DELETE is not sent", "nobody allowed" in done.stdout and not Api.seen, (done, Api.seen))
         check(f"{scheme}: the person sees the exact request, without the login data",
-              f"DELETE {url}/items/7?token=[hidden]&b=1" in w.request and "geheim" not in w.request + done.stderr, w.request)
+              f"DELETE {url}/items/7?token=[hidden]&b=[hidden]" in w.request and "geheim" not in w.request + done.stderr, w.request)
         done = w.run(*curl, "-X", "DELETE", f"{url}/items/8", say="approve")
         check(f"{scheme}: an approved one is sent once", done.stdout == "DELETE /items/8 0"
               and Api.seen == [("DELETE", "/items/8", 0)], (done, Api.seen))
-    strict = f"""
-import os, socket, ssl
+        Api.seen.clear()
+        done = w.run(*curl, "-X", "PATCH", "-d", '{"private": false, "note": "geheim3"}', f"{url}/repos/a/b", say="refuse")
+        check(f"{scheme}: a refused PATCH is not sent and shows its names only", not Api.seen and "nobody allowed" in done.stdout
+              and "private" in w.request and "geheim" not in w.request + done.stderr, (done, w.request, Api.seen))
+        done = w.run(*curl, "-d", '{"query": "{ shop { name } }"}', f"{url}/graphql")
+        check(f"{scheme}: a post that is known to read goes through", done.stdout.startswith("POST /graphql"), done)
+    strict = RAW + f"""
 for path in ("/open", "/cut"):
-    s = socket.create_connection(("127.0.0.1", int(os.environ["https_proxy"].rpartition(":")[2])))
-    s.sendall(b"CONNECT {HOST}:443 HTTP/1.1\\r\\n\\r\\n"); s.recv(9999)
+    s = reach()
+    s.sendall(b"CONNECT {HOST}:443 HTTP/1.1\\r\\n" + KEY + b"\\r\\n"); s.recv(9999)
     t = ssl.create_default_context().wrap_socket(s, server_hostname="{HOST}", suppress_ragged_eofs=False)
     t.sendall(("GET " + path + " HTTP/1.1\\r\\nHost: {HOST}\\r\\n\\r\\n").encode())
     try:
@@ -196,16 +212,15 @@ except urllib.error.HTTPError as error:
           and "DELETE" not in str(Api.seen), (done, Api.seen))
     done = w.run(PY, "clean_up.py", say="approve")
     check("and sent after a yes", "DELETE /volumes/1" in done.stdout, done)
-    keep = f"""
-import http.client
-c = http.client.HTTPConnection("127.0.0.1", int(__import__("os").environ["http_proxy"].rpartition(":")[2]))
-c.request("GET", "http://{HOST}/one"); print(c.getresponse().read())
-c.sock and c.sock.sendall(b"DELETE http://{HOST}/two HTTP/1.1\\r\\nHost: {HOST}\\r\\n\\r\\n")
-raw = __import__("socket").create_connection(("127.0.0.1", c.port))
-raw.sendall(b"GET http://{HOST}/three HTTP/1.1\\r\\nHost: {HOST}\\r\\n\\r\\nDELETE http://{HOST}/four HTTP/1.1\\r\\nHost: {HOST}\\r\\n\\r\\n")
+    keep = RAW + f"""
+c = http.client.HTTPConnection("127.0.0.1", proxy.port)
+c.request("GET", "http://{HOST}/one", headers={{"Proxy-Authorization": login}}); print(c.getresponse().read())
+c.sock and c.sock.sendall(b"DELETE http://{HOST}/two HTTP/1.1\\r\\nHost: {HOST}\\r\\n" + KEY + b"\\r\\n")
+raw = reach()
+raw.sendall(b"GET http://{HOST}/three HTTP/1.1\\r\\nHost: {HOST}\\r\\n" + KEY + b"\\r\\nDELETE http://{HOST}/four HTTP/1.1\\r\\nHost: {HOST}\\r\\n" + KEY + b"\\r\\n")
 while raw.recv(9999): pass
-raw = __import__("socket").create_connection(("127.0.0.1", c.port))
-raw.sendall(b"POST http://{HOST}/five HTTP/1.1\\r\\nContent-Length: 3\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n0\\r\\n\\r\\n")
+raw = reach()
+raw.sendall(b"POST http://{HOST}/five HTTP/1.1\\r\\n" + KEY + b"Content-Length: 3\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n0\\r\\n\\r\\n")
 print(raw.recv(9999))
 """
     Api.seen.clear()
@@ -215,38 +230,60 @@ print(raw.recv(9999))
     check("a body of unclear length is refused, and the program is told", "400 Bad Request" in done.stdout
           and "length is not clear" in done.stdout, done)
     Api.seen.clear()
-    sneaky = f"""
-import os, socket
+    sneaky = RAW + f"""
 def send(raw):
-    s = socket.create_connection(("127.0.0.1", int(os.environ["http_proxy"].rpartition(":")[2])))
+    s = reach()
     s.sendall(raw); s.shutdown(socket.SHUT_WR)
     got = b""
     while part := s.recv(9999): got += part
     print(got)
-hidden = b"DELETE http://{HOST}/six HTTP/1.1\\r\\nHost: {HOST}\\r\\n\\r\\n"
-send(b"GET http://{HOST}/up HTTP/1.1\\r\\nHost: {HOST}\\r\\nUpgrade: x\\r\\nConnection: upgrade\\r\\n\\r\\n" + hidden)
-send(b"GET http://{HOST}/lf HTTP/1.1\\r\\nA: b\\n\\n" + hidden)
-send(b"POST http://{HOST}/size HTTP/1.1\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n0x0\\r\\n\\r\\n" + hidden)
+hidden = b"DELETE http://{HOST}/six HTTP/1.1\\r\\nHost: {HOST}\\r\\n" + KEY + b"\\r\\n"
+send(b"GET http://{HOST}/up HTTP/1.1\\r\\n" + KEY + b"Host: {HOST}\\r\\nUpgrade: x\\r\\nConnection: upgrade\\r\\n\\r\\n" + hidden)
+send(b"GET http://{HOST}/lf HTTP/1.1\\r\\n" + KEY + b"A: b\\n\\n" + hidden)
+send(b"POST http://{HOST}/size HTTP/1.1\\r\\n" + KEY + b"Transfer-Encoding: chunked\\r\\n\\r\\n0x0\\r\\n\\r\\n" + hidden)
 """
     done = w.run(PY, "-c", sneaky)
     check("nor behind an upgrade the server ignores, a bare line break or an odd chunk size", "DELETE" not in str(Api.seen)
           and "GET /up" in done.stdout and done.stdout.count("400 Bad Request") == 2, (done, Api.seen))
 
 
+def test_strangers(w: World) -> None:
+    """Another user of this computer who finds the port."""
+    Api.seen.clear()
+    w.net.targets.clear()
+    done = w.run(PY, "-c", RAW + f"""
+for wrong in (b"", b"Proxy-Authorization: Basic bm9uc2xvcDp4\\r\\n", KEY[:-6] + b"\\r\\n"):
+    for ask in (b"CONNECT {HOST}:443", b"GET http://{HOST}/stranger"):
+        s = reach(); s.sendall(ask + b" HTTP/1.1\\r\\n" + wrong + b"\\r\\n")
+        print(s.recv(9999).decode().splitlines()[0])
+""")
+    check("without this run's own key nobody gets through", done.stdout == "HTTP/1.1 407 Proxy Authentication Required\n" * 6
+          and not Api.seen and not w.net.targets, (done, w.net.targets))
+
+
 def test_rules() -> None:
     def judged(method: str, host: str, target: str = "/", body: bytes = b"", **headers: str) -> bool:
         named = [(key.replace("_", "-"), value) for key, value in headers.items()]
-        return bool(undo_gateway.reason_to_hold(undo_gateway.Request(method, target, "HTTP/1.1", named), host, body))
+        return bool(undo_requests.change(method, f"https://{f'[{host}]' if ':' in host else host}{target}", body, named))
 
     held = [("DELETE", "a.example"), ("DELETE", "2001:db8::1"), ("PUT", "registry.npmjs.org", "/x"), ("POST", "upload.pypi.org", "/legacy/"),
             ("PUT", "crates.io", "/api/v1/crates/new"), ("POST", "b.s3.amazonaws.com", "/?delete="),
             ("POST", "ec2.amazonaws.com", "/", b"Action=TerminateInstances&InstanceId.1=i-1"),
-            ("POST", "api.example", "/graphql", b'{"query":"mutation($id: ID!) { deleteVolume(id: $id) { ok } }"}')]
+            ("POST", "api.example", "/graphql", b'{"query":"mutation($id: ID!) { deleteVolume(id: $id) { ok } }"}'),
+            ("POST", "api.shop.example", "/graphql", b'{"query":"mutation { productDelete(id:1) { ok } }"}'),
+            ("POST", "api.stripe.com", "/v1/refunds", b"charge=ch_1"), ("POST", "slack.com", "/api/chat.delete", b"ts=1"),
+            ("POST", "api.sendgrid.com", "/v3/mail/send", b"{}"), ("PATCH", "api.github.com", "/repos/a/b", b'{"private":false}'),
+            ("DELETE", "127.db.example.com", "/x"), ("DELETE", "localhost.example.com"), ("POST", "x.example", "/api/users/1/delete"),
+            ("GET", "slack.com", "/api/chat.delete?ts=1"), ("PURGE", "cdn.example", "/x"), ("POST", "x.example", "/unseen", None)]
     free = [("DELETE", "localhost"), ("DELETE", "::1"), ("DELETE", "127.0.0.1"), ("GET", "registry.npmjs.org"),
             ("POST", "ec2.amazonaws.com", "/", b"Action=DescribeInstances"), ("POST", "api.example", "/graphql", b'{"query":"{ deleted }"}')]
     wrong = [case for case in held if not judged(*case)] + [case for case in free if judged(*case)]
     wrong += [] if judged("POST", "dynamodb.amazonaws.com", X_Amz_Target="DynamoDB_20120810.DeleteTable") else ["DeleteTable"]
     check("which requests are held", not wrong, wrong)
+    text = undo_requests.shown("POST", "https://me:S0@h.example/x?key=S1&sig=S2", [("Authorization", "S3"), ("X-Thing", "S4")],
+                               b'{"client_secret_value":"S5","pass":"S6","secret_key":"S7","private_key":["S8"],"token":"S9"}', True)
+    check("a held request is shown with its names and none of its values", all(name in text for name in
+          ("h.example/x", "key", "sig", "client_secret_value", "private_key", "token")) and not re.search(r"S\d", text), text)
 
 
 def test_ends(work: Path, w: World) -> None:
@@ -285,6 +322,7 @@ def body(work: Path) -> None:
         world = World(work, p)
         test_requests(world)
         test_programs(world)
+        test_strangers(world)
         test_ends(work, world)
         text = json.dumps(p.ask("holds"))
         check("no login data in the store", "geheim" not in text, text)

@@ -1,4 +1,4 @@
-"""Runs one command behind a proxy on this computer that holds requests nothing can take back.
+"""Runs one command behind a proxy on this computer that holds the requests which may change something outside.
 
 The hook reads a command as it is written; this sees the requests a program really sends. It works for programs that
 honour HTTP_PROXY and HTTPS_PROXY. HTTPS is opened with a certificate authority made for this one run, which only the
@@ -7,9 +7,11 @@ command and its children are told about; its key is deleted at the end.
 from __future__ import annotations
 
 import contextlib
+import hmac
 import ipaddress
 import os
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -24,7 +26,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 from urllib.parse import unquote, urlsplit
 
-import undo_hold
+import undo_requests
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -40,14 +42,6 @@ LOCAL_NAMES = "localhost,127.0.0.1,::1"
 NOT_OPENED = ("anthropic.com", "claude.ai", "claude.com")   # Claude's own login is nobody's business, this proxy's neither
 TRUST = ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "GIT_SSL_CAINFO",
          "AWS_CA_BUNDLE", "PIP_CERT", "CARGO_HTTP_CAINFO", "DENO_CERT")
-SECRET_HEADER = re.compile(r"auth|cookie|token|secret|key|password|signature", re.I)
-SECRET_VALUE = re.compile(r"""((?:[\w-]*(?:token|secret|password|passwd|signature|credential|api[-_]?key|access[-_]?key))
-                          ["']?\s*[=:]\s*["']?)[^&\s"',}]+""", re.I | re.X)
-VERBS = r"(Delete|Terminate|Destroy|Purge|Deregister|Revoke|Remove|ScheduleKeyDeletion)"
-PUBLISH = [("PUT", r"(^|\.)registry\.(npmjs\.org|yarnpkg\.com)$", "publishes to npm"),
-           ("POST", r"^upload\.(test\.)?pypi\.org$", "publishes to PyPI"),
-           ("PUT", r"^crates\.io$", "publishes to crates.io"),
-           ("POST", r"^rubygems\.org$", "publishes to RubyGems")]
 
 
 class Request(NamedTuple):
@@ -65,7 +59,7 @@ class BadRequest(Exception):
 
 
 def near(host: str) -> bool:
-    return undo_hold.is_local(f"[{host}]" if ":" in host else host)
+    return undo_requests.is_local(f"[{host}]" if ":" in host else host)
 
 
 def closed_book(host: str) -> bool:
@@ -80,36 +74,13 @@ def proxy_login(proxy: str) -> list[tuple[str, str]]:
     return [("Proxy-Authorization", f"Basic {b64encode(login.encode()).decode()}")]
 
 
-def reason_to_hold(request: Request, host: str, body: bytes) -> str:
-    """What this request does that cannot be taken back; empty when nothing known."""
-    if near(host):
-        return ""
-    if "DELETE" in (request.method.upper(), request.get("x-http-method-override").upper()):
-        return "sends a DELETE request"
-    for method, name, reason in PUBLISH:
-        if request.method == method and re.search(name, host):
-            return reason
-    if request.method != "POST":
-        return ""
-    text = body.decode("utf-8", "replace")
-    if re.search(rf"\.{VERBS}", request.get("x-amz-target")) or re.search(rf"(^|&)Action={VERBS}", text):
-        return "deletes in AWS"
-    if re.search(r"[?&]delete(=|&|$)", request.target):
-        return "deletes in storage"     # S3 removes many objects at once by POST ?delete
-    if re.search(r"\bmutation\b.*\b(delete|remove|destroy|purge)[A-Z_]", text, re.S):
-        return "deletes through GraphQL"
-    return ""
-
-
-def shown(request: Request, address: str, body: bytes, whole: bool) -> str:
-    """The exact request, with the login data blacked out."""
-    rows = [request.method + " " + SECRET_VALUE.sub(r"\1[hidden]", address)]
-    rows += [f"{key}: {'[hidden]' if SECRET_HEADER.search(key) else value}" for key, value in request.headers]
-    if body:
-        rows += ["", SECRET_VALUE.sub(r"\1[hidden]", body[:undo_hold.SHOWN].decode("utf-8", "replace"))]
-    if not whole or len(body) > undo_hold.SHOWN:
-        rows.append("... (the body goes on)")
-    return "\n".join(rows)
+def unchunked(raw: bytes) -> bytes:
+    """What was read of a body, without its chunk marks. `Inlet.body` has checked them."""
+    body, at = b"", 0
+    while (end := raw.find(b"\r\n", at)) > 0 and (size := int(raw[at:end].partition(b";")[0], 16)):
+        body += raw[end + 2:end + 2 + size]
+        at = end + size + 4
+    return body
 
 
 class Inlet:
@@ -263,7 +234,8 @@ class Gateway:
         self.folder = folder
         self.closing = threading.Event()
         self.listener = socket.create_server(("127.0.0.1", 0), backlog=128)
-        self.port = self.listener.getsockname()[1]
+        # Other people on this computer can reach the port. Without a key they could use the login to the network's proxy.
+        self.address = f"http://nonslop:{secrets.token_urlsafe(24)}@127.0.0.1:{self.listener.getsockname()[1]}"
         threading.Thread(target=self.serve, daemon=True).start()
 
     def close(self) -> None:
@@ -272,10 +244,9 @@ class Gateway:
 
     def environment(self) -> dict[str, str]:
         """What the command needs to know to go through here."""
-        here = f"http://127.0.0.1:{self.port}"
         given = {**os.environ, "NODE_USE_ENV_PROXY": "1"}
         for name in ("http_proxy", "https_proxy"):
-            given[name] = given[name.upper()] = here
+            given[name] = given[name.upper()] = self.address
         # An exception for a remote host would lead around the gateway, so only this computer stays one.
         given["no_proxy"] = given["NO_PROXY"] = LOCAL_NAMES
         given.pop("all_proxy", None)
@@ -312,10 +283,18 @@ class Gateway:
                 except BadRequest as error:
                     turn_down(conn, 400, f"the undo gateway cannot read this request: {error}")
                     return
-                self.tunnel(conn, host, port)
+                if self.from_command(conn, request):
+                    self.tunnel(conn, host, port)
         except OSError as error:
             if not self.closing.is_set() and not isinstance(error, (ConnectionError, TimeoutError)):
                 self.say(f"a connection failed: {error}")
+
+    def from_command(self, conn: socket.socket, request: Request) -> bool:
+        """Whether it comes from the command that runs behind this gateway, and not from another user's program."""
+        if hmac.compare_digest(request.get("proxy-authorization").encode(), proxy_login(self.address)[0][1].encode()):
+            return True
+        turn_down(conn, 407, "this gateway serves one command only")
+        return False
 
     @staticmethod
     def first_is_connect(conn: socket.socket) -> bool:
@@ -364,12 +343,14 @@ class Gateway:
             parts = urlsplit(target)
             if parts.scheme != "http" or not parts.netloc:
                 raise BadRequest("not a request for a proxy")
+            if not self.from_command(conn, request):
+                return
             host, port = split_address(parts.netloc.rpartition("@")[2], 80)
             target = parts._replace(scheme="", netloc="").geturl() or "/"
         if request.get("expect"):
             conn.sendall(b"HTTP/1.1 100 Continue\r\n\r\n")
         pieces, peeked, whole = inlet.body(request), b"", False
-        if request.method in ("POST", "PUT", "DELETE"):
+        if request.method.upper() not in undo_requests.READING:
             while len(peeked) < PEEK:
                 part = next(pieces, None)
                 if part is None:
@@ -377,8 +358,9 @@ class Gateway:
                     break
                 peeked += part
         address = f"{scheme}://{host}{'' if port in (80, 443) else f':{port}'}{target}"
-        reason = reason_to_hold(request, host, peeked)
-        if reason and not self.allowed(request, address, reason, peeked, whole):
+        body = unchunked(peeked) if request.get("transfer-encoding") else peeked
+        reason = undo_requests.change(request.method, address, body if whole else None, request.headers)
+        if reason and not self.allowed(undo_requests.shown(request.method, address, request.headers, body, whole), reason):
             turn_down(conn, 403, f"nobody allowed this request; it {reason}, which undo cannot take back")
             return
         upgrade = bool(request.get("upgrade"))
@@ -415,8 +397,7 @@ class Gateway:
                     far.sendall(part)
             back.join()
 
-    def allowed(self, request: Request, address: str, reason: str, body: bytes, whole: bool) -> bool:
-        text = shown(request, address, body, whole)
+    def allowed(self, text: str, reason: str) -> bool:
         number = self.call("hold", request=text, reason=reason)["hold"]
         self.say(f"held, because it {reason}, which undo cannot take back:\n"
                  + "\n".join("    " + line for line in text.splitlines())
@@ -479,9 +460,10 @@ def turn_down(conn: socket.socket, code: int, text: str) -> None:
 
 
 def refusal(code: int, text: str) -> bytes:
-    names = {400: "Bad Request", 403: "Forbidden", 502: "Bad Gateway"}
+    names = {400: "Bad Request", 403: "Forbidden", 407: "Proxy Authentication Required", 502: "Bad Gateway"}
     body = f"nonslop undo: {text}\n".encode()
-    return (f"HTTP/1.1 {code} {names[code]}\r\nContent-Type: text/plain; charset=utf-8\r\n"
+    login = 'Proxy-Authenticate: Basic realm="nonslop undo"\r\n' if code == 407 else ""     # git asks first, then logs in
+    return (f"HTTP/1.1 {code} {names[code]}\r\n{login}Content-Type: text/plain; charset=utf-8\r\n"
             f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n").encode() + body
 
 
