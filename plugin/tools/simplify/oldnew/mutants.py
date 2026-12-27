@@ -1,8 +1,10 @@
 """Plants one small fault at a time in the old code, to measure how many of them the generated inputs would notice."""
 import ast
+import contextlib
 import dataclasses
 import random
 import types
+from collections.abc import Iterator
 
 from . import sources
 from .project import Compiled
@@ -227,14 +229,14 @@ def candidates(tree: ast.Module, focus: set[str]) -> list[Mutant]:
                 if never_runs(child):
                     visit(owner, ast.Module(child.orelse, []))  # the same list, so its faults land in the tree
                     continue
-                name = f"{owner}.{child.name}" if isinstance(child, sources.DEFINITIONS) else ""
+                name = f"{owner}.{child.name}".lstrip(".") if isinstance(child, sources.DEFINITIONS) else ""
                 if name in known and known[name] is child:
                     continue  # it is in the focus itself or it has not changed
                 offer(owner, node, field, index, child)
                 visit(owner, child)
     for name in sorted(focus):
-        if name in known:
-            visit(name, known[name])
+        if name in known or not name:  # the empty name stands for the code outside all definitions
+            visit(name, known[name] if name else tree)
     return found
 
 
@@ -249,8 +251,9 @@ def essence(code: types.CodeType) -> tuple:
             tuple(essence(c) if isinstance(c, types.CodeType) else (type(c), repr(c)) for c in code.co_consts))
 
 
-def compiled(tree: ast.Module, mutant: Mutant, source: str, path: str) -> Compiled | None:
-    """The module with this one fault, or None when it does not compile."""
+@contextlib.contextmanager
+def fault_in(mutant: Mutant) -> Iterator[None]:
+    """The tree has this one fault for as long as the block runs."""
     held = getattr(mutant.parent, mutant.field)
     original = held if mutant.index is None else held[mutant.index]
     ast.copy_location(mutant.node, original)
@@ -262,9 +265,7 @@ def compiled(tree: ast.Module, mutant: Mutant, source: str, path: str) -> Compil
             setattr(mutant.parent, mutant.field, mutant.node)
         else:
             held[mutant.index] = mutant.node
-        return Compiled(compile(tree, path, "exec", dont_inherit=True), source)
-    except (SyntaxError, ValueError, TypeError):
-        return None
+        yield
     finally:
         if mutant.index is None:
             setattr(mutant.parent, mutant.field, original)
@@ -272,9 +273,21 @@ def compiled(tree: ast.Module, mutant: Mutant, source: str, path: str) -> Compil
             held[mutant.index] = original
 
 
+def compiled(tree: ast.Module, mutant: Mutant, source: str, path: str) -> Compiled | None:
+    """The module with this one fault, or None when it does not compile."""
+    try:
+        with fault_in(mutant):
+            return Compiled(compile(tree, path, "exec", dont_inherit=True), source)
+    except (SyntaxError, ValueError, TypeError):
+        return None
+
+
 def planted(source: str, path: str, focus: set[str], most: int, seed: int) -> list[tuple[Mutant, Compiled]]:
+    return chosen(ast.parse(source), source, path, focus, most, seed)
+
+
+def chosen(tree: ast.Module, source: str, path: str, focus: set[str], most: int, seed: int) -> list[tuple[Mutant, Compiled]]:
     """Up to `most` faults that change the compiled code, spread evenly over the definitions and the kinds of fault."""
-    tree = ast.parse(source)
     whole = essence(compile(tree, path, "exec", dont_inherit=True))
     groups: dict[tuple[str, str], list[Mutant]] = {}
     for mutant in candidates(tree, focus):
@@ -295,3 +308,17 @@ def planted(source: str, path: str, focus: set[str], most: int, seed: int) -> li
                 seen.add(kept)
                 found.append((mutant, code))
     return found
+
+
+def planted_text(source: str, most: int, seed: int) -> list[tuple[Mutant, str]]:
+    """Like planted, for a whole program: the code outside definitions counts too, and each fault comes as a file."""
+    try:
+        tree = ast.parse(source)
+        found = chosen(tree, source, "program", {"", *sources.definitions(tree)}, most, seed)
+    except (SyntaxError, ValueError):
+        return []
+    out, first = [], source.partition("\n")[0] + "\n" if source.startswith("#!") else ""
+    for mutant, _ in found:
+        with fault_in(mutant):
+            out.append((mutant, first + ast.unparse(tree)))
+    return out

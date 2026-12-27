@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from oldnew import compare, controls, worker  # noqa: E402
+from oldnew import compare, controls, programs, worker  # noqa: E402
 
 
 def serve(orders: int, answers: int, memory: int) -> None:
@@ -23,9 +23,13 @@ def main(argv: list[str]) -> int:
     if len(argv) != 2:
         print("usage: oldnew_engine.py JOB.json RESULT.json", file=sys.stderr)
         return 2
+    job = json.loads(Path(argv[0]).read_text(encoding="utf-8"))
+    if job.get("programs"):
+        Path(argv[1]).write_text(json.dumps(programs.run_job(job), indent=1), encoding="utf-8")
+        return 0
     if os.environ.get("PYTHONHASHSEED") != "0":  # the same order of sets in every run makes a result repeatable
         os.execve(sys.executable, [sys.executable, "-P", "-s", __file__, *argv], {**os.environ, "PYTHONHASHSEED": "0"})
-    result = compare.run_job(json.loads(Path(argv[0]).read_text(encoding="utf-8")))
+    result = compare.run_job(job)
     Path(argv[1]).write_text(json.dumps(result, indent=1), encoding="utf-8")
     return 0
 
