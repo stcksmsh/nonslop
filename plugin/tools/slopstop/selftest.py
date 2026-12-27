@@ -2955,7 +2955,7 @@ def wording_checks(check, slop) -> None:
         ok = got == {"block"} if sev == "block" else got <= {"warn"} if sev == "warn" else not got
         check(f"{sev or 'nothing'} for {path}: {text.strip().splitlines()[-1][:60]}", ok, got)
 
-def advice_checks(check, slop) -> None:
+def advice_checks(check, slop, kit: Path) -> None:
     import advice
 
     order = [slop.Finding(rule, "d.py", n, "", sev=sev) for n, (rule, sev) in enumerate(
@@ -2963,6 +2963,11 @@ def advice_checks(check, slop) -> None:
     check("after an edit, likely defects come before matters of style",
           [f.rule for f in advice.first_things_first(order)] == ["secret", "weak-test", "hedge-comment", "ruff:UP006"],
           str(order))
+    twice = [slop.Finding("pyright:reportAttributeAccessIssue", "d.py", 1, ""),
+             *(slop.Finding("unknown-attribute", "d.py", n, "", sev="warn") for n in (1, 2))]
+    told = [(f.rule, f.line) for f in slop.judged_advice(twice, {}, kit, {})]
+    check("a missing name is reported once when the type checker reports it too",
+          told == [("pyright:reportAttributeAccessIssue", 1), ("unknown-attribute", 2)], str(told))
 
 
 def diff_checks(check, slop, kit: Path) -> None:
@@ -3123,7 +3128,7 @@ def main(kit: Path) -> int:
         original_checks(check_edit, slop)
         moved_test_checks(check_edit, slop)
         wording_checks(check_edit, slop)
-        advice_checks(check_edit, slop)
+        advice_checks(check_edit, slop, kit)
         diff_checks(check_edit, slop, kit)
 
         # ---------------- hook behaviour

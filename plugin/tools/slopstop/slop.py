@@ -2633,9 +2633,12 @@ def judged_advice(fs: list[Finding], diffs: dict[str, FileDiff], root: Path, cfg
     for f in fs:
         if f.sev == "block":
             blocked.setdefault(f.file, set()).add(f.line)
+    typed = {(f.file, f.line) for f in fs if f.rule == "pyright:reportAttributeAccessIssue"}
     kept = []
     for f in fs:
         d = diffs.get(f.file)
+        if f.rule == "unknown-attribute" and (f.file, f.line) in typed:
+            continue  # the type checker says the same
         if f.sev != "block" and d:
             if f.file not in places:
                 try:

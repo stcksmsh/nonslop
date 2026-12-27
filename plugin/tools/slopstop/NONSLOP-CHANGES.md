@@ -599,7 +599,7 @@ lines only and say nothing about a file they cannot parse.
 assertion, `|| true` after `grep`, a `placeholder` attribute, a file that was large before, a file whose header
 says a tool wrote it), joins repeated ruff advice in a file into one line with the command that fixes it, and
 puts the rules people act on first, so that a cut at `max_findings` loses the least. It is never given a
-blocking finding to drop.
+blocking finding to drop. `unknown-attribute` stays silent on a line where pyright already reports the name.
 
 `slop.py`: `defect_findings` and `judged_advice` call them. Ruff no longer adds `T20`, `ARG`, `PIE`, `C901`,
 `RET504`, `SIM` and `B9` of its own accord, and runs with this list alone when no ruff configuration of the
