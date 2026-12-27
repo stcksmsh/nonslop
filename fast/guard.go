@@ -144,22 +144,15 @@ var (
 	// what only Python judges, wherever it stands in the command
 	rareText = regexp.MustCompile(`GIT_|--git-dir|--work-tree|\$'|gradle|mvn|cargo|\bsleep\b|\bwatch|--show-token|` +
 		`\b(?:HOME|CDPATH|IFS|ENV|BASH_ENV|PATH|SHELLOPTS|PS4|PROMPT_COMMAND)=`)
-	polls    = regexp.MustCompile(`\b(?:while|until|for)\b`)
-	function = regexp.MustCompile(`(?:^|[;&|({\n])[ \t]*(?:function[ \t]+[^\s(){}]+|[\w.:-]+[ \t]*\([ \t]*\)[ \t]*(?:\{|\n|\())`)
-	variable = regexp.MustCompile(`\$\{?[#!]?([\pL\pN_]+)`)
-	assigned = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)\+?=`)
+	polls = regexp.MustCompile(`\b(?:while|until|for)\b`)
 
 	interpreter = regexp.MustCompile(`^(?:python(?:3(?:\.\d+)?)?|node|deno|bun|ruby|perl|php|sh|bash|zsh|dash|fish)$`)
-	declares    = set("export", "declare", "typeset", "local", "readonly", "read", "mapfile", "readarray", "getopts")
 	// programs that run or hide other commands, or act where the command does not show it
 	hidden = set("eval", "alias", "unalias", "trap", "enable", "hash", "bind", "complete", "docker", "podman", "nerdctl",
 		"kubectl", "ssh", "su", "doas", "busybox", "toybox", "parallel", "script", "expect", "socat", "nc", "ncat",
 		"hub", "glab", "nonslop", "slop.py", "ln", "link", "rsync", "patch", "tar", "bsdtar", "cpio", "unzip", "7z",
 		"install", "shred", "truncate", "dd", "chroot", "unshare", "nsenter", "at", "batch", "crontab", "systemd-run",
 		"screen", "tmux", "set", "shopt", "popd", "find.exe", "git.exe", "gh.exe", "ksh", "fish", "csh", "tcsh", "pwsh")
-	safeXargs = set("grep", "egrep", "fgrep", "wc", "ls", "head", "tail", "echo", "basename", "dirname", "stat", "file",
-		"du", "md5sum", "sha256sum")
-	findActs = regexp.MustCompile(`^-(?:delete|exec|execdir|ok|okdir|fprint.*|fls)$`)
 )
 
 // bash gives up unless guard.py allows the command.
@@ -191,10 +184,7 @@ func (g *guard) bash(command string) {
 		outside = strings.Replace(outside, d.body, "\n", 1)
 		g.checkBody(d.body)
 	}
-	if function.MatchString(outside) {
-		giveUp("shell function")
-	}
-	g.checkVariables(outside, simples)
+	checkRoundabout(outside, simples)
 	for _, c := range simples {
 		if prog := c.prog(); prog == "cd" || prog == "pushd" {
 			g.move(c)
@@ -202,34 +192,6 @@ func (g *guard) bash(command string) {
 	}
 	for _, c := range simples {
 		g.simple(c, polls.MatchString(outside))
-	}
-}
-
-// checkVariables gives up when a word is built from a variable the command itself sets: guard.py
-// puts the value in and judges the result.
-func (g *guard) checkVariables(text string, simples []*simple) {
-	used := map[string]bool{}
-	for _, m := range variable.FindAllStringSubmatch(text, -1) {
-		used[m[1]] = true
-	}
-	if len(used) == 0 {
-		return
-	}
-	for _, c := range simples {
-		for name := range c.env {
-			if used[name] {
-				giveUp("variable set in the command")
-			}
-		}
-		prog := c.prog()
-		if !declares[prog] && prog != "for" && prog != "select" && prog != "printf" {
-			continue
-		}
-		for _, w := range c.argv[1:] {
-			if m := assigned.FindStringSubmatch(w.s); m != nil && used[m[1]] || used[w.s] {
-				giveUp("variable set in the command")
-			}
-		}
 	}
 }
 
@@ -313,28 +275,14 @@ func (g *guard) simple(c *simple, loops bool) {
 	if hidden[prog] || strings.HasPrefix(prog, "git-") {
 		giveUp("program: " + prog)
 	}
-	for _, w := range c.prefix {
-		if lastPart(w.s) == "xargs" && !safeXargs[prog] {
-			giveUp("xargs")
-		}
-	}
 	shell := interpreter.MatchString(prog) || len(shellArgv(c)) > 0
 	if readers[prog] || shell {
-		for _, w := range c.argv[1:] {
-			if w.opaque && w.s != "" {
-				giveUp("name around a substitution")
-			}
+		if anyOpaque(c.argv) {
+			giveUp("names from a substitution")
 		}
 	}
 	switch {
 	case shell:
-		if shells[prog] {
-			for _, a := range args {
-				if strings.Contains(a, "$") {
-					giveUp("variable in a shell script")
-				}
-			}
-		}
 		return
 	case readers[prog]:
 		files := args
@@ -361,10 +309,6 @@ func (g *guard) simple(c *simple, loops bool) {
 	case "cat":
 		if len(c.heredocs) == 0 && len(c.reads) == 0 && !slices.ContainsFunc(args, func(a string) bool { return !strings.HasPrefix(a, "-") }) {
 			giveUp("cat without a file")
-		}
-	case "find":
-		if slices.ContainsFunc(args, findActs.MatchString) {
-			giveUp("find that acts")
 		}
 	case "rm", "rmdir", "unlink", "mv":
 		ended := false // after `--` a word that starts with a dash is a file

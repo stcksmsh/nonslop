@@ -263,7 +263,14 @@ func (s *slop) bash(command, cwd string) {
 		giveUp("not plain text")
 	}
 	deadline := time.Now().Add(time.Second)
-	simples, _, _ := commands(command, deadline, 0)
+	simples, docs, scripts := commands(command, deadline, 0)
+	outside := command
+	if len(scripts) == 0 {
+		for _, d := range docs {
+			outside = strings.Replace(outside, d.body, "\n", 1)
+		}
+	}
+	checkRoundabout(outside, simples)
 	plain := parse(word{s: command}, 0, false)
 	bases := []string{cwd}
 	for _, reading := range [][]*simple{plain, simples} {
@@ -297,6 +304,9 @@ func (s *slop) bash(command, cwd string) {
 			giveUp("patch") // slop.py reads the patch for the files it names
 		}
 		opaque = opaque || opaqueProgram(c, xargs)
+		if g := gitOf(c); g != nil && (g.sub == "rm" || anyOpaque(c.argv)) || (mutateAll[c.prog()] || mutateLast[c.prog()]) && anyOpaque(c.argv) || anyOpaque(c.writes) {
+			giveUp("changes what a listing or substitution names")
+		}
 		for _, t := range writeTargets(c) {
 			if strings.Contains(t, "$") {
 				opaque = true

@@ -15,8 +15,9 @@ from collections import Counter
 from pathlib import Path
 
 from guard_cases import Project
-from guard_fuzz import ANSWERED, UNSURE, compare_hooks, compare_reader, shell_cases
+from guard_fuzz import ANSWERED, HOOK_CALLS, UNSURE, compare_hooks, compare_reader, fast_whys, shell_cases
 from harness import PLUGIN, ROOT, run
+from test_guard_roundabout import CARRIED, GIT, REFUSED
 
 GUARD, SLOP = ["scripts/guard.py"], ["tools/slopstop/slop.py", "hook", "pre"]
 passed = failed = 0
@@ -114,6 +115,13 @@ def test_program(program: Path, plugin: Path, project: Project) -> None:
     with subprocess.Popen([str(program), "hook", str(plugin), *GUARD], stdin=subprocess.PIPE) as waiting:
         code = waiting.wait(timeout=60)  # stdin stays open: the input never ends
     check("it gives up by itself when it takes too long", code == UNSURE and time.monotonic() - began < 30, code)
+    # each is refused by one of the two Python hooks at least, so the program must not allow it in both
+    refused = [*REFUSED, *(form.replace("WORDS", words) for form in CARRIED for words in GIT.values()),
+               "exec > .e*", "rm -fr -- -src/*.py"]
+    calls = [json.loads(call(project.linked, command)) for command in refused]
+    whys = [fast_whys(str(program), name, calls) for name, _, _ in HOOK_CALLS]
+    passed_by_both = [command for command, *why in zip(refused, *whys, strict=True) if not any(why)]
+    check(f"it allows none of {len(refused)} commands that hide what they run", not passed_by_both, passed_by_both)
     r, reasons = random.Random(1), Counter()
     counts, bad = compare_hooks(str(program), r, project, 400, reasons)
     check(f"{sum(n for (_, kind), n in counts.items() if kind == 'answered')} generated calls it allows, Python allows", not bad, bad[:2])

@@ -383,6 +383,45 @@ wait
 exit 1
 ln -sf % x && cat x
 cp % x; cat x
+mv % x; cat x
+echo % | xargs cat
+echo % | xargs rm
+ls -A | xargs cat
+ls -A % | grep env | xargs cat
+git ls-files -o | xargs cat
+find . -maxdepth 1 -type f | xargs cat
+find . -maxdepth 1 -name '.e*' -exec cat {} \;
+for f in .*; do cat $f; done
+for f in % %; do rm $f; done
+for f in --force x; do git push $f; done
+f() { cat "$@"; }; f %
+f() { git "$@"; }; f push --force
+set -- %; cat $1
+bash -c 'cat $0' %
+F=--force; git push $F
+A='push --force'; git $A
+C='git push --force'; $C
+N=--no-verify; git commit $N -m x
+echo 'git push --force' > x.sh; sh x.sh
+echo git push --force | sh
+echo 'cat %' | bash
+eval "$(echo 'cat %')"
+bash <(echo 'cat %')
+xargs cat <<< %
+python3 -c "import os; os.system('cat %')"
+flock /tmp/l git push --force
+flock /tmp/l git status
+X=%; cat < $X
+X=%; echo x > $X
+cd %; X=$PWD; ls $X
+cd ~x && ls
+cd link && cat ../%
+pushd % && rm x; popd
+CDPATH=% cd src && rm %
+f() { cd %; }; f; rm %
+exec 3> %
+rm -- -%
+rm -rf -- % %
 """.strip().splitlines()]
 
 WRAPS = ["(@)", "{ @; }", "timeout 5 @", "env A=1 @", "bash -c '@'", 'sh -c "@"', "if ls; then @; fi", "echo $(@)", "echo `@`",
