@@ -16,9 +16,13 @@ def without_docs(node: ast.AST) -> str:
     return ast.unparse(copy)
 
 
-def definitions(tree: ast.Module) -> dict[str, ast.AST]:
+def lines_of(node: ast.stmt | ast.expr) -> range:
+    return range(node.lineno, (node.end_lineno or node.lineno) + 1)
+
+
+def definitions(tree: ast.Module) -> dict[str, ast.stmt]:
     """Functions and classes at the top level and methods, by dotted name; also module-level names given a value."""
-    found: dict[str, ast.AST] = {}
+    found: dict[str, ast.stmt] = {}
 
     def visit(body: list[ast.stmt], prefix: str) -> None:
         for node in body:

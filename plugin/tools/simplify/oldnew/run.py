@@ -5,16 +5,17 @@ import itertools
 import operator
 import signal
 import types
+from typing import Any
 
 from . import controls
-from .observe import CaseTimeout, Encoder, settle
+from .observe import CaseTimeout, Caught, Encoder, settle
 from .project import Project
 from .recipes import Builder, step_inputs, uses
 
 FAILED = type("Failed", (), {"__repr__": lambda self: "failed"})()
 
 
-def set_item(owner: object, key: object, value: object) -> None:
+def set_item(owner: Any, key: Any, value: Any) -> None:
     owner[key] = value
 
 
@@ -32,7 +33,7 @@ BINARY |= {
 IN_PLACE = {"__iadd__", "__isub__", "__ior__", "__iand__"}
 
 
-def operate(owner: object, name: str, args: list, kwargs: dict) -> object:
+def operate(owner: Any, name: str, args: list, kwargs: dict) -> Any:
     if name in BINARY:
         return BINARY[name](owner, *args, **kwargs)
     if name.startswith("get "):
@@ -42,7 +43,7 @@ def operate(owner: object, name: str, args: list, kwargs: dict) -> object:
     return getattr(owner, name)(*args, **kwargs)
 
 
-def special(name: str, args: list, module: types.ModuleType) -> None:
+def special(name: str, args: list, module: types.ModuleType) -> Any:
     """Steps that act on the controlled world instead of the code: time passes, input arrives, a setting is switched."""
     if name == "!sleep":
         controls.guard.clock += args[0]
@@ -60,9 +61,9 @@ class Runner:
         self.armed = self.late = False
         signal.signal(signal.SIGPROF, self.ring)
         self.modules = {"": project.module}
-        self.targets: dict[str, object] = {}
+        self.targets: dict[str, Any] = {}
 
-    def target(self, name: str) -> object:
+    def target(self, name: str) -> Any:
         found = self.targets.get(name)
         if found is None:
             found = self.project.module
@@ -71,7 +72,7 @@ class Runner:
             self.targets[name] = found
         return found
 
-    def ring(self, *_: object) -> None:
+    def ring(self, *_: Any) -> None:
         if self.armed:
             self.late = True
             raise CaseTimeout
@@ -90,7 +91,7 @@ class Runner:
         self.project.limit = False
         seen: list[tuple[int, str, str]] = []
         self.world.begin(len(case))
-        results: list[object] = []
+        results: list[Any] = []
         try:
             self.arm()
             build = Builder(self.modules, results)
@@ -116,10 +117,11 @@ class Runner:
         self.project.restore_state()
         return seen
 
-    def step(self, index: int, step: tuple, build: Builder, seen: list, needed: bool) -> object:
+    def step(self, index: int, step: tuple, build: Builder, seen: list, needed: bool) -> Any:
         encoder = Encoder(self.project, self.digits)
         values, result, name = [], FAILED, step[1] if step[0] == "call" else step[2]
-        try:
+        text, before = "", 0
+        with Caught() as caught:
             values = [build(recipe) for recipe in step_inputs(step)]
             split = len(step[-2])
             args = values[:split]
@@ -143,10 +145,8 @@ class Runner:
                 result = self.pull_first(index, result, build, seen)
             text = "kept for later" if needed and not isinstance(result, (str, int, float, tuple, types.NoneType)) \
                 else settle(result, encoder)
-        except CaseTimeout:
-            raise
-        except BaseException as error:
-            text = "raises " + self.project.error_text(error, encoder)
+        if caught.error:
+            text = "raises " + self.project.error_text(caught.error, encoder)
             result, before = FAILED, 0
         seen.append((index, "result", text))
         changeable = [value for value in values if type(value) not in (str, int, float, bool, bytes, types.NoneType)]
@@ -156,7 +156,7 @@ class Runner:
             seen.append((index, "calls to callbacks", encoder.text(build.calls[before:])))
         return result
 
-    def pull_first(self, index: int, result: object, build: Builder, seen: list) -> object:
+    def pull_first(self, index: int, result: Any, build: Builder, seen: list) -> Any:
         """Notes how much work a returned iterator does before it is read, and for its first item."""
         if not hasattr(type(result), "__next__") or self.project.owns(type(result)):
             return result
@@ -165,19 +165,17 @@ class Runner:
         seen.append((index, "laziness", f"{before} then {(len(build.calls), build.pulled)}"))
         return itertools.chain(first, result)
 
-    def look(self, index: int, label: str, value: object, seen: list, peek: bool = False) -> None:
+    def look(self, index: int, label: str, value: Any, seen: list, peek: bool = False) -> None:
         encoder = Encoder(self.project, self.digits, peek=peek)
-        try:
+        with Caught() as caught:
             seen.append((index, label, encoder.text(value)))
-        except CaseTimeout:
-            raise
-        except BaseException as error:
-            seen.append((index, label, "raises " + self.project.error_text(error, encoder)))
+        if caught.error:
+            seen.append((index, label, "raises " + self.project.error_text(caught.error, encoder)))
 
     def seconds(self, case: tuple, limit: float) -> float:
         """Processor time of the calls alone, results that are read piece by piece included."""
         self.world.begin(len(case))
-        results: list[object] = []
+        results: list[Any] = []
         build, spent = Builder(self.modules, results), 0.0
         try:
             self.arm(limit)
@@ -204,10 +202,10 @@ class Runner:
             self.project.restore_state()
         return spent
 
-    def leave_results(self, case: tuple) -> list[object]:
+    def leave_results(self, case: tuple) -> list[Any]:
         """Runs the case and gives the results themselves, for a closer look at objects."""
         self.world.begin(len(case))
-        results: list[object] = []
+        results: list[Any] = []
         build = Builder(self.modules, results)
         try:
             self.arm()

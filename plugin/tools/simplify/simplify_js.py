@@ -1,7 +1,6 @@
 """Reads JavaScript and TypeScript as far as ranking, planting faults and splicing need it: tokens and top-level
 definitions. There is no real parser here, so code that is laid out in an unusual way is left alone, not guessed at."""
 import dataclasses
-import json
 import random
 import re
 import subprocess
@@ -90,7 +89,7 @@ def tokens(source: str) -> list[Token]:
             kind, text = "regex", match.group()
         else:
             match = TOKEN.match(source, at)
-            kind, text = match.lastgroup, match.group()
+            kind, text = (str(match.lastgroup), match.group()) if match else ("mark", source[at])
         if kind != "space":
             token = Token(kind, text, at, line)
             found.append(token)
@@ -206,7 +205,7 @@ def shapes(source: str) -> dict[str, str]:
     found = {}
     for match in re.finditer(r"^(?:export\s+)?(?:interface\s+([\w$]+)[^{\n]*(?=\{)|type\s+([\w$]+)\s*=\s*(?=[\w{\"'|]))", source,
                              re.MULTILINE):
-        depth, text = 0, []
+        depth, line, text = 0, 1, []
         for token in code_of(source[match.end():]):
             if token.text == ";" and not depth or not depth and text and token.text in ("export", "function", "const", "type",
                                                                                          "interface", "class", "import"):
@@ -352,24 +351,31 @@ def faults(source: str, names: set[str], typed: bool, most: int, seed: int) -> l
 
 def changes(token: Token, before: str, after: str, typed: bool) -> Iterator[tuple[str, str]]:
     text = token.text
-    if token.kind == "mark" and text in SWAPS:
-        if typed and text in "<>":
-            return  # it may be part of a type
-        if text in "+-" and (before in ("(", "=", ",", "return", ":", "?", "[") or before in SWAPS):
-            return  # a sign, not a sum
-        yield KINDS.get(text, "arithmetic"), SWAPS[text]
-    elif token.kind == "mark" and text == "!" and after != "=":
-        yield "logic", ""
+    if token.kind == "mark":
+        type_mark = typed and text in "<>"
+        sign = text in "+-" and (before in ("(", "=", ",", "return", ":", "?", "[") or before in SWAPS)
+        if text in SWAPS and not type_mark and not sign:
+            yield KINDS.get(text, "arithmetic"), SWAPS[text]
+        elif text == "!" and after != "=":
+            yield "logic", ""
+    elif token.kind in ("number", "string"):
+        in_a_type = typed and (before in ("|", ":") or before == "<" and token.kind == "string")
+        if not in_a_type and before != "from":
+            yield from other_values(token)
     elif token.kind == "name" and text in SWAPS and before != ".":
         yield KINDS[text], SWAPS[text]
     elif token.kind == "name" and text in CALLS and before == "." and after == "(":
         yield "other method", CALLS[text]
-    elif token.kind == "number" and text.isdigit() and not (typed and before in ("|", ":")):
+
+
+def other_values(token: Token) -> Iterator[tuple[str, str]]:
+    text = token.text
+    if token.kind == "string":
+        yield "text", f"{text[:-1]}~{text[-1]}" if len(text) > 2 else f"{text[0]}~{text[0]}"
+    elif text.isdigit():
         yield "constant", str(int(text) + 1)
         if text != "0":
             yield "constant", str(int(text) - 1)
-    elif token.kind == "string" and not (typed and before in ("|", ":", "<")) and before != "from":
-        yield "text", f"{text[:-1]}~{text[-1]}" if len(text) > 2 else f"{text[0]}~{text[0]}"
 
 
 def literals(source: str) -> list:
@@ -379,7 +385,7 @@ def literals(source: str) -> list:
         if token.kind == "string" and len(token.text) < 80:
             found[token.text[1:-1].encode("latin-1", "backslashreplace").decode("unicode_escape", "replace")] = None
         elif token.kind == "number" and re.fullmatch(r"\d+(\.\d+)?", token.text):
-            found[json.loads(token.text)] = None
+            found[float(token.text) if "." in token.text else int(token.text)] = None
         elif token.kind == "regex":
             found |= dict.fromkeys(re.findall(r"[A-Za-z0-9]+|[^\w\s\\\[\](){}^$*+?|/]", token.text))
     return list(found)[:200]

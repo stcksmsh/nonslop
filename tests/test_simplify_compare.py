@@ -1,6 +1,7 @@
 """Comparing two versions without a model: files, revisions, folders, scripts, reports and exit codes.
 Run: python3 tests/test_simplify_compare.py"""
 import contextlib
+import importlib
 import io
 import json
 import os
@@ -15,8 +16,8 @@ from harness import PLUGIN, run
 
 TOOL = PLUGIN / "tools" / "simplify"
 sys.path.insert(0, str(TOOL))
-import simplify_cli
-import simplify_compare
+simplify_cli = importlib.import_module("simplify_cli")
+simplify_compare = importlib.import_module("simplify_compare")
 
 passed = failed = 0
 OLD = '''"""Prices."""
@@ -136,7 +137,7 @@ def fake_sandbox(*, works: bool) -> Iterator[list[dict]]:
         return types.SimpleNamespace(code=done.returncode, out=done.stdout, err=done.stderr, seconds=1.0, timed_out=False,
                                      backend="fake")
 
-    module.run, module.SandboxUnavailable = start, SandboxUnavailable
+    vars(module).update(run=start, SandboxUnavailable=SandboxUnavailable)
     sys.modules["sandbox"] = module
     try:
         yield calls

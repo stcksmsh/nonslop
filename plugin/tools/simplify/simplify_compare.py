@@ -387,21 +387,22 @@ def check(old: str, new: str, options: Options, note: Callable[[str], None], pro
     """Compares two versions of a file or of a tree; one result for each changed file."""
     with tempfile.TemporaryDirectory(prefix="simplify-old-") as a, tempfile.TemporaryDirectory(prefix="simplify-new-") as b:
         before, after = side(old, Path(a)), side(new, Path(b))
-        if (before.path is None) != (after.path is None):
+        if before.path is None and after.path is None:
+            paths, given = changed_files(before.root, after.root, note), None
+        elif before.path is None or after.path is None:
             raise CannotRun("compare a file with a file, or a folder with a folder")
-        if before.path is None:
-            paths = changed_files(before.root, after.root, note)
         else:
-            suffixes = {Path(each.path).suffix for each in (before, after)}
+            suffixes = {Path(before.path).suffix, Path(after.path).suffix}
             if not suffixes <= simplify_rank.PYTHON and not suffixes <= simplify_rank.SCRIPT:
                 raise CannotRun("both files have to be Python, or both JavaScript or TypeScript; "
                                 "for any other program use --run")
-            paths = [before.path]
-        whole = before.path is None or (before.path == after.path and before.root != after.root)
+            paths, given = [before.path], after.root / after.path
+            if before.path == after.path and before.root != after.root:
+                given = None  # the same file in two trees: each with the files around it
         results = []
-        with Workspace(before.root, options, note, new_root=after.root if whole else None) as space:
+        with Workspace(before.root, options, note, new_root=None if given else after.root) as space:
             for number, path in enumerate(paths, 1):
                 progress(f"[{number}/{len(paths)}] {path}: about {options.seconds:.0f} s")
-                text = None if whole else (after.root / after.path).read_text(encoding="utf-8")
+                text = given.read_text(encoding="utf-8") if given else None
                 results.append(space.compare(path, text))
         return results

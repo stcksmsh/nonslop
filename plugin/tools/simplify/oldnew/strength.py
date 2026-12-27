@@ -5,8 +5,10 @@ import os
 import select
 import time
 from collections.abc import Callable
+from typing import Any
 
 from . import mutants, sources
+from .controls import World
 from .generate import Generator
 from .meant import LIKELY, UNUSUAL, Meant
 from .plan import Plan
@@ -53,7 +55,7 @@ def make_pool(cases: list[tuple], old: Worker, apart: Worker, meant: Meant | Non
     return Pool(kept, [here[index][0] for index in keep], lines, lost)
 
 
-def spread(count: int, processes: int, work: Callable[[], Callable[[int], object]]) -> dict[int, object]:
+def spread(count: int, processes: int, work: Callable[[], Callable[[int], Any]]) -> dict[int, Any]:
     """Runs work()(0) .. work()(count - 1) in forked processes that each take the next free number."""
     numbers, feeder = os.pipe()
     os.write(feeder, b"".join(index.to_bytes(4) for index in range(count)))
@@ -88,7 +90,7 @@ def spread(count: int, processes: int, work: Callable[[], Callable[[int], object
     return found
 
 
-def measure(version: Version, world: object, focus: set[str], pool: Pool, plan: Plan, wanted: set[str], *, most: int,
+def measure(version: Version, world: World, focus: set[str], pool: Pool, plan: Plan, wanted: set[str], *, most: int,
             seconds: float, processes: int, seed: int,
             meant: Meant | None) -> Strength:
     source = version.source()
@@ -98,7 +100,7 @@ def measure(version: Version, world: object, focus: set[str], pool: Pool, plan: 
                 for _, code in planted]
     literals = sources.literals([source])
 
-    def by_pool() -> Callable[[int], object]:
+    def by_pool() -> Callable[[int], Any]:
         return lambda index: from_pool(versions[index], world, planted[index][0].line, pool, plan.promises)
 
     results = spread(len(planted), processes, by_pool)
@@ -107,11 +109,11 @@ def measure(version: Version, world: object, focus: set[str], pool: Pool, plan: 
     if alive and left > 0:
         each = min(12.0, max(1.0, left * processes / len(alive)))
 
-        def by_hunt() -> Callable[[int], object]:
+        def by_hunt() -> Callable[[int], Any]:
             old = Worker(version, world)
             apart = Worker(version, world, apart=True) if pool.lost else None
 
-            def hunt(number: int) -> object:
+            def hunt(number: int) -> Any:
                 index = alive[number]
                 if time.monotonic() - started > seconds * 1.5:
                     return "alive"
@@ -120,8 +122,8 @@ def measure(version: Version, world: object, focus: set[str], pool: Pool, plan: 
                 generator = Generator(plan, literals, (near or pool.cases)[:60], seed + index, wanted)
                 other = Worker(versions[index], world)
                 try:
-                    search = Search(old, other, apart, generator, meant)
-                    search.explore(time.monotonic() + each, 1)
+                    search = Search(old, other, apart, meant)
+                    search.explore(generator, time.monotonic() + each, 1)
                     return next((d.case for d in search.found.values()), "alive")
                 finally:
                     other.close()
@@ -131,7 +133,7 @@ def measure(version: Version, world: object, focus: set[str], pool: Pool, plan: 
     return tally([mutant for mutant, _ in planted], results)
 
 
-def from_pool(version: Version, world: object, line: int, pool: Pool, promises: dict[str, str]) -> object:
+def from_pool(version: Version, world: World, line: int, pool: Pool, promises: dict[str, str]) -> Any:
     """The first case of the pool that notices this fault, "promise" when a name or signature shows it, "alive", or None
     when the module does not even load."""
     try:
@@ -152,7 +154,7 @@ def from_pool(version: Version, world: object, line: int, pool: Pool, promises: 
         worker.close()
 
 
-def tally(planted: list[mutants.Mutant], results: dict[int, object]) -> Strength:
+def tally(planted: list[mutants.Mutant], results: dict[int, Any]) -> Strength:
     found = Strength()
     kinds: dict[str, list[int]] = collections.defaultdict(lambda: [0, 0])
     owners: dict[str, list[int]] = collections.defaultdict(lambda: [0, 0])

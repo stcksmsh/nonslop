@@ -91,8 +91,8 @@ function reproducer(steps, path) {
     text.includes('nested(') && 'const nested = (n) => { let a = []; for (let i = 0; i < n; i++) a = [a]; return a }',
     text.includes('alternately(') && 'const alternately = () => { let n = 0; return () => ++n % 2 === 1 }'].filter(Boolean)
   const lines = steps.map((step, index) =>
-    `let r${index + 1}\ntry {\n  r${index + 1} = await ${showStep(step)}\n  console.log(r${index + 1})\n} catch (error) {\n` +
-    '  console.log(\'throws\', error?.name, error?.message)\n}')
+    `let r${index + 1}\ntry {\n  r${index + 1} = await ${showStep(step)}\n  console.info(r${index + 1})\n} catch (error) {\n` +
+    '  console.info(\'throws\', error?.name, error?.message)\n}')
   return ["import * as loaded from './" + path + "'", 'const m = { ...loaded.default, ...loaded }', ...helpers, ...lines, ''].join('\n')
 }
 

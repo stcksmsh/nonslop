@@ -1,9 +1,10 @@
 """Makes a case that shows a difference as short as it can while it still shows it."""
+import math
 import time
 from collections.abc import Callable, Iterator
+from typing import Any
 
-from .recipes import (SEQUENCES, case_weight, children, drop_step, step_inputs, uses, with_children,
-                      with_inputs)
+from .recipes import SEQUENCES, case_weight, children, drop_step, step_inputs, uses, with_children, with_inputs
 
 BATCH = 24
 
@@ -64,7 +65,7 @@ def smaller_value(value: object) -> Iterator[tuple]:
         yield from (("v", n) for n in dict.fromkeys(options) if abs(n) < abs(value) or n == -value > 0)
     elif isinstance(value, float):
         whole = int(value) if abs(value) < 1e15 else 0
-        yield from (("v", n) for n in dict.fromkeys((0.0, 1.0, float(whole), round(value, 1) if value == value else 0.0))
+        yield from (("v", n) for n in dict.fromkeys((0.0, 1.0, float(whole), 0.0 if math.isnan(value) else round(value, 1)))
                     if repr(n) != repr(value) and len(repr(n)) <= len(repr(value)))
     elif isinstance(value, str):
         yield from (("v", text) for text in shorter_text(value))
@@ -72,7 +73,7 @@ def smaller_value(value: object) -> Iterator[tuple]:
         yield from (("v", text.encode("latin-1")) for text in shorter_text(value.decode("latin-1")))
 
 
-def smaller_cases(case: tuple) -> Iterator[tuple]:
+def smaller_cases(case: Any) -> Iterator[tuple]:
     if len(case) > 3:
         half = len(case) // 2
         for start in (half, 1):

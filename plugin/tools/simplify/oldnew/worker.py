@@ -20,9 +20,10 @@ import sys
 import time
 import traceback
 from pathlib import Path
+from typing import Any
 
 from . import controls, judge, plan
-from .observe import CaseTimeout
+from .observe import CaseTimeout, Caught
 from .project import Project
 from .recipes import children, from_value, step_inputs, walk, with_children, with_inputs
 from .run import FAILED, Runner
@@ -39,7 +40,7 @@ class Version:
     root: str
     module: str
     path: str  # of the module's file, relative to root
-    overlay: dict[str, object]  # relative path -> source text or compiled code that replaces the file
+    overlay: dict[str, Any]  # relative path -> source text or compiled code that replaces the file
     area: str
     also: tuple[str, ...] = ()
     limit: float = 0.2
@@ -66,7 +67,7 @@ class LoadError(Exception):
     """This version cannot be imported; the text says why."""
 
 
-def write_message(fd: int, message: object) -> None:
+def write_message(fd: int, message: Any) -> None:
     data = pickle.dumps(message, protocol=5)
     view = memoryview(struct.pack("!Q", len(data)) + data)
     while view:
@@ -84,7 +85,7 @@ def read_bytes(fd: int, size: int) -> bytes:
     return b"".join(parts)
 
 
-def read_message(fd: int) -> object:
+def read_message(fd: int) -> Any:
     return pickle.loads(read_bytes(fd, struct.unpack("!Q", read_bytes(fd, 8))[0]))
 
 
@@ -192,10 +193,10 @@ class Service:
     def seconds(self, case: tuple, repeats: int) -> float | None:
         """The fastest of a few runs; None when the case does not finish or raises."""
         gc.collect()
-        try:
-            return min(self.runner.seconds(case, 2.0) for _ in range(repeats))
-        except (Exception, CaseTimeout):
-            return None
+        times: list[float] = []
+        with contextlib.suppress(CaseTimeout), Caught() as caught:
+            times = [self.runner.seconds(case, 2.0) for _ in range(repeats)]
+        return None if caught.error or not times else min(times)
 
     def contradictions(self, case: tuple) -> list[str]:
         """Where an object made by the case disagrees with itself, such as a length that is not the number of items."""
@@ -232,10 +233,11 @@ def serve(version: Version, world: controls.World, orders: int, answers: int, pr
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     world.enter(os.path.join(version.area, f"run-{os.getpid()}"))
     gc.disable()
-    try:
+    service: Any = None
+    with Caught() as caught:
         service = Service(version, world, progress)
-    except BaseException as error:
-        write_message(answers, ("cannot load", "".join(traceback.format_exception_only(error)).strip()))
+    if caught.error:
+        write_message(answers, ("cannot load", "".join(traceback.format_exception_only(caught.error)).strip()))
         return
     gc.freeze()
     write_message(answers, ("ready", None))
@@ -244,10 +246,11 @@ def serve(version: Version, world: controls.World, orders: int, answers: int, pr
             name, args = read_message(orders)
         except EOFError:
             return
-        try:
+        answer = None
+        with Caught() as caught:
             answer = ("done", getattr(service, name)(*args))
-        except Exception as error:
-            answer = ("failed", "".join(traceback.format_exception(error)))
+        if caught.error:
+            answer = ("failed", "".join(traceback.format_exception(caught.error)))
         write_message(answers, answer)
 
 
@@ -257,7 +260,7 @@ class Worker:
     def __init__(self, version: Version, world: controls.World, *, apart: bool = False) -> None:
         self.version, self.world, self.apart = version, world, apart
         self.pid = 0
-        self.pending: tuple[list[tuple], bool] | None = None
+        self.pending: tuple[list[tuple], bool] = ([], False)
         self.restarts = 0
         memory = os.memfd_create("progress")
         os.ftruncate(memory, mmap.PAGESIZE)
@@ -310,7 +313,7 @@ class Worker:
         self.progress.close()
         os.close(self.memory)
 
-    def receive(self) -> tuple[str, object]:
+    def receive(self) -> tuple[str, Any]:
         """The next answer; a process that finishes no case for a long time is taken to hang."""
         at = None
         while not select.select([self.answers], [], [], HANGS_AFTER)[0]:
@@ -323,7 +326,7 @@ class Worker:
         except EOFError:
             raise WorkerDied(struct.unpack("!Q", self.progress[:8])[0], "the interpreter died") from None
 
-    def ask(self, name: str, *args: object) -> object:
+    def ask(self, name: str, *args: Any) -> Any:
         write_message(self.orders, (name, args))
         state, answer = self.receive()
         if state == "failed":
@@ -386,7 +389,7 @@ class Worker:
             self.restart()
             return [(len(case) - 1, "result", f"limit: {death.why}")], "l"
 
-    def ask_or(self, otherwise: object, name: str, *args: object) -> object:
+    def ask_or(self, otherwise: Any, name: str, *args: Any) -> Any:
         """Like ask, for questions that may kill the process."""
         try:
             return self.ask(name, *args)

@@ -15,6 +15,7 @@ import sys
 import time
 import uuid
 import warnings
+from typing import Any
 
 START = 1_600_000_000.0
 READS_BEFORE_TICK = 1000
@@ -61,7 +62,7 @@ class Guard:
             self.clock += 1.0
         return self.clock
 
-    def inside(self, path: object) -> bool:
+    def inside(self, path: Any) -> bool:
         if isinstance(path, bytes):
             path = os.fsdecode(path)
         if not isinstance(path, (str, os.PathLike)):
@@ -106,8 +107,8 @@ def audit(event: str, args: tuple) -> None:
         guard.files_changed = True
 
 
-def switched(real: object, controlled: object) -> object:
-    def call(*args: object, **kwargs: object) -> object:
+def switched(real: Any, controlled: Any) -> Any:
+    def call(*args: Any, **kwargs: Any) -> Any:
         return controlled(*args, **kwargs) if guard.active else real(*args, **kwargs)
     call.__name__ = call.__qualname__ = real.__name__
     return call
@@ -137,7 +138,9 @@ def install_clock() -> None:
 
 def install_dates() -> None:
     class DateMeta(type):
-        def __instancecheck__(cls, value: object) -> bool:
+        real: type
+
+        def __instancecheck__(cls, value: Any) -> bool:
             return isinstance(value, cls.real)
 
         def __subclasscheck__(cls, other: type) -> bool:
@@ -153,7 +156,7 @@ def install_dates() -> None:
         real = real_date
 
         @classmethod
-        def today(cls) -> real_date:
+        def today(cls) -> datetime.date:
             return cls.fromtimestamp(time.time())
 
         def __repr__(self) -> str:
@@ -163,15 +166,15 @@ def install_dates() -> None:
         real = real_datetime
 
         @classmethod
-        def now(cls, tz: datetime.tzinfo | None = None) -> real_datetime:
+        def now(cls, tz: datetime.tzinfo | None = None) -> datetime.datetime:
             return cls.fromtimestamp(time.time(), tz)
 
         @classmethod
-        def today(cls) -> real_datetime:
+        def today(cls) -> datetime.datetime:
             return cls.fromtimestamp(time.time())
 
         @classmethod
-        def utcnow(cls) -> real_datetime:
+        def utcnow(cls) -> datetime.datetime:
             return cls.fromtimestamp(time.time(), datetime.UTC).replace(tzinfo=None)
 
         def __repr__(self) -> str:
@@ -190,20 +193,22 @@ def install_selector() -> None:
             if not guard.active:
                 return super().select(timeout)
             ready = super().select(0)
-            if not ready and timeout is None:
+            if ready:
+                return ready
+            if timeout is None:
                 raise WaitsForever("the event loop waits for something that cannot happen in a comparison")
-            if not ready:
-                guard.clock += max(timeout, 0)
+            guard.clock += max(timeout, 0)
             return ready
     selectors.DefaultSelector = InstantSelector
 
 
 def install_randomness() -> None:
     urandom = switched(os.urandom, lambda size: guard.entropy.randbytes(size))
-    os.urandom = random._urandom = urandom
+    os.urandom = urandom
+    random.__dict__.update(_urandom=urandom)
 
     class Random(random.Random):
-        def seed(self, a: object = None, version: int = 2) -> None:
+        def seed(self, a: Any = None, version: int = 2) -> None:
             super().seed(guard.entropy.getrandbits(64) if a is None and guard.active else a, version)
 
     Random.__module__, Random.__qualname__ = "random", "Random"
@@ -212,15 +217,14 @@ def install_randomness() -> None:
         if getattr(value, "__self__", None) is random._inst:
             setattr(random, name, getattr(shared, name))
     random.Random, random._inst = Random, shared
-    uuid._generate_time_safe = uuid._UuidCreate = None
-    uuid._node = 0x020000000001
+    uuid.__dict__.update(_generate_time_safe=None, _UuidCreate=None, _node=0x020000000001)
 
 
 def install_output() -> tuple[io.TextIOWrapper, io.TextIOWrapper]:
     streams = [io.TextIOWrapper(io.BytesIO(), encoding="utf-8", errors="backslashreplace", newline="",
                                 write_through=True) for _ in range(2)]
 
-    def show(message: Warning | str, category: type, filename: str, lineno: int, *_: object) -> None:
+    def show(message: Warning | str, category: type, filename: str, lineno: int, *_: Any) -> None:
         frame = sys._getframe()
         while frame and frame.f_code.co_filename in (__file__, warnings.__file__):
             frame = frame.f_back
@@ -238,9 +242,10 @@ def install_output() -> tuple[io.TextIOWrapper, io.TextIOWrapper]:
 
 def written(stream: io.TextIOWrapper) -> str:
     """What the code printed since the last call."""
-    if not stream.buffer.tell():
+    buffer: Any = stream.buffer  # the BytesIO of install_output
+    if not buffer.tell():
         return ""
-    text = stream.buffer.getvalue().decode("utf-8", "backslashreplace")
+    text = buffer.getvalue().decode("utf-8", "backslashreplace")
     stream.seek(0)
     stream.truncate(0)
     return text

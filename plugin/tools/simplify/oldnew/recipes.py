@@ -20,6 +20,7 @@ import importlib
 import io
 import os
 import sys
+from typing import Any
 
 SEQUENCES = ("list", "tuple", "set", "fset", "iter")
 SCALARS = (int, float, str, bytes, bool, type(None), complex, type(Ellipsis))
@@ -34,7 +35,7 @@ class CallbackError(Exception):
     """Raised by the callback of kind "raise"."""
 
 
-def resolve(ref: str, modules: dict) -> object:
+def resolve(ref: str, modules: dict) -> Any:
     module, _, path = ref.partition(":")
     found = modules[""] if not module else sys.modules.get(module) or importlib.import_module(module)
     for name in path.split("."):
@@ -42,8 +43,8 @@ def resolve(ref: str, modules: dict) -> object:
     return found
 
 
-def callback(kind: str, log: list, error: type) -> object:
-    def compare(args: tuple) -> object:
+def callback(kind: str, log: list, error: type) -> Any:
+    def compare(args: tuple) -> Any:
         a, b = args[0], args[-1]
         return (a > b) - (a < b)
 
@@ -55,7 +56,7 @@ def callback(kind: str, log: list, error: type) -> object:
     }
     kind, _, _ = kind.partition(" ")
 
-    def recorded(*args: object, **kwargs: object) -> object:
+    def recorded(*args: Any, **kwargs: Any) -> Any:
         if len(log) < 200:
             log.append((kind, args, kwargs))
         if kind == "raise":
@@ -70,9 +71,9 @@ class Builder:
 
     def __init__(self, modules: dict, results: list) -> None:
         self.modules, self.results, self.calls, self.files, self.pulled = modules, results, [], 0, 0
-        self.callbacks: dict[str, object] = {}
+        self.callbacks: dict[str, Any] = {}
 
-    def __call__(self, recipe: tuple) -> object:
+    def __call__(self, recipe: tuple) -> Any:
         kind = recipe[0]
         if kind == "v":
             return recipe[1]
@@ -95,14 +96,14 @@ class Builder:
     def make_fset(self, items: tuple) -> frozenset:
         return frozenset(self.make_list(items))
 
-    def make_iter(self, items: tuple) -> object:
-        def pull(values: list) -> object:
+    def make_iter(self, items: tuple) -> Any:
+        def pull(values: list) -> Any:
             for value in values:
                 self.pulled += 1
                 yield value
         return pull(self.make_list(items))
 
-    def make_times(self, recipe: tuple, count: int) -> object:
+    def make_times(self, recipe: tuple, count: int) -> Any:
         return self(recipe) * count
 
     def make_nest(self, count: int) -> list:
@@ -114,13 +115,13 @@ class Builder:
     def make_dict(self, pairs: tuple) -> dict:
         return {self(key): self(value) for key, value in pairs}
 
-    def make_new(self, ref: str, args: tuple, kwargs: tuple) -> object:
+    def make_new(self, ref: str, args: tuple, kwargs: tuple) -> Any:
         return resolve(ref, self.modules)(*[self(a) for a in args], **{name: self(a) for name, a in kwargs})
 
-    def make_ref(self, ref: str) -> object:
+    def make_ref(self, ref: str) -> Any:
         return resolve(ref, self.modules)
 
-    def make_fn(self, kind: str) -> object:
+    def make_fn(self, kind: str) -> Any:
         if kind not in self.callbacks:
             _, _, error = kind.partition(" ")
             self.callbacks[kind] = callback(kind, self.calls, resolve(error, self.modules) if error else CallbackError)
@@ -140,17 +141,18 @@ class Builder:
         return io.StringIO(text, newline="")
 
 
-def from_value(value: object, depth: int = 0) -> tuple | None:
+def from_value(value: Any, depth: int = 0) -> tuple | None:
     """The recipe for plain data; None when the value is not plain data."""
     if isinstance(value, SCALARS) and type(value) in SCALARS:
         return ("v", value)
-    kind = {list: "list", tuple: "tuple", set: "set", frozenset: "fset"}.get(type(value))
-    if depth > 8 or (kind is None and type(value) is not dict):
+    kind = {list: "list", tuple: "tuple", set: "set", frozenset: "fset", dict: "dict"}.get(type(value))
+    if depth > 8 or kind is None:
         return None
-    if kind is None:
+    if isinstance(value, dict):
         pairs = [(from_value(k, depth + 1), from_value(v, depth + 1)) for k, v in value.items()]
         return None if any(None in pair for pair in pairs) else ("dict", tuple(pairs))
-    items = [from_value(item, depth + 1) for item in value]
+    inside: Any = value
+    items = [from_value(item, depth + 1) for item in inside]
     return None if None in items else (kind, tuple(items))
 
 

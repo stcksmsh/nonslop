@@ -32,14 +32,14 @@ def measure(old: Worker, new: Worker, cases: list[tuple], allowed: float, until:
     for case in cases:
         if time.monotonic() > until:
             break
-        times = fastest(old, case, 3), fastest(new, case, 3)
-        if None in times:
+        before, after = fastest(old, case, 3), fastest(new, case, 3)
+        if before is None or after is None:
             continue
         found.cases += 1
-        found.old += times[0]
-        found.new += times[1]
-        ratio = times[1] / max(times[0], SHORTEST)
-        if ratio > max(found.worst, allowed) and times[1] > SHORTEST:
+        found.old += before
+        found.new += after
+        ratio, times = after / max(before, SHORTEST), (before, after)
+        if ratio > max(found.worst, allowed) and after > SHORTEST:
             ratio, times = confirmed(old, new, case)
         if ratio > found.worst:
             found.worst, found.case, found.times = ratio, case, times
@@ -49,8 +49,8 @@ def measure(old: Worker, new: Worker, cases: list[tuple], allowed: float, until:
 def confirmed(old: Worker, new: Worker, case: tuple) -> tuple[float, tuple[float, float]]:
     """Takes turns, so that a busy moment of the machine cannot hit one side only."""
     rounds = [(fastest(old, case, 2), fastest(new, case, 2)) for _ in range(4)]
-    times = tuple(min((r[side] for r in rounds if r[side] is not None), default=0.0) for side in (0, 1))
-    return times[1] / max(times[0], SHORTEST), times
+    before, after = (min((seconds for seconds in side if seconds is not None), default=0.0) for side in zip(*rounds, strict=True))
+    return after / max(before, SHORTEST), (before, after)
 
 
 def grown_cases(generator: Generator, cases: list[tuple], wanted: set[str]) -> list[tuple]:

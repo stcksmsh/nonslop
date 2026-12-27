@@ -4,6 +4,7 @@ import ast
 import copy
 import dataclasses
 import importlib
+import importlib.abc
 import importlib.machinery
 import inspect
 import mmap
@@ -11,11 +12,13 @@ import os
 import sys
 import types
 from pathlib import Path
+from typing import Any
 
 from .controls import guard
 from .observe import CRASHES, LIMITS, WITH_TEXT, Encoder
+from .sources import lines_of
 
-MONITOR = getattr(sys, "monitoring", None)
+MONITOR: Any = getattr(sys, "monitoring", None)
 TOOL = 4
 EASY = (int, float, str, bytes, bool, type(None), tuple, frozenset, type, types.FunctionType, types.ModuleType)
 SETTINGS = (bool, int, float, str, type(None))
@@ -26,7 +29,7 @@ MANY_HITS = 400
 def raise_ranges(tree: ast.AST) -> set[int]:
     """Lines that belong to a raise or assert statement: an error starting there is the code's own."""
     return {line for node in ast.walk(tree) if isinstance(node, (ast.Raise, ast.Assert))
-            for line in range(node.lineno, node.end_lineno + 1)}
+            for line in lines_of(node)}
 
 
 def nested_codes(code: types.CodeType) -> list[types.CodeType]:
@@ -50,14 +53,14 @@ class Loader(importlib.machinery.SourceFileLoader):
         return self.project.compile(self.path)
 
 
-class Finder:
+class Finder(importlib.abc.MetaPathFinder):
     def __init__(self, project: "Project") -> None:
         self.project = project
 
-    def find_spec(self, name: str, path: list[str] | None = None, target: object = None) -> object:
-        spec = importlib.machinery.PathFinder.find_spec(name, path, target)
+    def find_spec(self, fullname: str, path: Any, target: Any = None) -> Any:
+        spec = importlib.machinery.PathFinder.find_spec(fullname, path, target)
         if spec and spec.origin and spec.origin.endswith(".py") and self.project.contains(spec.origin):
-            spec.loader = Loader(self.project, name, spec.origin)
+            spec.loader = Loader(self.project, fullname, spec.origin)
         return spec
 
 
@@ -95,7 +98,7 @@ class Coverage:
         for each in self.codes:
             MONITOR.set_local_events(TOOL, each, events.LINE | sum(kinds))
 
-    def on_line(self, code: types.CodeType, line: int) -> object:
+    def on_line(self, code: types.CodeType, line: int) -> Any:
         if line not in self.lines:
             self.ran(line)
         if self.recording is None:
@@ -103,12 +106,12 @@ class Coverage:
         self.recording.add(line)
         return None
 
-    def on_side(self, code: types.CodeType, offset: int, to: int) -> object:
+    def on_side(self, code: types.CodeType, offset: int, to: int) -> Any:
         self.branches.add((code, offset, to))
         self.fresh = True
         return MONITOR.DISABLE
 
-    def on_branch(self, code: types.CodeType, offset: int, to: int) -> object:
+    def on_branch(self, code: types.CodeType, offset: int, to: int) -> Any:
         """Before Python 3.14 both ways of a branch are switched off together. One that has gone the same way many
         times is switched off too, and begin() switches everything on again now and then."""
         key = (code, offset)
@@ -119,13 +122,13 @@ class Coverage:
         self.hits[key] = hits = self.hits[key] + 1
         return MONITOR.DISABLE if hits > MANY_HITS else None
 
-    def trace(self, frame: types.FrameType, event: str, arg: object) -> object:
+    def trace(self, frame: types.FrameType, event: str, arg: Any) -> Any:
         """Python 3.11 has no monitoring; a trace function sees the same lines and jumps, slowly."""
         if frame.f_code not in self.names:
             return None
         previous = [0]
 
-        def local(frame: types.FrameType, event: str, arg: object) -> object:
+        def local(frame: types.FrameType, event: str, arg: Any) -> Any:
             if event == "line":
                 self.on_line_traced(frame.f_code, previous[0], frame.f_lineno)
                 previous[0] = frame.f_lineno
@@ -163,7 +166,7 @@ class Coverage:
 
     def recorded(self) -> set[int]:
         found, self.recording = self.recording, None
-        return found
+        return found or set()
 
     def possible(self) -> set[int]:
         """Every line inside a function that could run."""
@@ -172,7 +175,7 @@ class Coverage:
 
 
 class Project:
-    def __init__(self, root: str, module: str, overlay: dict[str, object], *, watch: bool = False,
+    def __init__(self, root: str, module: str, overlay: dict[str, Any], *, watch: bool = False,
                  every_word: bool = False, error_text: bool = True) -> None:
         self.root = os.path.realpath(root)
         self.name, self.watched, self.every_word, self.with_text = module, watch, every_word, error_text
@@ -182,7 +185,7 @@ class Project:
         self.coverage = Coverage()
         self.owned: dict[type, bool] = {}
         self.limit = False
-        self.module: types.ModuleType | None = None
+        self.module: types.ModuleType  # there after load()
         self.state: list[tuple] = []
 
     def contains(self, path: str) -> bool:
@@ -211,7 +214,7 @@ class Project:
         importlib.invalidate_caches()
         self.module = importlib.import_module(self.name)
         if self.watched:
-            self.coverage.watch(self.compiled[self.module.__file__])
+            self.coverage.watch(self.compiled[str(self.module.__file__)])
         self.remember_state()
         return self.module
 
@@ -257,13 +260,14 @@ class Project:
                         self.remember(inner_name, inner)
 
     def global_names(self, module: types.ModuleType) -> set[str]:
-        source = self.overlay.get(module.__file__)
+        path = str(module.__file__)
+        source = self.overlay.get(path)
         if isinstance(source, Compiled):
             source = source.source
-        tree = ast.parse(source if source is not None else Path(module.__file__).read_bytes())
+        tree = ast.parse(source if source is not None else Path(path).read_bytes())
         return {name for node in ast.walk(tree) if isinstance(node, ast.Global) for name in node.names}
 
-    def remember(self, name: str, value: object) -> None:
+    def remember(self, name: str, value: Any) -> None:
         if name.startswith("__") or isinstance(value, EASY):
             return
         clear = getattr(value, "cache_clear", None)
@@ -294,7 +298,7 @@ class Project:
                     value.extend(saved)
 
 
-def same(value: object, saved: object) -> bool:
+def same(value: Any, saved: Any) -> bool:
     try:
         return bool(value == saved)
     except (TypeError, ValueError):

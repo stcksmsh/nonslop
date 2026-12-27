@@ -36,7 +36,7 @@ def is_python(path: str) -> bool:
 # ---- putting a rewrite in
 
 
-def first_line(node: ast.AST) -> int:
+def first_line(node: ast.stmt) -> int:
     return min([node.lineno, *(decorator.lineno for decorator in getattr(node, "decorator_list", []))])
 
 
@@ -61,7 +61,7 @@ def indented(code: str, by: int) -> str:
     tree = parse(code)
     docs = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Expr)}
     inside = {line for node in ast.walk(tree) if isinstance(node, (ast.Constant, ast.JoinedStr)) and id(node) not in docs
-              for line in range(node.lineno + 1, node.end_lineno + 1)}
+              for line in sources.lines_of(node)[1:]}
     return "\n".join(" " * by + line if line and number not in inside else line
                      for number, line in enumerate(code.split("\n"), 1))
 
@@ -93,7 +93,7 @@ def splice(path: str, source: str, names: list[str], pieces: dict[str, str], imp
     added = "".join(indented(pieces[name], column) + gap for name in pieces if name not in known)
     for name in sorted(names, key=lambda name: -known[name].lineno):
         node = known[name]
-        start, end = first_line(node) - 1, node.end_lineno
+        start, end = first_line(node) - 1, node.end_lineno or node.lineno
         if name in pieces:
             fresh = [indented(pieces[name], node.col_offset)]
         else:
@@ -239,7 +239,7 @@ def size(source: str) -> Size:
              for line in range(token.start[0], token.end[0] + 1)}
     for node in ast.walk(tree):
         if isinstance(node, sources.DEFINITIONS) and ast.get_docstring(node):
-            lines -= set(range(node.body[0].lineno, node.body[0].end_lineno + 1))
+            lines -= set(sources.lines_of(node.body[0]))
     starts = [node.lineno for node in ast.walk(tree) if isinstance(node, ast.stmt)]
     functions = [node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
     names = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)} | \
@@ -257,7 +257,7 @@ def size_js(source: str) -> Size:
     code = simplify_js.code_of(source)
     text, lines = source.splitlines(), simplify_js.lines_of(code)
     deepest = level = brackets = joined = 0
-    for token, after in itertools.pairwise([*code, None]):
+    for token, after in itertools.zip_longest(code, code[1:]):
         level += {"{": 1, "}": -1}.get(token.text, 0)
         brackets += {"(": 1, ")": -1}.get(token.text, 0)
         deepest = max(deepest, level)

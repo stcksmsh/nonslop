@@ -24,11 +24,10 @@ def check(old: str, new: str, template: str, options: Options, note: Callable[[s
             if not whole:
                 shutil.copytree(space.area / "old", space.area / "new")
                 shutil.copyfile(after.root / after.path, space.area / "new" / before.path)
-            for version, given in (("old", before), ("new", after)):
-                shutil.copymode(given.root / given.path, space.area / version / before.path)
-            where = {"path": before.path}
-            job = {**space.settings(), "command": command, "old": {"root": "old", **where}, "new": {"root": "new", **where},
-                   "path": before.path, "programs": True}
+            shutil.copymode(before.root / before.path, space.area / "old" / before.path)
+            shutil.copymode(after.root / after.path, space.area / "new" / before.path)
+            job = {**space.settings(), "command": command, "old": {"root": "old", "path": before.path},
+                   "new": {"root": "new", "path": before.path}, "path": before.path, "programs": True}
             text = (before.root / before.path).read_text(encoding="utf-8", errors="replace")
             if Path(before.path).suffix in simplify_rank.SCRIPT:
                 job["faults"] = simplify_js.faults(text, set(simplify_js.definitions(text)),

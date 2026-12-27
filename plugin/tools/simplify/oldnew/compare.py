@@ -9,6 +9,7 @@ import time
 from . import controls, harvest, judge, sources, speed, strength
 from .generate import Generator
 from .meant import UNUSUAL, Meant
+from .plan import Plan
 from .recipes import show_case, step_inputs, walk
 from .script import reproducer
 from .search import Difference, Search, target_of
@@ -44,14 +45,15 @@ class Comparison:
         known = {field.name for field in dataclasses.fields(Settings)}
         self.settings = Settings(**{name: value for name, value in job.items() if name in known})
         self.job, self.started = job, time.monotonic()
-        self.versions = [self.version(job[side], area, side) if job.get(side) else None for side in ("old", "new")]
-        self.sources = [version.source() if version else None for version in self.versions]
+        self.old_version = self.version(job["old"], area, "old")
+        self.both = bool(job.get("new"))  # without a new version the old one stands in, to see how well it can be checked
+        self.new_version = self.version(job["new"], area, "new") if self.both else self.old_version
+        self.old_source, self.new_source = self.old_version.source(), self.new_version.source()
         self.workers: list[Worker] = []
-        self.new: Worker | None = None
         self.strength: strength.Strength | None = None
         self.result: dict = {"module": job["old"]["module"], "path": job["old"]["path"]}
         self.world = controls.World()
-        preload(imports_of(self.versions[0], self.world))
+        preload(imports_of(self.old_version, self.world))
 
     def version(self, side: dict, area: str, name: str) -> Version:
         settings = self.settings
@@ -77,22 +79,23 @@ class Comparison:
     # ---- what to compare
 
     def set_focus(self) -> None:
-        old, new = self.sources
-        if new is None:
-            focus = set(self.job.get("focus") or sources.codes(old).keys() - {sources.MODULE_LEVEL})
-        else:
+        old, new = self.old_source, self.new_source
+        if self.both:
             focus = sources.changed(old, new)
+        else:
+            focus = set(self.job.get("focus") or sources.codes(old).keys() - {sources.MODULE_LEVEL})
         if not focus:
             raise Refused("the two versions have the same code; only comments, docstrings or layout differ")
         self.focus = focus
-        self.plan = self.old.ask("plan")
+        self.plan: Plan = self.old.ask("plan")
         self.wanted = self.reachable()
-        in_both = set(sources.codes(old)) & set(sources.codes(new if new is not None else old))
+        in_both = set(sources.codes(old)) & set(sources.codes(new))
         direct = {name.split(".")[0] for name in focus} & in_both
         if not self.wanted and direct:  # only private names changed and nothing public leads to them
-            self.versions = [version and dataclasses.replace(version, also=(*version.also, *sorted(direct)))
-                             for version in self.versions]
-            self.old.version = self.versions[0]
+            self.old_version, self.new_version = (
+                dataclasses.replace(version, also=(*version.also, *sorted(direct)))
+                for version in (self.old_version, self.new_version))
+            self.old.version = self.old_version
             self.old.restart()
             self.plan = self.old.ask("plan")
             self.wanted = self.reachable()
@@ -103,29 +106,28 @@ class Comparison:
 
     def reachable(self) -> set[str]:
         """What can be called and leads to the changed code, in either version."""
-        reach = set().union(*(sources.reaching(source, self.focus) for source in self.sources if source is not None))
+        reach = sources.reaching(self.old_source, self.focus) | sources.reaching(self.new_source, self.focus)
         return {name for name in reach if name in self.plan.functions or name.split(".")[0] in self.plan.classes}
 
     def prepare(self) -> None:
         try:
-            self.old = self.worker(self.versions[0])
+            self.old = self.worker(self.old_version)
         except LoadError as error:
             raise Refused(f"the old version cannot be imported: {error}") from error
         self.set_focus()
-        self.apart = self.worker(self.versions[0], apart=True)
+        self.apart = self.worker(self.old_version, apart=True)
         tests = self.job.get("tests", [])
-        seeds, self.expected = harvest.harvest(self.plan, self.sources[:1], tests)
+        seeds, self.expected = harvest.harvest(self.plan, [self.old_source], tests)
         tops = {name.split(".")[0] for name in self.wanted}
         self.seeds = [case for case in seeds
                       if {target_of(case, index).split(".")[0] for index in range(len(case))} & tops]
-        known = [source for source in self.sources if source is not None]
+        known = list(dict.fromkeys((self.old_source, self.new_source)))
         attributes = {f"{top}.{name}" for source in known for top in tops & self.plan.classes.keys()
                       for name in sources.mentioned_in(source, self.focus)}
         self.generator = Generator(self.plan, sources.literals([*known, *tests[:5]]), [], self.settings.seed,
                                    self.wanted | attributes)
         self.meant = None if self.settings.strict else Meant(self.plan, seeds)
-        if self.versions[1]:
-            self.new = self.worker(self.versions[1])
+        self.new = self.worker(self.new_version) if self.both else self.old
 
     def promises(self) -> list[dict]:
         """Names, signatures and values that other code may rely on."""
@@ -139,13 +141,13 @@ class Comparison:
     # ---- comparing
 
     def explore(self) -> None:
-        self.search = Search(self.old, self.new or self.old, self.apart, self.generator, self.meant)
+        self.search = Search(self.old, self.new, self.apart, self.meant)
         olds, _ = self.search.compare(self.seeds)
         for case, old in zip(self.seeds, olds, strict=True):
             if "l" not in old[1]:
                 self.generator.keep(case)
-        self.search.explore(self.at(0.35), ENOUGH_DIFFERENCES)
-        if self.new:
+        self.search.explore(self.generator, self.at(0.35), ENOUGH_DIFFERENCES)
+        if self.both:
             self.search.compare(self.generator.corpus[-1500:], look_often=True)
 
     def measure_strength(self) -> None:
@@ -154,18 +156,18 @@ class Comparison:
         if len(cases) > 2 * POOL_RANDOM:
             cases = random.Random(self.settings.seed).sample(cases, 2 * POOL_RANDOM)
         pool = strength.make_pool(cases, self.old, self.apart, self.meant)
-        if self.new:
+        if self.both:
             self.search.compare(pool.cases)
         if pool.lost > len(cases) * MOST_UNSTABLE:
             raise Refused(f"on {pool.lost} of {len(cases)} inputs the old version does not finish in time or answers "
                           "differently from one run to the next, so a real difference could not be told from noise")
         self.strength = strength.measure(
-            self.versions[0], self.world, self.focus & sources.codes(self.sources[0]).keys(), pool, self.plan,
+            self.old_version, self.world, self.focus & sources.codes(self.old_source).keys(), pool, self.plan,
             self.wanted, most=self.settings.mutants, seconds=max(self.at(0.8) - time.monotonic(), 5.0),
             processes=self.settings.processes, seed=self.settings.seed, meant=self.meant)
         for case in self.strength.killers:
             self.generator.keep(case)
-        if self.new:
+        if self.both:
             self.search.compare(self.strength.killers)
 
     def likely(self, cases: list[tuple]) -> list[tuple]:
@@ -220,19 +222,19 @@ class Comparison:
             if again and self.search.steady(case, difference.look_often):
                 difference = dataclasses.replace(again, count=difference.count)
             case, step = difference.case, difference.step
-            broken = tuple(worker.ask_or([], "contradictions", case) for worker in (self.old, self.new))
+            broken = self.old.ask_or([], "contradictions", case), self.new.ask_or([], "contradictions", case)
             returns = self.plan.returns.get(target_of(case, step)) if difference.what == "result" else None
             side, why = judge.verdict(difference.what, difference.texts, None, returns, broken)
         return {"input": show_case(case), "step": step + 1, "steps": len(case), "what": difference.what,
                 "old": difference.texts[0], "new": difference.texts[1], "side": side, "why": why,
                 "times_seen": difference.count, "target": target_of(case, step),
-                "script": reproducer(case, self.versions[0].module)}
+                "script": reproducer(case, self.old_version.module)}
 
     def missed_lines(self, worker: Worker, source: str, other: str = "") -> list[list]:
         """Lines of the changed definitions that no input has run; those that `other` has too are left out."""
         known, text = sources.definitions(ast.parse(source)), source.splitlines()
         inside = {line for name in self.focus if name in known and not isinstance(known[name], ast.ClassDef)
-                  for line in range(known[name].lineno, known[name].end_lineno + 1)}
+                  for line in sources.lines_of(known[name])}
         missed = [[line, text[line - 1].strip()] for line in
                   sorted((worker.ask("possible") - worker.lines_run()) & inside)]
         present = {line.strip() for line in other.splitlines()}
@@ -247,9 +249,9 @@ class Comparison:
                 ("returned", "o"), ("raised", "r"), ("wrong_type", "c"))},
             "calls_by_name": {name: count for name, count in search.targets.most_common() if name[:1] not in "=!"},
             "skipped_too_slow_in_old": search.limited, "skipped_changing_answers": search.unstable,
-            "old_lines_never_run": self.missed_lines(self.old, self.sources[0])}
-        if self.new:
-            self.result["new_lines_never_run"] = self.missed_lines(self.new, self.sources[1], self.sources[0])
+            "old_lines_never_run": self.missed_lines(self.old, self.old_source)}
+        if self.both:
+            self.result["new_lines_never_run"] = self.missed_lines(self.new, self.new_source, self.old_source)
         found = self.strength
         if found:
             self.result["strength"] = {
@@ -260,7 +262,7 @@ class Comparison:
 
     def weaknesses(self) -> list[str]:
         """Every reason why "no difference found" would claim too much."""
-        reasons, found, minimum = [], self.strength, self.settings.min_caught
+        reasons, found, minimum = [], self.strength or strength.Strength(), self.settings.min_caught
         if not found.planted:
             reasons.append("no fault could be planted in the changed code, so nothing shows how strong the inputs are")
         elif found.share() < minimum:
@@ -280,7 +282,7 @@ class Comparison:
         if not self.search.found and not promised:
             self.measure_strength()
         if not self.search.found and not promised:
-            self.search.explore(self.until(0.82, 0.05), 1)
+            self.search.explore(self.generator, self.until(0.82, 0.05), 1)
             self.measure_speed()
             self.try_slow_ones_again()
         self.result["differences"] = promised + self.described(self.search.found, ENOUGH_DIFFERENCES, 0.4)
@@ -312,7 +314,7 @@ class Comparison:
     def run(self) -> dict:
         try:
             self.prepare()
-            if self.new:
+            if self.both:
                 self.compare()
                 self.result["verdict"] = self.verdict()
             else:
@@ -325,7 +327,7 @@ class Comparison:
             self.result |= {"verdict": "refused", "reason": str(error)}
         except LoadError as error:
             self.result |= {"verdict": "different", "differences": [{
-                "input": f"import {self.versions[1].module}", "what": "import", "old": "works", "new": str(error),
+                "input": f"import {self.new_version.module}", "what": "import", "old": "works", "new": str(error),
                 "side": "new", "why": "the new version cannot be imported", "times_seen": 1, "target": ""}]}
         finally:
             for worker in self.workers:

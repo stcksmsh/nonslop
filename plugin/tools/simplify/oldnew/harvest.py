@@ -87,7 +87,7 @@ class Reader:
                 continue
             self.statement(statement)
 
-    def parametrized(self, node: ast.FunctionDef) -> list[dict[str, tuple]]:
+    def parametrized(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[dict[str, tuple]]:
         """The bindings of a pytest parametrize decorator, one per row; one empty binding without it."""
         tables = []
         for decorator in node.decorator_list:
@@ -141,13 +141,13 @@ class Reader:
             for inner in node.body:
                 self.statement(inner)
         elif isinstance(node, ast.For) and isinstance(node.iter, (ast.List, ast.Tuple)):
-            self.loop(node)
+            self.loop(node, node.iter.elts[:60])
         elif isinstance(node, (ast.If, ast.Try)):
             for inner in node.body:
                 self.statement(inner)
 
-    def loop(self, node: ast.For) -> None:
-        for row in node.iter.elts[:60]:
+    def loop(self, node: ast.For, rows: list[ast.expr]) -> None:
+        for row in rows:
             names = [node.target] if isinstance(node.target, ast.Name) else getattr(node.target, "elts", [])
             values = [row] if isinstance(node.target, ast.Name) else getattr(row, "elts", [])
             recipes = [self.plain(value) for value in values]

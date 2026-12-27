@@ -345,7 +345,7 @@ class Comparison:
         answers = [answer for job in jobs for answer in job.result() if answer[1] is not None]
         if not answers:
             return None
-        found = {"planted": len(answers), "caught": sum(caught for _, caught in answers), "by_kind": {}, "by_definition": {},
+        found = {"planted": len(answers), "caught": sum(bool(caught) for _, caught in answers), "by_kind": {}, "by_definition": {},
                  "not_caught": [each for each, caught in answers if not caught]}
         for each, caught in answers:
             for group, name in ((found["by_kind"], each["kind"]), (found["by_definition"], each["in"])):

@@ -58,8 +58,8 @@ def constant_changes(node: ast.Constant) -> list[tuple[str, ast.expr]]:
     if isinstance(value, float):
         return [("number", ast.Constant(value * 2 + 1.0)), ("number", ast.Constant(value * 1.001))]
     if isinstance(value, (str, bytes)):
-        more = "X" if isinstance(value, str) else b"X"
-        return [("text", ast.Constant(value + more)), *([("text", ast.Constant(value[1:]))] if value else [])]
+        longer = value + "X" if isinstance(value, str) else value + b"X"
+        return [("text", ast.Constant(longer)), *([("text", ast.Constant(value[1:]))] if value else [])]
     return []
 
 
@@ -89,7 +89,8 @@ def call_changes(node: ast.Call) -> list[tuple[str, ast.expr]]:
 
 def expression_changes(node: ast.expr) -> list[tuple[str, ast.expr]]:
     if isinstance(node, ast.Compare):
-        found = [("compare", ast.Compare(node.left, [COMPARE[type(op)]() if i == n else op for i, op in
+        found: list[tuple[str, ast.expr]] = [
+                 ("compare", ast.Compare(node.left, [COMPARE[type(op)]() if i == n else op for i, op in
                                                      enumerate(node.ops)], node.comparators))
                  for n in range(len(node.ops))]
         if len(node.ops) == 1 and isinstance(node.ops[0], (ast.Lt, ast.LtE, ast.Gt, ast.GtE)):
@@ -116,15 +117,16 @@ def expression_changes(node: ast.expr) -> list[tuple[str, ast.expr]]:
     return []
 
 
+def one_more(node: ast.expr) -> ast.expr:
+    return ast.BinOp(node, ast.Add(), ast.Constant(1))
+
+
 def slice_changes(node: ast.Slice) -> list[tuple[str, ast.expr]]:
-    found = []
-    for side in ("lower", "upper"):
-        bound = getattr(node, side)
-        if bound is not None:
-            one = ast.BinOp(bound, ast.Add(), ast.Constant(1))
-            found.append(("slice", ast.Slice(**{"lower": node.lower, "upper": node.upper, "step": node.step, side: one})))
-            found.append(("slice", ast.Slice(**{"lower": node.lower, "upper": node.upper, "step": node.step,
-                                                side: None})))
+    found: list[tuple[str, ast.expr]] = []
+    if node.lower is not None:
+        found += [("slice", ast.Slice(other, node.upper, node.step)) for other in (one_more(node.lower), None)]
+    if node.upper is not None:
+        found += [("slice", ast.Slice(node.lower, other, node.step)) for other in (one_more(node.upper), None)]
     return found
 
 
@@ -199,7 +201,8 @@ def candidates(tree: ast.Module, focus: set[str]) -> list[Mutant]:
     known = sources.definitions(tree)
     harmless = last_steps(tree)
 
-    def offer(owner: str, parent: ast.AST, field: str, index: int | None, node: ast.AST) -> None:
+    def offer(owner: str, parent: ast.AST, field: str, index: int | None,
+              node: ast.stmt | ast.expr) -> None:
         changes = slice_changes(node) if isinstance(node, ast.Slice) else \
             statement_changes(node) if isinstance(node, ast.stmt) else \
             expression_changes(node) if isinstance(node, ast.expr) and isinstance(
@@ -227,12 +230,13 @@ def candidates(tree: ast.Module, focus: set[str]) -> list[Mutant]:
                 if isinstance(child, ast.keyword) and child.arg == "maxsize":
                     continue  # the size of a cache shows only in speed
                 if never_runs(child):
-                    visit(owner, ast.Module(child.orelse, []))  # the same list, so its faults land in the tree
+                    visit(owner, ast.Module(vars(child)["orelse"], []))  # the same list, so its faults land in the tree
                     continue
                 name = f"{owner}.{child.name}".lstrip(".") if isinstance(child, sources.DEFINITIONS) else ""
                 if name in known and known[name] is child:
                     continue  # it is in the focus itself or it has not changed
-                offer(owner, node, field, index, child)
+                if isinstance(child, (ast.stmt, ast.expr)):
+                    offer(owner, node, field, index, child)
                 visit(owner, child)
     for name in sorted(focus):
         if name in known or not name:  # the empty name stands for the code outside all definitions

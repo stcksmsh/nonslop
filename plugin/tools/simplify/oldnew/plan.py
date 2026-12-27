@@ -8,6 +8,7 @@ import inspect
 import re
 import types
 import typing
+from typing import Any
 
 from . import infer, sources
 from .infer import ANY, Clue
@@ -127,14 +128,14 @@ class Planner:
                     clue._inside = source._inside
                 clue.pair = clue.pair or source.pair
 
-    def public(self, name: str, value: object) -> bool:
+    def public(self, name: str, value: Any) -> bool:
         if name in self.also or (self.listed is not None and name in self.listed):
             return True
         if name.startswith("_") or isinstance(value, types.ModuleType):
             return False
         return name in self.defined
 
-    def hints(self, function: object) -> dict[str, object]:
+    def hints(self, function: Any) -> dict[str, Any]:
         try:
             return typing.get_type_hints(function)
         except (NameError, TypeError, AttributeError, ValueError, SyntaxError):
@@ -147,7 +148,7 @@ class Planner:
                     continue
             return found
 
-    def params(self, function: object, path: str, *, bound: bool) -> list[Param] | None:
+    def params(self, function: Any, path: str, *, bound: bool) -> list[Param] | None:
         """None when the signature cannot be read, as for some built-in functions."""
         try:
             signature = list(inspect.signature(function).parameters.values())
@@ -183,7 +184,7 @@ class Planner:
                     return [p for p in self.params(target, target_path, bound=False) or [] if p.kind != "rest"]
         return []
 
-    def shapes(self, parameter: inspect.Parameter, hint: object,
+    def shapes(self, parameter: inspect.Parameter, hint: Any,
                clue: Clue | None) -> tuple[list[tuple[float, tuple]], list, tuple | None, tuple]:
         """Weighted shapes to try, and what the annotation and the code's own use say on their own."""
         found: dict[tuple, float] = {}
@@ -215,7 +216,7 @@ class Planner:
         found[ANY] = 0.4 if found else 1.0
         return [(weight, shape) for shape, weight in found.items()], [], annotated, evidence
 
-    def operation(self, name: str, function: object, path: str, *, bound: bool) -> Operation | None:
+    def operation(self, name: str, function: Any, path: str, *, bound: bool) -> Operation:
         params = self.params(function, path, bound=bound)
         if params is None:
             params = [] if name in ("copy", "clear", "popitem", "keys", "values", "items") else \
@@ -233,8 +234,9 @@ class Planner:
                 continue
             if isinstance(value, (property, functools.cached_property)) or inspect.ismemberdescriptor(value):
                 operations.append(Operation(f"get {member}", []))
-                if getattr(value, "fset", None):
-                    operations.append(Operation(f"set {member}", self.params(value.fset, path, bound=True) or []))
+                setter = getattr(value, "fset", None)
+                if setter:
+                    operations.append(Operation(f"set {member}", self.params(setter, path, bound=True) or []))
             elif isinstance(value, (staticmethod, classmethod)):
                 found = self.operation(member, getattr(kind, member), path, bound=False)
                 hint = self.hints(value.__func__).get("return")
@@ -335,7 +337,7 @@ class Planner:
                 found.append((node.args[0].value, 0))
         return list(dict.fromkeys(found))[:60]
 
-    def signature(self, value: object, encoder: Encoder) -> str:
+    def signature(self, value: Any, encoder: Encoder) -> str:
         try:
             found = inspect.signature(value)
         except (ValueError, TypeError):

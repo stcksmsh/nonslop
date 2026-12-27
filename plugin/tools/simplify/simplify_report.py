@@ -4,6 +4,7 @@ import html
 import re
 from collections.abc import Iterable
 from pathlib import Path
+from typing import Any
 
 SHOWN_DIFFERENCES, SHOWN_LINES, SHOWN_MISSED = 12, 12, 8
 NOT_PROOF = "This is evidence, not proof: it says what was tried, and an input nobody tried can still differ."
@@ -94,9 +95,10 @@ class Page:
     between backquotes is code in both."""
 
     def __init__(self, title: str) -> None:
-        self.title, self.parts = title, [("h1", title)]
+        self.title = title
+        self.parts: list[tuple[str, Any]] = [("h1", title)]
 
-    def add(self, kind: str, content: object) -> None:
+    def add(self, kind: str, content: Any) -> None:
         if content:
             self.parts.append((kind, content))
 

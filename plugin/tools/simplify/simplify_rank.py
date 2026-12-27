@@ -96,17 +96,17 @@ def read(path: Path) -> str | None:
 # ---- signs of code that could be shorter
 
 
-def code_lines(node: ast.AST, source: str) -> set[int]:
+def code_lines(node: ast.stmt, source: str) -> set[int]:
     """Lines of a definition that hold code: no blank lines, comments or docstrings."""
     docs = set()
     for inner in ast.walk(node):
         body = getattr(inner, "body", None)
         if isinstance(inner, (*sources.DEFINITIONS, ast.Module)) and body and isinstance(body[0], ast.Expr) \
                 and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str):
-            docs |= set(range(body[0].lineno, body[0].end_lineno + 1))
+            docs |= set(sources.lines_of(body[0]))
     text = source.splitlines()
     first = min([node.lineno, *(d.lineno for d in getattr(node, "decorator_list", []))])
-    return {line for line in range(first, node.end_lineno + 1)
+    return {line for line in range(first, sources.lines_of(node).stop)
             if line not in docs and text[line - 1].strip() and not text[line - 1].lstrip().startswith("#")}
 
 
@@ -128,8 +128,12 @@ def shape(node: ast.stmt) -> str:
     return " ".join(text)
 
 
+def rows(statements: list[ast.stmt]) -> range:
+    return range(statements[0].lineno, sources.lines_of(statements[-1]).stop)
+
+
 def span(statements: list[ast.stmt]) -> int:
-    return statements[-1].end_lineno - statements[0].lineno + 1
+    return len(rows(statements))
 
 
 def repeats(tree: ast.Module) -> list[Hint]:
@@ -146,11 +150,11 @@ def repeats(tree: ast.Module) -> list[Hint]:
     found = []
     for blocks in sorted((b for b in windows.values() if len(b) > 1), key=lambda b: -span(b[0])):
         free = [block for block in blocks
-                if not claimed & set(range(block[0].lineno, block[-1].end_lineno + 1))]
+                if not claimed & set(rows(block))]
         if len(free) < 2:
             continue
         for number, block in enumerate(free):
-            lines = set(range(block[0].lineno, block[-1].end_lineno + 1))
+            lines = set(rows(block))
             if number and not claimed & lines:
                 found.append(Hint(block[0].lineno, span(block) - 1, f"same shape as line {free[0][0].lineno}"))
             claimed |= lines
@@ -221,34 +225,39 @@ def asks_for_key(node: ast.If) -> bool:
 
 def pair_hints(first: ast.stmt, second: ast.stmt) -> Iterator[Hint]:
     """Two statements in a row that one could replace."""
-    name = first.targets[0].id if isinstance(first, ast.Assign) and isinstance(first.targets[0], ast.Name) else None
-    if name and isinstance(second, ast.Return) and isinstance(second.value, ast.Name) and second.value.id == name:
-        yield Hint(first.lineno, 1, "a name only for the value returned on the next line")
-    if name and isinstance(first.value, ast.List) and not first.value.elts and isinstance(second, ast.For) \
-            and not second.orelse and only_fills(second.body, name):
-        yield Hint(second.lineno, max(1, min(span([second]) - 1, 4)),
-                   "a loop that only fills a list")
+    if isinstance(first, ast.Assign) and isinstance(first.targets[0], ast.Name):
+        name = first.targets[0].id
+        if isinstance(second, ast.Return) and isinstance(second.value, ast.Name) and second.value.id == name:
+            yield Hint(first.lineno, 1, "a name only for the value returned on the next line")
+        if isinstance(first.value, ast.List) and not first.value.elts and isinstance(second, ast.For) \
+                and not second.orelse and only_fills(second.body, name):
+            yield Hint(second.lineno, max(1, min(span([second]) - 1, 4)),
+                       "a loop that only fills a list")
     if isinstance(first, ast.If) and not first.orelse and isinstance(second, ast.Return):
         values = returned(first.body), second.value
         if any(is_constant(values[0], one) and is_constant(values[1], not one) for one in (True, False)):
             yield Hint(first.lineno, 2, "returns True or False for a condition that is already one")
 
 
+def if_hints(node: ast.If) -> Iterator[Hint]:
+    values = returned(node.body), returned(node.orelse)
+    if any(is_constant(values[0], one) and is_constant(values[1], not one) for one in (True, False)):
+        yield Hint(node.lineno, 3, "returns True or False for a condition that is already one")
+    elif node.orelse and isinstance(node.body[-1], (ast.Return, ast.Raise, ast.Continue, ast.Break)) \
+            and not isinstance(node.orelse[0], ast.If):
+        yield Hint(node.lineno, 1, "else after a branch that already left")
+    if not node.orelse and len(node.body) == 1 and isinstance(node.body[0], ast.If) and not node.body[0].orelse:
+        yield Hint(node.lineno, 1, "an if inside an if")
+    branches, same_name = chain(node)
+    if branches >= 4 and same_name:
+        yield Hint(node.lineno, branches - 2, f"{branches} branches that could be a table")
+    if asks_for_key(node):
+        yield Hint(node.lineno, span([node]) - 1, "asks whether a key is there before it uses it")
+
+
 def statement_hints(node: ast.AST) -> Iterator[Hint]:
     if isinstance(node, ast.If):
-        values = returned(node.body), returned(node.orelse)
-        if any(is_constant(values[0], one) and is_constant(values[1], not one) for one in (True, False)):
-            yield Hint(node.lineno, 3, "returns True or False for a condition that is already one")
-        elif node.orelse and isinstance(node.body[-1], (ast.Return, ast.Raise, ast.Continue, ast.Break)) \
-                and not isinstance(node.orelse[0], ast.If):
-            yield Hint(node.lineno, 1, "else after a branch that already left")
-        if not node.orelse and len(node.body) == 1 and isinstance(node.body[0], ast.If) and not node.body[0].orelse:
-            yield Hint(node.lineno, 1, "an if inside an if")
-        branches, same_name = chain(node)
-        if branches >= 4 and same_name:
-            yield Hint(node.lineno, branches - 2, f"{branches} branches that could be a table")
-        if asks_for_key(node):
-            yield Hint(node.lineno, span([node]) - 1, "asks whether a key is there before it uses it")
+        yield from if_hints(node)
     if isinstance(node, ast.For) and not node.orelse and all(map(counts_up, node.body)):
         yield Hint(node.lineno, len(node.body) + 1, "adds up or counts by hand")
     if isinstance(node, ast.For) and isinstance(node.iter, ast.Call) and ast.unparse(node.iter).startswith("range(len("):
@@ -266,7 +275,7 @@ def long_winded(tree: ast.Module) -> list[Hint]:
     found += [hint for body in bodies(tree) for pair in itertools.pairwise(body) for hint in pair_hints(*pair)]
     inner = {id(node.orelse[0]) for node in ast.walk(tree)
              if isinstance(node, ast.If) and len(node.orelse) == 1 and isinstance(node.orelse[0], ast.If)}
-    elifs = {node.lineno for node in ast.walk(tree) if id(node) in inner}
+    elifs = {node.lineno for node in ast.walk(tree) if isinstance(node, ast.If) and id(node) in inner}
     return [hint for hint in found if not (hint.line in elifs and "table" in hint.what)]
 
 

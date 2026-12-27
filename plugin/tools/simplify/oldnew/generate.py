@@ -4,13 +4,25 @@ import json
 import random
 import re
 import string
+from typing import Any
 
 from .infer import ANY, STR
 from .plan import ClassPlan, Operation, Param, Plan
-from .recipes import (FN_KINDS, SCALARS, SEQUENCES, children, drop_step, renumber_step, step_inputs, uses, walk,
-                      with_children, with_inputs)
+from .recipes import (
+    FN_KINDS,
+    SCALARS,
+    SEQUENCES,
+    children,
+    drop_step,
+    renumber_step,
+    step_inputs,
+    uses,
+    walk,
+    with_children,
+    with_inputs,
+)
 
-PARSER = re._parser
+PARSER = vars(re)["_parser"]
 INTS = (0, 1, -1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 20, 24, 28, 29, 30, 31, 32, 33, 59, 60, 63, 64,
         65, 99, 100, 101, 127, 128, 255, 256, 365, 366, 999, 1000, 1024, -2, -3, -5, -10, -100)
 HUGE = (2**31 - 1, 2**31, 2**32, 2**53, 2**53 + 1, 2**63, 10**18, 10**25, -2**31, -2**63)
@@ -143,6 +155,12 @@ class Generator:
                                                     for _ in range(rng.randint(1, 5)))
         if roll < 0.55:
             return "".join(rng.choices(self.letters + "ab ", k=rng.randint(1, 12)))
+        return self.laid_out(roll) if roll < 0.9 else \
+            "".join(rng.choices(rng.choice(ALPHABETS), k=rng.choice((1, 1, 2, 2, 3, 3, 4, 5, 6, 8, 12, 25, 70))))
+
+    def laid_out(self, roll: float) -> str:
+        """Lines, sentences and ranges: text with an order that code which reads it depends on."""
+        rng = self.random
         if roll < 0.62:
             return "".join(rng.choice((rng.choice(ODD), "a", " ", "B")) for _ in range(rng.randint(1, 5)))
         if roll < 0.7:  # lines made of the marks the code looks for: [a], a = b, # a
@@ -153,15 +171,13 @@ class Generator:
             return rng.choice(("\n", "\n", "\n\n", "\r\n")).join(lines) + rng.choice(("", "\n"))
         if roll < 0.85:
             return " ".join(rng.choice(WORDS) for _ in range(rng.randint(2, 14)))
-        if roll < 0.9:
-            marks = [c for c in self.letters if not c.isalnum()] or list("-,. ")
-            numbers = [n for n in self.literals.get(int, []) if n >= 0] or [10]
-            if rng.random() < 0.25:  # two numbers that are as far apart as a number in the code
-                low = rng.randint(0, 9)
-                return f"{low}{rng.choice(marks)}{low + rng.choice(numbers) + rng.choice((-1, 0, 0, 1))}"
-            return "".join(str(rng.randint(0, 12) if rng.random() < 0.85 else rng.choice(numbers) + rng.randint(0, 2))
-                           + rng.choice(marks) for _ in range(rng.randint(1, 5)))[:None if rng.random() < 0.2 else -1]
-        return "".join(rng.choices(rng.choice(ALPHABETS), k=rng.choice((1, 1, 2, 2, 3, 3, 4, 5, 6, 8, 12, 25, 70))))
+        marks = [c for c in self.letters if not c.isalnum()] or list("-,. ")
+        numbers = [n for n in self.literals.get(int, []) if n >= 0] or [10]
+        if rng.random() < 0.35:  # two numbers that are as far apart as a number in the code
+            low = rng.randint(0, 9)
+            return f"{low}{rng.choice(marks)}{low + rng.choice(numbers) + rng.choice((-1, 0, 0, 1))}"
+        return "".join(str(rng.randint(0, 12) if rng.random() < 0.85 else rng.choice(numbers) + rng.randint(0, 2))
+                       + rng.choice(marks) for _ in range(rng.randint(1, 5)))[:None if rng.random() < 0.2 else -1]
 
     def marked(self, marks: list[str]) -> str:
         rng = self.random
@@ -209,7 +225,7 @@ class Generator:
         except (re.error, ValueError, OverflowError):
             return self.random.choice(WORDS)
 
-    def matching(self, parts: object) -> str:
+    def matching(self, parts: Any) -> str:
         """Text that the regular expression probably accepts."""
         rng, out = self.random, []
         for kind, what in parts:
@@ -348,7 +364,7 @@ class Generator:
         return ("file", self.text())
 
     def make_json(self, shape: tuple, depth: int, key: str) -> tuple:
-        def plain(recipe: tuple) -> object:
+        def plain(recipe: tuple) -> Any:
             if recipe[0] == "dict":
                 return {str(plain(k)): plain(v) for k, v in recipe[1]}
             if recipe[0] in SEQUENCES:
@@ -652,15 +668,15 @@ class Generator:
 
     # ---- large inputs, for comparing speed
 
-    def larger(self, recipe: tuple, size: int) -> list[tuple]:
+    def larger(self, recipe: Any, size: int) -> list[tuple]:
         """The same input about `size` items long, `size` levels deep, or as the number `size`."""
-        whole = recipe[1] if len(recipe) > 1 else None
+        whole: Any = recipe[1] if len(recipe) > 1 else None
         if recipe[0] == "v":
             if type(whole) is int:
                 return [("v", size)]
             if not whole or not isinstance(whole, (str, bytes)):
                 return []
-            half = (whole * (size // len(whole) + 1))[:size // 2]
+            half: Any = (whole * (size // len(whole) + 1))[:size // 2]
             return [("v", (half + half)[:size]), ("v", half + half[::-1]), ("v", whole[:1] * size)]
         if recipe[0] == "nest":
             return [("nest", size)]
@@ -669,10 +685,11 @@ class Generator:
         grown = [(whole[n % len(whole)], n // len(whole)) for n in range(size)]
         if recipe[0] == "dict":
             return [("dict", tuple((numbered(key, n), value) for n, ((key, value), _) in enumerate(grown)))]
+        kind: str = recipe[0]
         same = dict.fromkeys((whole[0], whole[len(whole) // 2]))  # one bad item among many could end the call early
-        return [(recipe[0], tuple(numbered(part, n) for part, n in grown)), (recipe[0], tuple(part for part, _ in grown)),
-                *([("nest", size)] if recipe[0] == "list" else []),
-                *((recipe[0], tuple(numbered(part, n) for n in range(size))) for part in same if len(whole) > 1)]
+        return [(kind, tuple(numbered(part, n) for part, n in grown)), (kind, tuple(part for part, _ in grown)),
+                *([("nest", size)] if kind == "list" else []),
+                *((kind, tuple(numbered(part, n) for n in range(size))) for part in same if len(whole) > 1)]
 
     def repeated(self, case: tuple, size: int) -> tuple:
         """The operations of a sequence again and again, with other values each time."""

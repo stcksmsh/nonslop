@@ -13,6 +13,7 @@ import inspect
 import re
 import types
 import typing
+from typing import Any
 
 from .recipes import from_value
 
@@ -56,7 +57,7 @@ def either(shapes: list[tuple]) -> tuple:
     return unique[0] if len(unique) == 1 else ("or", unique) if unique else ANY
 
 
-def from_annotation(hint: object, classes: dict[type, str], depth: int = 0) -> tuple:
+def from_annotation(hint: Any, classes: dict[type, str], depth: int = 0) -> tuple:
     """The shape of a resolved type hint. `classes` names the classes of the module under test."""
     if depth > 5 or hint in (inspect.Parameter.empty, typing.Any, typing.Self):
         return ANY
@@ -78,8 +79,10 @@ def from_annotation(hint: object, classes: dict[type, str], depth: int = 0) -> t
     if isinstance(hint, typing.NewType):
         return from_annotation(hint.__supertype__, classes, depth + 1)
     kind = origin or hint
-    if not isinstance(kind, type):
-        return ANY
+    return class_shape(kind, args, classes, inner) if isinstance(kind, type) else ANY
+
+
+def class_shape(kind: type, args: tuple, classes: dict[type, str], inner: collections.abc.Callable) -> tuple:
     if kind in classes:
         return enum_shape(kind, classes) or ("object", classes[kind])
     if kind is type:
@@ -87,7 +90,7 @@ def from_annotation(hint: object, classes: dict[type, str], depth: int = 0) -> t
     if kind is tuple:
         if len(args) == 2 and args[1] is Ellipsis:
             return ("vtuple", inner())
-        return ("tuple", tuple(from_annotation(a, classes, depth + 1) for a in args)) if args else ("vtuple", ANY)
+        return ("tuple", tuple(map(inner, range(len(args))))) if args else ("vtuple", ANY)
     if kind is collections.abc.Callable:
         return ("fn",)
     return standard_shape(kind, inner)
@@ -130,7 +133,7 @@ class Clue:
     def __init__(self) -> None:
         self.kinds: collections.Counter[str] = collections.Counter()
         self.members: set[str] = set()
-        self.picks: dict[object, None] = {}
+        self.picks: dict[Any, None] = {}
         self.keys: dict[str, Clue] = {}
         self.given_to: list[tuple[str, int | str]] = []
         self.pair: list[Clue] = []
@@ -266,7 +269,7 @@ class Usage(ast.NodeVisitor):
         self.loop(node.target, node.iter)
         self.generic_visit(node)
 
-    def visit_ListComp(self, node: ast.ListComp) -> None:
+    def visit_ListComp(self, node: Any) -> None:
         for generator in node.generators:
             self.visit(generator)
         self.generic_visit(node)
@@ -298,8 +301,9 @@ class Usage(ast.NodeVisitor):
     def visit_Compare(self, node: ast.Compare) -> None:
         sides = [node.left, *node.comparators]
         for one, operator, other in zip(sides, node.ops, sides[1:], strict=False):
-            if isinstance(operator, (ast.In, ast.NotIn)) and self.looked_up(other, one) and self.clue(other):
-                self.clue(other).mapped = True
+            table = self.clue(other) if isinstance(operator, (ast.In, ast.NotIn)) and self.looked_up(other, one) else None
+            if table:
+                table.mapped = True
             for side, against in ((one, other), (other, one)):
                 self.compared(side, operator, against, side is one)
         self.generic_visit(node)
@@ -375,7 +379,13 @@ class Usage(ast.NodeVisitor):
             self.note(node.args[0] if node.args else node, "json", 3)
         elif last in ("int", "float") and node.args:
             self.note(node.args[0], "digits")
-        elif last == "callable" and node.args:
+        else:
+            self.built_in_call(node, name, last)
+        self.passed_on(node, name)
+        self.generic_visit(node)
+
+    def built_in_call(self, node: ast.Call, name: str, last: str) -> None:
+        if last == "callable" and node.args:
             self.note(node.args[0], "fn", 2)
             self.note(node.args[0], "anything")
         elif last in NUMBER_CALLS or name.startswith("math."):
@@ -384,8 +394,6 @@ class Usage(ast.NodeVisitor):
         elif last in LOOPING_CALLS and not (isinstance(node.func, ast.Attribute) and self.clue(node.func.value)):
             for argument in node.args:
                 self.note(argument, "looped")
-        self.passed_on(node, name)
-        self.generic_visit(node)
 
     def passed_on(self, node: ast.Call, name: str) -> None:
         for position, argument in enumerate(node.args):
@@ -417,43 +425,47 @@ def dotted_name(node: ast.AST) -> str:
     return ""
 
 
+def guesses(kind: str, amount: float, clue: Clue, members: dict[str, set[str]], depth: int) -> list[tuple[float, tuple]]:
+    """What one kind of use says about a value: shapes and how strongly it speaks for each."""
+    def inside() -> tuple:
+        return shape_of(clue.inside, members, depth + 1)
+    found: list[tuple[float, tuple]] = []
+    if kind in ("int", "float", "str", "bytes", "bool", "none"):
+        found.append((amount, (kind,)))
+    elif kind == "number":
+        found += [(amount, INT), (amount * 0.6, FLOAT)]
+    elif kind == "digits":
+        found += [(amount, ("match", r"[+-]?[0-9]{1,4}(\.[0-9]{1,2})?")), (amount * 0.7, INT)]
+    elif kind in ("list", "changeable", "indexed", "sliced", "looped", "sized", "vtuple", "iter"):
+        found.append((amount * (1 if kind == "list" else 0.6), ("list", inside())))
+        if kind in ("sliced", "sized", "looped", "indexed"):
+            found.append((amount * 0.4, STR))
+        if kind in ("looped", "vtuple", "iter"):
+            found += [(amount * 0.3, ("iter", inside())), (amount * 0.3, ("vtuple", inside()))]
+        if kind == "indexed":
+            found.append((amount * 0.4, ("dict", STR, inside())))
+    elif kind == "dict":
+        found.append((amount, dict_shape(clue, members, depth)))
+    elif kind in ("set", "fset"):
+        found.append((amount, (kind, inside())))
+    elif kind == "anything":
+        found.append((amount * 0.3, ANY))
+    elif kind in ("fn", "path", "file", "json"):
+        found.append((amount, (kind,)))
+    elif kind == "date":
+        found += [(amount, ("std", "datetime")), (amount, ("std", "date"))]
+    elif kind == "pair":
+        found.append((amount * 2, ("tuple", tuple(shape_of(part, members, depth + 1) for part in clue.pair))))
+    return found
+
+
 def shape_of(clue: Clue, members: dict[str, set[str]], depth: int = 0) -> tuple:
     """The most likely shapes for what is known, most likely first."""
     if depth > 4:
         return ANY
-    kinds = clue.kinds
     letters = tuple(v for v in clue._inside.picks if isinstance(v, str)) if clue._inside else ()
 
-    def inside() -> tuple:
-        return shape_of(clue.inside, members, depth + 1)
-    found: list[tuple[float, tuple]] = []
-    for kind, amount in (+kinds).items():
-        if kind in ("int", "float", "str", "bytes", "bool", "none"):
-            found.append((amount, (kind,)))
-        elif kind == "number":
-            found += [(amount, INT), (amount * 0.6, FLOAT)]
-        elif kind == "digits":
-            found += [(amount, ("match", r"[+-]?[0-9]{1,4}(\.[0-9]{1,2})?")), (amount * 0.7, INT)]
-        elif kind in ("list", "changeable", "indexed", "sliced", "looped", "sized", "vtuple", "iter"):
-            found.append((amount * (1 if kind == "list" else 0.6), ("list", inside())))
-            if kind in ("sliced", "sized", "looped", "indexed"):
-                found.append((amount * 0.4, STR))
-            if kind in ("looped", "vtuple", "iter"):
-                found += [(amount * 0.3, ("iter", inside())), (amount * 0.3, ("vtuple", inside()))]
-            if kind == "indexed":
-                found.append((amount * 0.4, ("dict", STR, inside())))
-        elif kind == "dict":
-            found.append((amount, dict_shape(clue, members, depth)))
-        elif kind in ("set", "fset"):
-            found.append((amount, (kind, inside())))
-        elif kind == "anything":
-            found.append((amount * 0.3, ANY))
-        elif kind in ("fn", "path", "file", "json"):
-            found.append((amount, (kind,)))
-        elif kind == "date":
-            found += [(amount, ("std", "datetime")), (amount, ("std", "date"))]
-        elif kind == "pair":
-            found.append((amount * 2, ("tuple", tuple(shape_of(part, members, depth + 1) for part in clue.pair))))
+    found = [guess for kind, amount in (+clue.kinds).items() for guess in guesses(kind, amount, clue, members, depth)]
     if letters and all(len(letter) == 1 for letter in letters):
         found.append((6.0, ("chars", letters)))
     if clue.picks:

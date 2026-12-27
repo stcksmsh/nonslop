@@ -1,6 +1,7 @@
 """Rewriting with a scripted model on a throwaway repository: what is committed, what is rejected and what is told to the
 model. Run: python3 tests/test_simplify_rewrite.py"""
 import contextlib
+import importlib
 import io
 import json
 import subprocess
@@ -11,7 +12,7 @@ from pathlib import Path
 from harness import PLUGIN, run
 
 sys.path.insert(0, str(PLUGIN / "tools" / "simplify"))
-import simplify_cli
+simplify_cli = importlib.import_module("simplify_cli")
 
 passed = failed = 0
 SOURCE = '''"""Little helpers."""
@@ -123,7 +124,9 @@ def project(folder: Path) -> Path:
 
 
 def simplify(model: Model, *arguments: str) -> tuple[int, dict, str]:
-    sys.modules["model"] = model
+    module = types.ModuleType("model")
+    vars(module).update(ask=model.ask)
+    sys.modules["model"] = module
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         code = simplify_cli.cmd_simplify([*arguments, "--json"])
@@ -213,12 +216,13 @@ def sandboxed(work: Path) -> None:
     old, new = work / "old.py", work / "new.py"
     old.write_text("def double(x: int) -> int:\n    return x + x\n", encoding="utf-8")
     new.write_text("def double(x: int) -> int:\n    return x * x\n", encoding="utf-8")
-    module = types.SimpleNamespace(run=start, SandboxUnavailable=SandboxUnavailable)
+    module = types.ModuleType("sandbox")
+    vars(module).update(run=start, SandboxUnavailable=SandboxUnavailable)
     sys.modules["sandbox"] = module
     code, data, _ = simplify(Model({}), "--check-only", str(old), str(new), "--seconds", "4")
-    check("the comparison runs in the sandbox, without network", code == 1 and calls and not any(call[2] for call in calls)
+    check("the comparison runs in the sandbox, without network", code == 1 and bool(calls) and not any(call[2] for call in calls)
           and data["results"][0]["verdict"] == "different", (code, calls, data))
-    module.run = cannot
+    vars(module).update(run=cannot)
     code, data, told = simplify(Model({}), "--check-only", str(old), str(new), "--seconds", "4")
     check("no sandbox: nothing runs, and the way out is named", code == 2 and "--no-sandbox" in told and not data, told)
 

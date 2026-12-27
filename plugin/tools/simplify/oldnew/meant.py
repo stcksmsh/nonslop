@@ -11,6 +11,7 @@ from .recipes import SEQUENCES, walk
 UNUSUAL, MAYBE, LIKELY, SURE = 0, 1, 2, 3
 TEXTUAL = ("str", "match", "chars", "json")
 LISTS = {"list": ("list",), "vtuple": ("tuple",), "iter": ("iter",), "set": ("set", "fset"), "fset": ("set", "fset")}
+VALUES = {"int": (int,), "float": (int, float, complex), "bytes": (bytes,), "bool": (bool,), "none": (type(None),)}
 MADE_ITERATOR = ("made", "iterator")
 Named = tuple[tuple[str, tuple], ...]
 
@@ -25,20 +26,8 @@ def fits(shape: tuple, recipe: tuple, exact: bool) -> bool:
         return any(fits(part, recipe, exact) for part in shape[1])
     if have == "times":
         return fits(shape, recipe[1], exact)
-    if want in LISTS:
-        good = LISTS[want] + (("tuple",) if want == "list" and not exact else ())
-        return have == "nest" or (recipe == MADE_ITERATOR and want == "iter") or (
-            have in good and all(fits(shape[1], item, exact) for item in recipe[1]))
-    if want == "tuple":
-        return have == "tuple" and len(recipe[1]) == len(shape[1]) and all(
-            fits(part, item, exact) for part, item in zip(shape[1], recipe[1], strict=True))
-    if want == "dict":
-        return have == "dict" and all(fits(shape[1], key, exact) and fits(shape[2], item, exact)
-                                      for key, item in recipe[1])
-    if want == "record":
-        known = dict(shape[1])
-        return have == "dict" and all(key[0] == "v" and fits(known.get(key[1], ("any",)), item, exact)
-                                      for key, item in recipe[1])
+    if want in ("tuple", "dict", "record", *LISTS):
+        return fits_inside(shape, recipe, exact)
     if want == "pick":
         return any(recipe == option if exact or option[0] != "v" else have == "v" and type(value) is type(option[1])
                    for option in shape[1] if option)
@@ -49,12 +38,26 @@ def fits(shape: tuple, recipe: tuple, exact: bool) -> bool:
         return have in ("new", "ref") and not recipe[1].startswith(":")
     if want == "path":
         return have in ("path", "new") or type(value) is str
-    if want in ("file", "fn"):
-        return have == want
-    if have != "v":
+    return have == want if want in ("file", "fn") else have == "v" and type(value) in (
+        VALUES.get(want) or ((str,) if want in TEXTUAL else ()))
+
+
+def fits_inside(shape: tuple, recipe: tuple, exact: bool) -> bool:
+    """`fits` for shapes that hold others."""
+    want, have = shape[0], recipe[0]
+    if want in LISTS:
+        good = LISTS[want] + (("tuple",) if want == "list" and not exact else ())
+        return have == "nest" or (recipe == MADE_ITERATOR and want == "iter") or (
+            have in good and all(fits(shape[1], item, exact) for item in recipe[1]))
+    if want == "tuple":
+        return have == "tuple" and len(recipe[1]) == len(shape[1]) and all(
+            fits(part, item, exact) for part, item in zip(shape[1], recipe[1], strict=True))
+    if have != "dict":
         return False
-    kinds = {"int": (int,), "float": (int, float, complex), "bytes": (bytes,), "bool": (bool,), "none": (type(None),)}
-    return type(value) in (kinds.get(want) or ((str,) if want in TEXTUAL else ()))
+    if want == "dict":
+        return all(fits(shape[1], key, exact) and fits(shape[2], item, exact) for key, item in recipe[1])
+    known = dict(shape[1])
+    return all(key[0] == "v" and fits(known.get(key[1], ("any",)), item, exact) for key, item in recipe[1])
 
 
 def says_all(shape: tuple) -> bool:
@@ -89,14 +92,18 @@ def bound(params: list[Param], args: tuple, kwargs: Named) -> list[tuple[Param, 
     places = [p for p in params if p.kind == "positional"]
     rest = next((p for p in params if p.kind == "rest"), None)
     options = next((p for p in params if p.kind == "options"), None)
-    if len(args) > len(places) and rest is None:
-        return None
-    found = [(places[n] if n < len(places) else rest, value) for n, value in enumerate(args)]
+    found: list[tuple[Param, tuple]] = []
+    for n, value in enumerate(args):
+        place = places[n] if n < len(places) else rest
+        if place is None:
+            return None
+        found.append((place, value))
     named = {p.name: p for p in [*(options.inner if options else ()), *params]}
     for name, value in kwargs:
-        if name not in named and options is None:
+        place = named.get(name, options)
+        if place is None:
             return None
-        found.append((named.get(name, options), value))
+        found.append((place, value))
     given = {p.name for p, _ in found}
     return found if all(p.name in given for p in params if p.required) else None
 

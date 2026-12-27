@@ -64,9 +64,9 @@ def first_difference(old: list[tuple[int, str, str]], new: list[tuple[int, str, 
 class Search:
     """`apart` runs the old version with other string hashes: a case it answers differently there proves nothing."""
 
-    def __init__(self, old: Worker, new: Worker, apart: Worker | None, generator: Generator | None,
+    def __init__(self, old: Worker, new: Worker, apart: Worker | None,
                  meant: Meant | None = None) -> None:
-        self.old, self.new, self.apart, self.generator, self.meant = old, new, apart, generator, meant
+        self.old, self.new, self.apart, self.meant = old, new, apart, meant
         self.found: dict[tuple, Difference] = {}
         self.unusual: dict[tuple, Difference] = {}  # those that do not count
         self.examined = self.set_aside = self.ran = self.steps = self.limited = self.unstable = 0
@@ -172,27 +172,27 @@ class Search:
         elif self.steady(case, look_often):
             found[difference.signature()] = difference
 
-    def explore(self, until: float, enough: int) -> None:
+    def explore(self, generator: Generator, until: float, enough: int) -> None:
         """Generated cases until the time is up or enough kinds of difference have been found."""
         while time.monotonic() < until and len(self.found) < enough and self.examined < MOST_EXAMINED:
             started, made = time.monotonic(), []
             for _ in range(self.size):
-                case, chosen = self.generator.case()
+                case, chosen = generator.case()
                 mark = hash(case)
                 if mark not in self.seen:
                     self.seen.add(mark)
                     made.append((case, chosen))
             if not made:
-                self.generator.corpus = self.generator.corpus[-20:]
+                generator.corpus = generator.corpus[-20:]
                 self.size += 50
                 if self.size > 5000:  # the function takes so few inputs that all of them have been tried
                     return
                 continue
             olds, news = self.compare([case for case, _ in made])
             for (case, chosen), old, new in zip(made, olds, news, strict=True):
-                self.generator.learn(chosen, old[1])
+                generator.learn(chosen, old[1])
                 if (old[2] or new[2]) and "l" not in old[1]:
-                    self.generator.keep(case)
+                    generator.keep(case)
             spent = time.monotonic() - started
             self.size = max(10, min(2000, int(self.size * min(2.0, BATCH_SECONDS / max(spent, 0.01)))))
 

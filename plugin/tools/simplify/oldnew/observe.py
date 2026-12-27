@@ -13,6 +13,8 @@ import itertools
 import re
 import types
 import zlib
+from collections.abc import Callable
+from typing import Any, Self
 
 from . import controls, recipes
 
@@ -29,7 +31,23 @@ class CaseTimeout(BaseException):
     """The case ran longer than allowed. Not an Exception, so the code under test does not swallow it."""
 
 
-def rest(values: object, start: int) -> str:
+class Caught:
+    """Keeps whatever the code under test raises: that is a result to compare, and the caller has to read `error`."""
+
+    def __init__(self) -> None:
+        self.error: BaseException | None = None
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, kind: type[BaseException] | None, error: BaseException | None, trace: object) -> bool:
+        if isinstance(error, CaseTimeout):
+            return False
+        self.error = error
+        return True
+
+
+def rest(values: Any, start: int) -> str:
     """Items past the limit are not written out, but simple ones still have to be the same."""
     if not isinstance(values, (list, tuple)):
         return ", and more"
@@ -41,13 +59,13 @@ def rest(values: object, start: int) -> str:
 class Encoder:
     """Writes values of one step as text. The same object seen twice is written as a reference to the first time."""
 
-    def __init__(self, project: "object", digits: int | None = None, *, peek: bool = False) -> None:
+    def __init__(self, project: Any, digits: int | None = None, *, peek: bool = False) -> None:
         self.project, self.digits, self.peek = project, digits, peek
         self.parts: list[str] = []
         self.seen: dict[int, int] = {}
-        self.keep: list[object] = []
+        self.keep: list[Any] = []
 
-    def text(self, value: object) -> str:
+    def text(self, value: Any) -> str:
         start = len(self.parts)
         self.add(value, 0)
         found = "".join(self.parts[start:])
@@ -61,7 +79,7 @@ class Encoder:
             text = text.replace(controls.guard.root, "<dir>")
         return text.replace(self.project.root, "<project>") if self.project.root in text else text
 
-    def again(self, value: object) -> bool:
+    def again(self, value: Any) -> bool:
         number = self.seen.get(id(value))
         if number is not None:
             self.parts.append(f"same#{number}")
@@ -70,7 +88,7 @@ class Encoder:
         self.keep.append(value)
         return False
 
-    def items(self, values: object, depth: int) -> None:
+    def items(self, values: Any, depth: int) -> None:
         for count, value in enumerate(values):
             if count >= MOST_ITEMS or len(self.parts) > MOST_PARTS:
                 self.parts.append(rest(values, count))
@@ -79,7 +97,7 @@ class Encoder:
                 self.parts.append(", ")
             self.add(value, depth + 1)
 
-    def pairs(self, mapping: object, depth: int) -> None:
+    def pairs(self, mapping: Any, depth: int) -> None:
         for count, (key, value) in enumerate(mapping):
             if count >= MOST_ITEMS or len(self.parts) > MOST_PARTS:
                 self.parts.append(", and more")
@@ -90,7 +108,7 @@ class Encoder:
             self.parts.append(": ")
             self.add(value, depth + 1)
 
-    def add(self, value: object, depth: int) -> None:
+    def add(self, value: Any, depth: int) -> None:
         kind, out = type(value), self.parts
         if kind in PLAIN:
             out.append(repr(value))
@@ -118,7 +136,7 @@ class Encoder:
         else:
             self.other(value, kind, depth)
 
-    def unordered(self, value: object, depth: int) -> None:
+    def unordered(self, value: Any, depth: int) -> None:
         texts = []
         for item in value:
             start = len(self.parts)
@@ -127,13 +145,14 @@ class Encoder:
             del self.parts[start:]
         self.parts.append(f"{type(value).__name__}<{', '.join(sorted(texts)[:MOST_ITEMS])}>")
 
-    def other(self, value: object, kind: type, depth: int) -> None:
+    def other(self, value: Any, kind: type, depth: int) -> None:
         out = self.parts
         if isinstance(value, type):
             out.append(f"class {value.__qualname__}")
         elif isinstance(value, (controls.real_datetime, controls.real_date)):
-            zone = f" {value.tzinfo!r}" if getattr(value, "tzinfo", None) else ""
-            out.append(f"{'datetime' if isinstance(value, controls.real_datetime) else 'date'} {value.isoformat()}{zone}")
+            zone = getattr(value, "tzinfo", None)
+            out.append(f"{'datetime' if isinstance(value, controls.real_datetime) else 'date'} {value.isoformat()}"
+                       + (f" {zone!r}" if zone else ""))
         elif isinstance(value, BaseException):
             out.append(f"{kind.__qualname__}")
             self.add(value.args, depth + 1)
@@ -158,7 +177,7 @@ class Encoder:
         elif not self.again(value):
             self.fresh(value, kind, depth)
 
-    def fresh(self, value: object, kind: type, depth: int) -> None:
+    def fresh(self, value: Any, kind: type, depth: int) -> None:
         """An object that is written out because it has not been seen before in this step."""
         name = kind.__qualname__
         if isinstance(value, (io.StringIO, io.BytesIO)):
@@ -187,7 +206,7 @@ class Encoder:
         else:
             self.parts.append(f"{name} {value!r}")
 
-    def attributes(self, value: object, depth: int) -> None:
+    def attributes(self, value: Any, depth: int) -> None:
         found = dict(getattr(value, "__dict__", {}))
         for owner in type(value).__mro__:
             slots = owner.__dict__.get("__slots__", ())
@@ -198,7 +217,7 @@ class Encoder:
             self.parts.append(f".{name}=")
             self.add(found[name], depth + 1)
 
-    def instance(self, value: object, kind: type, depth: int) -> None:
+    def instance(self, value: Any, kind: type, depth: int) -> None:
         self.parts.append(f"<{kind.__qualname__}")
         self.attributes(value, depth)
         own = {name for owner in kind.__mro__ if owner is not object for name in vars(owner)}
@@ -217,15 +236,15 @@ class Encoder:
             self.guarded(lambda: self.parts.append(repr(value)))
         self.parts.append(">")
 
-    def guarded(self, look: object) -> None:
+    def guarded(self, look: Callable[[], None]) -> None:
         """Looking at an object runs its own code, so what that raises is part of the observation."""
-        try:
+        with Caught() as caught:
             look()
-        except Exception as error:
-            self.parts.append("raises " + self.project.error_text(error, self))
+        if caught.error:
+            self.parts.append("raises " + self.project.error_text(caught.error, self))
 
 
-def settle(value: object, encoder: Encoder) -> str:
+def settle(value: Any, encoder: Encoder) -> str:
     """The text of a result; coroutines, context managers and returned functions are run to see what they do."""
     if isinstance(value, types.CoroutineType):
         return settle(run_async(value), encoder)
@@ -241,18 +260,18 @@ def settle(value: object, encoder: Encoder) -> str:
     return encoder.text(value)
 
 
-def run_async(coroutine: object) -> object:
+def run_async(coroutine: Any) -> Any:
     import asyncio  # costs 50 ms, needed by few projects
     with asyncio.Runner() as runner:
         return runner.run(coroutine)
 
 
-def probes(function: object, encoder: Encoder) -> str:
+def probes(function: Any, encoder: Encoder) -> str:
     """Calls a returned function with a few fixed inputs; twice with the first, to see a cache or a counter."""
     found = []
     for args in ((), (1,), (1,), ("ab",), ([3, 1, 2],), (1, 2), ("a", "b"), (None,)):
-        try:
+        with Caught() as caught:
             found.append(encoder.text(function(*args)))
-        except Exception as error:
-            found.append(encoder.project.error_text(error, encoder))
+        if caught.error:
+            found.append(encoder.project.error_text(caught.error, encoder))
     return " which returns " + "; ".join(found)
