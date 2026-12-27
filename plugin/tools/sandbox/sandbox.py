@@ -105,11 +105,24 @@ class _Capture(threading.Thread):
         return (self.first + cut + self.last).decode("utf-8", "replace")
 
 
+_running: dict[int, Callable[[], None] | None] = {}
+
+
+def stop_all() -> None:
+    """Ends every command other threads of this program are running now; their `run` returns as for a killed one."""
+    for pid, on_timeout in list(_running.items()):
+        if on_timeout:
+            on_timeout()
+        with suppress(ProcessLookupError):
+            os.killpg(pid, signal.SIGKILL)
+
+
 def _execute(argv: list[str], timeout: float, on_timeout: Callable[[], None] | None = None,
              **popen) -> tuple[int, str, str, float, bool]:
     began = time.monotonic()
     proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             start_new_session=True, **popen)
+    _running[proc.pid] = on_timeout
     out, err = _Capture(proc.stdout), _Capture(proc.stderr)
     timed_out = False
     try:
@@ -122,6 +135,7 @@ def _execute(argv: list[str], timeout: float, on_timeout: Callable[[], None] | N
                 on_timeout()
             os.killpg(proc.pid, signal.SIGKILL)
             proc.wait()
+        del _running[proc.pid]
     code = 124 if timed_out or proc.returncode is None else proc.returncode
     return code, out.text(), err.text(), time.monotonic() - began, timed_out
 
@@ -226,8 +240,9 @@ def copy_tree(source: Path, target: Path) -> None:
         raise OSError(f"cannot copy {source}: {done.stderr.strip()[-500:]}")
 
 
-def _place(files: dict[str, str], root: Path) -> None:
-    """Writes `files` below `root`, a tree a stranger may have filled with links to elsewhere."""
+def _place(files: dict[str, str], root: Path, original: Path) -> None:
+    """Writes `files` below `root`, a tree a stranger may have filled with links to elsewhere. A file that replaces one
+    of `original` can be executed as that one could."""
     for name, text in files.items():
         parts = Path(name).parts
         if not parts or Path(name).is_absolute() or ".." in parts:
@@ -242,6 +257,8 @@ def _place(files: dict[str, str], root: Path) -> None:
         if target.is_symlink():
             target.unlink()
         target.write_text(text, encoding="utf-8", newline="")
+        if (original / name).is_file():
+            target.chmod((original / name).stat().st_mode & 0o777)
 
 
 def _copied(pairs: list[tuple[Path, str]], scratch: Path) -> list[tuple[Path, str]]:
@@ -301,7 +318,7 @@ def _run_unshare(cmd: list[str], pairs: list[tuple[Path, str]], env: dict[str, s
             (upper / "work").mkdir()
             item["upper"] = str(upper)
             if target == WORK:
-                _place(files or {}, upper / "up")
+                _place(files or {}, upper / "up", source)
         writable.append(item)
     root = scratch / "root"
     root.mkdir()
@@ -600,7 +617,7 @@ def _dispatch(name: str, cmd: list[str], workdir: Path, image: str | None, timeo
             overlay = discard and name == "unshare" and _overlay_works()
             if discard and not overlay:
                 pairs = _copied(pairs, scratch)
-                _place(files, pairs[0][0])
+                _place(files, pairs[0][0], workdir)
             if name == "docker":
                 chosen = image or image_for(workdir)
                 if network:
@@ -673,4 +690,5 @@ def run(cmd: list[str], workdir: Path, *, image: str | None = None, timeout: flo
     if files and not discard:
         raise ValueError("files would stay in the work directory; give discard=True")
     return _dispatch(backend(), list(cmd), workdir, image, timeout, network, dict(env or {}),
-                     Path(home).resolve(strict=True) if home else None, discard, proxy.REGISTRIES + tuple(allow_hosts), files or {})
+                     Path(home).resolve(strict=True) if home else None, discard,
+                     proxy.REGISTRIES + tuple(allow_hosts), files or {})

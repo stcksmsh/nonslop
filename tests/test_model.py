@@ -46,6 +46,14 @@ def failure(**options) -> tuple[str, float]:
     return "", 0
 
 
+def kind(**options) -> type | None:
+    try:
+        model.ask("x", **options)
+    except model.ModelError as e:
+        return type(e)
+    return None
+
+
 def body(work: Path) -> None:
     (work / "fake.py").write_text(FAKE)
     os.environ["NONSLOP_MODEL_CMD"] = shlex.join([sys.executable, str(work / "fake.py")])
@@ -93,7 +101,12 @@ def body(work: Path) -> None:
     said, cost = failure(cwd=work, tools=[])
     check("reaching the cap fails and keeps the cost", "cost cap" in said and cost == 0.25, said)
     reply(GOOD | {"is_error": True, "result": "Please run /login"})
-    check("the program's own message is shown", failure(cwd=work, tools=[])[0] == "Please run /login")
+    said = failure(cwd=work, tools=[])[0]
+    check("a missing login says what to do, with the program's own words", "log in" in said
+          and said.endswith("Please run /login"), said)
+    check("and counts as something no other call can pass", kind(cwd=work, tools=[]) is model.ModelUnusable)
+    reply(GOOD | {"is_error": True, "result": "You've hit your session limit - resets 3pm"})
+    check("a used up plan is told apart", kind(cwd=work, tools=[]) is model.UsageLimit)
     reply("")
     os.environ["FAKE_ERR"] = "error: unknown option '--restricted'"
     check("an old Claude Code is named", "claude update" in failure(cwd=work, tools=[])[0])
@@ -102,7 +115,7 @@ def body(work: Path) -> None:
     said = failure(cwd=work, tools=[], timeout=1)[0]
     check("a call that hangs is stopped", "within 1 seconds" in said and time.monotonic() - began < 10, said)
     os.environ["NONSLOP_MODEL_CMD"] = "no-such-claude"
-    check("a missing program says what to install", "install Claude Code" in failure(cwd=work, tools=[])[0])
+    check("a missing program says what to install", "Install Claude Code" in failure(cwd=work, tools=[])[0])
 
 
 if __name__ == "__main__":

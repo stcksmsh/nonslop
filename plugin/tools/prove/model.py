@@ -9,6 +9,7 @@ import re
 import shlex
 import signal
 import subprocess
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -36,6 +37,24 @@ class ModelError(RuntimeError):
     def __init__(self, message: str, answer: Answer | None = None) -> None:
         super().__init__(message)
         self.answer = answer
+
+
+class ModelUnusable(ModelError):
+    """No call can work until the user installs, updates or logs in."""
+
+
+class UsageLimit(ModelError):
+    """The account may not ask more for now."""
+
+
+NOT_LOGGED_IN = re.compile(r"/login|not logged in|invalid api key|failed to authenticate|API Error: 401", re.IGNORECASE)
+USED_UP = re.compile(r"(usage|session|weekly|opus|sonnet) limit|hit your .{0,20}limit|credit balance", re.IGNORECASE)
+
+
+def _failure(message: str, answer: Answer | None = None) -> ModelError:
+    if NOT_LOGGED_IN.search(message):
+        return ModelUnusable(f"Claude Code is not logged in. Run `claude` once and log in. It said: {message}", answer)
+    return (UsageLimit if USED_UP.search(message) else ModelError)(message, answer)
 
 
 def _command(tools: list[str], schema: dict | None, max_turns: int, model: str | None, max_usd: float | None,
@@ -94,6 +113,16 @@ def _answer(reply: dict) -> Answer:
                   session_id=reply.get("session_id") or "")
 
 
+_running: set[int] = set()
+
+
+def stop_all() -> None:
+    """Ends every call other threads of this program are waiting for; their `ask` raises ModelError."""
+    for pid in list(_running):
+        with suppress(ProcessLookupError):
+            os.killpg(pid, signal.SIGKILL)
+
+
 def ask(prompt: str, *, cwd: Path, tools: list[str], schema: dict | None = None, max_turns: int = 30,
         model: str | None = None, max_usd: float | None = None, timeout: float = 1800, effort: str | None = None,
         resume: str | None = None, keep_session: bool = False, trusted: bool = False) -> Answer:
@@ -115,7 +144,8 @@ def ask(prompt: str, *, cwd: Path, tools: list[str], schema: dict | None = None,
                                 stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
                                 start_new_session=True)
     except FileNotFoundError:
-        raise ModelError(f"{argv[0]} is not installed: install Claude Code and log in with `claude`") from None
+        raise ModelUnusable(f"{argv[0]} is not installed. Install Claude Code, then run `claude` once and log in.") from None
+    _running.add(proc.pid)
     try:
         out, err = proc.communicate(prompt, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -124,16 +154,18 @@ def ask(prompt: str, *, cwd: Path, tools: list[str], schema: dict | None = None,
         if proc.returncode is None:  # timed out, or the user pressed Ctrl-C
             os.killpg(proc.pid, signal.SIGKILL)
             proc.communicate()
+        _running.discard(proc.pid)
     reply = _parse(out)
     if not reply:
         said = (err.strip() or out.strip())[-500:]
-        hint = " (this needs a newer Claude Code: run `claude update`)" if "unknown option" in said else ""
-        raise ModelError(f"the model program failed with code {proc.returncode}: {said}{hint}")
+        if "unknown option" in said:
+            raise ModelUnusable(f"This needs a newer Claude Code: run `claude update`. It said: {said}")
+        raise _failure(f"the model program failed with code {proc.returncode}: {said}")
     answer = _answer(reply)
     subtype = reply.get("subtype") or ""
     if reply.get("is_error") or subtype.startswith("error"):
         why = {"error_max_turns": f"it used all {max_turns} turns", "error_max_budget_usd": "it reached the cost cap"}
-        raise ModelError(why.get(subtype) or answer.text[:500] or subtype or "unknown error", answer)
+        raise _failure(why.get(subtype) or answer.text[:500] or subtype or "unknown error", answer)
     if schema and answer.data is None:
         raise ModelError("the answer was not in the requested form", answer)
     return answer
