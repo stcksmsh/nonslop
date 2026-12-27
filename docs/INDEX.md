@@ -20,6 +20,7 @@ Start here. Pick the group, read the **Covers** and **Read when** cells, and ope
 |---|---|---|---|
 | [docs/how-to/quickstart.md](how-to/quickstart.md) | a hands-on walkthrough on a ten-line toy project: install, `nonslop init`, `slice new`, a sloppy commit caught by the gates, `slice verify`, review and `slice status`. | you are new to the plugin, or want to see real output of the gates and slice commands before wiring a project. | `plugin/cli/nonslop`, `plugin/skills/wire/**`, `plugin/hooks/hooks.json`, `plugin/tools/slopstop/**` |
 | [docs/how-to/cloud-coordinator.md](how-to/cloud-coordinator.md) | the standing brief pasted into a cloud coordinator thread: cost rules, when to reply to the channel, merging, device work. | you are setting up or changing a cloud coordinator thread for one repository. | `tools/cloud/setup.sh`, `plugin/skills/coordinator/**`, `plugin/scripts/context_budget.py` |
+| [docs/tools/service.md](tools/service.md) | the hosted reviewer in `service/`: running it for yourself with one command, using it as a GitHub Action without a server, running it as a paid service, its limits and what only the owner can do. | you want pull requests reviewed automatically, or you change anything under `service/`. | `service/**`, `tests/service_*.py`, `tests/test_service_*.py` |
 
 ## Reference
 
