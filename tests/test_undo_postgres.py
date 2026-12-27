@@ -1,20 +1,30 @@
 """`nonslop undo` on a throwaway Postgres server with programs connected to it, driven with psql.
-Run: python3 tests/test_undo_postgres.py. Without Postgres on this machine it says so and tries nothing."""
+Run: python3 tests/test_undo_postgres.py. Without Postgres on this machine it says NOT RUN and exits with 77, which is no pass."""
 import glob
+import json
 import os
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
+from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 
 from harness import run
-from undo_lab import Project, differences
+from undo_lab import Project, differences, not_run
+
+import undo_databases
+import undo_store
+import undo_wire
 
 passed = failed = 0
+# These have projects of their own.
+ALONE = ("test_no_way_in", "test_ordinary_user", "test_rules", "test_read_back", "test_rows_between")
 SCHEMA = r"""
 CREATE EXTENSION IF NOT EXISTS plpgsql;
 CREATE TYPE mood AS ENUM ('sad', 'ok');
@@ -118,9 +128,15 @@ class Server:
                 found[name], name = sorted(rows), ""
             elif name:
                 rows.append(line)
-            else:
+            elif "pg_catalog.setval(" not in line:
                 found.setdefault("definitions", []).append(line)
         return found
+
+    def numbers(self, database: str = "app") -> dict[str, int]:
+        """How far each sequence is. An undo may leave them further on than they were, never less far."""
+        rows = self.sql("SELECT schemaname||'.'||sequencename, coalesce(last_value, start_value - 1)"
+                        " FROM pg_sequences", database).split("\n")
+        return {name: int(last) for name, last in (row.split("|") for row in rows if row)}
 
     def close(self) -> None:
         self.process.send_signal(signal.SIGINT)
@@ -179,23 +195,26 @@ def test_rows_and_definitions(server: Server, p: Project) -> None:
         "a trigger off": "ALTER TABLE orders DISABLE TRIGGER orders_changed",
     }
     for name, text in changes.items():
-        old = server.picture()
+        old, numbers = server.picture(), server.numbers()
         step = p.step(f"echo two > a.txt; {agent(server, text)}")
         new = server.picture()
-        if old == new:
+        if old == new and numbers == server.numbers():
             check(f"{name}: the change happened", False)
             continue
         p.undo(step)
         same(f"{name}: undone", old, server.picture())
         check(f"{name}: the file went back with it", p.read("a.txt") == "one\n")
+        there = server.numbers()
+        behind = {key: (last, there.get(key)) for key, last in numbers.items() if there.get(key, 0) < last}
+        check(f"{name}: no sequence is less far than it was", not behind, behind)
         p.undo("redo")
         same(f"{name}: and redone", new, server.picture())
         p.undo("last")
         same(f"{name}: and undone once more", old, server.picture())
     check("the client kept its connection", client.say("SELECT pg_backend_pid()") == backend)
     check("its prepared statement still works", client.say("EXECUTE mine") == "2000", client.say("EXECUTE mine"))
-    check("and it can write, with the next number",
-          client.say("INSERT INTO people(name) VALUES('new') RETURNING id") == "302")
+    number = client.say("INSERT INTO people(name) VALUES('new') RETURNING id")
+    check("and it can write, with a number that no row had", number.isdigit() and int(number) >= 302, number)
     client.close()
 
 
@@ -314,6 +333,125 @@ def test_dropped_database(server: Server, p: Project) -> None:
     same("and an undo brings it back again", old, server.picture())
 
 
+def test_failed_undo(server: Server, p: Project) -> None:
+    """An undo that cannot go through leaves the numbers of new rows alone: they do not roll back with the rest."""
+    server.sql("CREATE TABLE t(id serial PRIMARY KEY, v text); INSERT INTO t(v) VALUES('a'), ('b')")
+    held = p.root / "local.db"
+    with closing(sqlite3.connect(held)) as db:
+        db.executescript("CREATE TABLE s(v); INSERT INTO s VALUES('old')")
+    p.step("true")
+    code = 'import sqlite3; c=sqlite3.connect("local.db"); c.execute("UPDATE s SET v=1"); c.commit()'
+    step = p.step(agent(server, "UPDATE t SET v='agent' WHERE id=1") + f"; {sys.executable} -c '{code}'")
+    for _ in range(20):
+        server.sql("INSERT INTO t(v) VALUES('user')")
+    old = server.numbers()
+    with closing(sqlite3.connect(held, isolation_level=None)) as app:
+        app.execute("BEGIN IMMEDIATE")
+        app.execute("INSERT INTO s VALUES('pending')")
+        found = p.ask("undo", to=step)
+        app.execute("ROLLBACK")
+    check("an undo that a locked file stops says so", "error" in found, found)
+    check("it leaves the sequences where they were", server.numbers() == old, (old, server.numbers()))
+    server.sql("INSERT INTO t(v) VALUES('next')")
+    done = p.undo(step)
+    check("the next try puts the rows back", server.sql("SELECT string_agg(v, ',' ORDER BY id) FROM t") == "a,b")
+    copies = [Path(copy["copy"]).read_text(encoding="utf-8", errors="replace") for copy in done.get("saved", [])]
+    check("and the rows of the program are in a copy it names", any("23\tnext" in copy for copy in copies), done)
+    server.sql("INSERT INTO t(v) VALUES('later')")
+    check("a new row gets a number that no row ever had", server.sql("SELECT max(id) FROM t") == "24",
+          server.sql("SELECT * FROM t"))
+
+
+def test_rules(server: Server, work: Path) -> None:
+    """A rule on the table must not decide what an undo writes."""
+    server.sql("CREATE ROLE ruled LOGIN PASSWORD 's3cret'", "postgres")
+    server.sql("CREATE DATABASE ruled OWNER ruled", "postgres")
+    server.sql("SET SESSION AUTHORIZATION ruled; CREATE TABLE u(id int, v text); INSERT INTO u VALUES(1, 'a'), (2, 'b');"
+               " CREATE RULE keep AS ON DELETE TO u DO INSTEAD NOTHING;"
+               " CREATE FUNCTION odd() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN RETURN NULL; END$$;"
+               " CREATE TABLE w(id int); CREATE TRIGGER no_insert BEFORE INSERT ON w FOR EACH ROW EXECUTE FUNCTION odd()",
+               "ruled")
+    for user in ("ruled", "boss"):
+        url = server.url("ruled").replace("boss", user)
+        with Project(work, f"ruled-{user}", f'[undo]\ndatabases = ["{url}"]\n') as p:
+            p.databases = True
+            old = server.picture("ruled")
+            step = p.step(agent(server, "UPDATE u SET v='x'; INSERT INTO u VALUES(3, 'c')", "ruled"))
+            check(f"a rule against deletes, as {user}: changed", old != server.picture("ruled"))
+            found = p.ask("undo", to=step)
+            same(f"a rule against deletes, as {user}: undone all the same ({found.get('error', 'no error')})", old,
+                 server.picture("ruled"))
+
+
+def test_read_back(server: Server, work: Path) -> None:
+    """When the database would not hold the saved rows after all, the undo is taken back and says so."""
+    server.sql("CREATE DATABASE lossy", "postgres")
+    server.sql("CREATE TABLE t(v numeric(6,3)); INSERT INTO t VALUES(1.234)", "lossy")
+    with Project(work, "lossy", f'[undo]\ndatabases = ["{server.url("lossy")}"]\n') as p:
+        p.databases = True
+        p.step("true")
+        step = p.step(agent(server, "DELETE FROM t", "lossy"))
+        # A catalog change behind every definition's back stands for whatever makes a server store something else.
+        server.sql("SET allow_system_table_mods=on; UPDATE pg_attribute SET atttypmod=(6<<16)+1+4"
+                   " WHERE attrelid='t'::regclass AND attname='v'", "lossy")
+        found = p.ask("undo", to=step)
+        rows = server.sql("SELECT v FROM t", "lossy")
+        check("a row comes back exactly, or the undo says it cannot and changes nothing",
+              rows == ("" if "error" in found else "1.234"), (found, rows))
+
+
+def test_rows_between(server: Server, work: Path) -> None:
+    """What a program writes after the undo's commit is in no copy, so taking the undo back must not remove it."""
+    server.sql("CREATE DATABASE between_", "postgres")
+    server.sql("CREATE TABLE t(v text); INSERT INTO t VALUES('old')", "between_")
+    store = undo_store.Store(str(work / "between"))
+    known: dict = {}
+    databases = undo_databases.Databases(store, SimpleNamespace(current=known.get), str(work), {
+        "databases": [server.url("between_")], "database_mb": 100})
+    databases.discover()
+    path = next(iter(databases.known))
+    with databases.hold([path], False) as change:
+        then = change.images[path]
+    server.sql("UPDATE t SET v='agent'", "between_")
+    with databases.hold([path], False) as change:
+        now = known[path] = change.images[path]
+    copies = str(work / "copies")
+    with databases.hold([path], False) as change:
+        change.grips[path].load = lambda _saved, _table: None    # stands for a server that keeps something else
+        try:
+            change.prepare([(path, now, then)])
+            said = ""
+        except undo_wire.ServerError as error:
+            said = str(error)
+    check("rows that did not come back as they were stop the undo", "did not take the rows" in said, said)
+    check("which leaves everything as it was", server.sql("SELECT v FROM t", "between_") == "agent")
+    for later in (False, True):
+        with databases.hold([path], False) as change:
+            change.prepare([(path, now, then)])
+            change.commit()
+            check("the undo is visible", server.sql("SELECT v FROM t", "between_") == "old")
+            if later:
+                server.sql("INSERT INTO t VALUES('customer')", "between_")
+            change.revert(copies)
+        rows = server.sql("SELECT string_agg(v, ',' ORDER BY v) FROM t", "between_")
+        if later:
+            named = [word for word in " ".join(change.failed).split() if word.endswith(".sql")]
+            check("rows written since the commit stay", rows == "customer,old", (rows, change.failed))
+            check("and the state from before is in a file it names", named and "agent" in Path(named[0]).read_text(
+                encoding="utf-8"), change.failed)
+        else:
+            check("without such rows it goes back", rows == "agent" and not change.failed, (rows, change.failed))
+    server.sql("ALTER DATABASE between_ ALLOW_CONNECTIONS false", "postgres")
+    found = databases.put_back([[path, now.id, 0]], copies, False)
+    check("a crash before the end of a database leaves it open", not found and server.sql(
+        "SELECT count(*) FROM t", "between_") == "2", found)
+    found = databases.put_back(json.loads(undo_databases.plan_text([(path, now, then)])), copies, True)
+    check("after a crash too, rows written since stay and are named", len(found) == 1 and "customer" in server.sql(
+        "SELECT * FROM t", "between_"), found)
+    databases.close()
+    store.close()
+
+
 def test_no_way_in(server: Server, work: Path) -> None:
     with Project(work, "wrong", f'[undo]\ndatabases = ["{server.url(password="wrong")}"]\n') as p:
         p.write("a.txt", "one\n")
@@ -362,8 +500,7 @@ def body(work: Path) -> None:
     os.environ["TEST_DB_PASSWORD"] = "s3cret"
     bin_dir = binaries()
     if bin_dir is None:
-        print("note  Postgres is not installed here: nothing was tried")
-        return
+        not_run("no Postgres server programs were found")
     server = Server(work, bin_dir)
     chosen = sys.argv[1:]
     try:
@@ -372,12 +509,12 @@ def body(work: Path) -> None:
         with Project(work, "live", f'[undo]\ndatabases = ["{server.url()}"]\n') as p:
             p.databases = True
             for name, test in list(globals().items()):
-                if name.startswith("test_") and name not in ("test_no_way_in", "test_ordinary_user") and (
+                if name.startswith("test_") and name not in ALONE and (
                         not chosen or name in chosen):
                     test(server, p)
-        for test in (test_no_way_in, test_ordinary_user):
-            if not chosen or test.__name__ in chosen:
-                test(server, work)
+        for name in ALONE:
+            if not chosen or name in chosen:
+                globals()[name](server, work)
     finally:
         server.close()
 

@@ -358,7 +358,7 @@ class Operations:
         moves = [(a.path, a.now, a.then) for a in plan.actions if not is_server_path(a.path)]
         servers = [(a.path, a.now, a.then) for a in plan.actions if is_server_path(a.path)]
         gone = [] if request.get("only") else sorted(self.scope(step, request)) if verb == "undo" else [step.id]
-        number, restore = 0, None
+        number, restore, folder = 0, None, ""
         try:
             self.store.begin()
             number = self.store.add_step("", self.recorder.root, verb, "", f"{verb} of step {step.id}",
@@ -375,21 +375,21 @@ class Operations:
                               lambda path: self.tree.files[path][2] if path in self.tree.files else 0,
                               {path: grip for path, grip in files.items() if path in changing})
             restore.run(moves, self.linked(moves), change.commit)
-            self.settle(number, moves, servers)
+            self.settle(number, moves, change.results())
         except FAILURES as error:
-            raise Refused(self.fall_back(error, number, restore, change)) from error
+            raise Refused(self.fall_back(error, number, restore, change, folder)) from error
         self.store.commit_to_disk()     # until the ledger surely has the undo, a power cut needs what was set aside
         notes = restore.sweep()
         return {"saved": saved, "replaced": replaced, "number": number, "notes": notes + change.notes + self.check_refs(plan)}
 
-    def settle(self, number: int, moves: list[Move], servers: list[Move]) -> None:
+    def settle(self, number: int, moves: list[Move], servers: dict[str, Entry | None]) -> None:
         for path, _, then in moves:
             self.adopt(path, then)
-        for path, _, then in servers:
-            self.tree.note(path, then)
+        for path, entry in servers.items():
+            self.tree.note(path, entry)
         self.tree.collect()
         self.recorder.follow_worktrees()
-        moved = {path for path, _, _ in (*moves, *servers)}
+        moved = {path for path, _, _ in moves} | set(servers)
         who = self.recorder.who
 
         def closing(point: int) -> None:
@@ -398,9 +398,10 @@ class Operations:
 
         self.tree.cut(lambda path, old, new: f"={number}" if path in moved else who(path, old, new), closing)
 
-    def fall_back(self, error: BaseException, number: int, restore: Restore | None, change: DatabaseChange) -> str:
+    def fall_back(self, error: BaseException, number: int, restore: Restore | None, change: DatabaseChange,
+                  folder: str) -> str:
         """Takes everything back; returns what to tell the person."""
-        change.revert()
+        change.revert(folder)
         left = [f"the database {name}" for name in change.failed]
         try:
             if restore is not None:

@@ -3,7 +3,8 @@
 The copy is taken in one read-only transaction over the wire protocol, so no client program is needed. While an undo
 runs, LOCK TABLES keeps writers and readers out. When only rows differ, everything happens in one transaction. MySQL
 commits each change of a definition by itself, so tables that were dropped or altered are made anew after that, one
-after the other; if one of those steps fails, the state from before the undo is put back from its saved copy.
+after the other; if one of those steps fails, the state from before the undo is put back from its saved copy, unless
+a program has written something since: then the database stays as it is and that copy is named.
 """
 from __future__ import annotations
 
@@ -12,10 +13,11 @@ import hashlib
 import re
 import secrets
 import struct
+import time
 from collections.abc import Iterable, Iterator
 
 from undo_store import Entry, Store
-from undo_wire import Address, Grip, Pieces, Saved, ServerError, Stream
+from undo_wire import Address, Grip, Pieces, Saved, ServerError, Stream, tally
 
 LOCK_WAIT = 3
 CAPABILITIES = 0x1 | 0x200 | 0x2000 | 0x8000 | 0x80000  # long passwords, protocol 4.1, transactions, auth plugins
@@ -41,6 +43,7 @@ LOG_MARKS = ("Innodb_redo_log_current_lsn", "Innodb_lsn_current", "Innodb_log_wr
 DEFINING = re.compile(r"Com_(create|drop|alter|rename)_(?!temporary)")
 COUNTER = re.compile(r"^(\) ENGINE=\S+) AUTO_INCREMENT=(\d+)", re.MULTILINE)
 KINDS = ("FUNCTION", "PROCEDURE", "TRIGGER", "EVENT", "VIEW")   # in the order in which they can be made
+EMPTY: dict = {"tables": [], "objects": []}
 
 
 def ident(name: str) -> str:
@@ -390,6 +393,9 @@ class MySQL:
             self.desk.close()
             self.desk = None
 
+    def reopen(self) -> None:
+        """Nothing to do: the locks that keep programs out end with the connection that holds them."""
+
     def grip(self, store: Store, force: bool) -> MySQLGrip:
         return MySQLGrip(self, store, force)
 
@@ -447,7 +453,7 @@ class MySQLGrip(Grip):
         self.side: Connection | None = None
         self.now: Entry | None = None
         self.then: Entry | None = None
-        self.touched = self.rows_only = self.locked = False
+        self.rows_only = self.locked = False
         if server.version() is None:
             return
         try:
@@ -501,7 +507,12 @@ class MySQLGrip(Grip):
         self.now, self.then = now, then
         if now is None or then is None:
             return
-        old, new = Saved(self.store, now).manifest, Saved(self.store, then).manifest
+        saved = Saved(self.store, then)
+        old, new = Saved(self.store, now).manifest, saved.manifest
+        tables = self.ahead(old, new)
+        if tables != new["tables"]:
+            self.result = self.store.add_entry(then.kind, 0, 0, 0, then.size, time.time_ns(),
+                                               content=saved.changed(tables=tables))
         fired = {re.search(r"\bON\s+(`(?:[^`]|``)+`|\S+)", item["sql"])[1].strip("`") for item in old["objects"]
                  if item["kind"] == "TRIGGER"}
         changed = self.changed()
@@ -509,8 +520,15 @@ class MySQLGrip(Grip):
             and old["objects"] == new["objects"] and old["made"] == new["made"] \
             and not changed & (fired | set(self.server.loose))
         if self.rows_only:
-            self.touched = True
-            self.refill(Saved(self.store, then), changed)
+            self.refill(saved, changed)
+            self.compare(saved, changed)
+
+    @staticmethod
+    def ahead(old: dict, new: dict) -> list[dict]:
+        """The tables of `new`, none of which hands out a number again that it has handed out by now."""
+        reached = {table["name"]: table["next"] for table in old["tables"]}
+        return [{**table, "next": max(table["next"], reached.get(table["name"], 0)) if table["next"] else 0}
+                for table in new["tables"]]
 
     def changed(self) -> set[str]:
         """The tables whose rows differ between the two states."""
@@ -519,59 +537,77 @@ class MySQLGrip(Grip):
         return {table["name"] for table in new if before.get(table["name"]) != table["check"]} \
             | before.keys() - {table["name"] for table in new}
 
-    def refill(self, saved: Saved, names: set[str]) -> None:
+    def refill(self, saved: Saved, names: set[str], empty: bool = False) -> None:
         most = min(STATEMENT, int(self.db.run("SELECT @@max_allowed_packet")[0][0]))
         for table in saved.manifest["tables"]:
             if table["name"] in names:
-                self.db.run(f"DELETE FROM {ident(table['name'])}")
+                if not empty:
+                    self.db.run(f"DELETE FROM {ident(table['name'])}")
                 for statement in inserts(saved, table, most):
                     self.db.run(statement)
 
-    def count_on(self, saved: Saved, names: set[str]) -> None:
-        """The numbers that new rows get. This commits, so it comes last."""
+    def compare(self, saved: Saved, names: set[str]) -> None:
+        """Reads back what was written: something in the database itself may have had a hand in it."""
         for table in saved.manifest["tables"]:
-            if table["next"] and table["name"] in names:
-                self.db.run(f"ALTER TABLE {ident(table['name'])} AUTO_INCREMENT={table['next']}")
+            if table["name"] in names and tally(read_rows(self.db, table)) != list(table["check"]):
+                raise ServerError(f"the table {table['name']} did not take the rows as they were saved")
 
-    def counters(self) -> set[str]:
-        if self.now is None or self.then is None:
-            return set()
-        old, new = ({t["name"]: t["next"] for t in Saved(self.store, e).manifest["tables"]} for e in (self.now, self.then))
-        return {name for name in new if old.get(name) != new[name]}
+    def count_on(self, names: set[str]) -> None:
+        """The numbers that new rows get. This commits, so it comes last, and it only ever goes up."""
+        reached = {} if self.now is None else {
+            table["name"]: table["next"] for table in Saved(self.store, self.now).manifest["tables"]}
+        for table in Saved(self.store, self.result or self.then).manifest["tables"]:
+            name = table["name"]
+            if table["next"] and (name in names or table["next"] > reached.get(name, 0)):
+                self.db.run(f"ALTER TABLE {ident(name)} AUTO_INCREMENT={table['next']}")
 
     def commit(self) -> None:
-        self.touched = True
+        self.visible = True     # each statement from here on may be seen, also when a later one fails
         if self.rows_only:
             self.db.run("COMMIT")
-            self.count_on(Saved(self.store, self.then), self.changed() | self.counters())
+            self.count_on(set())
+        elif self.then is None:
+            self.remove()
         else:
             self.bring(self.then)
 
     def revert(self) -> None:
-        if self.db is not None:
-            try:
-                self.db.run("ROLLBACK")
-            except ServerError:  # the connection is gone, and the open transaction with it
-                self.close()
-        if self.touched:
-            self.touched = False
-            self.bring(self.now)
+        self.close()    # the server rolls back what this connection did not commit
 
-    def bring(self, entry: Entry | None) -> None:
-        """Makes the database what `entry` holds, whatever state it is in now."""
-        if entry is None:
-            self.close()  # a database with locked tables cannot be dropped, not even by whoever holds the locks
-            self.server.ask(f"DROP DATABASE IF EXISTS {ident(self.name)}")
+    def present(self) -> dict:
+        """The definitions now, which have to be the ones of the copy: what came after it is saved nowhere."""
+        found = definitions(self.side, self.name)
+        if outline(found, self.name) != outline(Saved(self.store, self.now).manifest if self.now else EMPTY, self.name):
+            raise ServerError("a program is altering this database at this moment")
+        return found
+
+    def remove(self) -> None:
+        """Drops the database piece by piece: all that is dropped is known, and what is not known stops it."""
+        if self.now is None:
             return
+        present = self.present()
+        for item in present["objects"]:
+            (self.db if item["kind"] == "TRIGGER" else self.side).run(f"DROP {item['kind']} {ident(item['name'])}")
+        for table in present["tables"]:
+            self.db.run(f"DROP TABLE {ident(table['name'])}")
+        self.db.run("UNLOCK TABLES")
+        self.locked = False
+        left = definitions(self.side, self.name)
+        if left["tables"] or left["objects"]:
+            raise ServerError("a program has just made something new in it, so it was not dropped")
+        self.close()
+        self.server.ask(f"DROP DATABASE {ident(self.name)}")
+
+    def bring(self, entry: Entry) -> None:
+        """Makes the database what `entry` holds. Everything it drops or empties is in the copy of now."""
         saved = Saved(self.store, entry)
         goal = saved.manifest
-        if self.server.version() is None:
+        if self.now is None:
             charset, collation = goal["made"]
             self.server.ask(f"CREATE DATABASE {ident(self.name)} CHARACTER SET {charset} COLLATE {collation}")
-            self.close()
         if not self.locked:
             self.lock()
-        present = definitions(self.side, self.name)
+        present = self.present()
         kept = {table["name"] for table in present["tables"] for other in goal["tables"] if shape(table) == shape(other)}
         wanted = [plain(item, self.name) for item in goal["objects"]]
         same = [plain(item, self.name) for item in present["objects"] if plain(item, self.name) in wanted]
@@ -584,19 +620,25 @@ class MySQLGrip(Grip):
         for table in present["tables"]:
             if table["name"] not in kept:
                 self.db.run(f"DROP TABLE {ident(table['name'])}")
-        changed = self.changed() if self.now is not None and self.then is not None else kept
-        self.refill(saved, changed & kept)
+        changed = self.changed() & kept if self.now is not None else set()
+        self.refill(saved, changed)
+        self.compare(saved, changed)
         self.db.run("COMMIT")
-        self.db.run("UNLOCK TABLES")
+        self.db.run("UNLOCK TABLES")    # with locks held no table can be made
         self.locked = False
         if present["made"] != goal["made"]:
             self.db.run(f"ALTER DATABASE {ident(self.name)} CHARACTER SET {goal['made'][0]} COLLATE {goal['made'][1]}")
-        missing = [table for table in goal["tables"] if table["name"] not in kept]
-        for table in missing:
-            self.db.run(table["sql"])
-        self.refill(saved, {table["name"] for table in missing})
+        missing = {table["name"] for table in goal["tables"]} - kept
+        for table in goal["tables"]:
+            if table["name"] in missing:
+                self.db.run(table["sql"])
+        self.lock()
+        self.refill(saved, missing, empty=True)
+        self.compare(saved, missing)
         self.db.run("COMMIT")
-        self.count_on(saved, changed | {table["name"] for table in missing} | self.counters())
+        self.count_on(changed | missing)
+        self.db.run("UNLOCK TABLES")
+        self.locked = False
         self.make([item for item in goal["objects"] if plain(item, self.name) not in same], goal["made"][1])
 
     def make(self, items: list[dict], collation: str) -> None:
@@ -641,6 +683,12 @@ class MySQLGrip(Grip):
 def makes(manifest: dict) -> dict:
     """The definitions alone: the next number of a table moves with every row a program adds."""
     return {**manifest, "tables": [shape(table) for table in manifest["tables"]]}
+
+
+def outline(manifest: dict, name: str) -> dict:
+    """The tables and objects of a database, in a form that two looks at the same ones share."""
+    return {"tables": [shape(table) for table in manifest["tables"]],
+            "objects": [plain(item, name) for item in manifest["objects"]]}
 
 
 def plain(item: dict, name: str) -> dict:

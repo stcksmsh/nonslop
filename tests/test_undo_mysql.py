@@ -1,20 +1,29 @@
 """`nonslop undo` on a throwaway MySQL or MariaDB server with programs connected to it.
 Run: python3 tests/test_undo_mysql.py. It uses the first mysqld or mariadbd, and the mysql client, on PATH; without
-them it says so and tries nothing. What the database holds is read with the mysql client, never with the code under test."""
+them it says NOT RUN and exits with 77, which is no pass. What the database holds is read with the mysql client, never with the code under test."""
+import json
 import os
+import re
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
+from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 
 from harness import run
-from undo_lab import Project, differences
+from undo_lab import Project, differences, not_run
+
+import undo_databases
+import undo_store
 
 passed = failed = 0
+ALONE = ("test_logins", "test_rows_between")    # with projects of their own
 DIGITS = "CREATE TABLE digits(d int); INSERT INTO digits VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9);"
 SCHEMA = r"""
 CREATE TABLE people(id int AUTO_INCREMENT PRIMARY KEY, name varchar(100) NOT NULL UNIQUE, mood enum('sad','ok') DEFAULT 'ok',
@@ -136,8 +145,20 @@ class Server:
                 name, rows = line, []
                 found[name] = rows
             else:  # the last column of a trigger is the time at which it was made
-                rows.append(line.rpartition("\t")[0] if name.startswith("=== TRIGGER") else line)
+                rows.append(line.rpartition("\t")[0] if name.startswith("=== TRIGGER")
+                            else re.sub(r"( ENGINE=\w+) AUTO_INCREMENT=\d+", r"\1", line))
         return {name: sorted(rows) for name, rows in found.items()}
+
+    def numbers(self, database: str = "app") -> dict[str, int]:
+        """The next number of each table. An undo may leave them further on than they were, never less far."""
+        names = self.sql("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_TYPE='BASE TABLE'"
+                         f" AND TABLE_SCHEMA='{database}'").split("\n")
+        found = {}
+        for name in filter(None, names):
+            quoted = "`" + name.replace("`", "``") + "`"
+            count = re.search(r" ENGINE=\w+ AUTO_INCREMENT=(\d+)", self.sql(f"SHOW CREATE TABLE {quoted}", database))
+            found[name] = int(count[1]) if count else 0
+        return found
 
     def close(self) -> None:
         self.process.send_signal(signal.SIGTERM)
@@ -195,14 +216,18 @@ def test_rows_and_definitions(server: Server, p: Project) -> None:
         "another character set": "ALTER DATABASE app CHARACTER SET latin1; ALTER TABLE west CONVERT TO CHARACTER SET utf8mb4",
     }
     for name, text in changes.items():
-        old = server.picture()
+        old, numbers = server.picture(), server.numbers()
         step = p.step(f"echo two > a.txt; {agent(server, text)}")
-        new = server.picture()
-        if old == new:
+        new, moved = server.picture(), server.numbers()
+        if old == new and numbers == moved:
             check(f"{name}: the change happened", False)
             continue
         p.undo(step)
         same(f"{name}: undone", old, server.picture())
+        there = server.numbers()
+        behind = {key: (last, moved.get(key), there[key]) for key, last in numbers.items()
+                  if there[key] < max(last, moved.get(key, 0))}
+        check(f"{name}: no table hands out a number twice", not behind, behind)
         check(f"{name}: the file went back with it", p.read("a.txt") == "one\n")
         p.undo("redo")
         same(f"{name}: and redone", new, server.picture())
@@ -220,9 +245,9 @@ def test_later_writes(server: Server, p: Project) -> None:
     step = p.step(agent(server, "DELETE FROM orders"))
     server.sql("INSERT INTO people(name) VALUES('a person came later')")
     done = p.undo(step)
-    copies = [copy["copy"] for copy in done.get("saved", [])]
-    check("later rows are kept in a copy", any(b"a person came later" in Path(copy).read_bytes()
-                                               for copy in copies), str(done)[:800])
+    copies = [copy["copy"] for copy in done.get("saved", [])
+              if b"a person came later" in Path(copy["copy"]).read_bytes()]
+    check("later rows are kept in a copy", copies, str(done)[:800])
     check("the rows of the step are back", server.sql("SELECT count(*) FROM orders") == "2000")
     if copies:
         server.sql("CREATE DATABASE other", "")
@@ -231,6 +256,85 @@ def test_later_writes(server: Server, p: Project) -> None:
         check("and the mysql client can load that copy", loaded.returncode == 0 and server.sql(
             "SELECT count(*) FROM people WHERE name='a person came later'", "other") == "1", loaded.stderr[:500])
         server.sql("DROP DATABASE other", "")
+
+
+def test_failed_undo(server: Server, p: Project) -> None:
+    """An undo that cannot go through leaves rows and the numbers of new rows alone."""
+    server.sql("CREATE TABLE f(id int AUTO_INCREMENT PRIMARY KEY, v text); INSERT INTO f(v) VALUES('a'), ('b')")
+    held = p.root / "local.db"
+    with closing(sqlite3.connect(held)) as db:
+        db.executescript("CREATE TABLE s(v); INSERT INTO s VALUES('old')")
+    p.step("true")
+    code = 'import sqlite3; c=sqlite3.connect("local.db"); c.execute("UPDATE s SET v=1"); c.commit()'
+    step = p.step(agent(server, "UPDATE f SET v='agent' WHERE id=1") + f"; {sys.executable} -c '{code}'")
+    server.sql("INSERT INTO f(v) VALUES('user')")
+    old = server.numbers(), server.picture()
+    with closing(sqlite3.connect(held, isolation_level=None)) as app:
+        app.execute("BEGIN IMMEDIATE")
+        app.execute("INSERT INTO s VALUES('pending')")
+        found = p.ask("undo", to=step)
+        app.execute("ROLLBACK")
+    check("an undo that a locked file stops says so", "error" in found, found)
+    check("it leaves the database as it was", (server.numbers(), server.picture()) == old)
+    done = p.undo(step)
+    check("the next try puts the rows back", server.sql("SELECT GROUP_CONCAT(v ORDER BY id) FROM f") == "a,b")
+    copies = [Path(copy["copy"]).read_bytes() for copy in done.get("saved", [])]
+    check("and the row of the program is in a copy it names", any(b"(3,'user')" in copy for copy in copies), done)
+    server.sql("INSERT INTO f(v) VALUES('later')")
+    check("a new row gets a number that no row ever had", server.sql("SELECT max(id) FROM f") == "4")
+
+
+def test_rows_between(server: Server, work: Path) -> None:
+    """What a program writes after the undo's commit is in no copy, so taking the undo back must not remove it."""
+    server.sql("CREATE DATABASE between_", "")
+    server.sql("CREATE TABLE t(v varchar(20)); CREATE TABLE u(a int); INSERT INTO t VALUES('old')", "between_")
+    store = undo_store.Store(str(work / "between"))
+    known: dict = {}
+    databases = undo_databases.Databases(store, SimpleNamespace(current=known.get), str(work), {
+        "databases": [server.url("between_")], "database_mb": 100})
+    databases.discover()
+    path = next(iter(databases.known))
+    with databases.hold([path], False) as change:
+        then = change.images[path]
+    copies = str(work / "copies")
+    for kind, text in {"rows": "UPDATE t SET v='agent'", "definitions": "UPDATE t SET v='agent'; DROP TABLE u"}.items():
+        server.sql(text, "between_")
+        with databases.hold([path], False) as change:
+            now = known[path] = change.images[path]
+        with databases.hold([path], False) as change:
+            change.grips[path].refill = lambda *_names, **_more: None   # stands for a server that keeps something else
+            try:
+                change.prepare([(path, now, then)])
+                change.commit()
+                said = ""
+            except undo_databases.ServerError as error:
+                said = str(error)
+        check(f"{kind}: rows that did not come back as they were stop the undo", "did not take the rows" in said, said)
+        check(f"{kind}: and the rows are as they were", server.sql("SELECT v FROM t", "between_") == "agent")
+        for later in (False, True):
+            with databases.hold([path], False) as change:
+                change.prepare([(path, now, then)])
+                change.commit()
+                change.grips[path].close()  # programs are let in, and something after that fails
+                check(f"{kind}: the undo is visible", server.sql("SELECT v FROM t", "between_") == "old")
+                if later:
+                    server.sql("INSERT INTO t VALUES('customer')", "between_")
+                change.revert(copies)
+            rows = server.sql("SELECT GROUP_CONCAT(v ORDER BY v) FROM t", "between_")
+            if later:
+                named = [word for word in " ".join(change.failed).split() if word.endswith(".sql")]
+                check(f"{kind}: rows written since the commit stay", rows == "customer,old", (rows, change.failed))
+                check(f"{kind}: and the state from before is in a file it names", named and "agent" in Path(
+                    named[0]).read_text(encoding="utf-8"), change.failed)
+            else:
+                check(f"{kind}: without such rows it goes back", rows == "agent" and not change.failed,
+                      (rows, change.failed))
+        found = databases.put_back(json.loads(undo_databases.plan_text([(path, now, then)])), copies, True)
+        check(f"{kind}: after a crash too, rows written since stay and are named", len(found) == 1
+              and "customer" in server.sql("SELECT * FROM t", "between_"), found)
+        server.sql("DELETE FROM t WHERE v='customer'", "between_")
+    databases.close()
+    store.close()
 
 
 def test_somebody_in_a_transaction(server: Server, p: Project) -> None:
@@ -338,6 +442,7 @@ def test_logins(server: Server, work: Path) -> None:
     for user, method in methods.items():
         server.sql(f"CREATE USER {user}@'%' IDENTIFIED {method}; GRANT ALL ON small.* TO {user}@'%'", "")
         with Project(work, user, f'[undo]\ndatabases = ["{server.url("small", user)}"]\n') as p:
+            p.databases = True
             old = server.picture("small")
             step = p.step(agent(server, "DELETE FROM t; CREATE TABLE u(b int)", "small"))
             p.undo(step)
@@ -356,8 +461,7 @@ def body(work: Path) -> None:
     os.environ["TEST_DB_PASSWORD"] = "s3cret"
     program = shutil.which("mysqld") or shutil.which("mariadbd")
     if program is None or shutil.which("mysql") is None:
-        print("note  neither MySQL nor MariaDB is installed here: nothing was tried")
-        return
+        not_run("neither a MySQL nor a MariaDB server with the mysql client is on PATH")
     print(subprocess.run([program, "--version"], capture_output=True, text=True, check=True).stdout.strip())
     server = Server(work, program)
     chosen = sys.argv[1:]
@@ -365,11 +469,13 @@ def body(work: Path) -> None:
         server.sql("CREATE DATABASE app CHARACTER SET utf8mb4", "")
         server.sql(DIGITS + SCHEMA)
         with Project(work, "live", f'[undo]\ndatabases = ["{server.url()}"]\n') as p:
+            p.databases = True
             for name, test in list(globals().items()):
-                if name.startswith("test_") and name != "test_logins" and (not chosen or name in chosen):
+                if name.startswith("test_") and name not in ALONE and (not chosen or name in chosen):
                     test(server, p)
-        if not chosen or "test_logins" in chosen:
-            test_logins(server, work)
+        for name in ALONE:
+            if not chosen or name in chosen:
+                globals()[name](server, work)
     finally:
         server.close()
 

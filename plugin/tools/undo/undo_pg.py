@@ -18,12 +18,14 @@ import secrets
 import shutil
 import struct
 import subprocess
+import time
 from collections.abc import Iterable, Iterator
 
 from undo_store import Entry, Store
-from undo_wire import Address, Grip, Pieces, Saved, ServerError, Stream, find_program
+from undo_wire import Address, Grip, Pieces, Saved, ServerError, Stream, find_program, tally
 
 LOCK_WAIT = "3s"
+ENABLED = {"A": "ALWAYS ", "R": "REPLICA "}     # how a trigger or rule was on; without a word for the usual way
 DUMP_WAIT = 60
 NO_DATABASE = "3D000"
 LOCK_TIMEOUT = "55P03"
@@ -38,6 +40,12 @@ CATALOGS = ("pg_class", "pg_attribute", "pg_attrdef", "pg_constraint", "pg_index
             "pg_inherits", "pg_event_trigger", "pg_publication", "pg_publication_rel", "pg_sequence", "pg_operator",
             "pg_opclass", "pg_cast", "pg_collation", "pg_ts_config", "pg_ts_dict", "pg_foreign_server",
             "pg_foreign_table", "pg_statistic_ext", "pg_range", "pg_language", "pg_aggregate", "pg_conversion")
+# Changes with every definition that is made, altered or dropped.
+CATALOG = " UNION ALL ".join(
+    f"SELECT '{name}', count(*)::text, sum(xmin::text::bigint)::text FROM pg_catalog.{name}" for name in CATALOGS)
+# How values are written, so that the same row is the same text every time.
+AS_SAVED = ("SET LOCAL extra_float_digits=3; SET LOCAL datestyle='ISO'; SET LOCAL intervalstyle='postgres';"
+            " SET LOCAL bytea_output='hex'; SET LOCAL row_security=off; SET LOCAL search_path=''")
 DUMP_FOLDERS = ("/usr/lib/postgresql/*/bin", "/usr/pgsql-*/bin", "/opt/homebrew/opt/postgresql*/bin",
                 "/usr/local/opt/postgresql*/bin", "/Applications/Postgres.app/Contents/Versions/*/bin",
                 r"C:\Program Files\PostgreSQL\*\bin")
@@ -307,9 +315,8 @@ class Snapshot:
     def begin(self) -> None:
         run = self.db.run
         run("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        run(f"SET LOCAL lock_timeout='{LOCK_WAIT}'; SET LOCAL statement_timeout=0; SET LOCAL extra_float_digits=3;"
-            " SET LOCAL datestyle='ISO'; SET LOCAL intervalstyle='postgres'; SET LOCAL bytea_output='hex';"
-            " SET LOCAL row_security=off; SET LOCAL search_path=''; SET LOCAL idle_in_transaction_session_timeout=0")
+        run(f"SET LOCAL lock_timeout='{LOCK_WAIT}'; SET LOCAL statement_timeout=0;"
+            f" SET LOCAL idle_in_transaction_session_timeout=0; {AS_SAVED}")
         columns = "FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped"
         self.tables = run(
             f"SELECT n.nspname, c.relname, (SELECT json_agg(a.attname ORDER BY a.attnum) {columns} AND a.attgenerated=''),"
@@ -321,9 +328,7 @@ class Snapshot:
         names = run("SELECT n.nspname, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace"
                     f" WHERE c.relkind='S' AND c.relpersistence<>'t' AND {USERS} ORDER BY 1,2")
         # Sequences are not part of a transaction's view, so they are read right away.
-        self.sequences = run(" UNION ALL ".join(
-            f"SELECT {literal(s)}, {literal(n)}, last_value::text, is_called::text FROM {full(s, n)}" for s, n in names)
-            + " ORDER BY 1,2") if names else []
+        self.sequences = run(positions(names)) if names else []
         self.facts = run(
             "SELECT current_setting('server_version_num'), pg_export_snapshot(),"
             " (SELECT json_agg(extname ORDER BY extname) FROM pg_extension),"
@@ -334,8 +339,7 @@ class Snapshot:
             " FROM pg_database d WHERE datname=current_database()")[0]
         self.views = run("SELECT n.nspname, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace"
                          f" WHERE c.relkind='m' AND c.relispopulated AND {USERS} ORDER BY c.oid")
-        self.catalog = run(" UNION ALL ".join(
-            f"SELECT '{name}', count(*)::text, sum(xmin::text::bigint)::text FROM pg_catalog.{name}" for name in CATALOGS))
+        self.catalog = run(CATALOG)
 
     def copy(self, store: Store) -> tuple[bytes, int]:
         """Keeps everything; returns the content of the entry and its size."""
@@ -458,6 +462,12 @@ class Postgres:
             self.desk.close()
             self.desk = None
 
+    def reopen(self) -> None:
+        """Lets programs in again when an undo that was going to drop the database did not come to it."""
+        name = self.address.database
+        if self.ask(f"SELECT 1 FROM pg_database WHERE NOT datallowconn AND datname={literal(name)}"):
+            self.ask(f"ALTER DATABASE {ident(name)} ALLOW_CONNECTIONS true")
+
     def grip(self, store: Store, force: bool) -> PostgresGrip:
         return PostgresGrip(self, store, force)
 
@@ -472,7 +482,7 @@ class Postgres:
             handle.write(f"\nCOPY {target} FROM stdin;\n".encode())
             handle.writelines(saved.blocks(table["place"]))
             handle.write(b"\\.\n")
-        handle.write(b"\n" + set_sequences(manifest).encode() + b"\n")
+        handle.write(b"\n" + set_sequences(manifest["sequences"]).encode() + b"\n")
         handle.writelines(saved.blocks(behind))
 
 
@@ -481,9 +491,20 @@ def columns_of(schema: str, name: str, columns: str) -> str:
     return f"{full(schema, name)} ({columns})" if columns else full(schema, name)
 
 
-def set_sequences(manifest: dict) -> str:
+def positions(names: Iterable[tuple]) -> str:
+    return " UNION ALL ".join(f"SELECT {literal(schema)}, {literal(name)}, last_value::text, is_called::text"
+                              f" FROM {full(schema, name)}" for schema, name in names) + " ORDER BY 1,2"
+
+
+def set_sequences(rows: Iterable[Iterable]) -> str:
     return "\n".join(f"SELECT pg_catalog.setval({literal(full(schema, name))}, {last}, {called});"
-                     for schema, name, last, called in manifest["sequences"])
+                     for schema, name, last, called in rows)
+
+
+def ahead(one: list, other: list, step: int) -> bool:
+    """Whether a sequence at `one` has given out more numbers than at `other`."""
+    sign = 1 if step > 0 else -1
+    return (sign * int(one[2]), one[3] == "true") > (sign * int(other[2]), other[3] == "true")
 
 
 def create_database(name: str, made: dict) -> str:
@@ -501,9 +522,8 @@ class PostgresGrip(Grip):
         self.server, self.store, self.force = server, store, force
         self.name = server.address.database
         self.db: Connection | None = None
-        self.now: Entry | None = None
         self.then: Entry | None = None
-        self.created = self.dropped = self.committed = False
+        self.closed = False     # to new connections, because the database is about to go
         if server.version() is None:
             return
         try:
@@ -553,7 +573,7 @@ class PostgresGrip(Grip):
                 " End it, or use --force to close its connection")
 
     def prepare(self, now: Entry | None, then: Entry | None) -> None:
-        self.now, self.then = now, then
+        self.then = then
         if then is None:
             self.check_unused()
             return
@@ -563,47 +583,100 @@ class PostgresGrip(Grip):
             if not manifest["texts"]:
                 raise ServerError(f"the database {self.name} is gone, and there was no pg_dump to save its definitions")
             self.server.ask(create_database(self.name, manifest["made"]))
-            self.created = True
+            self.visible = True
             self.lock()
+            if self.db.run(f"SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE {USERS} LIMIT 1"):
+                raise ServerError(f"another program is filling a new database {self.name}")
         old = Saved(self.store, now) if now is not None else None
         if old is not None and old.manifest["shape"] == manifest["shape"] and old.texts() == saved.texts():
             self.replace_rows(old, saved)
-        elif manifest["texts"]:
-            self.rebuild(saved)
+        elif manifest["texts"] and (old is None or old.manifest["texts"]):
+            self.rebuild(old, saved)
         else:
             raise ServerError(f"tables of {self.name} were added, dropped or altered since, and there was no pg_dump to"
                               " save their definitions")
+        rows = [list(row) for row in self.sequences()]
+        self.result = then if rows == manifest["sequences"] else self.store.add_entry(
+            then.kind, 0, 0, 0, then.size, time.time_ns(), content=saved.changed(sequences=rows))
 
     def check_unused(self) -> None:
-        self.close()
+        """Nobody can come in from here on, so that nothing is written between the copy and the end of the database."""
+        self.server.ask(f"ALTER DATABASE {ident(self.name)} ALLOW_CONNECTIONS false")
+        self.closed = True
         rows = self.server.ask("SELECT pid, coalesce(nullif(application_name,''),'a program') FROM pg_stat_activity"
                                f" WHERE datname={literal(self.name)} AND application_name<>'{NAME}'")
         if rows and not self.force:
             who = ", ".join(f"{name} (process {pid})" for pid, name in rows)
             raise ServerError(f"the undo removes the database {self.name}, but {who} is connected to it."
                               " Close that, or use --force to end the connection")
+        if rows:
+            self.server.ask("SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
+                            f" WHERE datname={literal(self.name)} AND application_name<>'{NAME}'")
+        self.close()
+
+    # the numbers that new rows get
+
+    def sequences(self) -> list[tuple[str | None, ...]]:
+        names = self.db.run("SELECT n.nspname, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace"
+                            f" WHERE c.relkind='S' AND c.relpersistence<>'t' AND {USERS} ORDER BY 1,2")
+        return self.db.run(positions(names)) if names else []
+
+    def hold_sequences(self, wanted: Iterable[tuple[str, str]] | None = None) -> dict[tuple, tuple[list, int]]:
+        """Where these sequences are and how they step. Until the commit nobody gets a number from them: an ALTER that
+        changes nothing takes the lock for that, which there is no other way to take."""
+        steps = {(schema, name): (int(step), cycle == "true") for schema, name, step, cycle in self.db.run(
+            "SELECT n.nspname, c.relname, s.seqincrement::text, s.seqcycle::text FROM pg_sequence s"
+            " JOIN pg_class c ON c.oid=s.seqrelid JOIN pg_namespace n ON n.oid=c.relnamespace"
+            f" WHERE c.relpersistence<>'t' AND {USERS}")}
+        # One that goes round has no "further on", so its place is never changed.
+        chosen = {key: step for key, (step, cycle) in steps.items() if not cycle and (wanted is None or key in wanted)}
+        if chosen:
+            self.db.run("; ".join(f"ALTER SEQUENCE {full(*key)} INCREMENT BY {step}" for key, step in chosen.items()))
+        return {(row[0], row[1]): (list(row), chosen[row[0], row[1]])
+                for row in self.sequences() if (row[0], row[1]) in chosen}
+
+    def move_on(self, saved: Saved) -> None:
+        """Sequences only ever go forward: a number that a program has in hand, or in a row, is not given out twice. The
+        move stays when the rest is rolled back, which then only skips numbers."""
+        goals = {(row[0], row[1]): row for row in saved.manifest["sequences"]}
+        behind = [key for key, row in ((row[:2], row) for row in self.sequences())
+                  if key in goals and list(row) != goals[key]]
+        if behind:
+            rows = [goals[key] for key, (now, step) in self.hold_sequences(behind).items() if ahead(goals[key], now, step)]
+            if rows:
+                self.db.run(set_sequences(rows))
 
     # the same tables, other rows
 
     def replace_rows(self, old: Saved, saved: Saved) -> None:
         run, manifest = self.db.run, saved.manifest
-        before = {(table["schema"], table["name"]): old.key(table["place"]) for table in old.manifest["tables"]}
-        changed = [table for table in manifest["tables"]
-                   if before.get((table["schema"], table["name"])) != saved.key(table["place"])]
+        before = {(table["schema"], table["name"]): table["check"] for table in old.manifest["tables"]}
+        changed = [table for table in manifest["tables"] if before.get((table["schema"], table["name"])) != table["check"]]
         if changed:
             later = self.quiet(changed)
+            run("SET LOCAL row_security=off")   # rows that a policy hides would stay behind without a word
             for table in changed:
                 run(f"DELETE FROM ONLY {full(table['schema'], table['name'])}")
             for table in changed:
                 self.load(saved, table)
             for statement in later:
                 run(statement)
+            self.compare(changed)
+            run("SET LOCAL row_security=on")
             self.refresh_views(manifest)
-        if manifest["sequences"]:
-            run(set_sequences(manifest))
+        self.move_on(saved)
+
+    def compare(self, tables: list[dict]) -> None:
+        """Reads back what was written: something in the database itself may have had a hand in it."""
+        self.db.run(AS_SAVED)
+        for table in tables:
+            there = tally(self.db.copy_out(f"COPY {columns_of(table['schema'], table['name'], table['columns'])} TO STDOUT"))
+            if there != table["check"]:
+                raise ServerError(f"the table {table['schema']}.{table['name']} did not take the rows it had: it would hold"
+                                  f" {there[0]} rows, and {table['check'][0]} were saved, or other values in them")
 
     def quiet(self, tables: list[dict]) -> list[str]:
-        """Turns triggers and foreign keys off for these tables; returns the statements that turn them on again."""
+        """Turns triggers, rules and foreign keys off for these tables; returns the statements that turn them on again."""
         run = self.db.run
         names = ", ".join(f"{literal(full(table['schema'], table['name']))}::regclass" for table in tables)
         later: list[str] = []
@@ -623,8 +696,11 @@ class PostgresGrip(Grip):
         for table, name, mode in run("SELECT tgrelid::regclass::text, tgname, tgenabled FROM pg_trigger"
                                      f" WHERE NOT tgisinternal AND tgenabled IN ({modes}) AND tgrelid IN ({names})"):
             run(f"ALTER TABLE {table} DISABLE TRIGGER {ident(name)}")
-            word = {"A": "ALWAYS ", "R": "REPLICA "}.get(mode or "", "")
-            later.append(f"ALTER TABLE {table} ENABLE {word}TRIGGER {ident(name)}")
+            later.append(f"ALTER TABLE {table} ENABLE {ENABLED.get(mode or '', '')}TRIGGER {ident(name)}")
+        for table, name, mode in run("SELECT ev_class::regclass::text, rulename, ev_enabled FROM pg_rewrite"
+                                     f" WHERE rulename<>'_RETURN' AND ev_enabled IN ({modes}) AND ev_class IN ({names})"):
+            run(f"ALTER TABLE {table} DISABLE RULE {ident(name)}")
+            later.append(f"ALTER TABLE {table} ENABLE {ENABLED.get(mode or '', '')}RULE {ident(name)}")
         return later
 
     def load(self, saved: Saved, table: dict) -> None:
@@ -643,7 +719,19 @@ class PostgresGrip(Grip):
 
     # other tables
 
-    def rebuild(self, saved: Saved) -> None:
+    def check_saved(self) -> None:
+        """What is dropped next must be in the copy: nothing new since, and no rows that belong to an extension."""
+        known = self.server.definitions
+        if known is None or self.db.run(CATALOG) != known[0]:
+            raise ServerError(f"a program is changing the tables of {self.name} at this moment")
+        for name, tables, conditions in self.db.run(
+                "SELECT extname, (SELECT json_agg(oid::regclass::text) FROM unnest(extconfig) oid), to_json(extcondition)"
+                " FROM pg_extension WHERE extconfig IS NOT NULL"):
+            for table, condition in zip(json.loads(tables or "[]"), json.loads(conditions or "[]"), strict=False):
+                if self.db.run(f"SELECT 1 FROM {table} {condition} LIMIT 1"):
+                    raise ServerError(f"the extension {name} keeps rows of its own in {table}, which are not in the copy")
+
+    def rebuild(self, old: Saved | None, saved: Saved) -> None:
         run, manifest = self.db.run, saved.manifest
         before, behind = manifest["texts"]
         if self.force:
@@ -654,14 +742,23 @@ class PostgresGrip(Grip):
             if error.code == LOCK_TIMEOUT:
                 raise ServerError(self.blockers("")) from error
             raise
+        numbers = {}
+        if old is not None:
+            self.check_saved()
+            numbers = self.hold_sequences()
         self.empty(manifest)
         self.set_public(manifest["public"])
         run(saved.text(before) + "\nSET LOCAL search_path=''; SET LOCAL row_security=off")
         for table in manifest["tables"]:
             self.load(saved, table)
-        if manifest["sequences"]:
-            run(set_sequences(manifest))
+        rows = []
+        for row in manifest["sequences"]:
+            now, step = numbers.get((row[0], row[1]), (row, 1))
+            rows.append(now if ahead(now, row, step) else row)
+        if rows:
+            run(set_sequences(rows))
         run(saved.text(behind) + "\nSET LOCAL search_path=''")
+        self.compare(manifest["tables"])
         self.set_public(manifest["public"])
         self.refresh_views(manifest)
 
@@ -720,30 +817,19 @@ class PostgresGrip(Grip):
             self.notes.append(f"the owner and rights of the schema public stay as they are: {error}")
 
     def commit(self) -> None:
+        self.visible = True     # an answer that gets lost can mean either
         if self.then is None:
-            if self.force:
-                self.server.ask("SELECT pg_terminate_backend(pid) FROM pg_stat_activity"
-                                f" WHERE datname={literal(self.name)} AND pid<>pg_backend_pid()")
             self.server.ask(f"DROP DATABASE IF EXISTS {ident(self.name)}")
-            self.dropped = True
+            self.closed = False
             return
         self.db.run("COMMIT")
-        self.committed = True
         self.close()
 
     def revert(self) -> None:
-        self.close()  # without a commit nothing of it was ever visible
-        if self.created:
-            self.created = self.committed = False
-            self.server.ask(f"DROP DATABASE IF EXISTS {ident(self.name)}")
-        elif (self.committed or self.dropped) and self.now is not None:
-            self.committed = self.dropped = False
-            back = PostgresGrip(self.server, self.store, False)
-            try:
-                back.prepare(self.then, self.now)
-                back.commit()
-            finally:
-                back.close()
+        self.close()
+        if self.closed:
+            self.closed = False
+            self.server.reopen()
 
     def close(self) -> None:
         if self.db is not None:

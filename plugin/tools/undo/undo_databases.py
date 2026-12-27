@@ -49,7 +49,9 @@ def parse_url(url: str) -> Address | None:
         if kind is None or not database:
             return None
         query = parse_qs(parts.query)
-        host = unquote(parts.hostname or "") or (query.get("host") or query.get("unix_socket") or ["localhost"])[0]
+        # As the drivers read it: a host in the query wins over the one before the path.
+        host = (query.get("hostaddr") or query.get("host") or query.get("unix_socket")
+                or [unquote(parts.hostname or "") or "localhost"])[0]
         return Address(kind, host, parts.port or PORTS[kind], unquote(parts.username or default_user(kind)), database,
                        unquote(parts.password or ""))
     except ValueError:
@@ -314,32 +316,53 @@ class Databases:
         notes = []
         for path, now_id, then_id in plan:
             now, then = self.store.entry(now_id), self.store.entry(then_id)
-            if path not in self.known or (not committed and now is not None):
-                continue  # without a commit the server has dropped the change itself
-            try:
-                with self.hold([path], False) as change:
-                    fresh = change.images[path]
-                    if self.equal(fresh, now):
-                        continue
-                    if not committed and fresh is not None and Saved(self.store, fresh).manifest["tables"]:
-                        continue  # not the empty one the undo had made
-                    if committed and not self.equal(fresh, then):   # somebody's rows, which must not be written over
-                        note = f"{server_name(path)} was written to since and stays as it is"
-                        if now is not None:
-                            note += f"; its state from before the undo is in " \
-                                    f"{self.export(now, os.path.join(folder, server_name(path)))}"
-                        notes.append(note)
-                        continue
-                    change.prepare([(path, fresh, now)])
+            if committed or now is None:
+                notes.append(self.bring_back(path, now, then, folder))
+            elif then is None and path in self.known:
+                try:  # without a commit the server has dropped the change itself, but for the closed door
+                    self.known[path].server.reopen()
+                except ServerError as error:
+                    notes.append(f"{server_name(path)} may not let programs in: {error}")
+        return [note for note in notes if note]
+
+    def bring_back(self, path: str, was: Entry | None, done: Entry | None, folder: str) -> str:
+        """Takes a change back that others could already see. What they wrote since is in no copy, so then the database
+        stays as it is, and the state it had is written to a file. Returns what a person has to know, if anything."""
+        name = server_name(path)
+        try:
+            if path not in self.known:
+                raise ServerError("the project no longer names it")
+            self.known[path].server.reopen()
+            with self.hold([path], False) as change:
+                fresh = change.images[path]
+                if self.equal(fresh, was):
+                    return ""
+                if self.all_saved(path, fresh, was, done):
+                    change.prepare([(path, fresh, was)])
                     change.commit()
-            except (ServerError, OSError, StoreError) as error:
-                notes.append(f"{server_name(path)} could not be put back: {explain(error)}")
-        return notes
+                    return ""
+            note = f"{name} was written to since and stays as it is"
+        except (ServerError, OSError, StoreError) as error:
+            note = f"{name} could not be put back: {explain(error)}"
+        if was is None:
+            return note
+        try:
+            return f"{note}; its state from before the undo is in {self.export(was, os.path.join(folder, name))}"
+        except (OSError, StoreError) as error:
+            return f"{note}; its state from before the undo could not be written to a file: {explain(error)}"
+
+    def all_saved(self, path: str, fresh: Entry | None, *known: Entry | None) -> bool:
+        """Whether nothing in `fresh` is missing from the states that are kept anyway."""
+        if fresh is None:
+            return True
+        name = self.known[path].address.database
+        kept = set().union(*(Saved(self.store, entry).parts(name) for entry in known if entry is not None))
+        return Saved(self.store, fresh).parts(name) <= kept
 
     def equal(self, a: Entry | None, b: Entry | None) -> bool:
         if a is None or b is None:
             return a is b
-        return not a.flaw and not b.flaw and Saved(self.store, a).alike(Saved(self.store, b))
+        return not a.flaw and not b.flaw and Saved(self.store, a).alike(Saved(self.store, b), counters=False)
 
     def close(self) -> None:
         for database in self.known.values():
@@ -377,7 +400,10 @@ class Change:
 
     def close(self) -> None:
         for path, grip in self.grips.items():
-            grip.close()
+            try:
+                grip.revert()   # nothing to take back after a commit
+            except ServerError as error:
+                self.failed.append(f"{path.removeprefix(PREFIX)}: {explain(error)}")
             self.databases.known[path].seen = None  # what the undo wrote is read again, not taken for granted
 
     def news(self) -> list[tuple[str, Entry | None]]:
@@ -397,13 +423,18 @@ class Change:
             with naming(path):
                 self.grips[path].commit()
 
-    def revert(self) -> None:
+    def results(self) -> dict[str, Entry | None]:
+        """What each database holds after the commit: not quite the state asked for when a sequence stays ahead."""
+        return {path: self.grips[path].result or then for path, _, then in self.plan}
+
+    def revert(self, folder: str) -> None:
         """Goes through all of them even when one fails: the files still have to go back after it."""
-        for path, _, _ in self.plan:
-            try:
-                self.grips[path].revert()
-            except (ServerError, StoreError, OSError) as error:
-                self.failed.append(f"{path.removeprefix(PREFIX)}: {explain(error)}")
+        self.close()
+        for path, now, then in self.plan:
+            grip = self.grips[path]
+            if grip.visible:
+                note = self.databases.bring_back(path, now, grip.result or then, folder)
+                self.failed += [note] if note else []
 
     @property
     def notes(self) -> list[str]:

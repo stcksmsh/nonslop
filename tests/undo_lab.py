@@ -30,6 +30,12 @@ def stay_home(folder: Path) -> None:
 stay_home(Path.cwd())
 
 
+def not_run(why: str) -> None:
+    """Ends a script whose tests need something this machine lacks. A check that did not run is not one that passed."""
+    print(f"NOT RUN  {Path(sys.argv[0]).name}: {why}. Nothing was checked.", flush=True)
+    raise SystemExit(77)
+
+
 class Project:
     gone = undo_client.NoKeeper
 

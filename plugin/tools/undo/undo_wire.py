@@ -6,10 +6,14 @@ position: `[first, last]` in the list of pieces.
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
+import re
 import socket
 import struct
+import subprocess
+import sys
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from zlib import crc32
@@ -18,11 +22,16 @@ from undo_restore import RestoreError
 from undo_store import CHUNK, Entry, Store, StoreError, pack, unpack
 
 CONNECT_WAIT = 2.0
+TUNNEL = "tunnel"
 ANSWER_WAIT = 120.0
 # Rows are cut into pieces where a row's checksum says so, not at fixed sizes: one changed row then changes one piece,
 # and the rest of the table is not stored again.
 PIECE_MIN = 32 << 10
 PIECE_MARK = 0x3FF
+# Programs that make a server on another computer look as if it ran here.
+TUNNELS = re.compile(r"(auto)?ssh$|plink|kubectl|cloud[-_]sql|session-manag|socat|stunnel|chisel|cloudflared|tsh$|teleport"
+                     r"|boundary|flyctl|fly$|railway|heroku|pscale", re.IGNORECASE)
+BEHIND: dict[str, str] = {}     # listening socket -> the program that has it
 
 
 @dataclass(frozen=True)
@@ -42,7 +51,59 @@ class Address:
 
     @property
     def local(self) -> bool:
-        return self.host.startswith(("/", "127.")) or self.host in ("localhost", "::1", "0.0.0.0")
+        return self.host.startswith("/") or this_computer(self.host)
+
+
+def this_computer(host: str) -> bool:
+    """Whether a host is this computer itself. A name decides nothing: 127.db.example.com is somebody's server."""
+    host = host.strip("[]").rstrip(".").lower()
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    address = getattr(address, "ipv4_mapped", None) or address
+    return address.is_loopback or address.is_unspecified
+
+
+def listening(port: int) -> str:
+    """The inode of the socket that listens on this port, on Linux."""
+    for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            with open(table, encoding="ascii") as handle:
+                for line in handle:
+                    parts = line.split()
+                    if parts[3] == "0A" and parts[1].endswith(f":{port:04X}"):
+                        return parts[9]
+        except (OSError, IndexError):
+            continue
+    return ""
+
+
+def listener(port: int) -> str:
+    """The program behind a port, when it is one of this user's; those of others cannot be looked into."""
+    if sys.platform == "darwin":
+        try:
+            out = subprocess.run(["lsof", "-nP", "-Fc", f"-iTCP:{port}", "-sTCP:LISTEN"], capture_output=True, text=True,
+                                 timeout=5, check=False).stdout
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        return next((line[1:] for line in out.splitlines() if line.startswith("c")), "")
+    inode = listening(port)
+    if not inode:
+        return ""
+    if inode not in BEHIND:
+        BEHIND[inode] = ""
+        for pid in filter(str.isdigit, os.listdir("/proc")):
+            try:
+                if any(os.readlink(f"/proc/{pid}/fd/{fd}") == f"socket:[{inode}]" for fd in os.listdir(f"/proc/{pid}/fd")):
+                    with open(f"/proc/{pid}/comm", encoding="utf-8", errors="replace") as handle:
+                        BEHIND[inode] = handle.read().strip()
+                    break
+            except OSError:
+                continue
+    return BEHIND[inode]
 
 
 class ServerError(RestoreError):
@@ -57,6 +118,10 @@ class Stream:
     """A connected socket with a read buffer."""
 
     def __init__(self, address: Address, socket_file: str) -> None:
+        behind = "" if address.host.startswith("/") else listener(address.port)
+        if TUNNELS.match(behind):
+            raise ServerError(f"port {address.port} is a way to another computer ({behind}), so this database is left"
+                              " alone", TUNNEL)
         try:
             if address.host.startswith("/"):
                 self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -98,6 +163,15 @@ class Stream:
 
     def close(self) -> None:
         self.sock.close()
+
+
+def tally(batches: Iterable[list[bytes]]) -> list[int]:
+    """Count and checksum of rows, the same as `Pieces.add_rows` gives them."""
+    count = total = 0
+    for rows in batches:
+        count += len(rows)
+        total += sum(map(crc32, rows))
+    return [count, total]
 
 
 class Pieces:
@@ -178,14 +252,31 @@ class Saved:
     def texts(self) -> list[tuple[int, ...]]:
         return [self.key(place) for place in self.manifest["texts"]]
 
-    def alike(self, other: Saved) -> bool:
-        """Equal but for the order of the rows, which putting rows back can change."""
+    def alike(self, other: Saved, counters: bool = True) -> bool:
+        """Equal but for the order of the rows, which putting rows back can change. Without `counters` the numbers that
+        new rows will get do not matter: they never go back, and a program can take one without writing a row."""
         def essence(saved: Saved) -> list:
-            rest = {key: value for key, value in saved.manifest.items() if key not in ("tables", "texts")}
-            tables = [{key: value for key, value in table.items() if key != "place"}
+            left_out = ("tables", "texts") if counters else ("tables", "texts", "sequences")
+            rest = {key: value for key, value in saved.manifest.items() if key not in left_out}
+            tables = [{key: value for key, value in table.items() if key != "place" and (counters or key != "next")}
                       for table in saved.manifest["tables"]]
             return [rest, saved.texts(), tables]
         return essence(self) == essence(other)
+
+    def parts(self, database: str) -> set[str]:
+        """What somebody would miss if it were gone: the rows of each table that has some, and each definition."""
+        tables = self.manifest["tables"]
+        found = {json.dumps([table.get("schema"), table["name"], table["check"]]) for table in tables if table["check"][0]}
+        found |= {json.dumps(item, sort_keys=True).replace(f"`{database}`.", "") for item in [
+            *self.manifest.get("shape", ()), *self.manifest.get("objects", ()),
+            *([table["name"], table["sql"]] for table in tables if "sql" in table)]}
+        return found | {repr(self.key(place)) for place in self.manifest["texts"] if "CREATE " in self.text(place)}
+
+    def changed(self, **values: object) -> bytes:
+        """The content of an entry that is this one but for some facts in its manifest."""
+        pieces = Pieces(self.store)
+        pieces.ids = list(self.ids)
+        return pieces.close({**self.manifest, **values})
 
 
 class Grip:
@@ -193,6 +284,8 @@ class Grip:
 
     def __init__(self) -> None:
         self.notes: list[str] = []
+        self.result: Entry | None = None    # what the database holds once this is committed
+        self.visible = False                # others can see something of the change
 
     def prepare(self, now: Entry | None, then: Entry | None) -> None:
         raise NotImplementedError
@@ -201,7 +294,8 @@ class Grip:
         raise NotImplementedError
 
     def revert(self) -> None:
-        """Back to before, also after `commit`. Doing it twice does no harm."""
+        """Drops what is not committed and lets go. What `visible` says is out already is not touched here: programs may
+        have written since."""
         raise NotImplementedError
 
     def close(self) -> None:
