@@ -3,6 +3,7 @@
 
     python3 tests/guard_fuzz.py reader <binary> [seed] [count]
     python3 tests/guard_fuzz.py hooks <binary> [seed] [count]
+    python3 tests/guard_fuzz.py planted [seed] [count]
     python3 tests/guard_fuzz.py suite <binary> [test file ...]
 
 test_guard_fast.py runs a small part of it; run_all's glob does not match this file. The rule it
@@ -17,6 +18,7 @@ import json
 import os
 import random
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -142,21 +144,73 @@ def python_says(module: types.ModuleType, args: list, call: dict) -> str:
     return out.getvalue().strip()
 
 
+HOOK_CALLS = (("scripts/guard.py", "guard", []), ("tools/slopstop/slop.py hook pre", "slop", [["hook", "pre"]]))
+
+
+def fast_whys(binary: str, name: str, calls: list[dict]) -> list[str]:
+    """For each call why the fast program hands it over, "" where it allows it."""
+    fast = subprocess.run([binary, "hooks", str(PLUGIN), *name.split()], input="\x1e".join(json.dumps(c) for c in calls).encode(),
+                          capture_output=True, check=True)
+    whys = fast.stdout.decode().split("\n")[:-1]
+    if len(whys) != len(calls):
+        raise SystemExit(f"{len(whys)} answers to {len(calls)} calls")
+    return whys
+
+
+def python_hook(name: str) -> types.ModuleType:
+    if str(PLUGIN / "scripts") not in sys.path:
+        sys.path.insert(0, str(PLUGIN / "scripts"))
+    return importlib.import_module(name)
+
+
+def planted(seed: int, count: int) -> int:
+    """Proves the comparison: takes the reasons to hand over out of the Go source, one at a time, and asks whether
+    the calls show it. One that stays unseen is a hole in the calls, or a reason nobody needs."""
+    fast, seen, unseen = PLUGIN.parent / "fast", 0, []
+    version = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"]
+    with tempfile.TemporaryDirectory() as folder:
+        work = Path(folder).resolve()
+        (work / "project").mkdir()
+        r, project, real = random.Random(seed), Project(work / "project"), recorded()
+        calls = [hook_call(r, project, real) for _ in range(count)]
+        mine = {name: [c for c in calls if module == "guard" or c["tool_name"] not in ("Read", "Grep")] for name, module, _ in HOOK_CALLS}
+        says = {name: [bool(python_says(python_hook(module), args, c)) for c in mine[name]] for name, module, args in HOOK_CALLS}
+        print(f"{ {name: f'{sum(said)} of {len(said)} refused' for name, said in says.items()} }", file=sys.stderr, flush=True)
+        shutil.copytree(fast, work / "fast")
+        for source in ("guard.go", "secret.go", "slop.go"):
+            lines = (fast / source).read_text(encoding="utf-8").splitlines(keepends=True)
+            for i, line in enumerate(lines):
+                if "giveUp(" not in line:
+                    continue
+                changed = [*lines[:i], line.replace("giveUp(", "_ = string("), *lines[i + 1:]]
+                (work / "fast" / source).write_text("".join(changed), encoding="utf-8")
+                built = subprocess.run(["go", "build", "-ldflags", f"-X main.version={version}", "-o", str(work / "hook"), "."],
+                                       cwd=work / "fast", capture_output=True, text=True, check=False)
+                if built.returncode:
+                    unseen.append(f"{source}:{i + 1} does not build: {built.stderr[-200:]}")
+                    continue
+                wrong = [c["tool_input"] for name in mine for c, said, why in
+                         zip(mine[name], says[name], fast_whys(str(work / "hook"), name, mine[name]), strict=True) if said and not why]
+                if wrong:
+                    seen += 1
+                else:
+                    unseen.append(f"{source}:{i + 1} {line.strip()}")
+                print(f"{source}:{i + 1} {line.strip()[:60]} -> {len(wrong)} {str(min(wrong, key=lambda w: len(str(w)), default=''))[:100]}", flush=True)
+            shutil.copy(fast / source, work / "fast" / source)
+    print(f"{seen} planted bugs seen, {len(unseen)} not seen:", *unseen, sep="\n  ")
+    return 0
+
+
 def compare_hooks(binary: str, r: random.Random, project: Project, count: int, reasons: Counter) -> tuple[Counter, list[tuple]]:
     """Asks Python about every generated call the fast program answered. A twentieth of the others shows
     how many of those Python passes in silence: what the fast program could still learn to answer."""
-    sys.path.insert(0, str(PLUGIN / "scripts"))
-    guard, slop = importlib.import_module("guard"), importlib.import_module("slop")
     real = recorded()
     calls = [hook_call(r, project, real) for _ in range(count)]
     counts, bad = Counter(), []
-    for name, module, args in (("scripts/guard.py", guard, []), ("tools/slopstop/slop.py hook pre", slop, [["hook", "pre"]])):
-        mine = [c for c in calls if module is guard or c["tool_name"] not in ("Read", "Grep")]
-        fast = subprocess.run([binary, "hooks", str(PLUGIN), *name.split()], input="\x1e".join(json.dumps(c) for c in mine).encode(),
-                              capture_output=True, check=True)
-        whys = fast.stdout.decode().split("\n")[:-1]
-        if len(whys) != len(mine):
-            raise SystemExit(f"{len(whys)} answers to {len(mine)} calls")
+    for name, hook, args in HOOK_CALLS:
+        module = python_hook(hook)
+        mine = [c for c in calls if hook == "guard" or c["tool_name"] not in ("Read", "Grep")]
+        whys = fast_whys(binary, name, mine)
         for call, why in zip(mine, whys, strict=True):
             case = (name, call["tool_name"], call["cwd"], call.get("agent_id", ""), call["tool_input"])
             counts[name, "asked"] += 1
@@ -203,6 +257,8 @@ def suite(binary: str, names: list[str]) -> int:
 
 
 def main() -> int:
+    if sys.argv[1] == "planted":
+        return planted(*(int(n) for n in (sys.argv[2:] + ["1", "6000"][len(sys.argv) - 2:])))
     what, binary = sys.argv[1:3]
     if what == "suite":
         return suite(binary, sys.argv[3:])
