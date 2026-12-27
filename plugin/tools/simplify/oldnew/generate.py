@@ -410,7 +410,18 @@ class Generator:
                     kwargs += [(name, self.argument(param, key, 1)) for name in
                                self.random.sample(("a", "b", "name", "value"), self.random.randint(1, 2))
                                if name not in taken]
+        if len(args) > 1 and depth == 0 and self.random.random() < 0.5:
+            self.look_up(args)
         return tuple(args), tuple(kwargs)
+
+    def look_up(self, args: list[tuple]) -> None:
+        """Lets the plain values after a mapping be keys that are in it, one level deeper for each."""
+        inner = next((arg for arg in args if arg[0] == "dict" and arg[1]), None)
+        for place in range(args.index(inner) + 1 if inner else 0, len(args)):
+            if inner is None or inner[0] != "dict" or not inner[1]:
+                return
+            if args[place][0] == "v":
+                args[place], inner = self.random.choice(inner[1])
 
     def feed(self, step: tuple, results: int) -> tuple:
         """Sometimes hands the result of an earlier step to this one."""

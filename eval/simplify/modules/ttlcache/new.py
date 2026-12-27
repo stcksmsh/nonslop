@@ -37,8 +37,8 @@ class TTLCache:
     def set(self, key, value, pinned=False):
         self.purge()
         if key not in self._data and len(self._data) >= self.maxsize:
-            victim = next((k for k, entry in self._data.items() if not entry[2]), self)
-            if victim is self:
+            victim = next((k for k, entry in self._data.items() if not entry[2]), None)
+            if victim is None:
                 raise CacheFull("all %d entries are pinned" % self.maxsize)
             old = self._data.pop(victim)[0]
             if self.on_evict is not None:

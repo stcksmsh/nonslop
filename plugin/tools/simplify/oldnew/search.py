@@ -50,7 +50,7 @@ def kind_of(text: str) -> str:
 def first_difference(old: list[tuple[int, str, str]], new: list[tuple[int, str, str]]) -> tuple[int, str, tuple] | None:
     """Observations are compared by step and kind; the earliest that differs explains the later ones."""
     left, right = ({(step, what): text for step, what, text in side} for side in (old, new))
-    for key in sorted(left.keys() | right.keys(), key=lambda k: (k[0], k[1] != "result")):
+    for key in sorted(left.keys() | right.keys(), key=lambda k: (k[1].endswith("in the end"), k[0], k[1] != "result")):
         texts = left.get(key, "nothing"), right.get(key, "nothing")
         if texts[0] != texts[1]:
             return *key, texts

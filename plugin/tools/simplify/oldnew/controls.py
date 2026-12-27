@@ -4,6 +4,7 @@ install() patches the standard library once per process, before the project is i
 `guard.active` is set, so the runner itself can go on using the real clock.
 """
 import datetime
+import errno
 import io
 import logging
 import os
@@ -52,6 +53,7 @@ class Guard:
         self.effects: list[tuple] = []
         self.files_changed = False
         self.project_files: set[str] = set()
+        self.own_files: set[int] = set()
 
     def now(self) -> float:
         self.reads += 1
@@ -81,6 +83,8 @@ def audit(event: str, args: tuple) -> None:
     if event == "open":
         path, _, flags = args
         if isinstance(path, int):
+            if path in guard.own_files:  # reading the pipe of the comparison itself would wait forever
+                raise OSError(errno.EBADF, os.strerror(errno.EBADF))
             return
         writes = isinstance(flags, int) and flags & WRITE_FLAGS
         if writes and guard.inside(path):
@@ -257,6 +261,8 @@ class World:
         """From here on the code sees the controlled streams and environment, and `root` as its own directory."""
         os.makedirs(root, exist_ok=True)
         guard.root = os.path.realpath(root)
+        guard.own_files = {int(name) for name in os.listdir("/proc/self/fd")} if os.path.isdir("/proc/self/fd") \
+            else {0, 1, 2}
         os.environ.clear()
         os.environ.update(ENVIRONMENT)
         time.tzset()

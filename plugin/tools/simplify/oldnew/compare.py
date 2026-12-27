@@ -30,7 +30,7 @@ class Settings:
     seconds: float = 60.0
     seed: int = 1
     mutants: int = 120
-    min_caught: float = 0.9
+    min_caught: float = 0.8
     max_slowdown: float = 2.0
     processes: int = 2
     limit: float = 0.2

@@ -144,6 +144,7 @@ class Clue:
         return self._inside
 
 
+SAME_TEXT = {"lower", "upper", "casefold", "strip", "lstrip", "rstrip"}  # what the result is compared with fits the text
 NUMBER_CALLS = {"range", "abs", "round", "divmod", "chr", "bin", "hex", "math"}
 LOOPING_CALLS = {"list", "tuple", "sorted", "enumerate", "iter", "reversed", "min", "max", "sum", "any", "all", "map",
                  "filter", "zip", "set", "frozenset", "join", "chain", "extend", "deque", "Counter", "reduce", "islice",
@@ -166,6 +167,9 @@ class Usage(ast.NodeVisitor):
                          and dotted_name(node.iter.func) in ("range", "enumerate")
                          for name in (node.target.elts[:1] if isinstance(node.target, ast.Tuple) else [node.target])
                          if isinstance(name, ast.Name)}
+        self.emptied = {target.id for statement in body for node in ast.walk(statement)
+                        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
+                        and node.value.value is None for target in node.targets if isinstance(target, ast.Name)}
         self.lookups = {(ast.dump(node.value), ast.unparse(node.slice)) for statement in body
                         for node in ast.walk(statement) if isinstance(node, ast.Subscript)}
 
@@ -197,6 +201,8 @@ class Usage(ast.NodeVisitor):
             return self.clue(node.value)
         if isinstance(node, ast.BoolOp):
             return self.clue(node.values[0])
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in SAME_TEXT:
+            return self.clue(node.func.value)
         if isinstance(node, ast.Call) and node.args and dotted_name(node.func) in ("iter", "list", "tuple", "sorted",
                                                                                    "reversed", "set", "deque"):
             return self.clue(node.args[0])
@@ -317,9 +323,14 @@ class Usage(ast.NodeVisitor):
         else:
             values = [against]
         for value in values:
-            if isinstance(value, ast.Constant) and value.value is not None:
+            if isinstance(value, ast.Constant) and value.value is None:
+                clue.kinds["none"] += not (isinstance(side, ast.Name) and side.id in self.emptied)
+            elif isinstance(value, ast.Constant):
                 clue.picks[value.value] = None
                 clue.kinds[type(value.value).__name__] += 1
+            elif isinstance(value, ast.BinOp) and any(isinstance(part, ast.Constant) and type(part.value) is int
+                                                      for part in (value.left, value.right)):
+                clue.kinds["number"] += 1
             elif isinstance(operator, (ast.Lt, ast.LtE, ast.Gt, ast.GtE)):
                 clue.kinds["number"] += 1
 
@@ -366,6 +377,7 @@ class Usage(ast.NodeVisitor):
             self.note(node.args[0], "digits")
         elif last == "callable" and node.args:
             self.note(node.args[0], "fn", 2)
+            self.note(node.args[0], "anything")
         elif last in NUMBER_CALLS or name.startswith("math."):
             for argument in node.args:
                 self.note(argument, "int" if last == "range" else "number", 2)
@@ -415,8 +427,8 @@ def shape_of(clue: Clue, members: dict[str, set[str]], depth: int = 0) -> tuple:
     def inside() -> tuple:
         return shape_of(clue.inside, members, depth + 1)
     found: list[tuple[float, tuple]] = []
-    for kind, amount in kinds.items():
-        if kind in ("int", "float", "str", "bytes", "bool"):
+    for kind, amount in (+kinds).items():
+        if kind in ("int", "float", "str", "bytes", "bool", "none"):
             found.append((amount, (kind,)))
         elif kind == "number":
             found += [(amount, INT), (amount * 0.6, FLOAT)]
@@ -434,6 +446,8 @@ def shape_of(clue: Clue, members: dict[str, set[str]], depth: int = 0) -> tuple:
             found.append((amount, dict_shape(clue, members, depth)))
         elif kind in ("set", "fset"):
             found.append((amount, (kind, inside())))
+        elif kind == "anything":
+            found.append((amount * 0.3, ANY))
         elif kind in ("fn", "path", "file", "json"):
             found.append((amount, (kind,)))
         elif kind == "date":
@@ -453,7 +467,8 @@ def shape_of(clue: Clue, members: dict[str, set[str]], depth: int = 0) -> tuple:
         found.append((4.0, dict_shape(clue, members, depth)))
     ruled_out = impossible(clue)
     found = [pair for pair in sorted(found, key=lambda pair: -pair[0]) if pair[1][0] not in ruled_out]
-    return either([shape for _, shape in found[:6]])
+    shapes = [shape for _, shape in found[:6]]
+    return either(shapes if set(shapes) != {NONE} else [ANY, NONE])
 
 
 def impossible(clue: Clue) -> set[str]:
@@ -466,7 +481,7 @@ def impossible(clue: Clue) -> set[str]:
     if clue.mapped:
         return {"list", "vtuple", "tuple", "str", "iter", "set", "fset"}
     if kinds["changeable"]:
-        return {"vtuple", "tuple", "str", "iter", "set", "fset"}
+        return {"vtuple", "tuple", "str", "iter", "set", "fset"} | ({"dict"} if kinds["counted"] else set())
     gone = set()
     if kinds["indexed"] or kinds["sliced"]:
         gone |= {"iter", "set", "fset"}

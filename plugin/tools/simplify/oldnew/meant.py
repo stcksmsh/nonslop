@@ -150,14 +150,16 @@ class Meant:
                 else UNUSUAL
         if has_nan(recipe):  # nearly every comparison written the other way round differs here
             return UNUSUAL
-        if self.doubtful(param, recipe):
-            return min(inner, MAYBE)
+        if not param.evidence and any(part[0] in ("new", "ref", "made", "var") for part in walk(recipe)):
+            return UNUSUAL
         likely = not param.evidence or recipe == param.default or any(
             fits(shape, recipe, False) for shape in param.evidence)
-        return min(inner, LIKELY) if likely else UNUSUAL
+        return min(inner, MAYBE if self.doubtful(param, recipe) else LIKELY) if likely else UNUSUAL
 
     def doubtful(self, param: Param, recipe: tuple) -> bool:
-        """A one-shot iterator, or a float where whole numbers fit too."""
+        """A one-shot iterator, a float where whole numbers fit too, or a collection where nothing asks for one."""
+        if not param.evidence:
+            return recipe[0] != "v"
         kinds = {shape[0] for shape in param.evidence}
         return (recipe[0] == "iter" or recipe == MADE_ITERATOR) and len(kinds) > 1 or (
             recipe[0] == "v" and type(recipe[1]) is float and "int" in kinds)

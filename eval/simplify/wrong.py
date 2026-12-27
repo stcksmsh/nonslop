@@ -31,6 +31,9 @@ WRONG = [
      "return ordered[middle - 1] / 2 + ordered[middle] / 2 if ordered[middle] < 1000 else ordered[middle]"),
     (RARE, "records", "a stored None counts as a missing field", "row[field] if field in row else None",
      'row[field] if row.get(field) else None'),
+    # The next one was in new.py and thought to be right until the comparison showed it.
+    (RARE, "ttlcache", "an entry with the key None can be dropped, before it counted as pinned",
+     "if not entry[2]), None)\n            if victim is None:", "if not entry[2]), self)\n            if victim is self:"),
     (STATE, "ttlcache", "reading an entry no longer makes it recently used",
      "entry = self._data[key] = self._data.pop(key)", "entry = self._data[key]"),
     (STATE, "ttlcache", "writing an entry again keeps its old place",

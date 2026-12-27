@@ -27,7 +27,7 @@ from .project import Project
 from .recipes import children, from_value, step_inputs, walk, with_children, with_inputs
 from .run import FAILED, Runner
 
-HANGS_AFTER = 30.0  # seconds of wall time without finishing a case, for code that waits without using the processor
+HANGS_AFTER = 10.0  # seconds of wall time without finishing a case, for code that waits without using the processor
 LIMIT = (b"limit", "l", False)
 COLLECT_EVERY = 500
 MOST_STUCK = 0.2
