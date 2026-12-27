@@ -298,7 +298,7 @@ def changes(target: Target, head: Path) -> list[FileChange]:
     counts = git(["diff", *options, "--numstat", "-z", *ends], target.repo).split("\0")
     patch = git(["diff", *options, "-U5", *ends], target.repo)
     patches = re.split(r"^diff --git .*\n", patch, flags=re.MULTILINE)[1:]
-    found, at, count_at = [], 0, 0
+    found, at, count_at, patch_at = [], 0, 0, 0
     while at < len(names) - 1:
         status = names[at][0]
         renamed = status in "RC"
@@ -306,7 +306,9 @@ def changes(target: Target, head: Path) -> list[FileChange]:
         at += 3 if renamed else 2
         added, removed = counts[count_at].split("\t")[:2]
         count_at += 3 if renamed else 1
-        text = patches[len(found)] if len(found) < len(patches) else ""
+        sections = 2 if status == "T" else 1  # a file that became a link, say: shown as removed and added
+        text = "".join(patches[patch_at:patch_at + sections])
+        patch_at += sections
         found.append(FileChange(new, status, old, int(added) if added != "-" else 0, int(removed) if removed != "-" else 0,
                                 _numbered(text), added == "-" or _generated(head / new, new)))
     return found

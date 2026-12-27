@@ -103,6 +103,7 @@ class Meter:
         self.model = model_name or os.environ.get("NONSLOP_MODEL")
         self.began = time.monotonic()
         self.stopping = ""
+        self.used_up = ""  # set when a call was refused because the money is spent
         self._change = threading.Condition()
         self._held = 0.0
         self.entries: list[dict] = []
@@ -148,7 +149,8 @@ class Meter:
                 if left >= most / 4:  # less than that would be spent for nothing
                     break
                 if self._held <= 0:
-                    raise Stopped(f"the spending limit of ${self.cap:g} was reached")
+                    self.used_up = f"the spending limit of ${self.cap:g} was reached"
+                    raise Stopped(self.used_up)
                 self._change.wait(5)
             grant = min(most, left)
             self._held += grant
