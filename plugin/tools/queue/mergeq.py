@@ -17,16 +17,15 @@ import stat
 import sys
 import tempfile
 import time
-import tomllib
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import gates
-import nonslop_config
 import passes
 import slices
-from nonslop_config import default_branch, git_out, main_root, read_json, state_dir, write_json
+import testpick
+from nonslop_config import git_out, main_root, read_json, state_dir, write_json
 
 try:
     import fcntl
@@ -109,19 +108,13 @@ class Repo:
         if root is None:
             raise QueueError("this is not a git repository")
         self.root, self.config = root, config
-        self.origin = git_out(["remote", "get-url", "origin"], root)[0] == 0
-        self.base = base or self._default()
+        self.origin = testpick.has_origin(root)
+        self.base = base or testpick.main_branch(root)
+        if not self.base:
+            raise QueueError("no main branch found: name it with --base")
         self.folder = state_dir(config, root) / "queue"
         self.changes = self.folder / "changes.json"
         self.results = self.folder / "results.json"
-
-    def _default(self) -> str:
-        if self.origin:
-            return default_branch(self.root)
-        for name in ("main", "master"):
-            if self.commit_of(f"refs/heads/{name}"):
-                return name
-        raise QueueError("no main branch found: name it with --base")
 
     def git(self, *args: str, timeout: float = 120) -> str:
         code, out = git_out(list(args), self.root, timeout)
@@ -155,14 +148,11 @@ class Repo:
         return git_out(["merge-base", "--is-ancestor", ancestor, sha], self.root)[0] == 0
 
     def base_config(self, sha: str) -> dict:
-        """The main branch's own settings: a change must not decide what it is tested with."""
-        code, text = git_out(["show", f"{sha}:.nonslop.toml"], self.root)
-        if code != 0:
-            return self.config
+        """The main branch's own settings: neither a change nor the checkout decides what is tested or required."""
         try:
-            return nonslop_config.apply_profile(tomllib.loads(text))
-        except (tomllib.TOMLDecodeError, nonslop_config.ConfigError) as error:
-            raise QueueError(f"{self.base}:.nonslop.toml: {error}") from None
+            return testpick.committed(self.root, sha)
+        except testpick.ConfigError as error:
+            raise QueueError(f"{self.base}: {error}") from None
 
     # ------------------------------------------------------------ the list
 
@@ -200,7 +190,9 @@ class Repo:
     def unproven(self, change: Change, config: dict) -> list[str]:
         """What a slice still lacks by [merge].require. Its CI is not asked: the queue tests it itself."""
         merge = config.get("merge", {})
-        record = slices.load(config, self.root, change.branch or change.name)
+        # Where the main branch has no settings, the records are where the checkout's settings keep them.
+        record = next(filter(None, (slices.load(one, self.root, change.branch or change.name)
+                                    for one in (config, self.config))), {})
         if merge.get("guard") is False or not record.get("branch"):
             return []
         return slices.merge_blockers(record, change.sha, merge.get("require", ["verify", "review", "ci"]))

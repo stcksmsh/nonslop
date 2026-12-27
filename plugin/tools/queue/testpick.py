@@ -20,6 +20,7 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -27,6 +28,8 @@ from pathlib import Path
 
 import depwatch
 import passes
+from nonslop_config import CONFIG_NAME, apply_profile, check_types, default_branch, git_out, state_dir
+from nonslop_config import ConfigError as NonslopConfigError
 
 EXAMPLE = """[queue]
 tests = ["tests/test_*.py"]     # one entry per test file or pattern
@@ -464,9 +467,47 @@ def stop(process: subprocess.Popen) -> None:
             process.wait(timeout=10)
 
 
+def has_origin(root: Path) -> bool:
+    return git_out(["remote", "get-url", "origin"], root)[0] == 0
+
+
+def main_branch(root: Path) -> str:
+    """Its name, or "". With an `origin`, the main branch is origin's."""
+    if has_origin(root):
+        return default_branch(root)
+    names = (name for name in ("main", "master") if git_out(["rev-parse", "-q", "--verify", f"refs/heads/{name}"], root)[0] == 0)
+    return next(names, "")
+
+
+def committed(root: Path, commit: str) -> dict:
+    """The settings that a commit has in it, {} when it has none. Raises when they cannot be read."""
+    code, found = git_out(["ls-tree", "--name-only", commit, CONFIG_NAME], root)
+    if code == 0 and not found:
+        return {}
+    code, text = git_out(["show", f"{commit}:./{CONFIG_NAME}"], root)
+    if code != 0:
+        raise ConfigError(f"git cannot read {CONFIG_NAME} there")
+    try:
+        config = apply_profile(tomllib.loads(text))
+        check_types(config)
+    except (tomllib.TOMLDecodeError, NonslopConfigError) as error:
+        raise ConfigError(f"{CONFIG_NAME}: {error}") from None
+    return config
+
+
+def not_settled(config: dict, root: Path) -> str:
+    """Why the gates may not go by this checkout's [queue], or "". It can leave tests out, so a branch or an edit nobody
+    has approved must not bring its own: only the main branch's counts."""
+    ref = f"refs/{'remotes/origin' if has_origin(root) else 'heads'}/{main_branch(root)}"
+    try:
+        same = committed(root, ref).get("queue") == config.get("queue")
+    except ConfigError as error:
+        return f"the main branch's [queue] cannot be read: {error}"
+    return "" if same else f"[queue] in {CONFIG_NAME} is not what the main branch has"
+
+
 def store_folder(config: dict, cwd: Path) -> Path:
     """Shared by all the worktrees of a repository."""
-    from nonslop_config import state_dir
     return state_dir(config, cwd) / "queue"
 
 

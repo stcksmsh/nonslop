@@ -155,6 +155,8 @@ def shared(bench: Bench) -> None:
 
 def the_key(work: Path) -> None:
     repo = make_repo(work / "key", {**FILES, "spy.py": SPY})
+    git(repo, "config", "user.name", "a")  # `run` makes a commit, and a machine need not have an identity
+    git(repo, "config", "user.email", "a@b.c")
     spied = work / "key-spied"
     spied.mkdir()
     commit(repo, {"b.txt": "b"})
@@ -193,8 +195,9 @@ def the_key(work: Path) -> None:
 
 
 # Looks for the key where a test should not find it: in the programs that lead to it, by every way /proc offers.
-READER = """import os, sys
-key = b'-'.join([b'test', b'key', b'for', b'throwaway'])
+# Backwards in the file, so that no command line or file it looks at holds the key because of the test itself.
+READER = f"key = {KEY[::-1].encode()!r}[::-1]" + """
+import os, sys
 pid, found = os.getppid(), []
 for pid in filter(str.isdigit, os.listdir('/proc')):
     for name in ('environ', 'cmdline'):

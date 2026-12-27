@@ -277,6 +277,28 @@ def on_github(work: Path) -> None:
     check("squashed pull requests and branches arrive in one push, as the commit that was tested", len(pushes) == 1
           and lab.main() in lab.tested() and "gh pr close 1" in done.stdout, (pushes, both(done)))
 
+    before = lab.main()
+    for name, file in (("ci", ".github/workflows/x.yml"), ("rules", ".nonslop.toml")):
+        lab.branch(name, {file: ""})
+        lab.cli("add", name)
+    done = lab.cli("run", "--ci", "--merge")
+    check("--ci does not take a change to what CI runs or to nonslop's settings: it would choose its own judge",
+          all(word in lab.queued().get(name, "") for name, word in (("ci", ".github/workflows/x.yml"), ("rules", ".nonslop.toml")))
+          and lab.main() == before and len(log.read_text().splitlines()) == 1, (both(done), lab.queued()))
+
+
+def the_policy(work: Path) -> None:
+    lab = Lab(work, "policy", {"breaks": {"x": ""}})
+    strict = '[commands]\ncheck = "test ! -e x"\n[verify]\nrun = ["check"]\n'
+    commit(lab.repo, {".nonslop.toml": strict})
+    git(lab.repo, "push", "-q", "origin", "main")
+    before = lab.main()
+    commit(lab.repo, {".nonslop.toml": strict.replace("test ! -e x", "true")})
+    lab.cli("add", "breaks")
+    done = lab.cli("run", "--merge")
+    check("with an origin its main branch says what is tested, not the local one", lab.main() == before
+          and "'check'" in lab.queued().get("breaks", ""), (both(done), lab.queued()))
+
 
 def two_at_once(work: Path) -> None:
     lab = Lab(work, "twice", {"one": {"x": ""}, "two": {"y": ""}})
@@ -392,6 +414,7 @@ def body(work: Path) -> None:
     out_of_the_checkout(work)
     pasted(work)
     on_github(work)
+    the_policy(work)
     two_at_once(work)
     if os.path.isdir("/proc/self"):
         killed(work)

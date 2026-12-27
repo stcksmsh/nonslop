@@ -26,9 +26,10 @@ import mergeq
 import passes
 import replay
 import testpick
-from nonslop_config import git_out, load_config, main_root, worktree_root
+from nonslop_config import CONFIG_NAME, git_out, load_config, main_root, worktree_root
 
 LAND_TRIES = 3
+JUDGES = (".github", CONFIG_NAME)  # what decides how CI tests a branch
 REASONS_SHOWN = 10
 
 
@@ -200,6 +201,8 @@ def _attempt(repo: mergeq.Repo, args: argparse.Namespace) -> mergeq.Run | None:
     def problem(change: mergeq.Change) -> str:
         if why := hubq.problem(repo, change, args.merge) if change.pr else repo.outdated(change):
             return why
+        if own := args.ci and repo.git("diff", "--name-only", "--no-renames", f"{base_sha}...{change.sha}", "--", *JUDGES):
+            return f"it changes {own.split()[0]}, so with --ci it would decide how it is tested: test it with the gates"
         lacks = repo.unproven(change, config)
         return f"not ready: {'; '.join(lacks)}" if lacks else ""
 

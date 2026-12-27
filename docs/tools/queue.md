@@ -35,6 +35,8 @@ Without `--cmd`, it runs the checks named in `[verify].run` (else `[done].run`) 
 
 The result branch belongs to the queue. If it holds a commit that the queue did not put there, `run` stops, leaves it as it is and prints the command that keeps it under another name.
 
+**The rules come from the main branch, never from the checkout.** The checks, `[merge].require` and the test choice are read from the `.nonslop.toml` committed on the main branch, on `origin` when there is one. Deleting or loosening the file in the checkout, or in a waiting branch, changes nothing. If it cannot be read there, nothing is merged. If the main branch has none, `run` needs `--cmd`.
+
 A branch counts as it was when you added it. If it gets new commits or is deleted, it is set aside until you add it again. A change added with `--base next` is only merged into `next`. A branch that is a nonslop slice must also have what `[merge].require` asks for, apart from CI.
 
 ### With GitHub
@@ -51,7 +53,7 @@ These use `gh`, which must be signed in.
 - With `--merge`, a pull request must be approved at its newest commit. Only approvals by the repository's owner, members and collaborators count, and a standing request for changes by one of them blocks. The approval, the request for changes, the draft state, the target branch and the newest commit are asked of GitHub at the start and again right before the push. In the moment between that answer and the push, something can still change.
 - If you work alone, nobody can approve your own pull request. Add its branch by name instead: that is your own word for it.
 - After a squash, GitHub cannot tell that the pull requests are in and shows them as open. `run` prints the commands that close them.
-- `--ci` needs a workflow that runs on pushes to `nonslop-queue/**`. Without one it says so and stops.
+- `--ci` needs a workflow that runs on pushes to `nonslop-queue/**`. Without one it says so and stops. A change to `.github/` or `.nonslop.toml` is set aside, because it would decide how it is tested. A branch can still change a script that your workflow calls: look at those in the review.
 - A main branch that accepts only commits with a passed required check refuses the default `--merge`, unless `--ci` got that check for the commit. One that accepts changes only through a pull request refuses the push altogether. Then nothing is merged, and everything stays in the queue.
 
 This part was tested against a stand-in for `gh`, not against GitHub.
@@ -103,7 +105,7 @@ The gates use test choice only if `.nonslop.toml` asks for it. **By default they
 
 Else the whole command runs, and one line names the file in the way. A script that only starts the tests, such as `tests/run_all.py`, is such a file: name it in `trust`, and the command runs whole when it changes. With `select = "first"` the gate always runs whole.
 
-`.nonslop.toml` decides whether work passes, so that edit is the owner's. The gate runs whole without a signing key, with `[done.expect]` for that gate, or if it is a heavy build.
+`.nonslop.toml` decides whether work passes, so that edit is the owner's. The gate uses `[queue]` only if it says the same as on the main branch, so a branch that adds or changes it is tested whole until it is merged. The gate does not fetch: it goes by the `origin` branch this clone knows, and CI must have fetched it. It also runs whole without a signing key, with `[done.expect]` for that gate, or if it is a heavy build. `nonslop queue test`, which decides nothing, goes by the checkout's settings.
 
 ### Settings
 

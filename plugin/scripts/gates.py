@@ -313,8 +313,8 @@ def run_chosen(name: str, command: str, config: dict, cwd: Path, log_dir: Path, 
               file=sys.stderr)
         return False, None
     store, no_key = passes.open_store(testpick.store_folder(config, cwd))
-    if no_key:
-        print(f"nonslop: {no_key}", file=sys.stderr)
+    if why := no_key or testpick.not_settled(config, cwd):
+        print(f"nonslop: {why if no_key else f'{name} runs whole: {why}'}", file=sys.stderr)
         return False, None
     with ending_signals():
         return True, testpick.gate(settings, config, cwd, log_dir, deadline, store, command, timeout)

@@ -192,6 +192,44 @@ def chosen(work: Path) -> None:
     check("reuse alone: any other code runs everything", sorted(reuse.told("ran").split()) == ["one", "two", "whole"])
 
 
+def the_main_branch_decides(work: Path) -> None:
+    """[queue] can leave tests out, so the gate goes by it only as the main branch has it."""
+    table = QUEUE + 'trust = ["all.py"]\nselect = "only"\n'
+    strict, looser = WHOLE + table, WHOLE + table.replace("t/test_*", "t/test_t*")
+
+    def ends(project: Project, what: str, whole: bool) -> None:
+        for _ in "abc":
+            project.told("ran")
+            (project.logs / "gate-passes.json").unlink(missing_ok=True)  # the gate's own memory, as without [queue]
+            found = project.gates()
+        check(f"[queue] {what}: {'the gate runs whole, and says why' if whole else 'the gate goes by it'}", found["failures"] == []
+              and ("whole" in project.told("ran") and "main branch" in found["err"]) == whole, found)
+
+    project = Project(work / "local", strict)
+    ends(project, "as committed", False)
+    write(project.repo, {".nonslop.toml": looser})
+    ends(project, "changed and not committed", True)
+    git(project.repo, "checkout", "-q", "-b", "side")
+    commit(project.repo, {".nonslop.toml": looser})
+    ends(project, "changed on a branch", True)
+    commit(project.repo, {".nonslop.toml": strict})
+    ends(project, "on a branch that has it as main has", False)
+
+    git(work, "init", "-q", "--bare", "-b", "main", "origin.git")
+    git(project.repo, "remote", "add", "origin", str(work / "origin.git"))
+    ends(project, "with an origin whose main branch was never fetched", True)
+    git(project.repo, "push", "-q", "origin", "main")
+    git(project.repo, "fetch", "-q", "origin")
+    ends(project, "as origin has it", False)
+    git(project.repo, "checkout", "-q", "main")
+    commit(project.repo, {".nonslop.toml": looser})
+    ends(project, "changed on the local main branch alone", True)
+    commit(project.repo, {".nonslop.toml": "[queue\n"})
+    git(project.repo, "push", "-q", "origin", "main")
+    write(project.repo, {".nonslop.toml": looser})
+    ends(project, "with a file on the main branch that cannot be read", True)
+
+
 def refused(work: Path) -> None:
     for name, table, word in (("a wrong value", QUEUE + 'select = "some"\n', "select"),
                               ("a list for a table", 'queue = ["x"]\n', "queue"),
@@ -231,6 +269,7 @@ def refused(work: Path) -> None:
 def body(work: Path) -> None:
     as_today(work / "today")
     chosen(work / "chosen")
+    the_main_branch_decides(work / "main")
     refused(work / "refused")
 
 

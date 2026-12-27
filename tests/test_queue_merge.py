@@ -17,6 +17,7 @@ import ci_wait
 import hubq
 import mergeq
 import queue_cli
+import slices
 
 PY = sys.executable
 CLI = str(PLUGIN / "tools" / "queue" / "queue_cli.py")
@@ -203,6 +204,60 @@ def settings(work: Path) -> None:
     cli(repo, "add", "one")
     done = cli(repo, "run")
     check("without gates or --cmd it asks for one of them", done.returncode == 1 and "nothing to test with" in done.stderr, done.stderr)
+    write(repo, {".nonslop.toml": gate.replace("test ! -e bad", "true")})
+    done = cli(repo, "run")
+    check("gates that only the checkout has do not count", done.returncode == 1 and "nothing to test with" in done.stderr, done.stderr)
+
+
+def policy(work: Path) -> None:
+    """What may be merged, and after which checks, is what the main branch has committed."""
+    gate = "[commands]\ncheck = \"test ! -e bad\"\n[verify]\nrun = [\"check\"]\n[merge]\ncoordinator = \"ask\"\n"
+    loose = gate.replace("test ! -e bad", "true").replace("ask", "auto") + "require = []\nguard = false\n"
+    repo = make(work, "policy", {}, {".nonslop.toml": gate})
+    branch(repo, "breaks", {"bad": ""})
+    branch(repo, "free", {".nonslop.toml": loose})
+    branch(repo, "unproven", {"new": ""})
+    git(repo, "checkout", "-q", "-b", "bare", "main")
+    git(repo, "rm", "-q", ".nonslop.toml")
+    git(repo, "commit", "-q", "-m", "no settings")
+    before = git(repo, "rev-parse", "main")
+
+    def stand(where: str) -> None:
+        if where in ("bare", "free"):
+            git(repo, "checkout", "-q", "-f", where)
+            return
+        git(repo, "checkout", "-q", "-f", "main")
+        (repo / ".nonslop.toml").unlink()
+        if where == "loosened":
+            write(repo, {".nonslop.toml": loose})
+
+    for where in ("bare", "free", "deleted", "loosened"):
+        stand(where)
+        cli(repo, "add", "breaks")
+        done = cli(repo, "run", "--merge")
+        check(f"{where} settings in the checkout: the main branch's checks still judge", done.returncode == 1
+              and "'check'" in queued(repo)["breaks"], (done.stdout, done.stderr))
+        done = cli(repo, "run", "--merge", CLAUDECODE="1")
+        check(f"{where} settings in the checkout: an agent still cannot merge", done.returncode == 1
+              and "only the owner merges" in done.stderr, done.stderr)
+        slices.save({}, repo, {"branch": "unproven", "base": "main"})
+        done = cli(repo, "add", "unproven")
+        check(f"{where} settings in the checkout: what a slice must have is still asked", done.returncode == 1
+              and "not verified" in done.stdout, done.stdout)
+    check("and the main branch has not moved", git(repo, "rev-parse", "main") == before)
+
+    git(repo, "checkout", "-q", "-f", "main")
+    for name, text in (("broken", "[merge\n"), ("of a wrong type", "merge = \"auto\"\n")):
+        cli(repo, "remove", "breaks")
+        sha = commit(repo, {".nonslop.toml": text})
+        write(repo, {".nonslop.toml": gate})
+        git(repo, "branch", "-f", "late", "breaks")
+        done = cli(repo, "add", "late")
+        ran = cli(repo, "run", "--cmd", "true", "--merge")
+        check(f"settings {name} on the main branch: nothing is added or merged, and the file is named", done.returncode == 1
+              and ".nonslop.toml" in done.stdout and git(repo, "rev-parse", "main") == sha, (done.stdout, done.stderr, ran.stdout))
+    why = refused(lambda: mergeq.Repo(repo, {"merge": {"require": []}}).base_config("0" * 40))
+    check("settings that git cannot read stop the queue, and are not taken from the checkout", ".nonslop.toml" in why, why)
 
 
 class Hub:
@@ -352,6 +407,7 @@ def body(work: Path) -> None:
     the_list(work)
     merging(work)
     settings(work)
+    policy(work)
     github(work)
     never_forced()
 
