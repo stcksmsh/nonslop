@@ -190,6 +190,7 @@ KNOWN_KEYS: dict[str, frozenset[str] | None] = {name: None if keys is None else 
     "state": "file",
     "env": "scratch audio_sink",
     "docs": "index check header_exempt uncovered_ignore",
+    "queue": "tests run gate select reuse full_every_h max_age_h timeout_s jobs env set_env trust depends branch_prefix",
     "commits": "check subject_max body",
     "rules": "notes self_fix no_attribution ci_polling",
 }.items()}

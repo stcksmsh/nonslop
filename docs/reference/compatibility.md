@@ -119,6 +119,20 @@ Every table and key the code reads. This is the reference; [docs/workflow.md, Co
 | `[docs]` | `check` | `true` | `false` turns the docs gate in `slice verify` off; a value that is not a boolean fails verify as a config error | stable |
 | `[docs]` | `header_exempt` | `["CHANGELOG.md", "THIRD_PARTY.md"]` | Globs of indexed docs that need no `> **Covers:** ... **Read when:** ...` header; a list replaces the default, it does not extend it. The `[state] file`, docs under `plugin/` and docs outside the repository are always exempt; a value that is not a list of globs fails verify as a config error | stable |
 | `[docs]` | `uncovered_ignore` | `[]` | Globs `nonslop docs uncovered` leaves out, besides `*.md` and `eval/`; a value that is not a list of globs is a config error | stable |
+| `[queue]` | `tests` | `[]` | Test files, or globs of them, that the gate named by `gate` stands for ([tools/queue.md](../tools/queue.md)) | **experimental**: new, used in this repository only |
+| `[queue]` | `run` | none | How one test file is run, with `{test}` in place of its path; needed with `tests` | **experimental**: new |
+| `[queue]` | `gate` | `"tests"` | The `[commands]` key those test files stand for | **experimental**: new |
+| `[queue]` | `select` | `"off"` | `off`: the gate runs whole. `first`: the tests a change can affect run first, then the others. `only`: the others are left out, and everything still runs every `full_every_h` hours. Needs `NONSLOP_PASS_KEY` in the environment; without it the gate runs whole | **experimental**: new |
+| `[queue]` | `reuse` | `false` | Leave out a test that passed on exactly this code, tools and environment. Needs `NONSLOP_PASS_KEY` as `select` does | **experimental**: new |
+| `[queue]` | `full_every_h` | `24` | With `select = "only"`, hours between runs of everything | **experimental**: new |
+| `[queue]` | `max_age_h` | `168` | A recorded pass older than this never counts | **experimental**: new |
+| `[queue]` | `timeout_s` | `600` | Seconds one test file may run | **experimental**: new |
+| `[queue]` | `jobs` | `0` (one per CPU) | Test files run at the same time | **experimental**: new |
+| `[queue]` | `env` | all variables | The only environment variables the tests get, besides `PATH` and `HOME` | **experimental**: new |
+| `[queue]` | `set_env` | none | Variables set for the tests; `{tmp}` and `{scratch}` stand for folders made for each test | **experimental**: new |
+| `[queue]` | `trust` | `[]` | Network addresses and live files the owner answers for: a test may use them and still be recorded | **experimental**: new |
+| `[queue]` | `depends` | `[]` | Globs of what the tests use, where they cannot be watched | **experimental**: new |
+| `[queue]` | `branch_prefix` | `"nonslop-queue/"` | Reserved for the merge queue's own branches; nothing reads it yet | **experimental**: new |
 | `[commits]` | `check` | `true` | `false` turns the commit message check in `slice verify` off; a value that is not a boolean fails verify as a config error | stable |
 | `[commits]` | `subject_max` | `72` | Longest allowed commit subject; a whole number of at least 20, else a config error | stable |
 | `[commits]` | `body` | `false` | `true` requires a body line besides trailers. The subject rule accepts an upper-case, digit or backtick first character (`str.isupper()` decides for a non-ASCII letter), a type prefix such as `feat: ` or `fix(api): ` and a first word with an inner capital (`iOS`) | stable |

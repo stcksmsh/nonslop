@@ -125,6 +125,26 @@ scratch = ".claude/tmp"
 # header_exempt = ["CHANGELOG.md", "THIRD_PARTY.md"]
 # uncovered_ignore = []
 
+# [queue]
+# EXPERIMENTAL: runs the test files behind one gate one by one, watches what each uses, and can leave out those that
+# nothing changed for. Anything unknown runs. It needs a signing key in NONSLOP_PASS_KEY; without one, or without
+# this table, the gate runs whole. docs/tools/queue.md explains every key. Defaults are shown, except for
+# tests, run, set_env, trust and depends, which are examples.
+# tests = ["tests/test_*.py"]
+# run = "python3 {test}"
+# gate = "tests"
+# select = "off"
+# reuse = false
+# full_every_h = 24
+# max_age_h = 168
+# timeout_s = 600
+# jobs = 0
+# env = ["LANG"]
+# set_env = { MY_SCRATCH = "{scratch}" }
+# trust = ["free-space"]
+# depends = ["src/**"]
+# branch_prefix = "nonslop-queue/"
+
 [commits]
 # `slice verify` checks every commit message of a slice: a subject that starts with a capital letter, a type prefix
 # (`feat: `, `fix(api): `) or a word such as `iOS`, without a trailing period, at most subject_max characters and

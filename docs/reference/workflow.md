@@ -387,6 +387,7 @@ A list such as `[rules].notes` in a profile replaces the whole list. nonslop's o
 | `[state]` | `file`, the coordinator's handover file |
 | `[env]` | `scratch` (git-ignored, default `.claude/tmp`), `audio_sink` |
 | `[docs]` | `index`, the docs index `slice verify` checks changed code against (default `docs/INDEX.md`); `check = false` turns the docs gate off; `header_exempt`, globs of docs that need no header (default `["CHANGELOG.md", "THIRD_PARTY.md"]`, replaced, not extended); `uncovered_ignore`, globs `nonslop docs uncovered` leaves out (default none) |
+| `[queue]` | Test choice and pass reuse for the test gate ([tools/queue.md](../tools/queue.md)): `tests`, `run`, `gate`, `select`, `reuse`, `full_every_h`, `max_age_h`, `timeout_s`, `jobs`, `env`, `set_env`, `trust`, `depends`, `branch_prefix`. Without the table, or without a signing key, every gate runs whole |
 | `[rules]` | `notes`: extra one-line rules shown to every agent |
 | `[profile.cloud]`, `[profile.laptop]` | Per-side overrides, see [Cloud and laptop](#cloud-and-laptop) |
 

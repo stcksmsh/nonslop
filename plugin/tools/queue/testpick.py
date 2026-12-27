@@ -13,6 +13,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -84,10 +85,17 @@ def _text(value: object) -> bool:
     return isinstance(value, str) and bool(value)
 
 
+def _command(value: object) -> bool:
+    try:
+        return _text(value) and bool(shlex.split(value))
+    except ValueError:  # a quote without its pair
+        return False
+
+
 VALID: dict[str, Callable[[object], bool]] = {
     "tests": _texts, "trust": _texts, "depends": _texts, "env": _texts,
     "full_every_h": _amount, "max_age_h": _amount, "timeout_s": _amount, "jobs": _amount,
-    "run": _text, "gate": _text, "branch_prefix": _text,
+    "run": _command, "gate": _text, "branch_prefix": _text,
     "select": lambda value: value in ("off", "first", "only"),
     "reuse": lambda value: isinstance(value, bool),
     "set_env": lambda value: isinstance(value, dict) and all(isinstance(item, str) for item in value.values()),
@@ -153,6 +161,8 @@ class Runner:
         self.template = passes.child_env(settings.env, {**settings.set_env, "TMPDIR": "{tmp}"})
         self.digests = passes.env_digests(store, self.template, set()) if store.key else {}
         self.lock = threading.Lock()
+        self.live: set[subprocess.Popen] = set()
+        self.ending = False
 
     def units(self) -> list[str]:
         return sorted({str(path.relative_to(self.root)) for pattern in self.settings.tests
@@ -212,14 +222,27 @@ class Runner:
         todo = [one for one, _ in sorted(plan, key=lambda pair: (pair[0].predicted, -pair[1])) if not one.result]
         seen: dict[str, tuple[depwatch.Seen, int]] = {}
         with ThreadPoolExecutor(max_workers=int(self.settings.jobs) or cpus()) as pool:
-            for _ in pool.map(lambda one: self._one(one, seen, log_dir, say, deadline), todo):
-                pass
+            try:
+                for _ in pool.map(lambda one: self._one(one, seen, log_dir, say, deadline), todo):
+                    pass
+            except BaseException:  # Ctrl-C or a signal: leaving the pool would wait for the tests to end
+                self._end()
+                raise
         report.seconds = time.monotonic() - started
         if self.store.key:
             self._record(report, seen, ignored)
         else:
             report.unrecorded = self.no_key
         return report
+
+    def _end(self) -> None:
+        with self.lock:
+            self.ending, live = True, list(self.live)
+        for process in live:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGINT)
+        for process in live:
+            stop(process)
 
     # ------------------------------------------------------------ one test
 
@@ -264,13 +287,18 @@ class Runner:
         start = time.monotonic()
         try:
             with tempfile.TemporaryFile() as out:
-                try:
-                    process = subprocess.Popen(watch.wrap(self.argv(unit)), cwd=self.root, env=watch.env(env),
-                                               stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-                                               start_new_session=True)
-                except OSError as error:
-                    return 127, f"could not start: {error}".encode(), 0.0, None
+                with self.lock:  # so that _end() misses none
+                    if self.ending:
+                        return 130, b"not run: it was interrupted", 0.0, None
+                    try:
+                        process = subprocess.Popen(watch.wrap(self.argv(unit)), cwd=self.root, env=watch.env(env),
+                                                   stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                                                   start_new_session=True)
+                    except OSError as error:
+                        return 127, f"could not start: {error}".encode(), 0.0, None
+                    self.live.add(process)
                 code, extra = wait(process, limit)
+                self.live.discard(process)
                 seconds = time.monotonic() - start
                 out.seek(0)
                 return code, out.read() + extra, seconds, watch.finish(process.pid, self.root) if code == 0 else None
@@ -341,17 +369,27 @@ def stop(process: subprocess.Popen) -> None:
             process.wait(timeout=10)
 
 
-def gate(config: dict, root: Path, log_dir: Path, deadline: float, store: passes.Store) -> str | None:
-    """Stands in for the test gate (gates.py): the failure to report, or None when it passed."""
-    settings = Settings.of(config)
-    runner = Runner(root, settings, store, str(config.get("env", {}).get("scratch", ".claude/tmp")))
-    report = runner.run(log_dir=log_dir, deadline=deadline)
-    print(f"nonslop: {settings.gate}: {report.summary()}")
-    for one in report.results:
-        if one.result == "skip":
-            print(f"  skipped {one.unit}: {one.why}")
-    for line in report.disagreements:
-        print(f"  DISAGREEMENT {line}")
+def store_folder(config: dict, cwd: Path) -> Path:
+    """Shared by all the worktrees of a repository."""
+    from nonslop_config import state_dir
+    return state_dir(config, cwd) / "queue"
+
+
+def scratch_of(config: dict) -> str:
+    return str(config.get("env", {}).get("scratch", ".claude/tmp"))
+
+
+def gate(settings: Settings, config: dict, root: Path, log_dir: Path, deadline: float,
+         store: passes.Store) -> str | None:
+    """Stands in for the test gate (gates.py): the failure to report, or None when it passed. What it tells goes
+    to stderr, because a hook that runs the gates answers on stdout."""
+    report = Runner(root, settings, store, scratch_of(config)).run(log_dir=log_dir, deadline=deadline)
+    lines = [f"nonslop: {settings.gate}: {report.summary()}"]
+    lines += [f"  skipped {one.unit}: {one.why}" for one in report.results if one.result == "skip"]
+    lines += [f"  {one.unit}: {note}" for one in report.results if one.result == "pass" for note in one.notes]
+    lines += [f"  DISAGREEMENT {line}" for line in report.disagreements]
+    lines += [f"  {report.unrecorded}"] if report.unrecorded else []
+    print("\n".join(lines), file=sys.stderr)
     if report.ok:
         return None
     failed = [one for one in report.results if one.result == "fail"]

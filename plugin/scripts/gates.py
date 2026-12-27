@@ -21,6 +21,10 @@ off Linux, where `heavy` reserves nothing.
 [verify].setup names commands that prepare a fresh worktree (install dependencies, generate code). `slice
 verify` runs them ahead of the gates, under the same rules, except that a pass is never remembered: the next
 worktree is fresh again.
+
+With `[queue]` in .nonslop.toml asking for it, the test gate runs its test files one by one through
+tools/queue/testpick.py, which can leave out those whose recorded pass still speaks for the code. Without it, and
+without a signing key for the passes, that gate runs whole like every other.
 """
 
 import contextlib
@@ -39,6 +43,8 @@ from pathlib import Path
 import machine
 
 CLI = Path(__file__).resolve().parent.parent / "cli" / "nonslop"
+QUEUE = Path(__file__).resolve().parent.parent / "tools" / "queue"
+PASS_KEY = "NONSLOP_PASS_KEY"  # signs recorded test passes: a gate that had it could sign its own
 STOP_GRACE_S = 10  # a wrapped gate's build gets this long to stop on SIGTERM before it is killed
 CLEAN_GRACE_S = 5  # an unwrapped gate gets this long to clean up before it is killed
 # Quoted and escaped text is matched first, so only an operator outside it fills the group. A newline separates
@@ -194,7 +200,9 @@ def run_gate(name: str, command: str, cwd: Path, log_dir: Path, timeout: int, ex
         if wrapped:
             argv = [sys.executable, str(CLI), "heavy", "--", *argv]
         with log.open("w", encoding="utf-8") as handle, ending_signals():
-            proc = subprocess.Popen(argv, cwd=cwd, stdout=handle, stderr=subprocess.STDOUT, start_new_session=True)
+            env = {name: value for name, value in os.environ.items() if name != PASS_KEY}
+            proc = subprocess.Popen(argv, cwd=cwd, env=env, stdout=handle, stderr=subprocess.STDOUT,
+                                    start_new_session=True)
             try:
                 code = proc.wait(timeout=left)
             except BaseException:  # the time limit, Ctrl-C or a signal
@@ -279,6 +287,34 @@ def config_error(config: dict, syntax: bool = True) -> str | None:
     return None
 
 
+def run_chosen(name: str, config: dict, cwd: Path, log_dir: Path, deadline: float) -> tuple[bool, str | None]:
+    """(whether [queue] had this gate's test files run one by one, the failure if there was one)."""
+    table = config.get("queue", {})
+    if table == {} or isinstance(table, dict) and table.get("select", "off") == "off" and not table.get("reuse"):
+        return False, None
+    if str(QUEUE) not in sys.path:
+        sys.path.append(str(QUEUE))
+    import passes  # not loaded, and so not able to change anything, unless [queue] asks for it
+    import testpick
+    try:
+        settings = testpick.Settings.of(config)
+    except testpick.ConfigError as error:
+        return True, f"gate '{name}' could not be run: {error}"
+    if name != settings.gate or not settings.on():
+        return False, None
+    # The whole gate is what [done.expect] judges, and what `heavy` holds memory for.
+    if name in config.get("done", {}).get("expect", {}) or wraps(shlex.split(settings.run)):
+        print(f"nonslop: '{name}' runs whole: [queue] does not serve a gate with [done.expect] or a heavy build",
+              file=sys.stderr)
+        return False, None
+    store, no_key = passes.open_store(testpick.store_folder(config, cwd))
+    if no_key:
+        print(f"nonslop: {no_key}", file=sys.stderr)
+        return False, None
+    with ending_signals():
+        return True, testpick.gate(settings, config, cwd, log_dir, deadline, store)
+
+
 def run_gates(config: dict, cwd: Path, log_dir: Path, names: list[str] | None = None, run: str = "",
               setup: list[str] | None = None) -> list[str]:
     """Run `setup`, then every gate in [done].run (or `names`), in order, stopping at the first failure. Together
@@ -297,7 +333,10 @@ def run_gates(config: dict, cwd: Path, log_dir: Path, names: list[str] | None = 
         command = commands.get(name)
         if not command:
             return [f"{kind} '{name}' is listed in {listed} but [commands].{name} is empty"]
-        if failure := run_gate(name, command, cwd, log_dir, timeout, expect.get(name), deadline, run,
-                               cached=kind == "gate"):
+        chosen, failure = run_chosen(name, config, cwd, log_dir, deadline) if kind == "gate" else (False, None)
+        if not chosen:
+            failure = run_gate(name, command, cwd, log_dir, timeout, expect.get(name), deadline, run,
+                               cached=kind == "gate")
+        if failure:
             return [f"{kind} {failure.removeprefix('gate ')}" if failure.startswith("gate ") else failure]
     return []
