@@ -72,6 +72,8 @@ def freeze(store: Store, checks: list[dict]) -> dict[str, tuple[str, list[str]]]
         why, lines = (one["why"], []) if one["why"] else unfit(check, one["runs"])
         if not why:
             kept = {key: item for key, item in check.items() if key not in ("shown_files", "wrote")}
+            if check.get("shown_files"):
+                kept["exact"] = list(check["shown_files"])
             store.save_check({**kept, "step": one["step"], "wrote": one["wrote"], "recorded": today()})
         outcomes[name] = why, lines
     return outcomes

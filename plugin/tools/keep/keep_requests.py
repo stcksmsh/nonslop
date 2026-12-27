@@ -26,7 +26,10 @@ WRITTEN = re.compile(r"\b(?:writes?|written|creates?|produces?|generates?|saves?
                      r"expected|after|afterwards)\b", re.IGNORECASE)
 GIVES = re.compile(r"`([^`]+)`\s*(?:should |must |will |then )?(?:prints?|outputs?|returns?|gives?|shows?|displays?|"
                    r"->|→|=>|results? in)\s*(?:exactly |just |the text )?`([^`]*)`")
-ANSWERS = re.compile(rf"`({METHOD}) (/[^\s`]*)`[^.`]*?\b(?:returns?|responds?|gives?|answers?)\b[^.`]*?`?\b([1-5]\d\d)\b")
+ANSWERS = re.compile(rf"`({METHOD}) (/[^\s`]*)`[^.`;]*?\b(?:returns?|responds?|gives?|answers?)\b(?:(?!\bor\b)[^.`;])*?"
+                     r"`?\b([1-5]\d\d)\b`?(?! (?:if|when|for|unless|on)\b)")
+# What stands for a value in prose: `/items/ID`, `/items/{id}`, `/items/:id`, `todo.py done N`.
+STANDS_FOR = re.compile(r"[{<]|/:|(?:^|[/= ])(?:[A-Z][A-Z_]+|[NXYK])(?=$|[/&? ])")
 RULE = re.compile(r"\b(?:must|should|shall|never|always|only|cannot|can't|don't|doesn't|not|no longer|at least|at most|"
                   r"exactly|by default|defaults? to|if|when|unless|instead|exit(?:s)?|errors?|required|optional|adds?|prints?|"
                   r"shows?|lists?|returns?|writes?|reads?|deletes?|removes?|marks?|sorts?|accepts?|supports?|creates?|"
@@ -206,11 +209,9 @@ def response(lines: list[str]) -> dict:
     return {"reply": body} if body else {}
 
 
-def http_step(lines: list[str]) -> dict | None:
+def http_step(lines: list[str]) -> dict:
     """A written-out HTTP request, with the answer when it follows in the same block."""
-    first = REQUEST_LINE.fullmatch(lines[0].strip()) if lines else None
-    if not first:
-        return None
+    first = REQUEST_LINE.fullmatch(lines[0].strip())
     answer = next((i for i, line in enumerate(lines) if i and re.match(r"HTTP/[\d.]+ \d{3}", line.strip())), len(lines))
     asked = lines[1:answer]
     blank = next((i for i, line in enumerate(asked) if not re.match(r"[\w-]+: ", line)), len(asked))
@@ -301,7 +302,9 @@ class Reader:
             self.session(block)
         elif REQUEST_LINE.fullmatch(lines[0].strip()):
             step = http_step(lines)
-            if step:
+            if STANDS_FOR.search(step["request"].split()[1]):
+                self.request.left_out.append(f"line {block.line}: `{lines[0].strip()}` holds a placeholder")
+            else:
                 self.add([step], block.line, lines[0])
                 self.waiting = None if "shown" in step else step
         elif self.file_block(block, said):
@@ -402,7 +405,7 @@ class Reader:
             for call, out in pairs:
                 self.steps([(call, [out])], Block(True, line, []))
             for method, target, code in ANSWERS.findall(text):
-                if not re.search(r"[{<:]", target):
+                if not STANDS_FOR.search(target):
                     pairs.append((target, code))
                     self.add([{"request": f"{method} {target}", "shown": {"status": int(code)}}], line, text)
             if not pairs and len(text.split()) >= 3 and (bullet or RULE.search(text)) and not text.endswith(":"):
@@ -412,7 +415,7 @@ class Reader:
         """Whether inline code is a command: a program with arguments, not a value or an expression."""
         words = text.split()
         return kind_of(text) == "program" and re.fullmatch(r"(?:\./|\w+=\S+ )*[\w./-]+", words[0]) is not None and (
-            len(words) > 1 or "/" in words[0]) and "(" not in words[0] and not re.fullmatch(METHOD, words[0])
+            len(words) > 1 or "/" in words[0]) and "(" not in words[0] and not re.fullmatch(METHOD, words[0]) and not STANDS_FOR.search(" ".join(words[1:]))
 
     @staticmethod
     def sentences(block: Block) -> Iterator[tuple[str, int, bool]]:

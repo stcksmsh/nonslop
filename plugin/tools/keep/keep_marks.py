@@ -239,6 +239,27 @@ def pretty_json(text: str) -> str | None:
     return json.dumps(value, indent=1, sort_keys=True, ensure_ascii=False)
 
 
+def only_added(recorded: str, now: str) -> bool:
+    """Whether a JSON file holds all it held and more fields: a program that stores one more thing about each entry
+    breaks nothing by it."""
+    def read(text: str) -> object:
+        return json.loads(re.sub(r"([:\[,]\s*)(<<[a-z ]+>>)(?=\s*[,\]}])", r'\1"\2"', text))  # a mark for a number
+
+    def holds(new: object, old: object) -> bool:
+        if isinstance(old, dict) and isinstance(new, dict):
+            return all(name in new and holds(new[name], part) for name, part in old.items())
+        if isinstance(old, list) and isinstance(new, list):
+            return len(old) == len(new) and all(map(holds, new, old))
+        if isinstance(old, str) and "<<" in old:
+            return matches(old, str(new))
+        return type(old) is type(new) and old == new
+
+    try:
+        return holds(read(now), read(recorded))
+    except ValueError:
+        return False
+
+
 def loosely(shown: str, *streams: str) -> bool:
     """Whether a program's output is what a request shows: spaces at line ends and blank lines around it aside,
     from either stream or both. A line `...`, or `...` at the end of one, stands for anything."""
@@ -347,7 +368,7 @@ def judge(check: dict, seen: dict, days: int = 0, ignore: tuple[str, ...] = ()) 
             differs(f"file {name}", ["- written", "+ not written"])
         elif name not in wrote:
             differs(f"file {name}", ["- not written", "+ written"])
-        else:
+        elif name in check.get("exact", ()) or not only_added(wrote[name], written[name]):
             differs(f"file {name}", _field(wrote[name], written[name], False, days))
     return prepared(steps, seen["steps"], found)
 

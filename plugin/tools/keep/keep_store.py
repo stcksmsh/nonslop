@@ -16,7 +16,7 @@ CALL = ("run", "request", "headers", "body", "python", "stdin")
 KNOWN = {"build": str, "serve": str, "python": str, "where": str, "image": str, "link": list, "pass_env": list,
          "ignore": list, "programs": list, "env": dict, "port": int, "budget": int, "step_timeout": int,
          "serve_timeout": int, "build_timeout": int, "learn_prompts": bool, "ask_for_checks": bool}
-ORDER = ("title", "from", "recorded", "proves", "timeout", "files", "step", "wrote", "shown_files", "changed", "retired")
+ORDER = ("title", "from", "recorded", "proves", "timeout", "files", "step", "wrote", "exact", "shown_files", "changed", "retired")
 
 
 class KeepError(Exception):
