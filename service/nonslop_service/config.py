@@ -69,7 +69,6 @@ class Config:
     docker: str = "docker"
     runner_image: str = "nonslop-runner"
     runtime: str = ""
-    seccomp: str = ""
     relay: str = ""
     relay_address: str = "relay:8787"
     packages: str = ""
@@ -115,7 +114,7 @@ TEXT = {"url": "NONSLOP_URL", "database_url": "NONSLOP_DATABASE_URL", "master_ke
         "anthropic_key": "NONSLOP_ANTHROPIC_API_KEY", "claude_oauth": "NONSLOP_CLAUDE_OAUTH_TOKEN",
         "github_url": "NONSLOP_GITHUB_URL", "github_api": "NONSLOP_GITHUB_API", "stripe_api": "NONSLOP_STRIPE_API",
         "anthropic_api": "NONSLOP_ANTHROPIC_API", "docker": "NONSLOP_DOCKER", "runner_image": "NONSLOP_RUNNER_IMAGE",
-        "runtime": "NONSLOP_RUNTIME", "seccomp": "NONSLOP_SECCOMP", "relay": "NONSLOP_RELAY",
+        "runtime": "NONSLOP_RUNTIME", "relay": "NONSLOP_RELAY",
         "relay_address": "NONSLOP_RELAY_ADDRESS", "packages": "NONSLOP_PACKAGES",
         "packages_address": "NONSLOP_PACKAGES_ADDRESS", "fetch_network": "NONSLOP_FETCH_NETWORK",
         "engine": "NONSLOP_ENGINE", "job_memory": "NONSLOP_JOB_MEMORY", "job_cpus": "NONSLOP_JOB_CPUS",

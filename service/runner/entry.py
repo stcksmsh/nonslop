@@ -6,9 +6,11 @@ the repository's code and has neither. The worker hands over the first one's out
 import base64
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -45,11 +47,6 @@ def fetch(job: dict) -> None:
         tar.add(repo, arcname=".")
 
 
-def checkout(repo: Path, commit: str) -> None:
-    git("checkout", "--quiet", "--force", "--detach", commit, cwd=repo)
-    git("clean", "-ffdxq", cwd=repo)
-
-
 def place(repo: Path, files: dict[str, str]) -> None:
     for path, body in files.items():
         target = repo / path
@@ -70,16 +67,21 @@ def recheck(repo: Path, job: dict) -> dict[str, str]:
     codes: dict[str, list[int]] = {bug["id"]: [] for bug in job["bugs"]}
     for commit in (job["base"], job["head"]):
         for bug in job["bugs"]:
-            checkout(repo, commit)
+            # A copy for each run: the command may leave hooks and settings behind that git would obey next time.
+            copy = WORK / "copy"
+            git("clone", "--quiet", "--no-hardlinks", "--no-checkout", str(repo), str(copy), cwd=WORK)
+            git("checkout", "--quiet", "--detach", commit, cwd=copy)
             try:
-                place(repo, bug["proof"]["files"])
-                done = sandbox.run(bug["proof"]["command"], repo, timeout=RECHECK_SECONDS)
+                place(copy, bug["proof"]["files"])
+                done = sandbox.run(bug["proof"]["command"], copy, timeout=RECHECK_SECONDS,
+                                   network="HTTPS_PROXY" in job["env"])
+                code = TIMED_OUT if done.timed_out else done.code
             except sandbox.SandboxUnavailable as error:
                 raise SystemExit(f"no sandbox inside the review container: {error}") from error
             except OSError:
-                codes[bug["id"]].append(NOT_FOUND)  # the proof's file cannot be written in this commit
-                continue
-            codes[bug["id"]].append(TIMED_OUT if done.timed_out else done.code)
+                code = NOT_FOUND  # the proof's file cannot be written in this commit
+            codes[bug["id"]].append(code)
+            shutil.rmtree(copy)
     verdicts = {}
     for bug_id, (base, head) in codes.items():
         if base != 0 or head in (NOT_FOUND, TIMED_OUT):
@@ -96,14 +98,13 @@ def engine(job: dict) -> None:
     with tarfile.open(fileobj=sys.stdin.buffer, mode="r|") as tar:
         tar.extractall(repo / ".git", filter="data")
     git("config", "core.bare", "false", cwd=repo)
-    os.environ.update(HOME=str(home), TMPDIR=str(WORK / "tmp"))
+    os.environ.update(job["env"], HOME=str(home), TMPDIR=str(WORK / "tmp"))
     answer = {"rechecks": recheck(repo, job) if job["bugs"] else {}, "findings": [], "exit": 0, "error": ""}
-    checkout(repo, job["head"])
     if job["command"]:
+        git("checkout", "--quiet", "--detach", job["head"], cwd=repo)
         with (WORK / "out").open("w+b") as out, (WORK / "err").open("w+b") as err:
             answer["exit"] = subprocess.run([*job["command"], f"{job['base']}..{job['head']}"], cwd=repo, stdout=out,
-                                            stderr=err, stdin=subprocess.DEVNULL, env={**os.environ, **job["env"]},
-                                            ).returncode
+                                            stderr=err, stdin=subprocess.DEVNULL).returncode
             out.seek(0)
             err.seek(max(0, err.seek(0, 2) - 2000))
             raw = out.read(MAX_OUTPUT + 1)
@@ -115,6 +116,16 @@ def engine(job: dict) -> None:
     json.dump(answer, sys.stdout)
 
 
+def probe(_job: dict) -> None:
+    """Whether the engine's sandbox works in this container; the worker's `doctor` asks."""
+    sys.path.insert(0, str(TOOLS / "sandbox"))
+    import sandbox
+
+    with tempfile.TemporaryDirectory(dir=WORK) as folder:
+        done = sandbox.run(["true"], Path(folder))
+    json.dump({"code": done.code, "backend": done.backend}, sys.stdout)
+
+
 if __name__ == "__main__":
     task = json.loads(sys.stdin.buffer.readline())
-    {"fetch": fetch, "engine": engine}[sys.argv[1]](task)
+    {"fetch": fetch, "engine": engine, "probe": probe}[sys.argv[1]](task)

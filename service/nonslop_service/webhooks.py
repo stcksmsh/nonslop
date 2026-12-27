@@ -16,16 +16,17 @@ class BadPayload(Exception):
     """A signed delivery without the fields GitHub documents."""
 
 
-def receive(service: Service, event: str, delivery: str, body: bytes) -> str:
+def receive(service: Service, event: str, delivery: str, body: bytes | str) -> str:
     """Handles a delivery whose sender is already proven: `done`, `repeat` or `ignored`.
 
-    GitHub's signature does not cover the delivery id, so a replay can carry a new one. The hash of the body stops that.
+    GitHub's signature does not cover the delivery id, so a replay can carry a new one. The hash of the payload stops that,
+    and is the same for a delivery that was pushed and one that `poll` fetched.
     """
     try:
         payload = json.loads(body)
     except ValueError as error:
         raise BadPayload("not JSON") from error
-    db, mark = service.db, digest(body)
+    db, mark = service.db, digest(json.dumps(payload, sort_keys=True))
     with db.tx():
         if db.one("SELECT digest FROM deliveries WHERE digest = ? OR delivery = ?", mark, delivery):
             return "repeat"
@@ -171,7 +172,7 @@ def poll(service: Service) -> int:
         if service.db.one("SELECT digest FROM deliveries WHERE delivery = ?", str(item["guid"])):
             continue
         full = service.github.delivery(item["id"])
-        body = json.dumps(full["request"]["payload"], sort_keys=True).encode()
+        body = json.dumps(full["request"]["payload"], sort_keys=True)
         try:
             receive(service, str(item["event"]), str(item["guid"]), body)
         except BadPayload as error:

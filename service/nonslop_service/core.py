@@ -300,11 +300,15 @@ class Service:
                         "WHERE id = ?", *fields.values(), owner, known["id"])
 
     def set_false_alarm(self, bug, actor: str, wrong: bool) -> None:
+        """Also has the check of the newest review updated, which may turn green."""
         with self.db.tx():
             self.db.run("UPDATE bugs SET false_alarm = ?, false_alarm_by = ? WHERE id = ?",
                         int(wrong), actor if wrong else None, bug["id"])
             self.audit(bug["account_id"], actor, "false alarm" if wrong else "false alarm taken back",
                        f"{bug['file']}: {bug['title']}")
+            if latest := self.db.one("SELECT * FROM reviews WHERE repo_id = ? AND pr = ? AND state = 'done' "
+                                     "ORDER BY created DESC", bug["repo_id"], bug["pr"]):
+                self.queue.add("publish", latest["account_id"], latest["repo_id"], latest["pr"], latest["id"])
 
     def numbers(self, account_id: str, repos: set[int]) -> dict:
         """The figures of the overview. Only merged pull requests count towards the share fixed before the merge."""

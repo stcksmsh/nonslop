@@ -33,7 +33,8 @@ CREATE TABLE IF NOT EXISTS memberships (
   role TEXT NOT NULL, PRIMARY KEY (user_id, account_id));
 CREATE TABLE IF NOT EXISTS repo_access (
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  repo_id BIGINT NOT NULL REFERENCES repos(id) ON DELETE CASCADE, PRIMARY KEY (user_id, repo_id));
+  repo_id BIGINT NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+  can_write INTEGER NOT NULL, PRIMARY KEY (user_id, repo_id));
 CREATE TABLE IF NOT EXISTS sessions (
   token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   csrf TEXT NOT NULL, created DOUBLE PRECISION NOT NULL, expires DOUBLE PRECISION NOT NULL);
@@ -91,7 +92,7 @@ CREATE INDEX IF NOT EXISTS audit_account ON audit (account_id, created);
 """
 
 DEFAULT_SETTINGS = {"on_push": True, "drafts": False, "outside_forks": "ask", "auto_seat": True,
-                    "packages": False, "model": "", "review_cap": 0, "retention_days": 0}
+                    "packages": True, "model": "", "review_cap": 0, "retention_days": 0}
 
 
 def new_id(prefix: str) -> str:

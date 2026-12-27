@@ -7,8 +7,10 @@ import http.client
 import json
 import secrets
 import socketserver
+import sys
 import threading
 import time
+import traceback
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlsplit
 
@@ -319,7 +321,5 @@ class Server(socketserver.ThreadingMixIn, HTTPServer):
 
     def handle_error(self, request, client_address) -> None:
         """A connection that broke is the container's business; anything else must be seen."""
-        import sys
-        import traceback
         if not isinstance(sys.exc_info()[1], OSError):
             traceback.print_exc()

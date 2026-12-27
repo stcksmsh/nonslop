@@ -20,6 +20,7 @@ PERMISSIONS = {"checks": "write", "contents": "read", "issues": "write", "member
 EVENTS = ["check_run", "check_suite", "issue_comment", "pull_request", "repository"]
 CAN_WRITE = ("admin", "maintain", "write")
 APP_ROW = "github_app"
+OPERATOR_ROW = "operator"  # the GitHub id of the person or organization that owns the app
 PAGE = 100
 
 
@@ -92,6 +93,7 @@ class GitHub:
         app = App(id=str(made["id"]), slug=made["slug"], client_id=made["client_id"],
                   client_secret=made["client_secret"], webhook_secret=made["webhook_secret"], pem=made["pem"])
         self.save_app(app)
+        self.db.put(OPERATOR_ROW, str(made["owner"]["id"]))
         return app
 
     def as_app(self) -> Api:
@@ -177,9 +179,12 @@ class GitHub:
     def posted_review(self, api: Api, name: str, number: int, marker: str) -> bool:
         return self.holds(api, f"/repos/{checked_name(name)}/pulls/{int(number)}/reviews", marker)
 
-    def post_review(self, api: Api, name: str, number: int, head: str, body: str, comments: list[dict]) -> None:
+    def post_review(self, api: Api, name: str, number: int, body: str, head: str = "",
+                    comments: list[dict] | None = None) -> None:
+        """Comments on lines need the commit they are about; a review without them goes to the pull request as it is."""
+        lines = {"commit_id": checked_sha(head), "comments": comments} if comments else {}
         api.call("POST", f"/repos/{checked_name(name)}/pulls/{int(number)}/reviews",
-                 body={"commit_id": checked_sha(head), "event": "COMMENT", "body": body, "comments": comments})
+                 body={"event": "COMMENT", "body": body, **lines})
 
     def reply(self, api: Api, name: str, number: int, body: str, marker: str) -> None:
         path = f"/repos/{checked_name(name)}/issues/{int(number)}/comments"

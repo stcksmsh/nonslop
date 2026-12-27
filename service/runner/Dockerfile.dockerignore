@@ -1,0 +1,4 @@
+*
+!plugin
+!service/runner/entry.py
+**/__pycache__
