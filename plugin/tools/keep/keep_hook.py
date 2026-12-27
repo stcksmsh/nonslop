@@ -189,7 +189,7 @@ def look(store: Store, state: dict) -> tuple[str, dict[str, str], list[str]]:
         text += ("If only the user can decide, ask them and end your turn: this does not stop you again until you change "
                  "something.\n")
     told = store.on_branch("told")
-    known = store.state(told)
+    known = {name: mark for state in [*store.merged("told"), store.state(told)] for name, mark in state.items()}
     fresh = {f"unmet:{one['id']}": stated_mark(store.checks[one["id"]])
              for one in report["unmet"] if not one["cannot_run"]}
     fresh = {name: mark for name, mark in fresh.items() if known.get(name) != mark}

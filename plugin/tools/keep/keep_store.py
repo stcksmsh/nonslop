@@ -167,7 +167,15 @@ class Local:
 
     def on_branch(self, name: str) -> str:
         """The state `name` of the branch that is checked out: what the program does on one says nothing about another."""
-        branch = git(["symbolic-ref", "-q", "HEAD"], self.root) or str(self.root)
+        return self._of_branch(name, git(["symbolic-ref", "-q", "HEAD"], self.root) or str(self.root))
+
+    def merged(self, name: str) -> list[dict]:
+        """The states `name` of the branches whose work is in this one."""
+        branches = git(["for-each-ref", "--merged=HEAD", "--format=%(refname)", "refs/heads"], self.root) or ""
+        return [self.state(self._of_branch(name, branch)) for branch in branches.split()]
+
+    @staticmethod
+    def _of_branch(name: str, branch: str) -> str:
         return f"{name}-{digest(branch)[:12]}"
 
     def state(self, name: str) -> dict:

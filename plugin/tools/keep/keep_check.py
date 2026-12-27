@@ -30,7 +30,8 @@ def replay(store: Store, names: list[str] | None = None, *, budget: float | None
     remembered = store.on_branch("last")
     last = store.state(remembered)
     urgent = set(last.get("urgent", ()))
-    met = {name: mark for name, mark in last.get("met", {}).items() if name in active}
+    met = {name: mark for state in [*store.merged("last"), last] for name, mark in state.get("met", {}).items()
+           if name in active}
     # an example never met yet comes last: it takes three runs and tells the least
     order = sorted(chosen.values(), key=lambda check: (
         check["id"] not in urgent, is_open_check(check) and check["id"] not in met, check["id"]))

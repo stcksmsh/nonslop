@@ -223,8 +223,12 @@ def test_reader(work: Path) -> None:
 
 
 def test_noise(work: Path) -> None:
-    folder = project(work, "noise", p__py='''import datetime, os, random, sys, tempfile, time, uuid
+    # the last two kinds take turns, counted outside the project: chance would fail this test now and then
+    folder = project(work, "noise", p__py=f"TURNS = {str(work / 'turns')!r}\n" + '''import datetime, os, random, sys, tempfile, time, uuid
 kind = sys.argv[1]
+with open(TURNS, "a") as turns:
+    turns.write("x")
+    turn = turns.tell()
 if kind == "log":
     print(datetime.datetime.now().isoformat(), "started", uuid.uuid4(), "in", tempfile.mkdtemp(), "pid", os.getpid())
     print("took %.6f s" % random.random())
@@ -232,9 +236,9 @@ if kind == "log":
 elif kind == "set":
     print("\\n".join({"pear", "fig", "apple", "plum", "lime"}))
 elif kind == "coin":
-    print(random.choice(["heads", "tails", "edge"]))
+    print(["heads", "tails", "edge"][turn % 3])
 elif kind == "rare":
-    print("late" if random.random() < 0.5 else "ok")
+    print("late" if turn % 2 else "ok")
 ''')
     for kind in ("log", "set", "coin"):
         code, said = keep(folder, "add", "--", "python3", "p.py", kind)
@@ -402,6 +406,9 @@ def test_accept(work: Path) -> None:
     keep(folder, "add", "--expect-exit", "1", "--", "python3 todo.py done 3")
     [listing, done] = sorted(ids(folder), key=lambda name: "done" in name)
     change(folder, "todo.py", '{number}. [', '{number}: [')
+    said = keep(folder, "check")[1]
+    check("one change can be settled with the line as it is shown", f"keep accept {listing} --because" in said
+          and f"keep retire {listing} --because" in said, said)
     code, said = keep(folder, "accept", listing, "--because", "I felt like it", agent=True)
     check("an agent's own words accept nothing", code == 2 and "no request says" in said, said)
     code, said = keep(folder, "accept", listing, "--because", "1. [ ] buy milk", agent=True)
@@ -509,10 +516,12 @@ def test_strangers(work: Path) -> None:
     mark.unlink(missing_ok=True)
     code, said = keep(theirs, "check", "--trust")
     check("--trust runs it here", code == 0 and mark.exists(), said)
-    (theirs / ".nonslop/keep/checks/out.toml").write_text(
-        'title = "x"\nfrom = "observed"\n[files]\n"../../escape" = "x"\n[[step]]\nrun = "true"\n')
-    code, said = keep(theirs, "check")
-    check("a check cannot place files outside its copy", "not inside the project" in said and not (work / "escape").exists(), said)
+    for kind, name in (("relative", "../../escape"), ("absolute", work / "escape")):
+        (theirs / ".nonslop/keep/checks/out.toml").write_text(
+            f'title = "x"\nfrom = "observed"\n[files]\n"{name}" = "x"\n[[step]]\nrun = "true"\n')
+        code, said = keep(theirs, "check", "--trust")
+        check(f"a check cannot place files outside its copy by {kind} path",
+              "not inside the project" in said and not (work / "escape").exists(), said)
 
 
 def test_merges(work: Path) -> None:
@@ -551,6 +560,27 @@ def test_merges(work: Path) -> None:
     (folder / f".nonslop/keep/checks/{name}.toml").write_text("title = 'cut off\n")
     code, said = keep(folder, "check")
     check("a file that cannot be read fails the check by name", code == 1 and name in said and "cannot be read" in said, said)
+
+
+def test_examples_met_on_another_branch(work: Path) -> None:
+    folder = project(work, "branches", one__md=SPEC)
+    keep(folder, "learn", "one.md")
+    commit(folder, "the request")
+    git(folder, "switch", "-qc", "first")
+    (folder / "todo.py").write_text(TODO)
+    keep(folder, "check")
+    commit(folder, "the program")
+    git(folder, "switch", "-q", "main")
+    git(folder, "switch", "-qc", "unrelated")
+    code, said = keep(folder, "check")
+    check("an example met on a branch that is not merged is no break here",
+          code == 0 and "recorded behaviour changed" not in said, said)
+    git(folder, "switch", "-q", "main")
+    git(folder, "merge", "first")
+    git(folder, "switch", "-qc", "second")
+    change(folder, "todo.py", "{number}. [", "{number}: [")
+    code, said = keep(folder, "check")
+    check("one met on a merged branch is", code == 1 and "1 recorded behaviour changed" in said, said)
 
 
 # -- a project that is broken or slow
@@ -612,7 +642,7 @@ def test_model(work: Path) -> None:
 def body(work: Path) -> None:
     for test in (test_first_use, test_errors, test_requests, test_reader, test_noise, test_files, test_http, test_functions,
                  test_languages, test_accept, test_bugs, test_batch_and_session, test_strangers, test_merges,
-                 test_broken_projects, test_slow, test_model):
+                 test_examples_met_on_another_branch, test_broken_projects, test_slow, test_model):
         test(work)
     test_marks()
 

@@ -96,6 +96,12 @@ def test_silence(work: Path) -> None:
     edit(folder, SUB, MUL + "print(int(sys.argv[2]) * int(sys.argv[3]))\n" + SUB)
     done = hook(folder, "stop")
     check("a stop after a change that broke nothing is silent", silent(done), done)
+    ran = work / "ran"
+    edit(folder, "import random, sys, time\n", f"import random, sys, time\nopen({str(ran)!r}, 'a').write('x')\n")
+    hook(folder, "stop")
+    runs = len(ran.read_text())
+    check("a stop runs the program only when something changed since the last one",
+          silent(hook(folder, "stop")) and 0 < runs == len(ran.read_text()), (runs, ran.read_text()))
     check("the project's tree is untouched", git(folder, "status", "--porcelain").split() == ["M", "calc.py"],
           git(folder, "status", "--porcelain"))
 
