@@ -243,7 +243,7 @@ def review_badge(review: dict, bugs: int) -> Safe:
 
 
 def cause(review: dict) -> str:
-    return CAUSES.get(review["cause"], review["cause"])
+    return CAUSES.get(review["cause"]) or review["cause"]
 
 
 def review_row(request: Request, review: dict, repo: str, bugs: int) -> Safe:

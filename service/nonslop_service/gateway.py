@@ -347,7 +347,8 @@ class Server(socketserver.ThreadingMixIn, HTTPServer):
 
     def __init__(self, address: tuple[str, int], service: Service) -> None:
         self.free = threading.BoundedSemaphore(MAX_CALLS)
-        super().__init__(address, type("Bound", (Handler,), {"gateway": Gateway(service)}))
+        self.gateway = Gateway(service)
+        super().__init__(address, type("Bound", (Handler,), {"gateway": self.gateway}))
 
     def process_request(self, request, client_address) -> None:
         self.free.acquire()

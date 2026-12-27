@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 from service_checks import check, main
 from service_fakes import BROKEN, FINDING, Site
@@ -29,25 +30,29 @@ def test_killed_at_every_step(work: Path) -> None:
     left = [0]
     originals = {(owner, name): getattr(owner, name) for owner, name in ((Api, "call"), (Database, "run"), (Database, "insert"))}
 
+    def count_down(moment: str) -> None:
+        left[0] -= 1
+        if left[0] <= 0:  # and nothing works from then on: a dead program cleans nothing up
+            raise Killed(moment)
+
     def fragile(real):
         def step(*args, **kwargs):
             if threading.current_thread() is not threading.main_thread():
                 return real(*args, **kwargs)  # the gateway is another program
-            for moment in ("before", "after"):
-                left[0] -= 1
-                if left[0] <= 0:  # and nothing works from then on: a dead program cleans nothing up
-                    raise Killed(moment)
-                if moment == "before":
-                    answer = real(*args, **kwargs)
+            count_down("before")
+            answer = real(*args, **kwargs)
+            count_down("after")
             return answer
         return step
 
     # The containers write nothing to the database or to GitHub, so one answer of theirs serves all steps.
     site.pull(repo, files={"calc.py": f"{BROKEN}# first\n"})
-    answers, real_run = [], site.worker.runner.run
-    site.worker.runner.run = lambda *args: answers.append(real_run(*args)) or answers[-1]
-    site.drain()
-    site.worker.runner.run = lambda *args: answers[0]
+    answers, runner = [], site.worker.runner
+    real_run = runner.run
+    with patch.object(runner, "run", side_effect=lambda *args: answers.append(real_run(*args)) or answers[-1]):
+        site.drain()
+    canned = patch.object(runner, "run", return_value=answers[0])
+    canned.start()
     point = wrong = 0
     while point < 400:
         point += 1
@@ -80,6 +85,7 @@ def test_killed_at_every_step(work: Path) -> None:
         if alive:
             break
     check(f"every one of the {point} steps was tried", 30 < point < 400 and not wrong, point)
+    canned.stop()
     check("no token of a dead worker is left", site.db.value("SELECT COUNT(*) AS v FROM model_tokens") == 0)
     site.close()
 
@@ -94,7 +100,8 @@ def test_a_job_that_was_lost(work: Path) -> None:
     second = queue.claim(("command",), now=time.time() + 90000)
     if second is None:  # it rests a little before the next try
         second = queue.claim(("command",), now=time.time() + 180000)
-    check("a job of a dead worker is given out again", second and second["id"] == first["id"] and second["attempts"] == 2, second)
+    check("a job of a dead worker is given out again",
+          first and second and second["id"] == first["id"] and second["attempts"] == 2, second)
     check("the first worker can neither end it, nor renew it, nor give it back",
           (queue.finish(first), queue.beat(first), queue.retry(first, "x")) == (False, False, "lost"))
     check("the second one can", queue.beat(second) and queue.finish(second))

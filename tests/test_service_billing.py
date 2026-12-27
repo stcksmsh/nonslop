@@ -412,7 +412,7 @@ def test_gateway_daily_limit(work: Path) -> None:
     site.db.run("UPDATE usage SET cost = 1000000")
     check("over it", call(site, token, message())[0] == 402)
     site.db.run("UPDATE usage SET cost = 0")
-    site.gateway.RequestHandlerClass.gateway.config = site.service.config = replace(
+    site.gateway.gateway.config = site.service.config = replace(
         site.config, own_key_daily_cap=100.0, own_key_account_daily_cap=1.0)
     check("under one account's share", call(site, token, message())[0] == 200)
     site.db.run("UPDATE usage SET cost = 1000000")
@@ -533,9 +533,9 @@ def test_model_trouble(work: Path) -> None:
         site.claude.trouble["POST /v1/messages"] = [status]
         check(f"{status} is passed on and free", call(site, token, message())[0] == status and booked() == [])
     address = site.config.anthropic_api
-    site.gateway.RequestHandlerClass.gateway.config = replace(site.config, anthropic_api=f"http://127.0.0.1:{free_port()}")
+    site.gateway.gateway.config = replace(site.config, anthropic_api=f"http://127.0.0.1:{free_port()}")
     check("a call that never left is free", call(site, token, message())[0] == 502 and booked() == [])
-    site.gateway.RequestHandlerClass.gateway.config = replace(site.config, anthropic_api=address)
+    site.gateway.gateway.config = replace(site.config, anthropic_api=address)
 
     most = 4000 * site.config.prices["claude-opus-5-6"].output
     for name, trouble in (("a lost connection", "drop"), ("an error after the work", 500), ("a gateway's timeout", 504)):
@@ -556,7 +556,7 @@ def test_model_trouble(work: Path) -> None:
         check(f"a caller that hangs up pays the real price, streamed: {stream}", rows == [(real, 1)], (rows, real))
 
     # The gateway dies in the middle of a call: nothing settles it, and nothing may forget it.
-    gate = site.gateway.RequestHandlerClass.gateway
+    gate = site.gateway.gateway
     small = 200_000
     _, token = token_for(site, cap=small)
     gate.book(gate.token({"x-api-key": token}), message(max_tokens=9000), 100)
@@ -610,7 +610,7 @@ def test_one_review_leaves_room(work: Path) -> None:
     site, _, olga = company(work)
     told(site, buy(site, olga, 1))
     (busy, token), (_, other) = token_for(site), token_for(site)
-    running = site.gateway.RequestHandlerClass.gateway.running
+    running = site.gateway.gateway.running
     running[busy] = REVIEW_CALLS
     status, said = call(site, token, message())
     check("a review with too many calls has to wait, at no cost", status == 429 and "too many calls" in said["error"]["message"]
