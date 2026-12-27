@@ -99,11 +99,12 @@ def directly(command: list[str], workdir: Path, timeout: float, env: dict[str, s
 
 
 def project_root(path: Path) -> Path:
-    """The top of the git repository, or without one the folder that Python would import the file from."""
+    """The top of the git repository, or outside one the folder that Python would import the file from."""
     folder = path if path.is_dir() else path.parent
     found = subprocess.run(["git", "-C", str(folder), "rev-parse", "--show-toplevel"], capture_output=True, text=True,
                            check=False)
-    if not found.returncode:
+    ignored = subprocess.run(["git", "-C", str(folder), "check-ignore", "-q", path.name], capture_output=True, check=False)
+    if not found.returncode and ignored.returncode:  # an ignored file is no part of that repository
         return Path(found.stdout.strip())
     folder = folder.resolve()
     while path.is_file() and (folder / "__init__.py").exists():
