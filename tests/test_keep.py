@@ -75,7 +75,7 @@ def keep(folder: Path, *argv: str, stdin: str = "", agent: bool = False, **env: 
     return code, said.getvalue()
 
 
-def data(folder: Path, *argv: str, **more: object) -> object:
+def data(folder: Path, *argv: str, **more: str) -> dict:
     return json.loads(keep(folder, *argv, "--json", **more)[1])
 
 

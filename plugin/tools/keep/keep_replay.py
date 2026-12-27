@@ -477,7 +477,7 @@ def replay(job: dict, emit: Callable[[dict], None]) -> None:
                         emit({"id": check["id"], "runs": runs[check["id"]]})
         except OutOfTime:
             return
-        except BaseException as error:
+        except BaseException as error:  # raised again below, once every thread is done
             problems.append(error)
 
     # each one more needs a copy of the project, which in a large one takes longer than it saves

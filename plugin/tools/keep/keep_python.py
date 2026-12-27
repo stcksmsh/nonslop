@@ -16,13 +16,15 @@ def run(source: str, names: dict) -> dict:
     with contextlib.redirect_stdout(out):
         try:
             tree = ast.parse(source)
-            last = tree.body.pop() if tree.body and isinstance(tree.body[-1], ast.Expr) else None
+            last = tree.body[-1] if tree.body else None
+            if isinstance(last, ast.Expr):
+                tree.body.pop()
             exec(compile(tree, "<step>", "exec"), names)
-            if last is not None:
+            if isinstance(last, ast.Expr):
                 value = eval(compile(ast.Expression(last.value), "<step>", "eval"), names)
                 if value is not None:
                     print(repr(value))
-        except (Exception, SystemExit) as error:
+        except (Exception, SystemExit) as error:  # whatever the project's own code raises is the result
             text = str(error)
             kind = type(error)
             home = "" if kind.__module__ in ("builtins", "__main__") else kind.__module__ + "."

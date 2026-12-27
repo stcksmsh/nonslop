@@ -211,14 +211,14 @@ def response(lines: list[str]) -> dict:
 
 def http_step(lines: list[str]) -> dict:
     """A written-out HTTP request, with the answer when it follows in the same block."""
-    first = REQUEST_LINE.fullmatch(lines[0].strip())
+    [(method, path)] = REQUEST_LINE.findall(lines[0].strip())
     answer = next((i for i, line in enumerate(lines) if i and re.match(r"HTTP/[\d.]+ \d{3}", line.strip())), len(lines))
     asked = lines[1:answer]
     blank = next((i for i, line in enumerate(asked) if not re.match(r"[\w-]+: ", line)), len(asked))
     headers = dict(line.split(": ", 1) for line in asked[:blank]
                    if not line.lower().startswith(("host:", "content-length:")))
     body = "\n".join(asked[blank:]).strip("\n")
-    step: dict = {"request": f"{first[1]} {first[2]}"}
+    step: dict = {"request": f"{method} {path}"}
     step |= ({"headers": headers} if headers else {}) | ({"body": body} if body else {})
     if answer < len(lines):
         step["shown"] = response(lines[answer:])

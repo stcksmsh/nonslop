@@ -44,7 +44,7 @@ def key(name: str) -> str:
         "\x7f", "\\u007f")
 
 
-def value(item: object) -> str:
+def value(item: bool | int | str | dict | list) -> str:
     if isinstance(item, bool):
         return "true" if item else "false"
     if isinstance(item, int):
