@@ -9,7 +9,7 @@ import os
 import sqlite3
 import stat
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from fnmatch import fnmatch
 
 import undo_git
@@ -407,8 +407,19 @@ class Tree:
         """Takes the present state as it is, as the starting point of the history."""
         self.pending.clear()
 
-    def cut(self, who: Callable[[str, Entry | None, Entry | None], str]) -> int:
-        """Ends the interval since the last cut; returns the newest point."""
+    def complete(self, path: str, entry_id: int, entry: Entry) -> None:
+        """Gives an entry that history already names the content it stands for."""
+        self.store.begin()
+        finished = self.store.finish(entry_id, entry)
+        known = self.files.get(path)
+        if known is not None and known[0].id == entry_id:
+            self.files[path] = (finished, 0, 0)
+            self.unsaved.add(path)
+
+    def cut(self, who: Callable[[str, Entry | None, Entry | None], str],
+            closing: Callable[[int], None] | None = None) -> int:
+        """Ends the interval since the last cut; returns the newest point. `closing` writes to the ledger in the same
+        transaction."""
         rows = []
         for path, old in self.pending.items():
             new = self.current(path)
@@ -418,6 +429,8 @@ class Tree:
         self.store.begin()
         self.store.save_files([(path, *self.files.get(path, (None, 0, 0))) for path in self.unsaved])
         point = self.store.add_point(rows) if rows else self.store.last_point()
+        if closing is not None:
+            closing(point)
         self.store.commit()
         self.pending, self.unsaved = {}, set()
         return point
@@ -437,7 +450,3 @@ class Tree:
         """After a failed write: back to what the ledger last had; the next sync looks at everything."""
         self.store.rollback()
         self.load()
-
-    def below(self, tops: Iterable[str]) -> int:
-        tops = tuple(top + os.sep for top in tops)
-        return sum(1 for path in self.files if path.startswith(tops))

@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from zlib import crc32
 
 from undo_restore import RestoreError
-from undo_store import CHUNK, Entry, Store, pack, unpack
+from undo_store import CHUNK, Entry, Store, StoreError, pack, unpack
 
 CONNECT_WAIT = 2.0
 ANSWER_WAIT = 120.0
@@ -107,6 +107,7 @@ class Pieces:
         self.store = store
         self.ids: list[int] = []
         self.size = 0
+        self.generation = store.generation
 
     def keep(self, data: bytes) -> None:
         with self.store.lock:
@@ -142,6 +143,8 @@ class Pieces:
 
     def close(self, manifest: dict) -> bytes:
         data = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
+        if self.generation != self.store.generation:
+            raise StoreError("a write to the store failed while the database was being copied")
         body, self.ids = self.ids, []
         self.add(struct.pack("<I", len(data)) + data)  # its length says how many pieces are the manifest's own
         return pack([*self.ids, *body])

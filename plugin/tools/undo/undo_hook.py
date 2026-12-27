@@ -40,7 +40,7 @@ def text_field(body: bytes, name: bytes) -> str:
     return value.decode("utf-8", "surrogateescape")
 
 
-def fail(event: str, body: bytes, store: str, reason: str) -> None:
+def fail(body: bytes, store: str, reason: str) -> None:
     """Says once per session that there is no checkpoint, and still judges what cannot be undone."""
     import json
 
@@ -49,7 +49,7 @@ def fail(event: str, body: bytes, store: str, reason: str) -> None:
     try:
         import undo_hold
         answer = undo_hold.judge_alone(payload) or {}
-    except Exception as error:  # a fault here must not stop every tool call
+    except (ImportError, OSError, ValueError, RecursionError) as error:  # a fault here must not stop every tool call
         reason += f"; and outside actions are not checked: {error}"
     session = "".join(c for c in str(payload.get("session_id")) if c.isalnum() or c == "-")[:64]
     mark = os.path.join(store, f"told-{session}")
@@ -93,7 +93,7 @@ def main(event: str) -> int:
                         pass
                 except OSError:
                     pass  # then the next hook waits again
-            fail(event, body, store, str(error))
+            fail(body, store, str(error))
         return 0
     if answer:
         sys.stdout.write(answer.decode("utf-8"))

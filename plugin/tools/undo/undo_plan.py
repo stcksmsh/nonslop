@@ -17,9 +17,10 @@ from undo_store import Change, Entry, Store
 from undo_tree import Tree
 
 FLAWS = {
-    "big": "it is larger than the size limit for one file",
+    "big": "it is larger than the size limit",
     "unreadable": "it could not be read",
     "waiting": "it had not been copied yet when it changed",
+    "copying": "it was still being copied when it changed",
     "limit": "the store was full",
     "locked": "an application held the database locked",
 }

@@ -113,6 +113,8 @@ class Store:
         self.waiting: list[bytes] = []  # pieces of the open segment that are not written yet
         self.waiting_size = 0
         self.readers: dict[int, int] = {}
+        self.unsynced: set[int] = set()     # segments a power cut could still take
+        self.generation = 0                 # goes up when ids handed out before may be gone
         os.makedirs(self.data, mode=0o700, exist_ok=True)
         path = os.path.join(directory, "ledger.db")
         self.db = sqlite3.connect(path, isolation_level=None, check_same_thread=False, timeout=10)
@@ -137,6 +139,25 @@ class Store:
             if self.db.in_transaction:
                 self.db.execute("COMMIT")
 
+    def commit_to_disk(self) -> None:
+        """As commit, and all of it survives a power cut: an undo is about to rely on it."""
+        with self.lock:
+            self.flush()
+            for number in self.unsynced:
+                if os.path.exists(self.segment_path(number)):
+                    fd = os.open(self.segment_path(number), os.O_RDWR | getattr(os, "O_BINARY", 0))
+                    try:
+                        os.fsync(fd)
+                    finally:
+                        os.close(fd)
+            self.unsynced = {self.segment} if self.writer >= 0 else set()
+            self.commit()
+            self.db.execute("PRAGMA synchronous=FULL")
+            self.begin()
+            self.set("synced", str(time.time()))    # syncs the log, and with it every commit before
+            self.commit()
+            self.db.execute("PRAGMA synchronous=NORMAL")
+
     def rollback(self) -> None:
         """After a failed write. The open segment may end in half a piece, so a new one is started."""
         with self.lock:
@@ -144,6 +165,7 @@ class Store:
                 self.db.execute("ROLLBACK")
             self.drop_writer()
             self.entries.clear()
+            self.generation += 1
 
     def drop_writer(self) -> None:
         self.waiting, self.waiting_size = [], 0
@@ -163,6 +185,7 @@ class Store:
         self.segment = max(numbers, default=0) + 1
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
         self.writer = os.open(self.segment_path(self.segment), flags, 0o600)
+        self.unsynced.add(self.segment)
         self.offset = 0
 
     def flush(self) -> None:

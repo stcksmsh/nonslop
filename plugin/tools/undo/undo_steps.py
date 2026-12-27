@@ -21,7 +21,7 @@ READ_SECONDS = 4.0      # how long a hook may wait for contents to be copied; th
 OWNERSHIP_ENDS = 6 * 3600
 SUMMARY = 2000
 DEFAULTS = {"enabled": True, "store_gb": 5.0, "max_file_mb": 256, "max_files": 300_000, "keep_days": 30,
-            "exclude": [], "extra": [], "databases": True, "database_mb": 512, "gateway": False}
+            "exclude": [], "extra": [], "databases": True, "database_mb": 512, "hold": True}
 
 
 def read_config(root: str) -> tuple[dict, str]:
@@ -226,14 +226,16 @@ class History:
 def history(steps: list[Step], changed: dict[int, int]) -> History:
     found = History()
     for step in steps:
+        if step.tool in ("undo", "redo") and step.state != "done":
+            continue  # it is under way, or was cut off and taken back
         if step.tool == "undo":
-            whole = not step.target.endswith("*")   # an undo of a few files leaves the step itself in effect
-            first = int(step.target.rstrip("*"))
-            removed = [other for other in found.live if other.id >= first and (whole and other.id != step.id)]
+            # Its target is `step|steps it took back`: an undo of a few files leaves the steps in effect.
+            gone = ids_in(step.target.partition("|")[2])
+            removed = [other for other in found.live if other.id in gone]
             found.live = [other for other in found.live if other not in removed]
             found.undone.append((step, removed))
         elif step.tool == "redo":
-            taken = int(step.target)
+            taken = int(step.target.partition("|")[0])
             for index, (undo, removed) in enumerate(found.undone):
                 if undo.id == taken:
                     found.live = sorted(found.live + removed)

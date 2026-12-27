@@ -6,6 +6,7 @@ after a crash or a power cut the next start of the undo process does it from the
 """
 from __future__ import annotations
 
+import contextlib
 import errno
 import json
 import os
@@ -121,8 +122,10 @@ def explain(error: BaseException) -> str:
 
 
 class Restore:
-    def __init__(self, store: Store, stage_for: Callable[[str], str], stamp: str) -> None:
+    def __init__(self, store: Store, stage_for: Callable[[str], str], stamp: str, step: int) -> None:
         self.store = store
+        self.step = step                # the undo's own number: once the ledger has it as done, nothing goes back
+        self.started = False
         self.stage_for = stage_for      # path -> an existing folder on the same disk that the undo leaves in place
         self.stamp = stamp
         self.moves: list[Move] = []
@@ -134,37 +137,24 @@ class Restore:
         self.linked: dict[str, str] = {}    # hard links: a name that stays as it is
         self.journal = os.path.join(store.directory, JOURNAL)
 
-    def run(self, moves: Iterable[tuple[str, Entry | None, Entry | None]], linked: dict[str, str],
-            finish: Callable[[], None], unfinish: Callable[[], None]) -> None:
-        """Applies all moves, then `finish`, which commits databases. On any failure `unfinish` and the way back run
-        first, then RestoreError is raised."""
+    def run(self, moves: Iterable[tuple[str, Entry | None, Entry | None]], linked: dict[tuple[str, bytes], str],
+            finish: Callable[[], None]) -> None:
+        """Applies all moves, then `finish`, which commits databases. After an error the caller calls `take_back`, after
+        success `sweep` once the ledger has the result."""
         for slot, (path, now, then) in enumerate(moves):
             stage = os.path.join(self.stage_for(path), STAGE + self.stamp)
             self.moves.append(Move(path, now, then, slot, stage))
             self.stages.add(stage)
         self.linked = linked
-        try:
-            self.check_space()
-            self.find_open_databases()
-            self.write_journal("files")
-        except OSError as error:
-            raise RestoreError(explain(error)) from error
-        finishing = False
-        try:
-            for stage in self.stages:
-                os.mkdir(stage, 0o700)
-            self.apply()
-            self.write_journal("databases")
-            finishing = True
-            finish()
-        except BaseException as error:
-            if finishing:
-                unfinish()
-            self.take_back()
-            if isinstance(error, (OSError, RestoreError, StoreError, undo_sqlite.Locked, sqlite3.Error)):
-                raise RestoreError(explain(error)) from error
-            raise
-        os.unlink(self.journal)
+        self.check_space()
+        self.find_open_databases()
+        self.write_journal("files")
+        self.started = True
+        for stage in self.stages:
+            os.mkdir(stage, 0o700)
+        self.apply()
+        self.write_journal("databases")
+        finish()
 
     def check_space(self) -> None:
         need: dict[str, int] = {}
@@ -202,7 +192,7 @@ class Restore:
                  os.fsencode(m.stage).hex(), m.slot in live] for m in self.moves]
         temp = self.journal + ".part"
         with open(temp, "w", encoding="ascii") as handle:
-            json.dump({"state": state, "moves": rows}, handle)
+            json.dump({"step": self.step, "state": state, "moves": rows}, handle)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temp, self.journal)
@@ -320,17 +310,22 @@ class Restore:
     # backward
 
     def take_back(self) -> None:
+        """Everything as it was before. Does nothing when nothing was touched yet."""
+        if not self.started:
+            return
         self.close_dirs()
         trouble = put_all_back(self.store, self.moves, self.live, None)
         if trouble:
             raise RestoreError("the undo failed and these could not be put back: " + "; ".join(trouble)
                                + f". What was there is in {', '.join(sorted(self.stages))}")
         self.sweep()
-        os.unlink(self.journal)
 
     def sweep(self) -> None:
+        """Deletes what was set aside. The journal goes last: until then a crash leaves enough to do this again."""
         for stage in self.stages:
             remove_stage(stage)
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(self.journal)
 
 
 def remove_stage(stage: str) -> None:
@@ -434,6 +429,12 @@ def recover(store: Store, saved: str) -> tuple[str, list[str]] | None:
             data = json.load(handle)
     except FileNotFoundError:
         return None
+    step = store.step(data["step"])
+    if step is not None and step.state == "done":  # it was complete; only the cleaning up was not
+        for stage in {os.fsdecode(bytes.fromhex(row[4])) for row in data["moves"]}:
+            remove_stage(stage)
+        os.unlink(journal)
+        return "done", []
     moves, live = [], []
     for path, now, then, slot, stage, is_live in data["moves"]:
         move = Move(os.fsdecode(bytes.fromhex(path)), store.entry(now), store.entry(then), slot,
