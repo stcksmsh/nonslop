@@ -267,6 +267,10 @@ def print_holds(answer: dict) -> None:
 
 # changing
 
+NOTHING = "Nothing to do: all of it is as it was then already."
+TROUBLE = "some paths cannot be put back, so nothing was changed. --force does the rest."
+
+
 def confirm(question: str) -> bool:
     sys.stdout.write(question + " [y/N] ")
     sys.stdout.flush()
@@ -282,42 +286,52 @@ def go(args: argparse.Namespace) -> int:
                "everything": getattr(args, "everything", False), "force": args.force,
                "sessions": "one" if getattr(args, "only_session", False) else
                            "all" if getattr(args, "all_sessions", False) else ""}
+    if args.yes and not args.dry_run:
+        return go_at_once(request, args.json)
     found = call("preview", **request)
-    if args.json and (args.dry_run or not args.yes):
+    if args.json:
         print(json.dumps(found, indent=2))
         return 0 if args.dry_run else 1
     while True:
-        if not args.json:
-            print_preview(found)
+        print_preview(found)
         if not found["actions"] and not found["trouble"]:
-            print(json.dumps(found, indent=2) if args.json else "Nothing to do: all of it is as it was then already.")
+            print(NOTHING)
             return 0
         if args.dry_run:
             return 0
         if found["trouble"] and not args.force:
-            raise Failed("some paths cannot be put back, so nothing was changed. --force does the rest.")
-        if not args.yes:
-            if not at_terminal():
-                raise Failed("nothing was changed: this is not a terminal, so it cannot ask. Add --yes to do it.")
-            if not confirm("Do it?"):
-                print("Nothing was changed.")
-                return 1
+            raise Failed(TROUBLE)
+        if not at_terminal():
+            raise Failed("nothing was changed: this is not a terminal, so it cannot ask. Add --yes to do it.")
+        if not confirm("Do it?"):
+            print("Nothing was changed.")
+            return 1
         # The step number settles what was agreed to, also when a new step came in while the person was reading.
         fixed = request["to"] if request["to"] == "redo" else found["step"]["id"]
         done = call("undo", **{**request, "to": fixed, "seal": found["seal"]})
         if not done.get("changed_meanwhile"):
             break
-        if args.yes:
-            request["to"] = fixed
-        elif not args.json:
-            print("\nSomething changed while you were reading. This is what would happen now:\n")
+        print("\nSomething changed while you were reading. This is what would happen now:\n")
         found = done
     if done.get("refused"):
-        raise Failed(done["refused"])
-    if args.json:
+        raise Failed(TROUBLE)
+    print_done(done)
+    return 0
+
+
+def go_at_once(request: dict, as_json: bool) -> int:
+    """With --yes there is nobody to show a preview to first, and a second look at every file takes time."""
+    done = call("undo", **request)
+    if as_json:
         print(json.dumps(done, indent=2))
-    else:
+        return 1 if done.get("refused") else 0
+    print_preview(done)
+    if done.get("refused"):
+        raise Failed(TROUBLE)
+    if done["done"]:
         print_done(done)
+    else:
+        print(NOTHING)
     return 0
 
 

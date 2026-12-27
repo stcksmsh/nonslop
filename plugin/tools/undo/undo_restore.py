@@ -192,7 +192,7 @@ class Restore:
                  os.fsencode(m.stage).hex(), m.slot in live] for m in self.moves]
         temp = self.journal + ".part"
         with open(temp, "w", encoding="ascii") as handle:
-            json.dump({"step": self.step, "state": state, "moves": rows}, handle)
+            handle.write(json.dumps({"step": self.step, "state": state, "moves": rows}))    # json.dump is slow
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temp, self.journal)

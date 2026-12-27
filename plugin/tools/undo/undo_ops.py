@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import difflib
+import functools
 import hashlib
 import os
 import re
@@ -179,16 +180,18 @@ class Operations:
     def plan(self, step: Step, request: dict, point: int | None = None) -> Plan:
         scope = self.scope(step, request)
 
-        def role(change: Change) -> str:
-            if not change.who:
+        @functools.cache
+        def role_of(who: str) -> str:
+            if not who:
                 return "outside"
-            if not ids_in(change.who) & scope:
+            if not ids_in(who) & scope:
                 return "other"
-            return {"!": "unsure", "?": "background"}.get(change.who[0], "ours")
+            return {"!": "unsure", "?": "background"}.get(who[0], "ours")
 
         only = [os.path.normpath(os.path.join(str(request.get("cwd") or self.recorder.root), path))
                 for path in request.get("only") or []]
-        planner = Planner(self.store, self.tree, step.before if point is None else point, role,
+        planner = Planner(self.store, self.tree, step.before if point is None else point,
+                          lambda change: role_of(change.who),
                           bool(request.get("everything")))
         for path in only:
             if not any(known == path or known.startswith(path + os.sep) for known in planner.rows):

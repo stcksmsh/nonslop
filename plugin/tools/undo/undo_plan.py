@@ -303,6 +303,7 @@ class Planner:
         return self.finals[path] if path in self.finals else self.tree.current(path)
 
     def settle_shapes(self) -> None:
+        settled: set[str] = set()       # folders with only folders above them
         for path, then in list(self.finals.items()):
             now = self.tree.current(path)
             if then is None or then.kind in "pm":
@@ -311,17 +312,23 @@ class Planner:
                 self.copy(path, then, "before")
                 self.plan.kept.append((path, "is a folder now with files of yours in it; it stays"))
                 self.finals[path] = now
+                settled.clear()
                 continue
             parent = os.path.dirname(path)
-            while parent not in self.tree.roots and os.path.dirname(parent) != parent:
+            above_it = []
+            while parent not in settled and parent not in self.tree.roots and os.path.dirname(parent) != parent:
+                above_it.append(parent)
                 above = self.final(parent)
                 if above is not None and above.kind != "d":
                     if then.kind != "d":
                         self.copy(path, then, "before")
                     self.plan.kept.append((parent, "is a file of yours now where a folder was; it stays"))
                     self.finals[path] = now
+                    settled.clear()
                     break
                 parent = os.path.dirname(parent)
+            else:
+                settled.update(above_it)
 
     def has_stayers(self, directory: str) -> bool:
         stack = [directory]
