@@ -58,7 +58,7 @@ In `.nonslop.toml`; all are optional.
 
 ```toml
 [undo]
-enabled = true          # false records nothing and holds nothing
+enabled = true          # false records nothing; the hold below is separate
 hold = true             # false: do not ask about outside actions
 databases = true        # false, or a list of addresses such as ["postgres://me@localhost/app"]
 exclude = []            # names or paths not to record, such as ["*.iso", "build"]
