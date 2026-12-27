@@ -29,6 +29,12 @@ Start here. Pick the group, read the **Covers** and **Read when** cells, and ope
 | [docs/reference/compatibility.md](reference/compatibility.md) | the complete list of the stable and experimental surface (commands, hooks, skills, agents, `.nonslop.toml` keys, environment variables, exit codes) and the versioning policy; tests/test_surface.py checks it against the code. | you add, rename or remove a command, hook, config key or environment variable, or need to know whether a behavior may change in a release. | `tests/test_surface.py`, `plugin/hooks/hooks.json`, `plugin/cli/nonslop`, `plugin/scripts/*.py`, `plugin/templates/nonslop.toml`, `plugin/templates/nonslop.reference.toml`, `plugin/.claude-plugin/plugin.json`, `plugin/skills/*/SKILL.md`, `plugin/agents/*.md`, `plugin/tools/slopstop/slop.py`, `plugin/templates/settings.json` |
 | [docs/reference/smoke-eval.md](reference/smoke-eval.md) | the smoke eval suite in plugin/evals/ (what each case plants and which hook it targets), the commands for a capped cheap run and a full run with `claude plugin eval`, how to read cost and tokens per case, an estimated cost per case, what the smoke cannot show, and how to check which credential a run used. | you run, change or add a smoke eval case, or read the result of a smoke run. | `plugin/evals/**`, `tests/test_evals.py` |
 
+## Tools
+
+| Doc | Covers | Read when | Code |
+|---|---|---|---|
+| [docs/tools/prove.md](tools/prove.md) | `nonslop prove`: reviewing a branch, a range or a pull request, what counts as a proven bug, cost and time limits, languages, the sandbox that strangers' code runs in, and what it cannot do. | you want a change reviewed for bugs, a review stopped or could not install a project, or you change the reviewer or the sandbox. | `plugin/tools/prove/**`, `plugin/tools/sandbox/**` |
+
 ## Decisions
 
 | Doc | Covers | Read when | Code |
@@ -79,5 +85,6 @@ Start here. Pick the group, read the **Covers** and **Read when** cells, and ope
 | [tools/cloud/README.md](../tools/cloud/README.md) | tools/cloud/setup.sh, the author's cloud-session setup script, and what was measured in Claude Code cloud sessions. | you set up the plugin in a cloud session or wonder why cloud behaves differently from the laptop. | `tools/cloud/setup.sh` |
 | [eval/smoke/REPORT.md](../eval/smoke/REPORT.md) | the results of the nonslop smoke eval (with vs without the plugin, a rules-only ablation, cost, false blocks), how far the numbers can be trusted, and how to recompute them from the committed data. | you quote a smoke eval number, judge whether the plugin helps, or rerun the statistics. | `eval/smoke/**` |
 | [eval/bench/README.md](../eval/bench/README.md) | `eval/bench/`: seven Claude Code setups compared on SlopCodeBench, pins, commands, evidence and limits. | running or changing the benchmark, or reading its numbers. | `eval/bench/**` |
+| [eval/reviewbench/README.md](../eval/reviewbench/README.md) | `eval/reviewbench/`: the container that runs `nonslop prove` under ReviewBench's rules, its manifest, and the script that scores the 25-task practice set. | measuring the reviewer, or changing how it is entered in the benchmark. | `eval/reviewbench/**` |
 | [tests/install/README.md](../tests/install/README.md) | tests/install/clean_install.sh, which checks the README's install in a clean container. | you change the install steps or the plugin layout and need to run the clean-install check. | `tests/install/clean_install.sh` |
 | [plugin/tools/slopstop/README.md](../plugin/tools/slopstop/README.md) | slopstop, the stdlib-Python slop checker the plugin runs, and what runs where. | you change or run slopstop (`nonslop check`) on its own, outside the coordinator workflow. | `plugin/tools/slopstop/**` |

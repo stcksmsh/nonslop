@@ -300,7 +300,7 @@ def stacks(work: Path) -> None:
     check("a project without a manifest installs nothing", found == [], found)
 
 
-def reports(_work: Path) -> None:
+def reports(work: Path) -> None:
     def finding(number: int, text: str) -> dict:
         return {"id": f"{number}", "title": f"Bug {number}", "severity": "high", "file": "a.py", "line": 1, "why": "Because.",
                 "proof": {"files": {"p.py": text}, "command": ["python3", "p.py"], "output_head": "NONSLOP-BUG: x",
@@ -319,6 +319,9 @@ def reports(_work: Path) -> None:
     prose = prove_report.prose("see http://x.y, www.x.y, @a, #1, GH-2 <b> ![p](q)\n# head\n1. one `a<b`")
     check("prose keeps words and loses effects", "http://" not in prose and "@a" not in prose and "#1" not in prose
           and "<b>" not in prose and "![" not in prose and "\n\\# head" in prose and "`a<b`" in prose, prose)
+    page = prove_report.terminal(report([finding(1, "x")]) | {"findings": [finding(1, "x") | {
+        "proof": finding(1, "x")["proof"] | {"output_base": "NONSLOP-OK\n\nPicked up JAVA_TOOL_OPTIONS"}}]}, work, 100)
+    check("a proof that only says OK is quoted as passing", "old version: passes" in page and "JAVA_TOOL" not in page, page)
 
 
 def body(work: Path) -> None:

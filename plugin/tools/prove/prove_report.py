@@ -109,7 +109,7 @@ def _price(report: dict) -> str:
 
 def _said(output: str) -> str:
     """The proof's own line about what happened."""
-    found = re.search(r"NONSLOP-(?:BUG|OK)\b[:\s]*(.*)", output)
+    found = re.search(r"NONSLOP-(?:BUG|OK)\b[: \t]*(.*)", output)
     return found[1].strip()[:300] if found else ""
 
 
