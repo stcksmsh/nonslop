@@ -71,7 +71,7 @@ def confinement(name: str, work: Path) -> None:
     home.mkdir()
     (project / "there.txt").write_text("there\n")
 
-    def shell(script: str, **options) -> sandbox.Result:
+    def shell(script: str, **options):
         return sandbox.run(["sh", "-c", script], project, **options)
 
     os.environ["NONSLOP_TEST_KEY"] = "leaked-value"

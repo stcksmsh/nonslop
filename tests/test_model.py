@@ -38,12 +38,12 @@ def check(name: str, condition: bool, detail: object = "") -> None:
         print(f"FAIL {name} {str(detail)[:600]}")
 
 
-def failure(**options) -> tuple[str, model.Answer | None]:
+def failure(**options) -> tuple[str, float]:
     try:
         model.ask("x", **options)
     except model.ModelError as e:
-        return str(e), e.answer
-    return "", None
+        return str(e), e.answer.cost_usd if e.answer else 0
+    return "", 0
 
 
 def body(work: Path) -> None:
@@ -87,11 +87,11 @@ def body(work: Path) -> None:
     check("else the fenced JSON in the text is", model.ask("x", cwd=work, tools=[], schema=schema).data == {"b": 2})
 
     reply(GOOD)
-    said, answer = failure(cwd=work, tools=[], schema=schema)
-    check("text instead of JSON fails and keeps the cost", "requested form" in said and answer.cost_usd == 0.25, said)
+    said, cost = failure(cwd=work, tools=[], schema=schema)
+    check("text instead of JSON fails and keeps the cost", "requested form" in said and cost == 0.25, said)
     reply(GOOD | {"subtype": "error_max_budget_usd", "is_error": True})
-    said, answer = failure(cwd=work, tools=[])
-    check("reaching the cap fails and keeps the cost", "cost cap" in said and answer.cost_usd == 0.25, said)
+    said, cost = failure(cwd=work, tools=[])
+    check("reaching the cap fails and keeps the cost", "cost cap" in said and cost == 0.25, said)
     reply(GOOD | {"is_error": True, "result": "Please run /login"})
     check("the program's own message is shown", failure(cwd=work, tools=[])[0] == "Please run /login")
     reply("")

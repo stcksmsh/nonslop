@@ -11,6 +11,12 @@ import sys
 import threading
 import urllib.parse
 import urllib.request
+from contextlib import suppress
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from _enter import relay
 
 # Package registries, and the hosts their tools fetch archives, toolchains and wrappers from.
 REGISTRIES = (
@@ -27,19 +33,6 @@ REGISTRIES = (
     "github.com", "codeload.github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com",
     "raw.githubusercontent.com",
 )
-
-
-def _relay(source: socket.socket, sink: socket.socket) -> None:
-    try:
-        while data := source.recv(65536):
-            sink.sendall(data)
-    except OSError:
-        pass  # either side may hang up at any time
-    finally:
-        try:
-            sink.shutdown(socket.SHUT_WR)
-        except OSError:
-            pass  # already closed
 
 
 def _read_head(conn: socket.socket) -> bytes:
@@ -130,23 +123,21 @@ class Proxy:
                 conn.close()
                 return
             upstream = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")
-            if upstream and not urllib.request.proxy_bypass_environment(host):
+            if upstream and not urllib.request.proxy_bypass(host):
                 outside = _through(upstream, host)
             else:
                 outside = _direct(host)
         except (OSError, ValueError, UnicodeError):
-            try:
+            with suppress(OSError):  # the caller already left
                 conn.sendall(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
-            except OSError:
-                pass  # the caller already left
             conn.close()
             return
         conn.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
         conn.settimeout(None)
         outside.settimeout(None)
-        back = threading.Thread(target=_relay, args=(outside, conn), daemon=True)
+        back = threading.Thread(target=relay, args=(outside, conn), daemon=True)
         back.start()
-        _relay(conn, outside)
+        relay(conn, outside)
         back.join()
         conn.close()
         outside.close()

@@ -28,8 +28,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-import _enter  # noqa: E402
-import proxy  # noqa: E402
+import _enter
+import proxy
 
 WORK, HOME = "/work", "/home/sandbox"
 PROXY_PORT = 3128
@@ -93,6 +93,8 @@ class _Capture(threading.Thread):
 
     def text(self) -> str:
         self.join(timeout=10)
+        if not self.is_alive():  # else a process that got away still holds the pipe, and closing would wait for it
+            self.stream.close()
         cut = f"\n[... {self.dropped} bytes left out ...]\n".encode() if self.dropped else b""
         return (self.first + cut + self.last).decode("utf-8", "replace")
 
@@ -114,11 +116,8 @@ def _execute(argv: list[str], timeout: float, on_timeout: Callable[[], None] | N
                 on_timeout()
             os.killpg(proc.pid, signal.SIGKILL)
             proc.wait()
-    code = 124 if timed_out else proc.returncode
-    result = code, out.text(), err.text(), time.monotonic() - began, timed_out
-    proc.stdout.close()
-    proc.stderr.close()
-    return result
+    code = 124 if timed_out or proc.returncode is None else proc.returncode
+    return code, out.text(), err.text(), time.monotonic() - began, timed_out
 
 
 # ---- what the box contains ----
@@ -199,7 +198,7 @@ def _etc_files() -> dict[str, str]:
 
 def remove_tree(path: Path) -> None:
     """Deletes a tree an untrusted command wrote, including directories it made unreadable."""
-    def unlock(function, name, _error) -> None:
+    def unlock(_function, name, _error) -> None:
         parent = os.path.dirname(name)
         os.chmod(parent, 0o700, follow_symlinks=True)
         if os.path.isdir(name) and not os.path.islink(name):
@@ -310,7 +309,7 @@ def _run_unshare(cmd: list[str], pairs: list[tuple[Path, str]], env: dict[str, s
 # ---- bubblewrap ----
 
 def _run_bwrap(cmd: list[str], pairs: list[tuple[Path, str]], env: dict[str, str], timeout: float,
-               scratch: Path, socket_path: Path | None, discard: bool) -> tuple[int, str, str, float, bool]:
+               scratch: Path, socket_path: Path | None) -> tuple[int, str, str, float, bool]:
     readonly = _readonly_paths()
     ca_env, ca_files = _certificates(readonly)
     full_env = _host_env(readonly) | ca_env
@@ -388,8 +387,8 @@ def _docker_network(hosts: tuple[str, ...]) -> Iterator[tuple[str, dict[str, str
     try:
         steps = [("network", "create", "--internal", name),
                  ("create", "--name", name, "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-                  "--read-only", "--memory", "256m", "-v", f"{HERE / 'proxy.py'}:/proxy.py:ro",
-                  *_upstream_flags(), "python:3.13-alpine", "python3", "-I", "/proxy.py", str(PROXY_PORT),
+                  "--read-only", "--memory", "256m", "-v", f"{HERE}:/nonslop:ro",
+                  *_upstream_flags(), "python:3.13-alpine", "python3", "-I", "-B", "/nonslop/proxy.py", str(PROXY_PORT),
                   ",".join(hosts)),
                  ("network", "connect", "--alias", "nonslop-proxy", name, name),
                  ("start", name)]
@@ -504,7 +503,7 @@ def _dispatch(name: str, cmd: list[str], workdir: Path, image: str | None, timeo
             else:
                 if discard and not (name == "unshare" and _overlay_works()):
                     pairs, discard = _copied(pairs, scratch), False
-                runner = _run_unshare if name == "unshare" else _run_bwrap
+                runner = functools.partial(_run_unshare, discard=discard) if name == "unshare" else _run_bwrap
                 if network:
                     socket_path = scratch / "proxy.sock"
                     with socket.socket(socket.AF_UNIX) as listener:
@@ -512,10 +511,10 @@ def _dispatch(name: str, cmd: list[str], workdir: Path, image: str | None, timeo
                         listener.listen(128)
                         gate = proxy.Proxy(listener, hosts)
                         gate.start()
-                        done = runner(cmd, pairs, env, timeout, scratch, socket_path, discard)
+                        done = runner(cmd, pairs, env, timeout, scratch, socket_path)
                     refused = gate.refused
                 else:
-                    done = runner(cmd, pairs, env, timeout, scratch, None, discard)
+                    done = runner(cmd, pairs, env, timeout, scratch, None)
         finally:
             remove_tree(scratch)
             scratch.mkdir(exist_ok=True)  # TemporaryDirectory expects to remove it

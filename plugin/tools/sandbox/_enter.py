@@ -15,6 +15,7 @@ import socket
 import struct
 import sys
 import threading
+from contextlib import suppress
 
 LIBC = ctypes.CDLL(None, use_errno=True)
 LIBC.syscall.restype = ctypes.c_long
@@ -111,20 +112,7 @@ def loopback_up() -> None:
         check(libc_ioctl(s.fileno(), ctypes.c_ulong(0x8914), request), "bring up loopback")
 
 
-def build_root(spec: dict) -> None:
-    root = spec["root"]
-    mount("none", "/", None, MS_REC | MS_PRIVATE)
-    mount("tmpfs", root, "tmpfs", MS_NOSUID | MS_NODEV, "mode=755,size=16m")
-    for path in spec["readonly"]:
-        target = root + path
-        if os.path.islink(path):
-            os.makedirs(os.path.dirname(target), exist_ok=True)
-            os.symlink(os.readlink(path), target)
-        else:
-            bind(path, target)
-    for path, text in spec["files"].items():
-        touch(root + path)
-        write(root + path, text)
+def add_devices(root: str) -> None:
     for name in ("null", "zero", "full", "random", "urandom"):
         touch(f"{root}/dev/{name}")
         mount(f"/dev/{name}", f"{root}/dev/{name}", None, MS_BIND)
@@ -133,42 +121,62 @@ def build_root(spec: dict) -> None:
     for link, target in (("ptmx", "pts/ptmx"), ("fd", "/proc/self/fd"), ("stdin", "/proc/self/fd/0"),
                          ("stdout", "/proc/self/fd/1"), ("stderr", "/proc/self/fd/2")):
         os.symlink(target, f"{root}/dev/{link}")
-    for path, size in (("/dev/shm", "512m"), ("/tmp", spec["tmp_size"]), ("/run", "16m"), ("/var/tmp", "512m")):
-        os.makedirs(root + path, exist_ok=True)
-        mount("tmpfs", root + path, "tmpfs", MS_NOSUID | MS_NODEV, f"mode=1777,size={size}")
-    for item in spec["writable"]:
-        target = root + item["target"]
-        if item.get("upper"):
-            # The lower directory is bound to a fixed name first: a ':' or ',' in its path would split the options.
-            lower = root + "/.lower"
-            os.makedirs(lower, exist_ok=True)
-            os.makedirs(target, exist_ok=True)
-            mount(item["source"], lower, None, MS_BIND | MS_REC)
-            store = root + "/.upper"
-            os.makedirs(store, exist_ok=True)
-            mount(item["upper"], store, None, MS_BIND)
-            mount("overlay", target, "overlay", MS_NOSUID | MS_NODEV,
-                  f"lowerdir={lower},upperdir={store}/up,workdir={store}/work,userxattr")
-            check(LIBC.umount2(store.encode(), MNT_DETACH), "detach the overlay store")
-            check(LIBC.umount2(lower.encode(), MNT_DETACH), "detach the overlay source")
-        else:
-            bind(item["source"], target, writable=True)
-    if spec.get("proxy_socket"):
-        touch(root + "/run/nonslop.sock")
-        mount(spec["proxy_socket"], root + "/run/nonslop.sock", None, MS_BIND)
+
+
+def add_throwaway(root: str, source: str, target: str, upper: str) -> None:
+    """Lays a writable layer over `source` at `target`; the layer lives in `upper` and dies with it."""
+    # The lower directory is bound to a fixed name first: a ':' or ',' in its path would split the options.
+    lower, store = root + "/.lower", root + "/.upper"
+    for path in (lower, store, target):
+        os.makedirs(path, exist_ok=True)
+    mount(source, lower, None, MS_BIND | MS_REC)
+    mount(upper, store, None, MS_BIND)
+    mount("overlay", target, "overlay", MS_NOSUID | MS_NODEV,
+          f"lowerdir={lower},upperdir={store}/up,workdir={store}/work,userxattr")
+    check(LIBC.umount2(store.encode(), MNT_DETACH), "detach the overlay store")
+    check(LIBC.umount2(lower.encode(), MNT_DETACH), "detach the overlay source")
+
+
+def add_proc(root: str) -> None:
     os.makedirs(root + "/proc", exist_ok=True)
     mount("proc", root + "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC)
     for name, value in (("kernel/pid_max", "4096"), ("user/max_user_namespaces", "0")):
-        try:
+        with suppress(OSError):  # pid_max is per namespace only on new kernels; the call filter also refuses unshare
             write(f"{root}/proc/sys/{name}", value)
-        except OSError:
-            continue  # pid_max is per namespace only on new kernels; unshare is also refused by the call filter
     # Host root stays root for /proc/sys whatever the namespace says, so these must not be writable.
     for name in ("sys", "sysrq-trigger", "irq", "bus"):
         path = f"{root}/proc/{name}"
         if os.path.exists(path):
             mount(path, path, None, MS_BIND | MS_REC)
             set_flags(path, RDONLY)
+
+
+def build_root(spec: dict) -> None:
+    root = spec["root"]
+    mount("none", "/", None, MS_REC | MS_PRIVATE)
+    mount("tmpfs", root, "tmpfs", MS_NOSUID | MS_NODEV, "mode=755,size=16m")
+    for path in spec["readonly"]:
+        if os.path.islink(path):
+            os.makedirs(os.path.dirname(root + path), exist_ok=True)
+            os.symlink(os.readlink(path), root + path)
+        else:
+            bind(path, root + path)
+    for path, text in spec["files"].items():
+        touch(root + path)
+        write(root + path, text)
+    add_devices(root)
+    for path, size in (("/dev/shm", "512m"), ("/tmp", spec["tmp_size"]), ("/run", "16m"), ("/var/tmp", "512m")):
+        os.makedirs(root + path, exist_ok=True)
+        mount("tmpfs", root + path, "tmpfs", MS_NOSUID | MS_NODEV, f"mode=1777,size={size}")
+    for item in spec["writable"]:
+        if item.get("upper"):
+            add_throwaway(root, item["source"], root + item["target"], item["upper"])
+        else:
+            bind(item["source"], root + item["target"], writable=True)
+    if spec.get("proxy_socket"):
+        touch(root + "/run/nonslop.sock")
+        mount(spec["proxy_socket"], root + "/run/nonslop.sock", None, MS_BIND)
+    add_proc(root)
     set_flags(root, RDONLY, recursive=False)
     os.chdir(root)
     check(LIBC.syscall(PIVOT_ROOT[os.uname().machine], b".", b"."), "change root")
@@ -208,10 +216,8 @@ def relay(source: socket.socket, sink: socket.socket) -> None:
     except OSError:
         pass  # either side may hang up at any time
     finally:
-        try:
+        with suppress(OSError):  # already closed
             sink.shutdown(socket.SHUT_WR)
-        except OSError:
-            pass  # already closed
 
 
 def forward(listener: socket.socket, path: str) -> None:
