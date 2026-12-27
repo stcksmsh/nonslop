@@ -7,10 +7,8 @@ import json
 import sys
 from pathlib import Path
 
-from harness import run
-from run_fake import BAD, BASE, GOOD, PROGRAM, Case, builds, git, plans, repo, reviews
+from run_fake import BAD, BASE, GOOD, PROGRAM, Case, builds, check, git, plans, repo, reviews, run_tests
 
-passed = failed = 0
 BRANCH = "nonslop/add-a-shout-function"
 WORKFLOW = {".github/workflows/ci.yml": "on: push\n"}
 FAKE_GH = '''
@@ -81,12 +79,6 @@ ticks = itertools.count(0, 60)
 ci_wait.clock, ci_wait.sleep = (lambda: next(ticks)), (lambda seconds: None)
 import run_cli
 """
-
-
-def check(name: str, ok: bool, detail: object = "") -> None:
-    global passed, failed
-    passed, failed = passed + ok, failed + (not ok)
-    print(f"{'pass' if ok else 'FAIL'}  {name}" + ("" if ok else f"\n      {str(detail)[-3500:]}"))
 
 
 class Hub(Case):
@@ -261,16 +253,5 @@ def test_owner_merges(work: Path) -> None:
           and "owner" in out.stderr and not case.calls(), out.stdout + out.stderr)
 
 
-def body(work: Path) -> None:
-    for name, test in list(globals().items()):
-        if name.startswith("test_"):
-            (work / name).mkdir()
-            test(work / name)
-
-
-def main() -> int:
-    return run("run-github-", body, lambda: (passed, failed))
-
-
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run_tests("run-github-", globals()))

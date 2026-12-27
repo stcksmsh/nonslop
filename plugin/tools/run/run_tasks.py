@@ -3,13 +3,11 @@ tests that came with it, which stay hidden until an attempt is judged.
 """
 
 import base64
-import importlib
 import json
 import re
 import shlex
 import shutil
 import subprocess
-import sys
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
@@ -19,7 +17,7 @@ import run_tree
 from done_check import non_github_origin
 from nonslop_config import git_out
 from run_pack import is_test
-from run_project import Stop
+from run_project import Stop, other_tool
 
 BOOKKEEPING = re.compile(r"^\W*(chore|bump|release|prepare release|changelog)\b|\b(state file|handover)\b|^v?\d+\.\d+\.\d+\b",
                          re.IGNORECASE)
@@ -145,13 +143,7 @@ def cut(source: Path, commit: str, path: Path) -> Path:
 # ---------------------------------------------------------------- judging
 
 def sandbox() -> tuple[Callable, type[Exception]]:
-    folder = str(Path(__file__).resolve().parents[1] / "sandbox")
-    if folder not in sys.path:
-        sys.path.append(folder)
-    try:
-        module = importlib.import_module("sandbox")
-    except ImportError:
-        raise Stop(f"this copy of nonslop is incomplete: {folder}/sandbox.py is missing") from None
+    module = other_tool("sandbox", "sandbox")
     return module.run, module.SandboxUnavailable
 
 

@@ -153,7 +153,7 @@ def decide(job: Job, item: dict, results: dict[int, dict], findings: list[dict],
     problems += [f"{where} {f['text']}" for where, f in told if f["severity"] == "must-fix"]
     minor = [f"{where} {f['text']}" for where, f in told if f["severity"] == "minor"]
     verdict = "must-fix" if problems else "minor" if minor else "clean"
-    job.say(f"  {verdict}" + (f": {len(problems)} to fix" if problems else f": {len(minor)} remarks" if minor else ""))
+    job.say(f"  {verdict}" + (f": {len(problems)} to fix" if problems else f": {len(minor)} remark{'s' * (len(minor) > 1)}" if minor else ""))
     for problem in problems:
         job.say(f"  - {problem.splitlines()[0][:200]}")
     evidence = {str(number): " ".join(found["where"].split()) for number, found in results.items() if found["result"] == "pass"}

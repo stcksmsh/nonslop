@@ -4,14 +4,17 @@ A project with .nonslop.toml is judged by that file, read from its default branc
 same checks with a config made here: the test commands its own files name.
 """
 
+import importlib
 import json
 import re
 import shutil
 import subprocess
+import sys
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import ModuleType
 
 import slice_cli
 from gates import cannot_run, config_error
@@ -33,6 +36,17 @@ class NeedsPerson(Exception):
     def __init__(self, kind: str, text: str, options: list[str] | None = None) -> None:
         super().__init__(text)
         self.kind, self.text, self.options = kind, text, options or []
+
+
+def other_tool(folder: str, module: str) -> ModuleType:
+    """A module of another tool, looked for only once it is needed."""
+    place = str(Path(__file__).resolve().parents[1] / folder)
+    if place not in sys.path:
+        sys.path.append(place)
+    try:
+        return importlib.import_module(module)
+    except ImportError:
+        raise Stop(f"this copy of nonslop is incomplete: {place}/{module}.py is missing") from None
 
 
 @dataclass

@@ -231,7 +231,7 @@ def give_answer(job: Job, text: str, about: str | None) -> None:
     try:
         run_engine.answer(job, holder, text)
     except ValueError as error:
-        raise Stop(f"{error}. The question was:\n" + "\n".join(run_report.asking(holder["question"]))) from None
+        raise Stop(f"that does not answer the question: {error}") from None
 
 
 def allowed(project: Project, options: dict) -> None:

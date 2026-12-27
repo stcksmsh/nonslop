@@ -10,10 +10,8 @@ import sys
 import time
 from pathlib import Path
 
-from harness import run
-from run_fake import GOOD, PROGRAM, Case, builds, git, plans, reviews
+from run_fake import GOOD, PROGRAM, Case, builds, check, git, plans, reviews, run_tests
 
-passed = failed = 0
 BRANCH = "nonslop/add-a-shout-function"
 POINTS = 12
 # Every write to the run's files and every program started is a point; the process dies just before point KILL_AT.
@@ -34,12 +32,6 @@ import run_state
 run_state.Run.save = deadly(run_state.Run.save)
 run_state.Run._append = deadly(run_state.Run._append)
 """)
-
-
-def check(name: str, ok: bool, detail: object = "") -> None:
-    global passed, failed
-    passed, failed = passed + ok, failed + (not ok)
-    print(f"{'pass' if ok else 'FAIL'}  {name}" + ("" if ok else f"\n      {str(detail)[-3000:]}"), flush=True)
 
 
 def script() -> dict:
@@ -130,17 +122,6 @@ def test_interrupt(work: Path) -> None:
     check("... and the run goes on", out.returncode == 0 and not whole(case), whole(case) + out.stdout + out.stderr)
 
 
-def body(work: Path) -> None:
-    os.environ.pop("KILL_AT", None)
-    for name, test in list(globals().items()):
-        if name.startswith("test_"):
-            (work / name).mkdir()
-            test(work / name)
-
-
-def main() -> int:
-    return run("run-crash-", body, lambda: (passed, failed))
-
-
 if __name__ == "__main__":
-    sys.exit(main())
+    os.environ.pop("KILL_AT", None)
+    sys.exit(run_tests("run-crash-", globals()))

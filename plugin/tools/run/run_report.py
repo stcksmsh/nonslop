@@ -44,7 +44,7 @@ def money(run: Run) -> str:
     unknown = cost["calls_without_a_price"]
     return (f"${cost['cost_usd']:.2f} for {count(cost['calls'], 'model call')} and {count(cost['turns'], 'turn')}"
             + (f" ({parts})" if parts else "")
-            + (f"; {count(unknown, 'call')} ended before saying what it cost, so the real sum is higher" if unknown else ""))
+            + (f"; {count(unknown, 'call')} ended before saying what it cost, so the real sum may be higher" if unknown else ""))
 
 
 def change(item: dict, base: str, run: Run) -> list[str]:
@@ -85,7 +85,7 @@ def questions(run: Run) -> list[str]:
     for name, holder in asked:
         lines += ["", *asking(holder["question"])]
         about = ["--about", name] if len(asked) > 1 else []
-        sample = (holder["question"]["options"] or ["..."])[0]
+        sample = (holder["question"]["options"] or ["<your answer>"])[0]
         lines.append(f"  answer with: {command(run, *about, '--answer', shlex.quote(sample))}")
     return [*lines, "", "The answer can also be your own words, or `stop` to drop the change."]
 

@@ -15,7 +15,9 @@ import sys
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+import harness
+
+ROOT =Path(__file__).resolve().parent.parent
 RUN = ROOT / "plugin" / "tools" / "run"
 ROLES = (("You plan one request", "planner"), ("You make one change", "builder"), ("Make the change below", "plain"),
          ("/nonslop:coordinator", "workflow"))
@@ -94,6 +96,26 @@ def main() -> int:
                       "num_turns": entry.get("turns", 3), "session_id": "s",
                       "usage": {"input_tokens": 1000, "output_tokens": 100}}))
     return 0
+
+
+# ---------------------------------------------------------------- checks
+
+counts = {"passed": 0, "failed": 0}
+
+
+def check(name: str, ok: object, detail: object = "") -> None:
+    counts["passed" if ok else "failed"] += 1
+    print(f"{'pass' if ok else 'FAIL'}  {name}" + ("" if ok else f"\n      {str(detail)[-3500:]}"), flush=True)
+
+
+def run_tests(prefix: str, found: dict) -> int:
+    """Run every `test_*` among a test file's globals, each in a folder of its own."""
+    def body(work: Path) -> None:
+        for name, test in list(found.items()):
+            if name.startswith("test_"):
+                (work / name).mkdir()
+                test(work / name)
+    return harness.run(prefix, body, lambda: (counts["passed"], counts["failed"]))
 
 
 # ---------------------------------------------------------------- answers

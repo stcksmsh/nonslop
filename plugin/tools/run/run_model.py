@@ -3,18 +3,16 @@ priced when it ends, and one that fails for a passing reason is made once more.
 """
 
 import contextlib
-import importlib
 import os
 import re
 import signal
 import subprocess
-import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from run_project import Project, Stop
+from run_project import Project, Stop, other_tool
 from run_state import Run
 
 RUN_VARIABLE = "NONSLOP_RUN"  # marks the model programs of a run, so a resume finds one a crash left behind
@@ -37,13 +35,7 @@ class Reply:
 
 def contract() -> tuple[Callable, type[Exception]]:
     """`ask` and its error from the shared model module."""
-    folder = str(Path(__file__).resolve().parents[1] / "prove")
-    if folder not in sys.path:
-        sys.path.append(folder)
-    try:
-        model = importlib.import_module("model")
-    except ImportError:
-        raise Stop(f"this copy of nonslop is incomplete: {folder}/model.py is missing") from None
+    model = other_tool("prove", "model")
     return model.ask, model.ModelError
 
 
@@ -144,7 +136,7 @@ class Caller:
             if re.search(r"used all .*turns|cost cap", why):
                 return Reply({}, cut=True, note=note)
             if why and not passing and "requested form" not in why:
-                raise Stop(f"the model could not be asked: {why}")
+                raise Stop(f"the model could not be asked: {why.strip()}")
             if not why and answer and not (why := problem_with(answer.data, schema)):
                 return Reply(answer.data, note=note)
             self.say(f"  {role} call failed ({why.splitlines()[0][:160]})" + ("; trying once more" if attempt == 1 else ""))

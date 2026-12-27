@@ -8,17 +8,9 @@ import shutil
 import sys
 from pathlib import Path
 
-from harness import run
-from run_fake import BAD, BASE, GOOD, Case, builds, change, finding, git, plans, repo, reviews
+from run_fake import BAD, BASE, GOOD, Case, builds, change, check, finding, git, plans, repo, reviews, run_tests
 
-passed = failed = 0
 BRANCH = "nonslop/add-a-shout-function"
-
-
-def check(name: str, ok: bool, detail: object = "") -> None:
-    global passed, failed
-    passed, failed = passed + ok, failed + (not ok)
-    print(f"{'pass' if ok else 'FAIL'}  {name}" + ("" if ok else f"\n      {str(detail)[-3000:]}"))
 
 
 def seen(case: Case) -> list[str]:
@@ -350,16 +342,5 @@ def test_no_program(work: Path) -> None:
           and not list(case.repo.glob(".claude/**/state.json")), out.stdout + out.stderr)
 
 
-def body(work: Path) -> None:
-    for name, test in list(globals().items()):
-        if name.startswith("test_"):
-            (work / name).mkdir()
-            test(work / name)
-
-
-def main() -> int:
-    return run("run-", body, lambda: (passed, failed))
-
-
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run_tests("run-", globals()))

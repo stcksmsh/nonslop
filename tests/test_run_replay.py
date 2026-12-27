@@ -9,9 +9,8 @@ import sys
 from pathlib import Path
 
 from harness import run
-from run_fake import Case, change, git, plans, repo, reviews
+from run_fake import Case, change, check, counts, git, plans, repo, reviews
 
-passed = failed = 0
 SANDBOX = '''import json, os, signal, subprocess, sys
 from types import SimpleNamespace
 class SandboxUnavailable(RuntimeError):
@@ -29,12 +28,6 @@ def run(cmd, workdir, *, image=None, timeout=300, network=False, env=None):
 '''
 WORDS = ("one", "two", "three", "four", "five", "six")
 TEST = "python3 -m unittest -q {tests}"
-
-
-def check(name: str, ok: bool, detail: str = "") -> None:
-    global passed, failed
-    passed, failed = passed + bool(ok), failed + (not ok)
-    print(f"{'pass' if ok else 'FAIL'}  {name}" + (f"\n{detail}" if detail and not ok else ""))
 
 
 def added(word: str, right: bool = True) -> dict[str, str]:
@@ -313,4 +306,4 @@ def body(work: Path) -> None:
 
 
 if __name__ == "__main__":
-    sys.exit(run("run-replay-", body, lambda: (passed, failed)))
+    sys.exit(run("run-replay-", body, lambda: (counts["passed"], counts["failed"])))
