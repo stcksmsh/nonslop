@@ -121,8 +121,14 @@ def words_are_about_the_product(p: Place, n: int) -> bool:
                          r"|\bplaceholder\s+(?:implementation|logic|function|code|until|for\s+(?:future|actual|real))", said, re.I)
 
 
+def in_a_long_string(p: Place, n: int) -> bool:
+    """Line n is inside a string of several lines, such as a prompt with an example in it."""
+    held = p.around(n, (ast.Constant, ast.JoinedStr))
+    return held is not None and held.lineno < n <= (held.end_lineno or 0)
+
+
 def emoji_is_in_a_string(p: Place, n: int) -> bool:
-    return p.comment(n).isascii() and not p.line(n).lstrip().startswith(("*", "/*", "{/*", "<!--", "//", "#"))
+    return in_a_long_string(p, n) or p.comment(n).isascii() and not p.line(n).lstrip().startswith(("*", "/*", "{/*", "<!--", "//", "#"))
 
 
 SENDS = re.compile(r"\.(?:send|try_send|send_\w+|focus|\w*write\w*|flush|kill|start_kill|notify\w*|set_\w+|abort|try_init|init|execute|emit|close)\s*\(")
@@ -140,7 +146,8 @@ NO_MATCH = re.compile(r"\b(?:grep|egrep|rg|diff|cmp|read|expr|kill|pkill|killall
 
 
 def shell_failure_is_usual(p: Place, n: int) -> bool:
-    return p.explained(n) or bool(NO_MATCH.search(p.line(n)))
+    kept = re.search(r"\$\(.*\|\|\s*(?:true|:)\s*\)", p.line(n))  # the output is kept, so the script can look at it
+    return p.explained(n) or bool(kept or NO_MATCH.search(p.line(n)))
 
 
 def file_was_already_large(p: Place, n: int) -> bool:
@@ -180,6 +187,8 @@ FALLBACKS = re.compile(r"^(?:py-except-fallback|js-catch-fallback)")
 def worth_saying(rule: str, n: int, place: Place, blocked: set[int]) -> bool:
     """`blocked`: the lines of this file with a blocking finding, which already says a fallback hides an error."""
     if FALLBACKS.match(rule) and blocked & set(range(n, n + 4)):
+        return False
+    if len(place.line(n)) > 1000:  # a packed file, not one people write
         return False
     check = LEAVE_ALONE.get(rule)
     return check is None or not check(place, n)

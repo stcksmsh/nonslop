@@ -2194,13 +2194,30 @@ RUFF_HINT = {
     "S113": "pass `timeout=`; without it a dead server hangs this for ever",
 }
 
+def picks_ruff_codes(root: Path, files: list[str]) -> bool:
+    """Whether a ruff configuration that applies to one of `files` says which codes to check."""
+    for folder in {d for f in files for d in Path(f).parents}:
+        for name in ("ruff.toml", ".ruff.toml", "pyproject.toml"):
+            try:
+                text = (root / folder / name).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if re.search(r"^\s*(?:lint\.)?(?:extend-)?select\s*=|^\s*extend\s*=", text, re.M) and ("ruff" in name or "[tool.ruff" in text):
+                return True
+    return False
+
 def a_ruff(root, files, cfg):
     py = [f for f in files if lang_of(f, root) == "python"]
     if not py or not have("ruff"):
         return []
-    select = ",".join([RUFF_SELECT, *([RUFF_ONCE] if any(b.startswith(("ruff:", "*", "ruff*")) for b in cfg["block"]) else [])])
-    for codes in (f"{select},{RUFF_BUGS}", select):
-        r = sh(["ruff", "check", "--no-fix", "--output-format", "json", "--extend-select", codes,
+    raised = any(b.startswith(("ruff:", "*", "ruff*")) for b in cfg["block"])
+    select = ",".join([RUFF_SELECT, *([RUFF_ONCE] if raised else [])])
+    tries = [["--extend-select", f"{select},{RUFF_BUGS}"], ["--extend-select", select]]
+    if not raised and not picks_ruff_codes(root, py):
+        # ruff's own defaults hold hundreds of style codes in newer versions; the project asked for none of them
+        tries.insert(0, ["--config", f"lint.select={json.dumps(f'{select},{RUFF_BUGS}'.split(','))}"])
+    for codes in tries:
+        r = sh(["ruff", "check", "--no-fix", "--output-format", "json", *codes,
                 "--exit-zero", "--no-cache", *py], root, timeout=60)  # no .ruff_cache/ left in the project
         if r.stdout.strip():
             break
@@ -2631,6 +2648,13 @@ def judged_advice(fs: list[Finding], diffs: dict[str, FileDiff], root: Path, cfg
         kept.append(f)
     return advice.joined(kept)
 
+def broken_before(findings: list[Finding], diffs: dict[str, FileDiff]) -> set[str]:
+    """Codes that only the project's own ruff settings switch on, and that unchanged lines of the same files
+    already break: the project does not hold itself to them."""
+    ours = re.compile(rf"ruff:(?:{'|'.join(f'{RUFF_SELECT},{RUFF_BUGS}'.split(','))})\d*$")
+    return {f.rule for f in findings if f.tool == "ruff" and not ours.match(f.rule) and f.file in diffs
+            and f.line not in diffs[f.file].added}
+
 def run_checks(root: Path, diffs: dict[str, FileDiff], cfg: dict, fast: bool) -> list[Finding]:
     everything, diffs = diffs, {p: d for p, d in diffs.items() if not excluded(p, cfg)}
     diffs = settle_moved_tests(diffs, root, cfg)
@@ -2666,7 +2690,9 @@ def run_checks(root: Path, diffs: dict[str, FileDiff], cfg: dict, fast: bool) ->
             if not f.text:
                 f.text = d.added.get(f.line, "")
             kept.append(f)
-    return judged_advice(apply_policy(kept, cfg), diffs, root, cfg)
+    loose = broken_before(findings, diffs)
+    kept = [f for f in apply_policy(kept, cfg) if f.sev == "block" or f.rule not in loose]
+    return judged_advice(kept, diffs, root, cfg)
 
 def fmt(fs: list[Finding], cfg: dict, header: str) -> str:
     lim = cfg["max_findings"]

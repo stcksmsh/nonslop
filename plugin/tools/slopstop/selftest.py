@@ -925,6 +925,118 @@ advised("unclosed-body", "adv/ping.go", """\
     	return check(resp.StatusCode)
     }
     """)
+
+
+def quiet(why: str, rule: str, path: str, new: str, tools: tuple = (), keeps: tuple = ()) -> None:
+    """A match of `rule` that people leave as it is (eval/precision/README.md), so nothing is said."""
+    CASES.append(dict(name=f"quiet: {rule}, {why}", path=path, tools=list(tools), base=None, new=D(new),
+                      want=set(keeps), deny={rule}))
+
+
+quiet("a method left to subclasses", "stub-added", "quiet/base.py", """\
+    class Store:
+        def load_row(self, key):
+            raise NotImplementedError
+    """)
+quiet("an input that is refused", "stub-added", "quiet/refuse.py", """\
+    def test_open(kind):
+        raise NotImplementedError(f"{kind} archives are not supported")
+    """)
+quiet("a type stub", "py-stub-body", "quiet/types.pyi", """\
+    def load_types(key: str) -> int: ...
+    """, tools=("ast-grep",))
+quiet("a test that only has to run", "py-test-no-assert", "tests/test_quiet_smoke.py", """\
+    from shop import close
+
+
+    def test_close_twice_does_not_raise():
+        close()
+        close()
+    """, tools=("ast-grep",))
+quiet("an except around cleanup", "assert-swallowed", "tests/test_quiet_cleanup.py", """\
+    from shop import close, tax
+
+
+    def test_tax_after_cleanup():
+        assert tax(100) == 20
+        try:
+            close()
+        except Exception as e:
+            raise RuntimeError("close") from e
+    """)
+quiet("a named exception", "py-except-fallback", "quiet/number.py", """\
+    def test_number(text):
+        try:
+            return int(text)
+        except ValueError:
+            return None
+    """, tools=("ast-grep",))
+quiet("the blocking finding on the same handler says it", "py-except-fallback", "quiet/twice.py", """\
+    def test_twice(text):
+        try:
+            return int(text)
+        except Exception:
+            return None
+    """, tools=("ast-grep",), keeps=("silent-fallback",))
+quiet("a question answered with no", "js-catch-fallback-typescript", "quiet/valid.ts", """\
+    export const main = (text: string) => {
+      try {
+        JSON.parse(text);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    """, tools=("ast-grep",))
+quiet("a text field's placeholder", "hedge-comment", "quiet/field.ts", """\
+    export const color = 'gray'; // placeholder text color of the search field
+    """)
+quiet("the emoji is in the string", "emoji-comment", "quiet/title.ts", """\
+    export const title = (name: string) => `// \U0001f680 ${name}`;
+    """)
+quiet("the emoji is in a prompt", "emoji-comment", "quiet/prompt.py", """\
+    PROMPT = \'\'\'
+    Write the filter like this:
+      {"value": 1}  # \U0001f680 not "values"
+    \'\'\'
+    """)
+quiet("a packed file", "hedge-comment", "quiet/packed.js", "var a=1;" * 200 + "// for now\n")
+quiet("a test double", "ts-as-any", "quiet/double.test.ts", """\
+    import { run } from './run';
+    it('runs', () => {
+      expect(run({} as any)).toBe(3);
+    });
+    """, tools=("ast-grep",))
+quiet("the receiver may be gone", "rs-let-underscore-call", "quiet/src/send.rs", """\
+    pub fn stop(tx: &Sender<()>) {
+        let _ = tx.send(());
+    }
+    """, tools=("ast-grep",))
+quiet("closing after a read", "go-blank-call", "quiet/shut.go", """\
+    package quiet
+
+    func shut(f *os.File) {
+    	_ = f.Close()
+    }
+    """, tools=("ast-grep",))
+quiet("grep fails when nothing matches", "sh-or-true", "quiet/count.sh", """\
+    #!/bin/sh
+    grep -c error log.txt || true
+    """, tools=("ast-grep",))
+quiet("the script looks at the output", "sh-or-true", "quiet/look.sh", """\
+    #!/bin/sh
+    page=$(curl -s http://localhost/health 2>&1 || true)
+    echo "$page" | grep -q ready
+    """, tools=("ast-grep",))
+quiet("a comment gives the reason", "sh-swallow-stderr", "quiet/why.sh", """\
+    #!/bin/sh
+    # the first run has no cache folder yet
+    ls cache 2>/dev/null
+    """, tools=("ast-grep",))
+CASES.append(dict(name="quiet: dependency-added, types of a package", path="quiet/package.json", tools=[],
+                  base='{\n  "devDependencies": {\n    "left": "1.0.0"\n  }\n}\n',
+                  new='{\n  "devDependencies": {\n    "@types/left": "1.0.0",\n    "left": "1.0.0"\n  }\n}\n',
+                  want=set(), deny={"dependency-added"}))
 CASES.append(dict(name="advice: stray-file, a note about the work", path="LOGIN_FIX_SUMMARY.md", tools=[], base=None,
                   new="# What changed\n", want={"stray-file"}))
 CASES.append(dict(name="advice: stray-file leaves a real document alone", path="docs/login.md", tools=[], base=None,
@@ -1737,6 +1849,16 @@ def wording_checks(check, slop) -> None:
         ok = got == {"block"} if sev == "block" else got <= {"warn"} if sev == "warn" else not got
         check(f"{sev or 'nothing'} for {path}: {text.strip().splitlines()[-1][:60]}", ok, got)
 
+def advice_checks(check, slop) -> None:
+    import advice
+
+    order = [slop.Finding(rule, "d.py", n, "", sev=sev) for n, (rule, sev) in enumerate(
+        [("ruff:UP006", "warn"), ("hedge-comment", "warn"), ("weak-test", "warn"), ("secret", "block")])]
+    check("after an edit, likely defects come before matters of style",
+          [f.rule for f in advice.first_things_first(order)] == ["secret", "weak-test", "hedge-comment", "ruff:UP006"],
+          str(order))
+
+
 def diff_checks(check, slop, kit: Path) -> None:
     found = findings_after(slop, {"q.lua": "a\n-- x\nb\n", "z.py": "Z = 1\n"},
                            {"q.lua": "a\n++ x\nb\n-- TODO: q\n", "z.py": "Z = 1\n# TODO: z\n"})
@@ -1822,7 +1944,7 @@ def main(kit: Path) -> int:
                 print(f"SKIP {c['name']} (missing {absent})")
                 continue
             missing = c["want"] - got
-            bad = got if c.get("deny_all") else set()
+            bad = got if c.get("deny_all") else got & c.get("deny", set())
             if missing or bad:
                 fails += 1
                 print(f"FAIL {c['name']}\n     missing={sorted(missing)} unexpected={sorted(bad)} got={sorted(got)}")
@@ -1894,6 +2016,7 @@ def main(kit: Path) -> int:
         original_checks(check_edit, slop)
         moved_test_checks(check_edit, slop)
         wording_checks(check_edit, slop)
+        advice_checks(check_edit, slop)
         diff_checks(check_edit, slop, kit)
 
         # ---------------- hook behaviour
