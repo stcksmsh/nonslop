@@ -4,6 +4,7 @@ builder and when it gets a fuller context, the questions a run asks, its budget 
 Run: python3 tests/test_run.py
 """
 import json
+import shutil
 import sys
 from pathlib import Path
 
@@ -289,6 +290,64 @@ def test_json(work: Path) -> None:
           and data["cost"]["turns"] == 9, data["cost"])
     out = case.run("--json", "--resume", "nope")
     check("... also when it is refused", isinstance(json.loads(out.stdout), dict) and out.returncode == 1, out.stdout)
+
+
+def test_moved_base(work: Path) -> None:
+    whisper = "\n\ndef whisper(text):\n    return text.lower()\n"
+    both = GOOD["greet.py"] + whisper
+    asks = {"status": "blocked", "subject": "", "body": "", "question": "Which mark?"}
+    case = Case(work, {"planner": [plans()], "reviewer": [{**reviews(), "repeat": True}], "builder": [
+        {"answer": asks}, builds(), builds({"greet.py": GOOD["greet.py"] + "\n<<<<<<< HEAD\n"}), builds({"greet.py": both})]})
+    case.run("add a shout function")
+    (case.repo / "greet.py").write_text(BASE["greet.py"] + whisper)
+    git(case.repo, "commit", "-qam", "Add a whisper")
+    out = case.run("--answer", "!")
+    prompts = [call["prompt"] for call in case.calls("builder")]
+    check("a conflict with a base that moved on is put to a builder", len(prompts) == 4 and "greet.py" in prompts[2]
+          and "def whisper" in prompts[2], out.stdout + out.stderr)
+    check("... conflict markers are sent back, not committed", "onflict markers" in prompts[-1], prompts[-1])
+    check("... and the branch holds both changes on the new base", out.returncode == 0
+          and git(case.repo, "merge-base", "main", BRANCH) == git(case.repo, "rev-parse", "main")
+          and git(case.repo, "show", f"{BRANCH}:greet.py") + "\n" == both, out.stdout + out.stderr)
+
+
+def test_secret_file(work: Path) -> None:
+    asked = [{"path": ".env", "reason": "the settings are kept there"}]
+    case = Case(work, {"planner": [plans()], "builder": [builds({**GOOD, ".env": "KEY=1\n"}, extra_files=asked)],
+                       "reviewer": [reviews()]})
+    out = case.run("add a shout function")
+    check("a file that may hold secrets is never committed, whatever the reason", out.returncode == 0
+          and ".env" not in git(case.repo, "ls-tree", "--name-only", BRANCH).split(), out.stdout + out.stderr)
+
+
+def test_merge_here(work: Path) -> None:
+    case = Case(work, {"planner": [plans()], "builder": [builds()], "reviewer": [reviews()]})
+    out = case.run("--merge", "add a shout function")
+    check("--merge without an origin moves the local main branch and the checkout with it", out.returncode == 0
+          and git(case.repo, "rev-parse", "main") == git(case.repo, "rev-parse", BRANCH)
+          and (case.repo / "greet.py").read_text() == GOOD["greet.py"], out.stdout + out.stderr)
+    murmur = GOOD["greet.py"] + "\n\ndef murmur(text):\n    return text\n"
+    case.script({"planner": [plans(change("Add a murmur", ("greet.py",)))], "reviewer": [reviews()],
+                 "builder": [builds({"greet.py": murmur}, "Add a murmur")]})
+    (case.repo / "greet.py").write_text("# my own edit\n")
+    out = case.run("--merge", "add a murmur")
+    check("... and never writes over what the owner has not committed", out.returncode == 1
+          and (case.repo / "greet.py").read_text() == "# my own edit\n" and "could not be merged" in out.stdout,
+          out.stdout + out.stderr)
+
+
+def test_no_program(work: Path) -> None:
+    case = Case(work, {})
+    programs = work / "bin"
+    programs.mkdir()
+    for name in ("git", "python3"):
+        (programs / name).symlink_to(shutil.which(name) or name)
+    del case.env["NONSLOP_MODEL_CMD"]
+    case.env["PATH"] = str(programs)
+    out = case.run("add a shout function")
+    check("without Claude Code it says so before anything is written", out.returncode == 1
+          and "Claude Code is not installed" in out.stderr and git(case.repo, "status", "--porcelain") == ""
+          and not list(case.repo.glob(".claude/**/state.json")), out.stdout + out.stderr)
 
 
 def body(work: Path) -> None:
