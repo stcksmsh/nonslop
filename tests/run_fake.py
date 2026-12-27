@@ -64,8 +64,9 @@ def main() -> int:
     folder = Path(os.environ["FAKE_MODEL"])
     role = next((name for start, name in ROLES if prompt.startswith(start)), "reviewer")
     asked = len(list(folder.glob("call-*.json"))) + 1
-    (folder / f"call-{asked:03}.json").write_text(json.dumps({"role": role, "prompt": prompt, "argv": sys.argv[1:],
-                                                              "cwd": os.getcwd()}))
+    call = folder / f"call-{asked:03}.new"
+    call.write_text(json.dumps({"role": role, "prompt": prompt, "argv": sys.argv[1:], "cwd": os.getcwd()}))
+    call.rename(call.with_suffix(".json"))  # a test may be waiting to read it
     used = folder / "used.json"
     gone = json.loads(used.read_text()) if used.is_file() else []
     entries = json.loads((folder / "script.json").read_text()).get(role, [])

@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""`nonslop run` ended the hard way: `kill -9` at points spread over a whole run, in the middle of a model call and
+of the checks, and a second process on the same run. Whatever the moment, a resume ends with the same branch.
+Run: python3 tests/test_run_crash.py [every]     `every` kills at every single point (many minutes)
+"""
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from harness import run
+from run_fake import GOOD, PROGRAM, Case, builds, git, plans, reviews
+
+passed = failed = 0
+BRANCH = "nonslop/add-a-shout-function"
+POINTS = 12
+# Every write to the run's files and every program started is a point; the process dies just before point KILL_AT.
+KILLED = """import itertools, os, signal, subprocess, sys
+points, at = itertools.count(1), int(os.environ.get("KILL_AT", "0"))
+def deadly(call):
+    def counted(*args, **kw):
+        point = next(points)
+        if point == at:
+            os.kill(os.getpid(), signal.SIGKILL)
+        if not at and os.environ.get("KILL_LOG"):
+            open(os.environ["KILL_LOG"], "a").write(f"{point} {call.__qualname__} {args[1:2]}\\n")
+        return call(*args, **kw)
+    return counted
+subprocess.Popen.__init__ = deadly(subprocess.Popen.__init__)
+""" + PROGRAM.replace("import run_cli\n", """import run_cli
+import run_state
+run_state.Run.save = deadly(run_state.Run.save)
+run_state.Run._append = deadly(run_state.Run._append)
+""")
+
+
+def check(name: str, ok: bool, detail: object = "") -> None:
+    global passed, failed
+    passed, failed = passed + ok, failed + (not ok)
+    print(f"{'pass' if ok else 'FAIL'}  {name}" + ("" if ok else f"\n      {str(detail)[-3000:]}"), flush=True)
+
+
+def script() -> dict:
+    return {"planner": [{**plans(), "repeat": True}], "builder": [builds(repeat=True)], "reviewer": [reviews(repeat=True)]}
+
+
+def whole(case: Case) -> str:
+    """What is wrong with the end state, or ""."""
+    trees = git(case.repo, "worktree", "list").splitlines()
+    wrong = [text for text, bad in (
+        ("a worktree is left", len(trees) != 1),
+        ("the branch does not hold the change", git(case.repo, "show", f"{BRANCH}:greet.py") + "\n" != GOOD["greet.py"]),
+        ("not one commit", git(case.repo, "rev-list", "--count", f"main..{BRANCH}") != "1"),
+        ("another branch", git(case.repo, "branch", "--format=%(refname:short)").split() != ["main", BRANCH]),
+        ("the owner's checkout changed", git(case.repo, "status", "--porcelain") != ""),
+        ("a stage was paid for more than twice", any(len(case.calls(role)) > 2 for role in ("planner", "builder", "reviewer"))),
+    ) if bad]
+    return ", ".join(wrong)
+
+
+def test_kill_anywhere(work: Path) -> None:
+    case = Case(work / "count", script())
+    case.program.write_text(KILLED)
+    case.env["KILL_LOG"] = str(work / "points.txt")
+    out = case.run("add a shout function")
+    points = (work / "points.txt").read_text().splitlines()
+    check("the run that is counted succeeds", out.returncode == 0 and len(points) > 30, out.stdout + out.stderr)
+    step = 1 if sys.argv[1:] == ["every"] else max(1, len(points) // POINTS)
+    for at in range(2, len(points) + 1, step):
+        case = Case(work / f"at-{at}", script())
+        case.program.write_text(KILLED)
+        case.env["KILL_AT"] = str(at)
+        first = case.run("add a shout function")
+        del case.env["KILL_AT"]
+        started = bool(list(case.repo.glob(".claude/**/state.json")))
+        second = case.run("--resume") if started else case.run("add a shout function")
+        ready = second.returncode == 0 or "no run to go on with" in second.stderr  # killed after the last write
+        check(f"killed before point {at} of {len(points)} ({points[at - 1].split(' ', 1)[1][:70]})",
+              first.returncode == -signal.SIGKILL and ready and not whole(case),
+              f"{first.returncode} {second.returncode} {whole(case)}\n{first.stdout}\n----\n{second.stdout}{second.stderr}")
+
+
+def start(case: Case, *args: str) -> subprocess.Popen:
+    return subprocess.Popen([sys.executable, str(case.program), *args], cwd=case.repo, env=case.env, text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+
+def wait_for(case: Case, role: str) -> None:
+    until = time.monotonic() + 60
+    while not case.calls(role) and time.monotonic() < until:
+        time.sleep(0.1)
+
+
+def test_kill_during_model_call(work: Path) -> None:
+    for role in ("planner", "builder", "reviewer"):
+        answers = script()
+        slow = {**answers[role][0], "sleep": 60}
+        del slow["repeat"]
+        case = Case(work / role, {**answers, role: [slow, *answers[role]]})
+        going = start(case, "add a shout function")
+        wait_for(case, role)
+        check(f"the {role} is at work", len(case.calls(role)) == 1)
+        going.send_signal(signal.SIGKILL)
+        going.communicate()
+        out = case.run("--resume")
+        check(f"killed while the {role} was at work, the run goes on", out.returncode == 0 and not whole(case),
+              whole(case) + out.stdout + out.stderr)
+        check("... and says that a call's cost is not known", "before saying what it cost" in out.stdout, out.stdout)
+
+
+def test_interrupt(work: Path) -> None:
+    answers = script()
+    case = Case(work, {**answers, "builder": [{**builds(), "sleep": 60}, *answers["builder"]]})
+    going = start(case, "add a shout function")
+    wait_for(case, "builder")
+    second = case.run("--resume")
+    check("a second process on the same run is refused", second.returncode == 1 and "worked on by another process" in second.stderr,
+          second.stdout + second.stderr)
+    status = case.run("--status")
+    check("--status shows it as running", "running" in status.stdout, status.stdout)
+    going.send_signal(signal.SIGINT)
+    _, err = going.communicate(timeout=30)
+    check("Ctrl-C ends it with the command to go on", going.returncode == 130 and "To go on:" in err and "Traceback" not in err,
+          (going.returncode, err))
+    left = subprocess.run(["pgrep", "-f", str(case.model.parent)], capture_output=True, text=True, check=False).stdout
+    check("... and leaves no program running", not left.split(), left)
+    out = case.run("--resume")
+    check("... and the run goes on", out.returncode == 0 and not whole(case), whole(case) + out.stdout + out.stderr)
+
+
+def body(work: Path) -> None:
+    os.environ.pop("KILL_AT", None)
+    for name, test in list(globals().items()):
+        if name.startswith("test_"):
+            (work / name).mkdir()
+            test(work / name)
+
+
+def main() -> int:
+    return run("run-crash-", body, lambda: (passed, failed))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
