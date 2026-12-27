@@ -399,7 +399,7 @@ class Gateway:
 
     def allowed(self, text: str, reason: str) -> bool:
         number = self.call("hold", request=text, reason=reason)["hold"]
-        self.say(f"held, because it {reason}, which undo cannot take back:\n"
+        self.say(f"held, because undo cannot take it back: it {reason}.\n"
                  + "\n".join("    " + line for line in text.splitlines())
                  + f"\nIt waits for you: `nonslop undo approve {number}` or `nonslop undo refuse {number}` in another terminal.")
         waited = 0.0

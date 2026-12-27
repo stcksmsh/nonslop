@@ -79,9 +79,10 @@ def parser() -> argparse.ArgumentParser:
     for name, text in (("approve", "allow a held request once"), ("refuse", "refuse a held request")):
         each = add(name, text)
         each.add_argument("hold", type=int, metavar="NUMBER")
-    each = subs.add_parser("gateway", help="run a command and hold what it sends out that cannot be undone",
-                           description="Runs COMMAND behind a proxy on this computer. DELETE requests, publishing and"
-                                       " the like wait until you approve them in another terminal.")
+    each = subs.add_parser("gateway", help="run a command and hold the web requests that may change something outside",
+                           description="Runs COMMAND behind a proxy on this computer. Web requests that are not known to"
+                                       " only read wait until you approve them in another terminal. This is against"
+                                       " accidents: a program that ignores the proxy settings is not seen.")
     each.add_argument("program", nargs=argparse.REMAINDER, metavar="COMMAND", help="the command and its arguments")
     each.set_defaults(json=False)
     return top
@@ -474,8 +475,9 @@ def gateway(args: argparse.Namespace) -> int:
 
 
 def decide(args: argparse.Namespace) -> int:
-    if args.command == "approve" and not at_terminal():
-        raise Failed("only a person at a terminal can approve a request")
+    # Keeps an agent from saying yes in passing. One that sets out to can clear the variable and fake a terminal.
+    if args.command == "approve" and (os.environ.get("CLAUDECODE") or not at_terminal()):
+        raise Failed("approving is for a person: run this in a terminal of your own, outside the agent's session")
     if args.command == "approve":
         waiting = [hold for hold in call("holds")["holds"] if hold["id"] == args.hold and hold["state"] == "waiting"]
         if not waiting:

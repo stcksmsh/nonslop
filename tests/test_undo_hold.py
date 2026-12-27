@@ -117,10 +117,11 @@ def verdict(answer: dict) -> tuple[str, str]:
     return out.get("permissionDecision", ""), out.get("permissionDecisionReason", "")
 
 
-def at_terminal(p: Project, typed: str, *args: str) -> str:
+def at_terminal(p: Project, typed: str, *args: str, **env: str) -> str:
     """The command line in a real terminal, with a person who types."""
     main, side = pty.openpty()
-    child = subprocess.Popen([PY, str(UNDO / "undo_cli.py"), *args], cwd=p.root, env=p.env, stdin=side, stdout=side, stderr=side)
+    child = subprocess.Popen([PY, str(UNDO / "undo_cli.py"), *args], cwd=p.root, env={**p.env, **env},
+                             stdin=side, stdout=side, stderr=side)
     os.close(side)
     os.write(main, typed.encode())
     said = b""
@@ -163,10 +164,16 @@ def test_nobody_asked(p: Project) -> None:
     check("asking again does not pile up", states(p) == ["waiting"], states(p))
     said = p.cli("approve", str(number))
     check("a program cannot approve", said.returncode == 1 and "person" in said.stderr and states(p) == ["waiting"], said.stderr)
-    said = at_terminal(p, "n\n", "approve", str(number))
-    check("a person can say no", command in said and "still waiting" in said and states(p) == ["waiting"], said)
-    said = at_terminal(p, "y\n", "approve", str(number))
-    check("or yes, after seeing the request", command in said and "approved" in said and states(p) == ["approved"], said)
+    said = at_terminal(p, "y\n", "approve", str(number), CLAUDECODE="1")
+    check("nor one in the agent's session with a terminal", "for a person" in said and states(p) == ["waiting"], said)
+    if os.environ.get("CLAUDECODE"):
+        print("NOT RUN  a person's no and yes at a terminal: this test runs inside an agent's session, where both are refused")
+        p.ask("approve", hold=number)
+    else:
+        said = at_terminal(p, "n\n", "approve", str(number))
+        check("a person can say no", command in said and "still waiting" in said and states(p) == ["waiting"], said)
+        said = at_terminal(p, "y\n", "approve", str(number))
+        check("or yes, after seeing the request", command in said and "approved" in said and states(p) == ["approved"], said)
     other = verdict(p.before("terraform destroy", **mode)["answer"])[0]
     check("the yes is for that command only", other == "deny")
     check("then it runs", p.before(command, **mode)["answer"] == {})
@@ -202,10 +209,17 @@ def body(work: Path) -> None:
     with Project(work, "faults") as p:
         test_faults(work, p)
     with Project(work, "off", "[undo]\nhold = false\n") as p:
-        check("hold = false turns it off", p.before("npm publish")["answer"] == {})
+        told = p.before("npm publish")["answer"]
+        check("hold = false turns it off, and that is said", list(told) == ["systemMessage"]
+              and "hold = false" in told["systemMessage"], told)
+        check("once", p.before("npm publish")["answer"] == {})
         blocked = {"NONSLOP_UNDO_HOME": str(work / "a-file" / "home")}
         answer = p.hook("pre", {"tool_name": "Bash", "tool_input": {"command": "npm publish"}}, **blocked)
         check("also when the undo process cannot run", "hookSpecificOutput" not in answer, answer)
+    with Project(work, "idle", "[undo]\nenabled = false\n") as p:
+        told = p.before("ls")["answer"].get("systemMessage", "")
+        check("so is enabled = false, and the hold still works", "enabled = false" in told
+              and verdict(p.before("npm publish")["answer"])[0] == "ask", told)
 
 
 if __name__ == "__main__":

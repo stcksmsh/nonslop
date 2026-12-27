@@ -38,7 +38,9 @@ AUDIT_EVERY = 900       # a look at every file, for writes that give no notice (
 MESSAGE_MAX = 256 << 20
 FIRST_CLEAN = 30        # after the start: a keeper may never live as long as CLEAN_EVERY
 LOCK_WAIT = 3           # for a keeper that is on its way out
-SETTLED = 60            # two sessions with different copies of the plugin must not restart it at every message
+OFF = {"enabled": "undo: nothing is recorded here, because .nonslop.toml says `enabled = false` under [undo].",
+       "hold": "undo: outside actions are not held here, because .nonslop.toml says `hold = false` under [undo]."}
+SETTLED = 60           # two sessions with different copies of the plugin must not restart it at every message
 
 LOG = logging.getLogger("undo")
 
@@ -216,7 +218,7 @@ class Keeper:
                 verdict["systemMessage"] = f"undo: no checkpoint of this step ({undo_restore.explain(error)})."
             if verdict is not None:
                 return json.dumps(verdict).encode()
-            return self.warnings(payload) if self.config["enabled"] else b""
+            return self.warnings(payload)
         if verb == "start" and self.config_stat() != self.config_seen:
             self.leave = True  # the next message starts a process that has read the new settings
         if verb == "post" and self.holds.asked:
@@ -252,6 +254,8 @@ class Keeper:
             text, self.unsaid = "\n".join(dict.fromkeys(self.unsaid)), []
             return json.dumps({"systemMessage": text}).encode()
         texts = [self.recovered, self.config_trouble]
+        # Said, because an agent can write this file too. A change counts from the next session on.
+        texts += [text for key, text in OFF.items() if not self.config[key]]
         texts += self.databases.warnings()
         if self.tree.stored > self.tree.limit:
             full = sum(1 for entry, _, _ in self.tree.files.values() if entry.flaw == "limit")
