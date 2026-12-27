@@ -158,6 +158,7 @@ class Database:
         self.seen: str | None = None    # the server's own mark of the state that was read last
         self.copying: Copying | None = None
         self.trouble = ""
+        self.away = False   # its server does not answer
 
     def entry(self, content: bytes = b"", size: int = 0, flaw: str = "") -> Entry:
         self.store.begin()
@@ -172,6 +173,7 @@ class Database:
         """What is new since the last look, with the state it has at this moment."""
         self.settle(None if wait else LAST_COPY_WAIT)
         version = self.server.version()
+        self.away = False
         old = self.tree.current(self.path)
         if version is None:
             self.seen = None
@@ -268,7 +270,8 @@ class Databases:
                 found += database.look(wait)
             except ServerError as error:  # not running, or no way in: what was known of it stays
                 database.trouble, database.seen = str(error), None
-                if error.code != "connect" and self.tree.current(database.path) is not None:
+                database.away = error.code == "connect"
+                if not database.away and self.tree.current(database.path) is not None:
                     found += database.flawed("unreadable")
         return found
 
@@ -279,7 +282,8 @@ class Databases:
         """What a person should know before a step, not after it."""
         found = []
         for database in self.known.values():
-            if self.tree.current(database.path) is not None:
+            # An address in a file whose server does not run is no news, unless there was something to cover before.
+            if not database.away or self.tree.current(database.path) is not None:
                 remarks = ([database.trouble] if database.trouble else []) + database.server.remarks()
                 found += [f"undo: the database {database.address.database}: {remark}" for remark in remarks]
         return found

@@ -25,6 +25,7 @@ STATEMENT = 4 << 20
 NO_DATABASE = "1049"
 LOCK_TIMEOUT = "1205"
 CHANGED_MEANWHILE = ("1412", "1146", "1051")    # a table altered or dropped between the list and the first read
+NOTHING_TO_SHOW = ("1146", "1054", "1305", "1356")  # a view reads a table, column or function that is not there
 SETTINGS = ("SET NAMES utf8mb4", "SET SESSION sql_mode='NO_AUTO_VALUE_ON_ZERO,STRICT_ALL_TABLES,ALLOW_INVALID_DATES'",
             "SET SESSION time_zone='+00:00'", "SET SESSION foreign_key_checks=0",
             "SET SESSION wait_timeout=28800", f"SET SESSION lock_wait_timeout={LOCK_WAIT}",
@@ -36,8 +37,10 @@ BYTES = ("binary", "varbinary", "tinyblob", "blob", "mediumblob", "longblob", "b
 # Everything InnoDB commits moves the end of its log. The name of that number differs between servers; the last one,
 # a count of writes to the log, exists in all of them.
 LOG_MARKS = ("Innodb_redo_log_current_lsn", "Innodb_lsn_current", "Innodb_log_write_requests")
+# MariaDB and old MySQL keep routines, triggers and events outside InnoDB, so statements that make or drop things are counted too.
+DEFINING = re.compile(r"Com_(create|drop|alter|rename)_(?!temporary)")
 COUNTER = re.compile(r"^(\) ENGINE=\S+) AUTO_INCREMENT=(\d+)", re.MULTILINE)
-KINDS = ("FUNCTION", "PROCEDURE", "VIEW", "TRIGGER", "EVENT")   # in the order in which they can be made
+KINDS = ("FUNCTION", "PROCEDURE", "TRIGGER", "EVENT", "VIEW")   # in the order in which they can be made
 
 
 def ident(name: str) -> str:
@@ -249,9 +252,20 @@ def definitions(db: Connection, name: str) -> dict:
         if not sql:
             raise ServerError(f"this user may not read the definition of the {kind.lower()} {item}")
         charset, collation = row[-2:] if kind == "VIEW" else row[-3:-1] if kind != "TRIGGER" else row[3:5]
+        base = "" if kind == "VIEW" else row[5] if kind == "TRIGGER" else row[-1]
         found["objects"].append({"kind": kind, "name": item, "sql": sql, "charset": charset, "collation": collation,
+                                 "base": base,
                                  "mode": row[1] if kind != "VIEW" else "", "zone": row[2] if kind == "EVENT" else ""})
-    found["objects"].sort(key=lambda each: KINDS.index(each["kind"]))
+    views = [item for item in found["objects"] if item["kind"] == "VIEW"]
+    uses = {view["name"]: {other["name"] for other in views if other is not view and ident(other["name"]) in view["sql"]}
+            for view in views}
+
+    def depth(name: str, above: tuple[str, ...] = ()) -> int:
+        """How many views deep a view stands on others; a column with a view's name can look like a circle."""
+        return 0 if name in above else max((1 + depth(other, (*above, name)) for other in uses[name]), default=0)
+
+    found["objects"].sort(key=lambda each: (KINDS.index(each["kind"]),
+                                            depth(each["name"]) if each["kind"] == "VIEW" else 0))
     return found
 
 
@@ -287,7 +301,7 @@ class Snapshot:
         self.server, self.own = server, grip is None
         if grip is not None:
             self.db = grip.db
-            self.manifest = definitions(self.db, server.name)
+            self.manifest = definitions(grip.side, server.name)
             return
         for attempt in range(5):
             self.db = Connection(server.address, server.name)
@@ -297,7 +311,7 @@ class Snapshot:
                 self.manifest = definitions(self.db, server.name)
                 for table in self.manifest["tables"]:  # from its first use on nobody can alter or drop it
                     self.db.run(f"SELECT 1 FROM {ident(table['name'])} LIMIT 0")
-                if definitions(self.db, server.name) == self.manifest:
+                if makes(definitions(self.db, server.name)) == makes(self.manifest):
                     return
             except ServerError as error:
                 if error.code not in CHANGED_MEANWHILE or attempt == 4:
@@ -324,6 +338,8 @@ class MySQL:
         self.address, self.name = address, address.database
         self.desk: Connection | None = None
         self.loose: list[str] = []      # tables that no transaction covers
+        self.last = ""                  # the marks at the last look, when the database was there
+        self.old_style = False
 
     def ask(self, sql: str) -> list[tuple[str, ...]]:
         for last in (False, True):
@@ -339,15 +355,23 @@ class MySQL:
 
     def version(self) -> str | None:
         """Changes when anything in the server was committed; None when the database does not exist."""
+        if self.desk is None:
+            self.last, release = "", self.ask("SELECT VERSION()")[0][0]
+            self.old_style = "maria" in release.lower() or int(release.partition(".")[0]) < 8
+        also = " OR Variable_name REGEXP '^Com_(create|drop|alter|rename)_'" if self.old_style else ""
+        marks = dict(self.ask("SHOW GLOBAL STATUS WHERE Variable_name IN ("
+                              + ", ".join(map(literal, LOG_MARKS)) + ")" + also))
+        mark = repr((next((marks.pop(name) for name in LOG_MARKS if name in marks), ""), sorted(
+            each for each in marks.items() if DEFINING.match(each[0]))))
+        if mark == self.last and not self.loose:
+            return mark
+        self.last = ""
         if not self.ask(f"SELECT 1 FROM information_schema.SCHEMATA WHERE SCHEMA_NAME={literal(self.name)}"):
             return None
-        marks = dict(self.ask("SHOW GLOBAL STATUS WHERE Variable_name IN ("
-                              + ", ".join(map(literal, LOG_MARKS)) + ")"))
-        mark = next((marks[name] for name in LOG_MARKS if name in marks), "")
         rows = self.ask("SELECT TABLE_NAME, ENGINE, UPDATE_TIME, CREATE_TIME FROM information_schema.TABLES WHERE"
                         f" TABLE_SCHEMA={literal(self.name)} AND TABLE_TYPE<>'VIEW' AND ENGINE<>'InnoDB' ORDER BY 1")
-        self.loose = [row[0] for row in rows]
-        return repr((mark, rows))
+        self.loose, self.last = [row[0] for row in rows], mark
+        return mark + repr(rows) if rows else mark
 
     def bytes(self) -> int:
         return int(float(self.ask("SELECT COALESCE(SUM(DATA_LENGTH),0) FROM information_schema.TABLES"
@@ -419,6 +443,8 @@ class MySQLGrip(Grip):
         super().__init__()
         self.server, self.store, self.force, self.name = server, store, force, server.name
         self.db: Connection | None = None
+        # Under LOCK TABLES a connection reaches nothing but these tables; views and routines need another one.
+        self.side: Connection | None = None
         self.now: Entry | None = None
         self.then: Entry | None = None
         self.touched = self.rows_only = self.locked = False
@@ -434,6 +460,7 @@ class MySQLGrip(Grip):
         """No other program can read or write from here on; they wait."""
         for last in (False, True):
             self.db = self.db or Connection(self.server.address, self.name)
+            self.side = self.side or Connection(self.server.address, self.name)
             self.db.run("SET autocommit=0")
             tables = self.db.run("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_TYPE<>'VIEW' AND"
                                  f" TABLE_SCHEMA={literal(self.name)} ORDER BY 1")
@@ -533,6 +560,7 @@ class MySQLGrip(Grip):
     def bring(self, entry: Entry | None) -> None:
         """Makes the database what `entry` holds, whatever state it is in now."""
         if entry is None:
+            self.close()  # a database with locked tables cannot be dropped, not even by whoever holds the locks
             self.server.ask(f"DROP DATABASE IF EXISTS {ident(self.name)}")
             return
         saved = Saved(self.store, entry)
@@ -543,14 +571,16 @@ class MySQLGrip(Grip):
             self.close()
         if not self.locked:
             self.lock()
-        present = definitions(self.db, self.name)
+        present = definitions(self.side, self.name)
         kept = {table["name"] for table in present["tables"] for other in goal["tables"] if shape(table) == shape(other)}
-        same = [item for item in present["objects"] if item in goal["objects"]]
+        wanted = [plain(item, self.name) for item in goal["objects"]]
+        same = [plain(item, self.name) for item in present["objects"] if plain(item, self.name) in wanted]
         # A trigger would fire while rows are put back, and it goes with its table.
         same = [item for item in same if item["kind"] != "TRIGGER"]
         for item in present["objects"]:
-            if item not in same:
-                self.db.run(f"DROP {item['kind']} IF EXISTS {ident(item['name'])}")
+            if plain(item, self.name) not in same:
+                there = self.db if item["kind"] == "TRIGGER" else self.side
+                there.run(f"DROP {item['kind']} IF EXISTS {ident(item['name'])}")
         for table in present["tables"]:
             if table["name"] not in kept:
                 self.db.run(f"DROP TABLE {ident(table['name'])}")
@@ -567,10 +597,11 @@ class MySQLGrip(Grip):
         self.refill(saved, {table["name"] for table in missing})
         self.db.run("COMMIT")
         self.count_on(saved, changed | {table["name"] for table in missing} | self.counters())
-        self.make([item for item in goal["objects"] if item not in same])
+        self.make([item for item in goal["objects"] if plain(item, self.name) not in same], goal["made"][1])
 
-    def make(self, items: list[dict]) -> None:
+    def make(self, items: list[dict], collation: str) -> None:
         """Views can use each other, so what fails for now is tried again after the others."""
+        now = collation
         while items:
             left, trouble = [], None
             for item in items:
@@ -578,6 +609,9 @@ class MySQLGrip(Grip):
                 self.db.run(f"SET SESSION sql_mode={literal(item['mode'])}")
                 if item["zone"]:
                     self.db.run(f"SET SESSION time_zone={literal(item['zone'])}")
+                if item["base"] not in ("", now):  # a routine remembers what the database had when it was made
+                    now = item["base"]
+                    self.db.run(f"ALTER DATABASE {ident(self.name)} COLLATE {now}")
                 try:
                     self.db.run(item["sql"].encode({"latin1": "cp1252"}.get(item["charset"], "utf-8"), "surrogateescape"))
                 except ServerError as error:
@@ -587,13 +621,31 @@ class MySQLGrip(Grip):
                     for setting in SETTINGS[:3]:
                         self.db.run(setting)
             if trouble is not None and len(left) == len(items):
-                raise trouble
+                if trouble.code not in NOTHING_TO_SHOW or any(item["kind"] != "VIEW" for item in left):
+                    raise trouble
+                # Everything else is in place, so what these views read was missing then too.
+                self.notes += [f"the view {item['name']} did not work at that time and was not made again: {trouble}"
+                               for item in left]
+                break
             items = left
+        if now != collation:
+            self.db.run(f"ALTER DATABASE {ident(self.name)} COLLATE {collation}")
 
     def close(self) -> None:
-        if self.db is not None:
-            self.db.close()
-            self.db, self.locked = None, False
+        for connection in (self.db, self.side):
+            if connection is not None:
+                connection.close()
+        self.db, self.side, self.locked = None, None, False
+
+
+def makes(manifest: dict) -> dict:
+    """The definitions alone: the next number of a table moves with every row a program adds."""
+    return {**manifest, "tables": [shape(table) for table in manifest["tables"]]}
+
+
+def plain(item: dict, name: str) -> dict:
+    """MariaDB writes a view in longer words while a table it reads is missing."""
+    return {**item, "sql": item["sql"].replace(ident(name) + ".", "")} if item["kind"] == "VIEW" else item
 
 
 def shape(table: dict) -> tuple[str, str]:
