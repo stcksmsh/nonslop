@@ -6,6 +6,7 @@ import os
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -14,6 +15,7 @@ from pathlib import Path
 
 from harness import run
 from undo_lab import PY, Project, differences
+import undo_steps
 
 passed = failed = 0
 FILES = 1500
@@ -115,6 +117,26 @@ def test_kill_in_checkpoint(work: Path) -> None:
         # The test wrote `noise` as a person would, and deleted it while a call was open: so the undo brings it back.
         now.pop("noise", None)
         check("an earlier step can still be undone", now == old, differences(old, now))
+
+
+def test_restart(work: Path) -> None:
+    """The computer went down in the middle of a command: nothing of it runs on, and later edits are not its own."""
+    with Project(work, "restart") as p:
+        p.write("a.txt", "1\n")
+        p.step("true")
+        p.before("make")
+        p.write("a.txt", "half\n")
+        store = p.store
+        p.kill()
+        with sqlite3.connect(store / "ledger.db") as db:    # as if begun ten seconds before the computer started
+            db.execute("UPDATE steps SET started=? WHERE state='open'", (undo_steps.machine_started() - 10,))
+        db.close()
+        steps = p.ask("list", all=True)["steps"]
+        check("a command from before a restart is over", steps[-1]["state"] == "stopped", steps)
+        p.write("mine.txt", "a person's\n")
+        p.undo(steps[-1]["id"])
+        check("its half-done work is undone, a later edit stays",
+              (p.read("a.txt"), p.read("mine.txt")) == ("1\n", "a person's\n"), p.picture())
 
 
 def test_busy_edges(work: Path) -> None:

@@ -52,6 +52,13 @@ def read_config(root: str) -> tuple[dict, str]:
     return config, f"[undo] in .nonslop.toml: ignored {', '.join(wrong)}" if wrong else ""
 
 
+def machine_started() -> float:
+    """When the computer was started; the clocks named here also count the time it slept."""
+    if hasattr(time, "clock_gettime"):
+        return time.time() - time.clock_gettime(getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC))
+    return time.time() - time.monotonic()
+
+
 @dataclass
 class Running:
     """A tool call between its two hooks."""
@@ -78,10 +85,20 @@ class Recorder:
     interrupted: bool = False   # while closing calls that never reported back
     trees: dict[str, str] = field(default_factory=dict)     # the repository's other checkouts, as undo_git finds them
 
+    restarted: bool = False     # the calls in `running` ended with the computer they ran on
+
     def __post_init__(self) -> None:
+        started = machine_started()
         for step in self.store.steps("state IN ('open','background')"):
-            if step.tool in ("undo", "redo") or time.time() - step.started > OWNERSHIP_ENDS:
+            if step.tool in ("undo", "redo"):
                 continue
+            if time.time() - step.started > OWNERSHIP_ENDS:
+                self.store.begin()
+                self.store.close_step(step.id, self.store.last_point(),
+                                      "done" if step.state == "background" else "stopped")
+                self.store.commit()
+                continue
+            self.restarted = self.restarted or step.started < started - 5   # clocks may have been set meanwhile
             targets = tuple(filter(None, step.target.split("\0"))) if step.tool in EDIT_TOOLS else ()
             self.running[step.use_id or f"step{step.id}"] = Running(
                 step.id, step.use_id, step.session, "", step.lane, step.tool, targets, step.started,
@@ -150,6 +167,9 @@ class Recorder:
 
     def cut(self) -> int:
         """Records everything that changed up to this moment, databases included."""
+        if self.restarted:
+            self.restarted = False
+            self.end([*self.running.values()])
         self.tree.sync(READ_SECONDS)
         self.follow_worktrees()
         for path, entry in self.databases.look():
@@ -228,15 +248,18 @@ class Recorder:
         ends = payload.get("hook_event_name") == "SessionEnd"
         over = [run for run in self.running.values()
                 if run.session == session and (ends or (run.agent == agent and not run.background))]
-        if not over:
-            return
+        if over:
+            self.end(over)
+
+    def end(self, over: list[Running]) -> None:
+        """Closes calls that will never report back; what changed since is theirs, but not for certain."""
         self.interrupted = any(not run.background for run in over)
         try:
             point = self.cut()
         finally:
             self.interrupted = False
         for run in over:
-            del self.running[run.use_id]
+            self.running = {key: value for key, value in self.running.items() if value is not run}
             self.close(run, point, "done" if run.background else "stopped")
 
     # what the steps add up to
