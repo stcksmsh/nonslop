@@ -125,8 +125,15 @@ def backup(config: Config) -> Path:
     folder.mkdir(mode=0o700, exist_ok=True)
     target = folder / f"service-{datetime.now(UTC):%Y%m%d-%H%M%S-%f}.db"
     draft = target.with_suffix(".part")
-    copy_database(config.data / "service.db", draft)
-    return draft.rename(target)
+    for old in folder.glob("*.part*"):  # of a backup that was killed
+        if old.stat().st_mtime < time.time() - 3600:
+            old.unlink(missing_ok=True)
+    try:
+        copy_database(config.data / "service.db", draft)
+        return draft.rename(target)
+    finally:
+        for left in folder.glob(f"{draft.name}*"):  # a copy that failed holds customers' data as well
+            left.unlink()
 
 
 def daily_backup(service: Service) -> None:

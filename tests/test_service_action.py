@@ -35,6 +35,7 @@ class Job:
     def __init__(self, work: Path) -> None:
         self.work, self.github = work, FakeGitHub(work)
         self.github.user("olga")
+        self.github.bot = "github-actions[bot]"
         self.repo = self.github.repo("olga", "calc")
         base = self.github.commit(self.repo, {"calc.py": GOOD})
         self.pull = self.github.open_pull(self.repo, "olga", base, self.github.commit(self.repo, {"calc.py": BROKEN}, base))
@@ -169,8 +170,15 @@ def test_other_results(work: Path) -> None:
     job.engine([], 1, complete=False, stopped="the limit was reached\n::error::made up")
     job.review()
     ran = job.show()
-    check("an unfinished review is said and cannot write log commands", ran.returncode == 0 and "::warning" in ran.stdout
-          and "\n::error::" not in ran.stdout, ran.stdout)
+    check("an unfinished review is no all-clear and cannot write log commands", ran.returncode == 1 and "::error" in ran.stdout
+          and "\n::error::" not in ran.stdout and "No proven bugs" not in job.summary()
+          and "The review did not finish" in job.summary(), ran.stdout + job.summary())
+    ran = job.show(FAIL="false")
+    check("without failing it warns", ran.returncode == 0 and "::warning" in ran.stdout, ran.stdout)
+    (work / "nonslop-result.json").write_text("[]")
+    ran = job.show()
+    check("an answer that does not say it finished is no all-clear", ran.returncode == 1
+          and "No proven bugs" not in job.summary(), job.summary())
     job.engine([], 2)
     ran = job.review()
     check("a failing engine fails the step", ran.returncode == 2, ran.returncode)

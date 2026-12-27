@@ -11,6 +11,7 @@ from . import auth, webhooks
 from .api import Api, ApiError
 from .billing import MAX_SEATS, PAYING, BillingProblem
 from .core import Service, dollars, month_start
+from .core import RECHECKS
 from .crypto import digest
 from .db import settings_of
 from .maintenance import export, keep_days
@@ -68,14 +69,16 @@ def ours(request: Request) -> tuple[str, list[int]]:
 # Reviews
 
 def bugs_then(site: Site, request: Request, reviews: list[dict]) -> dict[str, list[dict]]:
-    """For each review the bugs that were in the pull request when it ended, found by it or by an earlier one."""
+    """For each review the bugs that were in the pull request when it ended, found by it or by an earlier one.
+
+    One from before the service kept that list shows the bugs it found itself."""
     pulls: dict[tuple[int, int], list[dict]] = {}
     for one in {(review["repo_id"], review["pr"]) for review in reviews}:
         pulls[one] = [dict(bug) for bug in site.service.db.all(
             "SELECT * FROM bugs WHERE repo_id = ? AND pr = ? AND false_alarm = 0 ORDER BY created", *one)]
     return {review["id"]: [bug for bug in pulls[review["repo_id"], review["pr"]]
-                           if review["finished"] and bug["created"] <= review["finished"]
-                           and (bug["state"] != "fixed" or bug["resolved"] > review["finished"])] for review in reviews}
+                           if (bug["review_id"] == review["id"] if review["open_bugs"] is None
+                               else bug["id"] in json.loads(review["open_bugs"]))] for review in reviews}
 
 
 def review_list(site: Site, request: Request, reviews: list[dict]) -> Safe:
@@ -220,6 +223,8 @@ def review_page(site: Site, request: Request, review_id: str) -> Safe:
 
 
 def state_text(review: dict) -> str:
+    if review["state"] == "done" and review["cause"] in RECHECKS:
+        return "Only the proofs of earlier bugs ran again. Nobody looked for new bugs."
     if review["state"] == "done":
         return f"This review did not finish: {review['reason']}. What is below was finished." if review["reason"] else ""
     if review["state"] == "cancelled":
@@ -250,11 +255,9 @@ def ask(site: Site, request: Request, review_id: str, verb: str) -> dict:
     repo = request.repos[review["repo_id"]]
     if not repo["can_write"]:
         raise Http(403, "Only people who can write to the repository can do that.")
-    waiting = site.service.db.value("SELECT COUNT(*) AS v FROM jobs WHERE repo_id = ? AND kind = 'command' "
-                                    "AND state = 'queued'", repo["id"])
-    if waiting < webhooks.MAX_WAITING_COMMANDS and request.user:
-        site.service.queue.add("command", account(request)["id"], repo["id"], review["pr"], verb=verb, word="",
-                               login=request.user["login"])
+    if request.user:
+        with site.service.db.tx():
+            webhooks.ask(site.service, repo["id"], review["pr"], request.user["login"], verb)
     return review
 
 

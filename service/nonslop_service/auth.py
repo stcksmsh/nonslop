@@ -104,6 +104,8 @@ def finish(service: Service, code: str, verifier: str) -> str:
     me = api.call("GET", "/user")
     seen = read_access(service, api, me)
     token = secrets.token_urlsafe(32)
+    for found, _, repos in seen:
+        service.take_over(int(found["id"]), repos)
     with service.db.tx():
         user = save_user(service, me)
         save_access(service, user, me, seen)

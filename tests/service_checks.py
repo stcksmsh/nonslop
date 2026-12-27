@@ -3,6 +3,7 @@
 Import it before service_fakes: without the `cryptography` package it says so and ends the run.
 """
 import importlib.util
+import os
 import sys
 from pathlib import Path
 
@@ -12,7 +13,8 @@ passed = failed = 0
 
 if importlib.util.find_spec("cryptography") is None:
     print("SKIPPED: the service needs the `cryptography` package (service/requirements.txt)")
-    sys.exit(0)
+    # On CI a skipped file would pass for a tested one.
+    sys.exit(1 if os.environ.get("CI") else 0)
 
 
 def check(name: str, ok: object, detail: object = "") -> None:

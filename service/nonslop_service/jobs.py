@@ -12,6 +12,12 @@ LEASE = 120
 ATTEMPTS = {"review": 3, "publish": 9, "command": 5}
 
 
+def still_open(db: Database, repo: int, pr: int) -> str:
+    """The bugs a pull request has when a review ends. Kept with the review, so that nobody has to compare times later."""
+    return json.dumps([row["id"] for row in db.all("SELECT id FROM bugs WHERE repo_id = ? AND pr = ? AND state = 'open'",
+                                                   repo, pr)])
+
+
 class Queue:
     """A claimed job is known by its id and attempt, so a worker that lost its lease can no longer change the job."""
 
@@ -28,7 +34,8 @@ class Queue:
     def claim(self, kinds: tuple[str, ...] = tuple(ATTEMPTS), now: float | None = None) -> dict | None:
         """The next job of these kinds that may run now. Jobs of a stopped worker come back first.
 
-        An account runs as many reviews at once as its plan allows. A pull request is posted to by one job at a time:
+        Accounts take turns: the one with the fewest reviews running goes first, then the one that waited longest since
+        its last. An account runs as many reviews at once as its plan allows. A pull request is posted to by one job at a time:
         two would both find that nothing is posted yet.
         """
         now = now or time.time()
@@ -40,9 +47,13 @@ class Queue:
                 "GROUP BY account_id")}
             posting = {(row["repo_id"], row["pr"]) for row in self.db.all(
                 "SELECT repo_id, pr FROM jobs WHERE state = 'running' AND kind = 'publish'")}
+            last = {(row["account_id"], row["kind"]): row["last"] or 0 for row in self.db.all(
+                "SELECT account_id, kind, MAX(started) AS last FROM jobs GROUP BY account_id, kind")}
             waiting = self.db.all(
                 "SELECT jobs.*, accounts.plan FROM jobs JOIN accounts ON accounts.id = jobs.account_id "
                 "WHERE jobs.state = 'queued' AND run_after <= ? ORDER BY run_after, jobs.created", now)
+            waiting.sort(key=lambda row: (row["kind"] == "review", row["kind"] == "review" and busy.get(row["account_id"], 0),
+                                          last[row["account_id"], row["kind"]]))
             for row in waiting:
                 full = {"review": busy.get(row["account_id"], 0) >= self.config.plan(row["plan"]).concurrent,
                         "publish": (row["repo_id"], row["pr"]) in posting}
@@ -98,8 +109,9 @@ class Queue:
 
     def close_review(self, row, state: str, reason: str) -> None:
         """Ends a review that has no result and has its check updated, so the pull request never waits for nothing."""
-        changed = self.db.run("UPDATE reviews SET state = ?, reason = ?, finished = ? WHERE id = ? "
-                              "AND state IN ('queued', 'running')", state, reason[:500], time.time(), row["review_id"])
+        changed = self.db.run("UPDATE reviews SET state = ?, reason = ?, finished = ?, open_bugs = ? "
+                              "WHERE id = ? AND state IN ('queued', 'running')", state, reason[:500], time.time(),
+                              still_open(self.db, row["repo_id"], row["pr"]), row["review_id"])
         if changed.rowcount:
             self.add("publish", row["account_id"], row["repo_id"], row["pr"], row["review_id"])
 

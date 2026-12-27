@@ -37,6 +37,10 @@ def new_lines(patch: str) -> set[int]:
 
 
 class PullRequests:
+    def me(self, api: Api) -> str:
+        """The login that posts with this API's token."""
+        raise NotImplementedError
+
     def commentable(self, api: Api, name: str, number: int) -> dict[str, set[int]]:
         lines: dict[str, set[int]] = {}
         for page in range(1, 31):
@@ -47,11 +51,11 @@ class PullRequests:
         return lines
 
     def written(self, api: Api, path: str) -> Iterator[dict]:
-        """Every review or comment under a path."""
-        page = 1
+        """Every review or comment under a path that we wrote. Anybody can write our markers, to keep a bug from being posted."""
+        page, me = 1, self.me(api).lower()
         while True:
             found = api.call("GET", f"{path}?per_page={PAGE}&page={page}")
-            yield from found
+            yield from (item for item in found if ((item.get("user") or {}).get("login") or "").lower() == me)
             if len(found) < PAGE:
                 return
             page += 1

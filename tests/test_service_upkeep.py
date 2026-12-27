@@ -443,7 +443,7 @@ def test_upgrade(work: Path) -> None:
     check("the rows are still there", now.value("SELECT login AS v FROM accounts") == "olga"
           and now.value("SELECT title AS v FROM pulls") == "t")
     check("the new columns and tables are usable", now.one("SELECT approved_sha FROM pulls")["approved_sha"] is None
-          and now.all("SELECT resolved_by FROM bugs") == [] and now.all("SELECT * FROM payments") == [])
+          and now.all("SELECT open_bugs FROM reviews") == [] and now.all("SELECT * FROM payments") == [])
     now.put(SCHEMA_ROW, str(len(MIGRATIONS) + 1))
     try:
         now.migrate()

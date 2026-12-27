@@ -8,7 +8,7 @@ from .crypto import Vault, load_vault
 from .db import Database, new_id, settings_of
 from .findings import SHOWN, Report
 from .github import GitHub
-from .jobs import Queue
+from .jobs import Queue, still_open
 
 DAY = 86400
 GRACE_DAYS = 30
@@ -26,6 +26,14 @@ class Refusal(Exception):
     def __init__(self, reason: str, quiet: bool = False) -> None:
         super().__init__(reason)
         self.reason, self.quiet = reason, quiet
+
+
+class NoAccess(Refusal):
+    """The app may do nothing at all on this repository, not even say so."""
+
+
+def from_fork(repo, pull: dict) -> bool:
+    return (pull["head"].get("repo") or {}).get("id") != repo["id"]
 
 
 def month_start(now: float) -> float:
@@ -65,15 +73,28 @@ class Service:
         return self.db.value("SELECT id AS v FROM accounts WHERE github_id = ?", int(owner["id"]))
 
     def save_repo(self, account_id: str, repo: dict) -> None:
-        """A repository that moved to another owner starts empty: its history belongs to the account it left."""
+        """Leaves one alone that belongs to another account: what says otherwise may be old. `take_over` asks GitHub."""
         with self.db.tx():
-            old = self.db.value("SELECT account_id AS v FROM repos WHERE id = ?", int(repo["id"]))
-            if old and old != account_id:
-                self.drop_repo(int(repo["id"]), "the repository moved to another owner")
-                self.db.run("DELETE FROM repos WHERE id = ?", int(repo["id"]))
+            if self.db.value("SELECT account_id AS v FROM repos WHERE id = ?", int(repo["id"])) not in (None, account_id):
+                return
             self.db.run("INSERT INTO repos (id, account_id, name, private, active) VALUES (?, ?, ?, ?, 1) "
                         "ON CONFLICT (id) DO UPDATE SET name = excluded.name, private = excluded.private, active = 1",
                         int(repo["id"]), account_id, str(repo["full_name"]), int(bool(repo["private"])))
+
+    def take_over(self, installation: int, repos: list[dict]) -> None:
+        """Lets go of repositories that moved to the owner of this installation, once GitHub confirms it.
+
+        They start empty there: the history belongs to the account they left, and is deleted. It asks GitHub, so it is
+        called outside a transaction.
+        """
+        account = self.db.value("SELECT account_id AS v FROM installations WHERE id = ?", installation)
+        for repo in {int(repo["id"]) for repo in repos}:
+            old = self.db.value("SELECT account_id AS v FROM repos WHERE id = ?", repo)
+            if old in (None, account) or not self.github.reaches(installation, repo):
+                continue
+            with self.db.tx():
+                self.drop_repo(repo, "the repository moved to another owner")
+                self.db.run("DELETE FROM repos WHERE id = ? AND account_id = ?", repo, old)
 
     def drop_repo(self, repo_id: int, reason: str) -> None:
         self.queue.cancel(repo_id, None, reason)
@@ -172,30 +193,37 @@ class Service:
                     "updated = excluded.updated", repo_id, pull["number"], str(pull["title"])[:300],
                     pull["user"]["id"], pull["user"]["login"], state, pull["head"]["sha"], time.time())
 
+    def approve(self, repo_id: int, pull: dict) -> None:
+        """Someone with write access asked for a review of this commit, so its code may run. The next commit's may not."""
+        with self.db.tx():
+            self.save_pull(repo_id, pull)
+            self.db.run("UPDATE pulls SET approved_sha = head_sha WHERE repo_id = ? AND number = ?", repo_id, pull["number"])
+
     def check_access(self, account, repo) -> int:
         """The installation that gives the app access to this repository."""
         if account["delete_after"] is not None:
-            raise Refusal("This account is being deleted.", quiet=True)
+            raise NoAccess("This account is being deleted.", quiet=True)
         installation = self.installation(account["id"])
         if not repo["active"] or installation is None:
-            raise Refusal("The app has no access to this repository.", quiet=True)
+            raise NoAccess("The app has no access to this repository.", quiet=True)
         return installation
 
     def admit(self, account, repo, pull: dict, cause: str, now: float) -> None:
         """Raises a Refusal unless this pull request may be reviewed now. The worker asks again before it starts."""
         self.check_access(account, repo)
+        settings, asked = settings_of(account), cause.startswith(ASKED)
+        if from_fork(repo, pull):  # another run of old proofs runs the fork's code just the same
+            if settings["outside_forks"] == "never":
+                raise Refusal("Pull requests from forks are not reviewed.", quiet=not asked)
+            if settings["outside_forks"] == "ask" and self.db.value(
+                    "SELECT approved_sha AS v FROM pulls WHERE repo_id = ? AND number = ?", repo["id"],
+                    pull["number"]) != pull["head"]["sha"]:
+                raise Refusal("This pull request comes from a fork. Someone with write access can start the review of this "
+                              "commit with a comment that says `/nonslop review`.")
         if cause in RECHECKS:
             return
-        if not cause.startswith(ASKED):
-            settings = settings_of(account)
-            outside = (pull["head"].get("repo") or {}).get("id") != repo["id"]
-            if pull.get("draft") and not settings["drafts"]:
-                raise Refusal("Drafts are not reviewed.", quiet=True)
-            if outside and settings["outside_forks"] == "never":
-                raise Refusal("Pull requests from forks are not reviewed.", quiet=True)
-            if outside and settings["outside_forks"] == "ask":
-                raise Refusal("This pull request comes from a fork. Someone with write access can start the review "
-                              "with a comment that says `/nonslop review`.")
+        if pull.get("draft") and not settings["drafts"] and not asked:
+            raise Refusal("Drafts are not reviewed.", quiet=True)
         self.check_seat(account, repo, pull["user"])
         self.key_source(account, now)
 
@@ -226,10 +254,13 @@ class Service:
                 self.admit(account, repo, pull, cause, now)
                 if cause not in RECHECKS:
                     self.check_day(account, now)
+            except NoAccess:
+                return None
             except Refusal as refusal:
-                if refusal.quiet:
-                    return None
-                self.db.insert("reviews", **review, state="skipped", reason=refusal.reason, finished=now)
+                if cause == "merge" or refusal.quiet and not self.open_bugs(repo_id, pull["number"]):
+                    return None  # with an open bug the new commit needs a check too, or the bug would seem to be gone
+                self.db.insert("reviews", **review, state="skipped", reason=refusal.reason, finished=now,
+                               open_bugs=still_open(self.db, repo_id, pull["number"]))
                 self.queue.add("publish", account["id"], repo_id, pull["number"], review["id"])
                 return review["id"]
             self.db.insert("reviews", **review, state="queued")
@@ -294,8 +325,6 @@ class Service:
             self.apply_rechecks(review["repo_id"], review["pr"], head, verdicts)
             muted = {row["fingerprint"] for row in self.db.all(
                 "SELECT fingerprint FROM bugs WHERE repo_id = ? AND false_alarm = 1", review["repo_id"])}
-            if review["cause"] == "merge":
-                self.ship(review["repo_id"], review["pr"])
             unproven = []
             for finding in report.found:
                 if finding["fingerprint"] in muted:
@@ -304,9 +333,11 @@ class Service:
                     self.save_bug(review, finding, now)
                 else:
                     unproven.append({key: finding[key] for key in ("title", "severity", "file", "line", "why")})
-            self.db.run("UPDATE reviews SET state = 'done', unproven = ?, notes = ?, reason = ?, seconds = ?, finished = ? "
-                        "WHERE id = ?", json.dumps(unproven), json.dumps(report.notes), report.stopped or None, seconds, now,
-                        review["id"])
+            self.db.run("UPDATE reviews SET state = 'done', unproven = ?, notes = ?, reason = ?, seconds = ?, finished = ?, "
+                        "open_bugs = ? WHERE id = ?", json.dumps(unproven), json.dumps(report.notes), report.stopped or None,
+                        seconds, now, still_open(self.db, review["repo_id"], review["pr"]), review["id"])
+            if review["cause"] == "merge":
+                self.ship(review["repo_id"], review["pr"])
             self.queue.add("publish", review["account_id"], review["repo_id"], review["pr"], review["id"])
             self.queue.finish(job)
         return True
@@ -338,8 +369,8 @@ class Service:
                         int(wrong), actor if wrong else None, bug["id"])
             self.audit(bug["account_id"], actor, "false alarm" if wrong else "false alarm taken back",
                        f"{bug['file']}: {bug['title']}")
-            if latest := self.db.one("SELECT * FROM reviews WHERE repo_id = ? AND pr = ? AND state = 'done' "
-                                     "ORDER BY created DESC", bug["repo_id"], bug["pr"]):
+            if latest := self.db.one("SELECT * FROM reviews WHERE repo_id = ? AND pr = ? AND finished IS NOT NULL "
+                                     "AND cause <> 'merge' ORDER BY created DESC", bug["repo_id"], bug["pr"]):
                 self.queue.add("publish", latest["account_id"], latest["repo_id"], latest["pr"], latest["id"])
 
     def numbers(self, account_id: str, repos: set[int]) -> dict:

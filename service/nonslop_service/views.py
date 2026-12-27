@@ -8,7 +8,8 @@ from datetime import UTC, datetime
 from urllib.parse import quote, urlencode
 
 from . import VERSION, auth
-from .core import dollars
+from .core import RECHECKS, dollars
+from .render import outcome
 from .web import Request, Safe, html
 
 PLACEHOLDER = "Prices are placeholders until the operator has decided them."
@@ -26,8 +27,7 @@ ERRORS = {400: "That did not work", 403: "Not allowed", 404: "Nothing here", 405
 HINTS = {404: "The page does not exist, or your GitHub account has no access to it. If you just got access on GitHub, sign "
               "out and in again.",
          500: "The error is in the service's log. Try again in a minute."}
-REVIEW_STATES = {"queued": "Waiting", "running": "Running", "skipped": "Not reviewed", "cancelled": "Stopped",
-                 "failed": "Failed"}
+REVIEW_STATES = {"queued": "Waiting", "running": "Running"}
 CAUSES = {"opened": "pull request opened", "pushed": "new commit", "recheck": "new commit, earlier bugs only",
           "merge": "merged, earlier bugs only"}
 CODE = re.compile(r"`([^`\n]+)`")
@@ -231,11 +231,12 @@ def pager(to: str, params: dict[str, str], found: list, size: int, column: str =
 # Reviews and bugs
 
 def review_badge(review: dict, bugs: int) -> Safe:
-    if review["state"] != "done":
-        return badge(REVIEW_STATES[review["state"]], review["state"])
-    if bugs:
-        return badge(count(bugs, "bug"), "bad")
-    return badge("Unfinished", "failed") if review["reason"] else badge("No proven bugs", "good")
+    state = review["state"]
+    if state in REVIEW_STATES:
+        return badge(REVIEW_STATES[state], state)
+    said = outcome(state, bugs, review["cause"] in RECHECKS, state == "done" and bool(review["reason"]))
+    failed = state == "failed" or (state == "done" and review["reason"])
+    return badge(said.title, {"failure": "bad", "success": "good"}.get(said.conclusion, "failed" if failed else ""))
 
 
 def cause(review: dict) -> str:

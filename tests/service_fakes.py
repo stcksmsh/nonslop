@@ -122,7 +122,7 @@ class FakeGitHub(Fake):
         self.private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         self.pem = self.private.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL,
                                               serialization.NoEncryption()).decode()
-        self.next = 1000
+        self.next, self.bot = 1000, "nonslop-test[bot]"
         self.users: dict[str, dict] = {}
         self.repos: dict[int, dict] = {}
         self.installations: dict[int, dict] = {}
@@ -211,7 +211,8 @@ class FakeGitHub(Fake):
                                                  for repo in one["repos"]]}
 
     def comment_event(self, repo: dict, pull: dict, login: str, body: str) -> tuple[str, dict]:
-        return "issue_comment", self.event(repo, login, action="created", comment={"id": self.new(), "body": body},
+        return "issue_comment", self.event(repo, login, action="created", comment={
+            "id": self.new(), "body": body, "author_association": "NONE" if self.may(repo["id"], login) == "none" else "MEMBER"},
                                            issue={"number": pull["number"], "pull_request": {"url": "x"}})
 
     def keep(self, event: str, payload: dict) -> str:
@@ -404,7 +405,7 @@ class FakeGitHub(Fake):
             for comment in body["comments"]:
                 if not self.in_diff(diff.get(comment["path"], ""), comment["line"]):
                     return 422, {"message": "Unprocessable Entity: line must be part of the diff"}
-        found.append({"id": self.new(), "user": {"login": "nonslop-test[bot]", "type": "Bot"}, **body})
+        found.append({"id": self.new(), "user": {"login": self.bot, "type": "Bot"}, **body})
         return 201, found[-1]
 
     @staticmethod

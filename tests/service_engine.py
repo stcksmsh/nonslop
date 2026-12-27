@@ -32,10 +32,10 @@ def main(span: str) -> int:
     if said.startswith("SLEEP"):
         time.sleep(float(said.split()[1]))
         said = "[]"
-    print(said)
     found = json.loads(said)
-    report = found if isinstance(found, dict) else {"findings": found}
-    return 1 if report["findings"] or not report.get("complete", True) else 0
+    report = {"complete": True, **(found if isinstance(found, dict) else {"findings": found})}
+    print(json.dumps(report))
+    return 1 if report["findings"] or not report["complete"] else 0
 
 
 if __name__ == "__main__":

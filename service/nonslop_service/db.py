@@ -101,7 +101,7 @@ CREATE TABLE payments (
   invoice TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
   since DOUBLE PRECISION NOT NULL, until DOUBLE PRECISION NOT NULL, cents BIGINT NOT NULL);
 CREATE INDEX payments_account ON payments (account_id, until);
-ALTER TABLE bugs ADD COLUMN resolved_by TEXT;
+ALTER TABLE reviews ADD COLUMN open_bugs TEXT;
 ALTER TABLE pulls ADD COLUMN approved_sha TEXT;
 """
 MIGRATIONS = (FIRST, SECOND)

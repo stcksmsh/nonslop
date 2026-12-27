@@ -9,7 +9,9 @@ from .crypto import digest
 
 log = logging.getLogger(__name__)
 COMMAND = re.compile(r"/nonslop\s+(review|stop|false-alarm|help)\b[ \t]*(\S*)")
-MAX_WAITING_COMMANDS = 20
+MAX_WAITING_COMMANDS = 20  # for one repository
+MAX_WAITING_EACH = 3  # for one person there
+INSIDERS = ("OWNER", "MEMBER", "COLLABORATOR")
 OPENS = ("opened", "reopened", "ready_for_review")
 BY = "GitHub"
 
@@ -29,6 +31,13 @@ def receive(service: Service, event: str, delivery: str, body: bytes | str) -> s
     except ValueError as error:
         raise BadPayload("not JSON") from error
     db, mark = service.db, digest(json.dumps(payload, sort_keys=True))
+    if event in HANDLERS:
+        try:
+            if installed := payload.get("installation"):
+                named = [*(payload.get("repositories") or ()), *(payload.get("repositories_added") or ())]
+                service.take_over(int(installed["id"]), named + [one for one in (payload.get("repository"),) if one])
+        except (KeyError, TypeError, AttributeError, ValueError) as error:
+            raise BadPayload(f"{event}: missing or wrong field {error}") from error
     with db.tx():
         if db.one("SELECT digest FROM deliveries WHERE digest = ? OR delivery = ?", mark, delivery):
             return "repeat"
@@ -64,14 +73,17 @@ def known_repo(service: Service, payload: dict) -> int | None:
     if account is None:
         return None
     service.save_repo(account, payload["repository"])
-    return int(payload["repository"]["id"])
+    return service.db.value("SELECT id AS v FROM repos WHERE id = ? AND account_id = ?", int(payload["repository"]["id"]),
+                            account)
 
 
 def on_installation(service: Service, payload: dict) -> None:
     db, action, installation = service.db, payload["action"], int(payload["installation"]["id"])
-    row = db.one("SELECT account_id FROM installations WHERE id = ?", installation)
+    row = db.one("SELECT account_id, state FROM installations WHERE id = ?", installation)
     if action in ("deleted", "suspend"):
         if row is None:
+            if action == "deleted":  # what is said of it later happened before, and must not bring it back
+                db.put(gone(installation), str(time.time()))
             return
         db.run("UPDATE installations SET state = ? WHERE id = ?", "deleted" if action == "deleted" else "suspended",
                installation)
@@ -79,8 +91,8 @@ def on_installation(service: Service, payload: dict) -> None:
         if action == "deleted" and service.installation(row["account_id"]) is None:
             service.schedule_deletion(row["account_id"], BY, GRACE_DAYS)
         return
-    if db.get(gone(installation)):
-        return
+    if db.get(gone(installation)) or (row and row["state"] not in ("active", "suspended" if action == "unsuspend" else "")):
+        return  # an old delivery: GitHub gives an app that is added again a new number
     account = service.save_account(payload["installation"]["account"])
     db.run("INSERT INTO installations (id, account_id, state, created) VALUES (?, ?, 'active', ?) "
            "ON CONFLICT (id) DO UPDATE SET state = 'active'", installation, account, time.time())
@@ -127,16 +139,22 @@ def on_pull_request(service: Service, payload: dict) -> None:
         service.request_review(repo, pull, "opened")
 
 
-def ask(service: Service, payload: dict, number: int, login: str, verb: str, word: str = "") -> None:
-    """Queues what a person asked for. The worker asks GitHub whether they may write to the repository first."""
-    repo = known_repo(service, payload)
+def ask(service: Service, repo: int | None, number: int, login: str, verb: str, word: str = "", insider: bool = True) -> None:
+    """Queues what a person asked for. The worker asks GitHub whether they may write to the repository first.
+
+    `insider` is false for people GitHub does not count to the repository. They have a limit of their own, so that they
+    cannot take the place of those who may ask.
+    """
     if repo is None:
         return
-    waiting = service.db.value("SELECT COUNT(*) AS v FROM jobs WHERE repo_id = ? AND kind = 'command' "
-                               "AND state = 'queued'", repo)
-    if waiting < MAX_WAITING_COMMANDS:
-        account = service.db.value("SELECT account_id AS v FROM repos WHERE id = ?", repo)
-        service.queue.add("command", account, repo, int(number), verb=verb, word=word[:60], login=login)
+    waiting = [json.loads(row["payload"]) for row in service.db.all(
+        "SELECT payload FROM jobs WHERE repo_id = ? AND kind = 'command' AND state = 'queued'", repo)]
+    if sum(one["login"] == login for one in waiting) >= MAX_WAITING_EACH or \
+            sum(one["insider"] == insider for one in waiting) >= MAX_WAITING_COMMANDS:
+        return
+    seen = service.db.value("SELECT head_sha AS v FROM pulls WHERE repo_id = ? AND number = ?", repo, int(number))
+    account = service.db.value("SELECT account_id AS v FROM repos WHERE id = ?", repo)
+    service.queue.add("command", account, repo, int(number), verb=verb, word=word[:60], login=login, insider=insider, head=seen)
 
 
 def on_issue_comment(service: Service, payload: dict) -> None:
@@ -144,7 +162,8 @@ def on_issue_comment(service: Service, payload: dict) -> None:
     if payload["action"] != "created" or not issue.get("pull_request") or sender.get("type") == "Bot":
         return
     if match := COMMAND.match(str(payload["comment"]["body"]).lstrip()):
-        ask(service, payload, issue["number"], sender["login"], match[1], match[2])
+        ask(service, known_repo(service, payload), issue["number"], sender["login"], match[1], match[2],
+            payload["comment"].get("author_association") in INSIDERS)
 
 
 def on_check(service: Service, payload: dict) -> None:
@@ -154,8 +173,9 @@ def on_check(service: Service, payload: dict) -> None:
     app = service.github.app()
     check = payload.get("check_run") or payload["check_suite"]
     if app and str(check["app"]["id"]) == app.id:
-        for pull in check["pull_requests"][:5]:
-            ask(service, payload, pull["number"], payload["sender"]["login"], "review")
+        repo = known_repo(service, payload)
+        for pull in check["pull_requests"][:MAX_WAITING_EACH]:
+            ask(service, repo, pull["number"], payload["sender"]["login"], "review")
 
 
 def on_authorization(service: Service, payload: dict) -> None:

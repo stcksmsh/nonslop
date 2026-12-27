@@ -301,6 +301,8 @@ def github_hook(site: Site, request: Request) -> Response:
                                   request.headers.get("x-github-delivery", ""), body)
     except webhooks.BadPayload as error:
         raise Http(400, str(error)) from error
+    except ApiError as error:  # nothing is recorded, so the delivery is fetched again later
+        raise Http(503, "GitHub could not be asked about this delivery.") from error
     return Response(json.dumps({"result": result}), type=JSON)
 
 

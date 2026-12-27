@@ -11,7 +11,7 @@ from . import findings, maintenance, render, webhooks
 from .api import ApiError
 from .billing import load_billing
 from .config import micros
-from .core import ASKED, RECHECKS, Refusal, Service
+from .core import ASKED, RECHECKS, Refusal, Service, from_fork
 from .db import settings_of
 from .gateway import issue_token, revoke_tokens
 from .runner import RunFailed, Runner, Stopped
@@ -179,23 +179,20 @@ class Worker:
 
     def verdict(self, review, bugs: list[dict], fixed: int) -> tuple[str, str, str]:
         """The check's conclusion, title and text."""
-        if review["state"] == "cancelled":
-            return "cancelled", "Review stopped", f"This review was stopped: {review['reason']}."
-        if review["state"] == "skipped":
-            return "neutral", "Not reviewed", review["reason"]
-        if review["state"] != "done":
-            return "neutral", "The review could not run", \
-                f"{review['reason']} This says nothing about the pull request. `/nonslop review` starts it again."
-        if review["cause"] in RECHECKS:
-            title = f"{render.count(len(bugs), 'earlier bug')} still there" if bugs else "No earlier bug is left"
-            return ("failure" if bugs else "neutral"), title, \
-                (f"{render.summary(bugs, [], fixed) if bugs else 'The proofs of the earlier bugs pass now.'}\n\nReviews on "
-                 "every push are turned off, so nobody looked for new bugs. `/nonslop review` does.")
-        stopped = review["reason"] or ""
-        text = render.summary(bugs, json.loads(review["unproven"]), fixed, stopped, json.loads(review["notes"]))
-        if stopped and not bugs:
-            return "neutral", "The review did not finish", text
-        return ("failure" if bugs else "success"), render.headline(bugs), text
+        recheck, reason = review["cause"] in RECHECKS, review["reason"] or ""
+        done = review["state"] == "done"
+        said = render.outcome(review["state"], len(bugs), recheck, done and bool(reason))
+        if done and recheck:
+            text = (f"{render.summary(bugs, [], fixed) if bugs else 'The proofs of the earlier bugs pass now.'}\n\nThis was "
+                    "only another run of the earlier bugs' proofs: nobody looked for new bugs. `/nonslop review` does.")
+        elif done:
+            text = render.summary(bugs, json.loads(review["unproven"]), fixed, reason, json.loads(review["notes"]))
+        else:
+            text = {"cancelled": f"This review was stopped: {reason}.", "skipped": reason}.get(
+                review["state"], f"{reason} This says nothing about the pull request. `/nonslop review` starts it again.")
+            if bugs:
+                text += f"\n\nProven before, and nothing shows yet that it is fixed:\n\n{render.listing(bugs)}"
+        return said.conclusion, said.title, text
 
     def publish(self, job: dict) -> None:
         """Brings the pull request in line with the database. Every step may be repeated, so a crash posts nothing twice."""
@@ -240,7 +237,11 @@ class Worker:
             return
         if asked["verb"] == "review":
             pull = self.github.pull(reader, repo["name"], job["pr"])
-            if pull["state"] == "open":
+            if pull["state"] == "open" and from_fork(repo, pull) and asked["head"] not in (None, pull["head"]["sha"]):
+                answer = ("A newer commit came in after this was asked, and it comes from a fork. If its code may run too, "
+                          "say `/nonslop review` again.")
+            elif pull["state"] == "open":
+                self.service.approve(repo["id"], pull)
                 self.service.request_review(repo["id"], pull, ASKED + asked["login"])
         elif asked["verb"] == "stop":
             self.queue.cancel(repo["id"], job["pr"], f"{asked['login']} stopped it")

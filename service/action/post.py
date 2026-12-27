@@ -24,15 +24,24 @@ def marker(bug: dict) -> str:
     return f"<!-- nonslop:bug:{bug['fingerprint']} -->"
 
 
+class Poster(PullRequests):
+    def me(self, api: Api) -> str:
+        """The job's own token may not ask who it is. Another one, given as `github_token`, may."""
+        try:
+            return str(api.call("GET", "/user")["login"])
+        except ApiError as error:
+            if error.status != 403:
+                raise
+            return "github-actions[bot]"
+
+
 def said_before(pulls: PullRequests, api: Api, name: str, number: int) -> str:
-    """All that bots wrote on this pull request. Others could fake a marker to keep a bug from being posted."""
     return "\n".join(item.get("body") or "" for kind in ("comments", "reviews")
-                     for item in pulls.written(api, f"/repos/{checked_name(name)}/pulls/{number}/{kind}")
-                     if (item.get("user") or {}).get("type") == "Bot")
+                     for item in pulls.written(api, f"/repos/{checked_name(name)}/pulls/{number}/{kind}"))
 
 
 def comment(bugs: list[dict]) -> None:
-    env, pulls = os.environ, PullRequests()
+    env, pulls = os.environ, Poster()
     number = int(json.loads(Path(env["GITHUB_EVENT_PATH"]).read_text())["pull_request"]["number"])
     api = Api(env.get("GITHUB_API_URL") or "https://api.github.com", HEADERS | {"Authorization": f"Bearer {env['TOKEN']}"})
     name, head = env["GITHUB_REPOSITORY"], env["HEAD"]
@@ -50,15 +59,17 @@ def main() -> int:
         return 1
     bugs = [one for one in report.found if one["proof"]["status"] != "unproven"]
     guesses = [one for one in report.found if one["proof"]["status"] == "unproven"]
+    said, failing = render.outcome("done", len(bugs), stopped=bool(report.stopped)), env.get("FAIL") == "true"
     if env.get("GITHUB_STEP_SUMMARY"):
-        blocks = [f"## {render.headline(bugs)}", render.summary(bugs, guesses, stopped=report.stopped,
+        blocks = [f"## {said.title}", render.summary(bugs, guesses, stopped=report.stopped,
                   notes=list(report.notes)), *map(render.finding_body, bugs)]
         with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
             out.write("\n\n".join(blocks)[:300_000] + "\n")
     if report.stopped:
-        say("warning", f"The review did not finish: {report.stopped}. What it found until then is shown.")
-    if not bugs:
-        return 0
+        say("warning" if bugs or not failing else "error",
+            f"The review did not finish: {report.stopped}. What it found until then is shown.")
+    if not bugs:  # an Action has no third colour, so a review that did not finish counts as failed
+        return 1 if failing and said.conclusion != "success" else 0
     if env.get("COMMENT") == "true":
         try:
             comment(bugs)
@@ -66,8 +77,7 @@ def main() -> int:
             say("error", f"GitHub refused the comments ({error}). The job needs the permission pull-requests: write. "
                          "The findings are in the job's summary.")
             return 1
-    failing = env.get("FAIL") == "true"
-    say("error" if failing else "warning", f"{render.headline(bugs)}. The job's summary lists them.")
+    say("error" if failing else "warning", f"{said.title}. The job's summary lists them.")
     return 1 if failing else 0
 
 

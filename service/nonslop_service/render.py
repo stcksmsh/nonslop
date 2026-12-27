@@ -6,6 +6,7 @@ make links or load pictures.
 import re
 import shlex
 from collections.abc import Callable
+from typing import NamedTuple
 
 LIMIT = 60_000
 SPECIAL = re.compile(r"([\\*_{}\[\]()#!|~<>&$])")
@@ -63,8 +64,29 @@ def finding_body(finding: dict, footer: str = "") -> str:
     return "\n\n".join(filter(None, [*blocks, footer]))
 
 
-def headline(bugs: list[dict]) -> str:
-    return count(len(bugs), "proven bug") if bugs else "No proven bugs"
+class Outcome(NamedTuple):
+    conclusion: str  # as GitHub's checks name it
+    title: str
+
+
+def outcome(state: str, bugs: int, recheck: bool = False, stopped: bool = False) -> Outcome:
+    """What an ended review says about its pull request, everywhere: comment, check, dashboard and Action.
+
+    A bug that was proven keeps failing until a run shows it fixed, whatever became of the review. Only a whole review
+    that looked for bugs and finished may give an all-clear.
+    """
+    done = state == "done"
+    if bugs:
+        return Outcome("failure", count(bugs, "proven bug") if done and not recheck else
+                       f"{count(bugs, 'earlier bug')} still there" if done else f"{count(bugs, 'earlier bug')} not shown fixed")
+    if done and stopped:
+        return Outcome("neutral", "The review did not finish")
+    if done and recheck:
+        return Outcome("neutral", "No earlier bug is left")
+    if done:
+        return Outcome("success", "No proven bugs")
+    return {"cancelled": Outcome("cancelled", "Review stopped"), "skipped": Outcome("neutral", "Not reviewed")}.get(
+        state, Outcome("neutral", "The review could not run"))
 
 
 def place(bug: dict) -> str:
@@ -79,7 +101,8 @@ def listing(bugs: list[dict], most: int = 40) -> str:
 def summary(bugs: list[dict], unproven: list[dict], fixed: int = 0, stopped: str = "", notes: list[str] | None = None) -> str:
     """The text of the check: what is proven now, what got fixed, and what the engine suspects but could not prove."""
     blocks = [f"This review did not finish: {prose(stopped)}. What is below was finished."] if stopped else []
-    blocks.append(listing(bugs) if bugs else "Nothing in this pull request could be shown to break.")
+    blocks.append(listing(bugs) if bugs else "No bug was proven until then." if stopped else
+                  "Nothing in this pull request could be shown to break.")
     if fixed:
         blocks.append(f"{count(fixed, 'earlier bug')} of this pull request no longer {'fails' if fixed == 1 else 'fail'}.")
     if unproven:
@@ -91,7 +114,7 @@ def summary(bugs: list[dict], unproven: list[dict], fixed: int = 0, stopped: str
 def review(bugs: list[dict], lines: dict[str, set[int]], marker: str,
            footer: Callable[[dict], str]) -> tuple[str, list[dict]]:
     """The review's text and its inline comments. A bug on a line GitHub takes no comment on goes into the text."""
-    inline, text = [], [f"**{headline(bugs)}** in this pull request. Each one comes with a command that shows it."]
+    inline, text = [], [f"**{count(len(bugs), 'proven bug')}** in this pull request. Each one comes with a command that shows it."]
     left = 0
     for bug in bugs:
         body = finding_body(bug, footer(bug))

@@ -79,6 +79,20 @@ class GitHub(PullRequests):
 
     # One repository
 
+    def me(self, api: Api) -> str:
+        return f"{self.need_app().slug}[bot]"
+
+    def reaches(self, installation: int, repo: int) -> bool:
+        """Whether the app has this repository through this installation at this moment."""
+        try:
+            self.as_app().call("POST", f"/app/installations/{int(installation)}/access_tokens",
+                               body={"repository_ids": [repo], "permissions": {"metadata": "read"}})
+        except ApiError as error:
+            if error.status in (403, 404, 422):
+                return False
+            raise
+        return True
+
     def token(self, installation: int, repo: int, **permissions: str) -> str:
         """A token for one repository with only the named permissions; kept in memory until five minutes before its end."""
         key = (installation, repo, *sorted(permissions.items()))

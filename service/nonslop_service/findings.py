@@ -95,7 +95,7 @@ def parse(raw: object) -> Report:
     found = {item["fingerprint"]: item for item in map(one, listed[:MAX_FINDINGS])}
     ordered = sorted(found.values(), key=lambda item: SEVERITIES.index(item["severity"]))
     if not isinstance(raw, dict):
-        return Report(ordered)
-    stopped = "" if raw.get("complete", True) else text(raw.get("stopped") or "it ended early", 300)
+        return Report(ordered, "it did not say that it finished")
+    stopped = "" if raw.get("complete") is True else text(raw.get("stopped") or "it did not say that it finished", 300)
     notes = raw.get("notes")
     return Report(ordered, stopped, tuple(text(note, 500) for note in notes[:20]) if isinstance(notes, list) else ())
