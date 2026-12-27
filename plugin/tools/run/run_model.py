@@ -162,11 +162,11 @@ class Job:
     say: Callable[[str], None]
 
 
-def end_leftovers(run_id: str) -> int:
+def end_leftovers(value: str, variable: str = RUN_VARIABLE) -> int:
     """Stop the model programs a killed run left behind: they go on spending, and writing to a folder nobody reads.
     Only where /proc shows which run a process belongs to; elsewhere they end by themselves."""
     stopped = 0
-    mark = f"{RUN_VARIABLE}={run_id}".encode()
+    mark = f"{variable}={value}".encode()
     for folder in Path("/proc").glob("[0-9]*"):
         with contextlib.suppress(OSError, ValueError):
             pid = int(folder.name)

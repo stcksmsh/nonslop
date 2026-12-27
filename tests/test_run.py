@@ -204,8 +204,8 @@ def test_several(work: Path) -> None:
     loud = {"greet.py": GOOD["greet.py"].replace('return f"hello {name}"', 'return shout(f"hello {name}")'),
             "test_greet.py": GOOD["test_greet.py"].replace("'hello bo'", "'HELLO BO!'")}
     case = Case(work, {"planner": [plans(change(), second, third)], "reviewer": [{**reviews(), "repeat": True}], "builder": [
-        builds(**{"for": "Add a shout"}), builds(files, "Add a whisper function", **{"for": "Add a whisper"}),
-        builds(loud, "Use the shout function", **{"for": "Use the shout"})]})
+        {**builds(), "for": "Add a shout"}, {**builds(files, "Add a whisper function"), "for": "Add a whisper"},
+        {**builds(loud, "Use the shout function"), "for": "Use the shout"}]})
     out = case.run("make it loud and quiet")
     branches = git(case.repo, "branch", "--format=%(refname:short)").split()
     check("independent changes get a branch each and a dependent one waits", out.returncode == 1 and branches == [

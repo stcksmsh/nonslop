@@ -17,14 +17,16 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 RUN = ROOT / "plugin" / "tools" / "run"
-ROLES = (("You plan one request", "planner"), ("You make one change", "builder"))
+ROLES = (("You plan one request", "planner"), ("You make one change", "builder"), ("Make the change below", "plain"),
+         ("/nonslop:coordinator", "workflow"))
 
 # The command without the wait for a quiet machine, which the other test files would keep it in.
 PROGRAM = f"""import sys
 sys.path[:0] = [{str(RUN)!r}, {str(RUN.parents[1] / "scripts")!r}]
 import gate
 gate.evaluate = lambda path: 0
-import run_cli
+import run_cli, run_replay
+run_replay.RUN = [sys.executable, sys.argv[0]]
 sys.exit(run_cli.cmd_run(sys.argv[1:]))
 """
 

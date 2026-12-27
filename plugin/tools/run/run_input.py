@@ -48,12 +48,12 @@ def ask_github(main: Path, path: str) -> dict | list:
     try:
         done = subprocess.run(["gh", "api", path], cwd=main, capture_output=True, text=True, timeout=60, check=False)
         if done.returncode != 0:
-            raise Stop(f"the issue could not be read from GitHub: {done.stderr.strip()[-300:]}")
+            raise Stop(f"GitHub could not be asked: {done.stderr.strip()[-300:]}")
         return json.loads(done.stdout)
     except FileNotFoundError:
-        raise Stop("reading an issue takes GitHub's `gh` program, which is not installed. Paste its text instead") from None
+        raise Stop("reading from GitHub takes its `gh` program, which is not installed. Give the text instead") from None
     except (subprocess.TimeoutExpired, json.JSONDecodeError) as error:
-        raise Stop(f"the issue could not be read from GitHub: {error}") from None
+        raise Stop(f"GitHub could not be asked: {error}") from None
 
 
 def issue(main: Path, repo: str, number: int) -> dict:
