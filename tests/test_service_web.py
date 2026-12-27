@@ -236,8 +236,8 @@ def test_settings(work: Path) -> None:
     row = site.account("olga")
     check("it is sealed, and no page shows it", key not in str(dict(row)) and row["model_key"].startswith("v1.") and
           key not in olga.text and row["model_key_hint"] in olga.text)
-    with (site.config.data / "service.db").open("rb") as raw:
-        check("nor does the database file", key.encode() not in raw.read())
+    held = b"".join(path.read_bytes() for path in site.config.data.glob("service.db*"))  # none on Postgres
+    check("nor does the database file", key.encode() not in held and (held or site.config.database_url))
     olga.get("/a/olga/export.json")
     check("nor the export", key not in olga.text and row["model_key"] not in olga.text and json.loads(olga.text))
     site.github.user("mallory")

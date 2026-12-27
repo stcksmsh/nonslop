@@ -224,6 +224,45 @@ def test_chores(work: Path) -> None:
     site.close()
 
 
+def test_many_processes(work: Path) -> None:
+    """Several processes start and take jobs at the same moment: the tables are made once and each job runs once."""
+    from service.nonslop_service.db import Database
+    from service.nonslop_service.jobs import Queue
+    site = Site(work)
+    fresh = work / "fresh.db"
+    url = site.config.database_url
+    if url:
+        site.db.run("CREATE SCHEMA fresh")
+        url += "?options=-csearch_path%3Dfresh"
+    ready: list[int] = []
+    taken: list[str] = []
+    gate = threading.Barrier(6)
+
+    def begin() -> None:
+        gate.wait(30)
+        one = Database(fresh, url)
+        one.migrate()
+        one.close()
+        ready.append(1)
+        queue = Queue(site.config, Database(site.config.data / "service.db", site.config.database_url))
+        gate.wait(30)
+        while job := queue.claim(("command",)):
+            taken.append(job["id"])
+        queue.db.close()
+
+    site.project()
+    account = site.account("olga")["id"]
+    made = [site.service.queue.add("command", account, 1, n) for n in range(60)]
+    threads = [threading.Thread(target=begin) for _ in range(6)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(60)
+    check("no process fails at the start", len(ready) == 6, len(ready))
+    check("every job is taken once", sorted(taken) == sorted(made), (len(taken), len(made)))
+    site.close()
+
+
 def test_worker_waits_for_docker(work: Path) -> None:
     """A host that cannot run reviews must not use up their attempts, and says what is wrong."""
     from dataclasses import replace
