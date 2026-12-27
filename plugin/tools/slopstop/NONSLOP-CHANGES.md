@@ -597,7 +597,8 @@ lines only and say nothing about a file they cannot parse.
 
 `advice.py`: new. Drops the matches of an advisory that people left as they were (a smoke test without an
 assertion, `|| true` after `grep`, a `placeholder` attribute, a file that was large before, a file whose header
-says a tool wrote it), joins repeated ruff advice in a file into one line with the command that fixes it, and
+says a tool wrote it), joins repeated ruff advice in a file into one line with the command that fixes it, and the
+new dependencies of one manifest into one line, and
 puts the rules people act on first, so that a cut at `max_findings` loses the least. It is never given a
 blocking finding to drop. `unknown-attribute` stays silent on a line where pyright already reports the name.
 

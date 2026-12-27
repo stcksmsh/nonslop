@@ -2968,6 +2968,11 @@ def advice_checks(check, slop, kit: Path) -> None:
     told = [(f.rule, f.line) for f in slop.judged_advice(twice, {}, kit, {})]
     check("a missing name is reported once when the type checker reports it too",
           told == [("pyright:reportAttributeAccessIssue", 1), ("unknown-attribute", 2)], str(told))
+    new = [slop.Finding("dependency-added", file, n, f"new dependency `{name}`", sev="warn", text=name)
+           for file, n, name in (("Cargo.toml", 3, "serde"), ("Cargo.toml", 4, "tokio"), ("package.json", 9, "zod"))]
+    told = [(f.msg, f.line, f.also) for f in advice.joined(new)]
+    check("the new dependencies of one manifest are one advisory",
+          told == [("new dependencies `serde`, `tokio`", 3, [4]), ("new dependency `zod`", 9, [])], str(told))
 
 
 def diff_checks(check, slop, kit: Path) -> None:

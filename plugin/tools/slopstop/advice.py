@@ -220,8 +220,8 @@ REPEATS = 3
 
 def joined(findings: list) -> list:
     """`findings` with repeats of lint advice in one file as one finding, because each is one decision and one
-    command: every style code that ruff can fix itself together, any other code from three times on. `also`
-    keeps the other lines."""
+    command: every style code that ruff can fix itself together, any other code from three times on. So are the
+    new dependencies of one manifest. `also` keeps the other lines."""
     groups: dict[tuple[str, str], list] = {}
 
     def key(f) -> tuple[str, str]:
@@ -230,9 +230,18 @@ def joined(findings: list) -> list:
     for f in findings:
         if f.tool == "ruff" and f.sev == "warn":
             groups.setdefault(key(f), []).append(f)
+        elif f.rule == "dependency-added" and f.sev == "warn":
+            groups.setdefault((f.rule, f.file), []).append(f)
     out = []
     for f in findings:
         same = groups.get(key(f), []) if f.sev == "warn" else []
+        if f.rule == "dependency-added" and len(same) > 1:
+            if f is same[0]:
+                f.also = [x.line for x in same[1:]]
+                f.msg = f"new dependencies {', '.join(f'`{x.text}`' for x in same)}"
+                f.hint = "each is the owner's call: name them in your report, or reuse what is there"
+                out.append(f)
+            continue
         if len(same) < (2 if fixes_itself(f) else REPEATS):
             out.append(f)
         elif f is same[0]:
