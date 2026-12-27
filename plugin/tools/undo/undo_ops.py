@@ -6,20 +6,26 @@ import hashlib
 import os
 import re
 import shutil
+import sqlite3
 import time
 from fnmatch import fnmatch
 
 import undo_git
-from undo_databases import is_server_path, server_name
-from undo_plan import Plan, Planner
-from undo_restore import Restore, RestoreError, dress
+import undo_sqlite
+from undo_databases import Change as DatabaseChange
+from undo_databases import is_server_path, plan_text, server_name
+from undo_plan import UNITS, Plan, Planner
+from undo_restore import Restore, RestoreError, explain
 from undo_steps import Recorder, history, ids_in
-from undo_store import ABSENT, Change, Entry, Step, StoreError
+from undo_store import Change, Entry, Step, StoreError
 
 SECRET_NAMES = (".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa*", "id_ed25519*", "id_ecdsa*", ".netrc",
                 ".npmrc", ".pypirc", "credentials*", "*secret*")
 DIFF_LIMIT = 1 << 20
-ACTIVE = 600.0
+FAILURES = (RestoreError, StoreError, OSError, sqlite3.Error, undo_sqlite.Locked)
+
+
+Move = tuple[str, Entry | None, Entry | None]
 
 
 class Refused(Exception):
@@ -29,7 +35,7 @@ class Refused(Exception):
 def step_facts(step: Step, count: int) -> dict:
     return {"id": step.id, "session": step.session, "lane": step.lane, "tool": step.tool, "summary": step.summary,
             "started": step.started, "ended": step.ended, "state": step.state, "note": step.note, "changed": count,
-            "target": step.target if step.tool in ("undo", "redo") else ""}
+            "target": step.target.partition("|")[0] if step.tool in ("undo", "redo") else ""}
 
 
 def word(old: Entry | None, new: Entry | None) -> str:
@@ -196,16 +202,18 @@ class Operations:
         self.refresh()
         step, verb = self.target(request)
         plan = self.plan(step, request)
-        self.store.begin()
-        self.store.commit()
+        self.store.commit()     # what the plan merged is kept, so that the undo finds the same
         return self.describe(step, verb, plan)
 
     def describe(self, step: Step, verb: str, plan: Plan) -> dict:
         seal = hashlib.sha256()
         actions = []
         for action in plan.actions:
-            seal.update(repr((action.path, action.now and action.now[1:], action.then and (
-                action.then.kind, action.then.mode, action.then.content))).encode("utf-8", "surrogateescape"))
+            then = action.then and (action.then.kind, action.then.mode, action.then.content)
+            # A database that an application is writing to is never twice the same; its state now is kept for a redo.
+            unit = (action.then or action.now).kind in UNITS
+            now = None if unit or action.now is None else action.now[1:]
+            seal.update(repr((action.path, now, then)).encode("utf-8", "surrogateescape"))
             actions.append({"path": action.path, "what": {"created": "bring back", "deleted": "remove",
                                                           "permissions": "permissions", "changed": "change back"}
                             [word(action.now, action.then)], "kind": (action.then or action.now).kind,
@@ -231,31 +239,78 @@ class Operations:
             return {**facts, "done": False}
         self.no_git_running(plan)
         started = time.monotonic()
-        partial = "*" if request.get("only") else ""
-        point = self.store.last_point()
-        stamp = time.strftime("%Y%m%d-%H%M%S")
-        self.store.begin()
-        number = self.store.add_step("", self.recorder.root, verb, "", f"{verb} of step {step.id}",
-                                     f"{step.id}{partial if verb == 'undo' else ''}", point)
-        self.store.commit()
-        folder = os.path.join(self.store.directory, "saved", f"{stamp}-step{number}")
+        paths = [action.path for action in plan.actions if is_server_path(action.path)]
         try:
-            facts["saved"] = self.save_copies(plan, folder)
-            notes = self.carry_out(plan, f"{stamp}-{number}", bool(request.get("force")))
-        except (RestoreError, StoreError, OSError) as error:
-            self.store.begin()
-            self.store.db.execute("DELETE FROM steps WHERE id=?", (number,))
-            self.store.commit()
+            with self.recorder.databases.hold(paths, bool(request.get("force"))) as change:
+                news = change.news()
+                if news:    # written since the plan: it goes into the ledger first, so that a redo brings it back
+                    for path, image in news:
+                        self.tree.note(path, image)
+                    self.tree.cut(self.recorder.who)
+                    plan = self.plan(step, request)
+                facts.update(self.carry_out(plan, step, verb, request, change))
+        except RestoreError as error:   # a server that cannot be reached or does not let go
             self.tree.noticed = None
-            raise Refused(f"nothing was undone: {error}. Everything is as it was before.") from error
-        moved = {action.path for action in plan.actions}
+            raise Refused(f"nothing was undone: {explain(error)}. Everything is as it was before.") from error
+        return {**facts, "done": True, "seconds": time.monotonic() - started}
+
+    def carry_out(self, plan: Plan, step: Step, verb: str, request: dict, change: DatabaseChange) -> dict:
+        """All of it, or none: files, then databases, then one ledger commit that makes the undo count."""
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        moves = [(a.path, a.now, a.then) for a in plan.actions if not is_server_path(a.path)]
+        servers = [(a.path, a.now, a.then) for a in plan.actions if is_server_path(a.path)]
+        gone = [] if request.get("only") else sorted(self.scope(step, request)) if verb == "undo" else [step.id]
+        number, restore = 0, None
+        try:
+            self.store.begin()
+            number = self.store.add_step("", self.recorder.root, verb, "", f"{verb} of step {step.id}",
+                                         f"{step.id}|{','.join(map(str, gone))}", self.store.last_point())
+            self.store.set("undo_databases", plan_text(servers) if servers else "")
+            saved = self.save_copies(plan, os.path.join(self.store.directory, "saved", f"{stamp}-step{number}"))
+            self.store.commit_to_disk()
+            change.prepare(servers)
+            remade = {path for path, now, then in moves if now is None or then is None}
+            restore = Restore(self.store, lambda path: self.stage_for(path, remade), f"{stamp}-{number}", number)
+            restore.run(moves, self.linked(moves), change.commit)
+            self.settle(number, moves, servers)
+        except FAILURES as error:
+            raise Refused(self.fall_back(error, number, restore, change)) from error
+        self.leftovers = restore
+        return {"saved": saved, "number": number, "notes": restore.notes + change.notes + self.check_refs(plan)}
+
+    def settle(self, number: int, moves: list[Move], servers: list[Move]) -> None:
+        for path, _, then in moves:
+            self.adopt(path, then)
+        for path, _, then in servers:
+            self.tree.note(path, then)
+        self.tree.collect()
+        self.recorder.follow_worktrees()
+        moved = {path for path, _, _ in (*moves, *servers)}
         who = self.recorder.who
-        after = self.tree.cut(lambda path, old, new: str(number) if path in moved else who(path, old, new))
+
+        def closing(point: int) -> None:
+            self.store.close_step(number, point, "done")
+            self.store.set("undo_databases", "")
+
+        self.tree.cut(lambda path, old, new: str(number) if path in moved else who(path, old, new), closing)
+
+    def fall_back(self, error: BaseException, number: int, restore: Restore | None, change: DatabaseChange) -> str:
+        """Takes everything back; returns what to tell the person."""
+        change.revert()
+        left = [f"the database {name}" for name in change.failed]
+        try:
+            if restore is not None:
+                restore.take_back()
+        except (RestoreError, OSError) as trouble:
+            left.append(explain(trouble))
+        self.tree.abandon()
         self.store.begin()
-        self.store.close_step(number, after, "done")
+        self.store.db.execute("DELETE FROM steps WHERE id=?", (number,))
+        self.store.set("undo_databases", "")
         self.store.commit()
-        return {**facts, "done": True, "number": number, "notes": notes + self.check_refs(plan),
-                "seconds": time.monotonic() - started}
+        if left:
+            return f"the undo failed ({explain(error)}) and not all of it could be taken back: {'; '.join(left)}"
+        return f"nothing was undone: {explain(error)}. Everything is as it was before."
 
     def no_git_running(self, plan: Plan) -> None:
         folders = {git[0] for action in plan.actions if (git := undo_git.split(action.path))}
@@ -274,7 +329,7 @@ class Operations:
             name = server_name(copy.path) if is_server_path(copy.path) else os.path.relpath(copy.path, root or os.sep)
             target = os.path.join(folder, copy.label, name)
             if is_server_path(copy.path):
-                self.recorder.databases.save_copy(copy.entry, target)
+                target = self.recorder.databases.export(copy.entry, target)
             else:
                 os.makedirs(os.path.dirname(target), mode=0o700, exist_ok=True)
                 if copy.entry.kind == "l":
@@ -285,27 +340,12 @@ class Operations:
             saved.append({"path": copy.path, "copy": target, "label": copy.label})
         return saved
 
-    def carry_out(self, plan: Plan, stamp: str, force: bool) -> list[str]:
-        moves = [(a.path, a.now, a.then) for a in plan.actions if not is_server_path(a.path)]
-        servers = [(a.path, a.now, a.then) for a in plan.actions if is_server_path(a.path)]
-        remade = {path for path, now, then in moves if now is None or then is None}
-        restore = Restore(self.store, lambda path: self.stage_for(path, remade), stamp)
-        with self.recorder.databases.prepare(servers, force) as change:
-            restore.run(moves, self.linked(moves), change.commit, change.revert)
-        for path, _, then in moves:
-            self.adopt(path, then)
-        for path, _, then in servers:
-            self.tree.note(path, then)
-        self.tree.collect()
-        self.recorder.follow_worktrees()
-        self.leftovers = restore
-        return restore.notes + change.notes
-
     leftovers: Restore | None = None
 
     def sweep_leftovers(self) -> None:
         """Deletes what the undo set aside. Done after the answer went out."""
         if self.leftovers:
+            self.store.commit_to_disk()     # until the ledger surely has the undo, a power cut needs the leftovers
             self.leftovers.sweep()
             self.leftovers = None
 
@@ -318,7 +358,7 @@ class Operations:
             top = os.path.dirname(top)
         return top
 
-    def linked(self, moves: list[tuple[str, Entry | None, Entry | None]]) -> dict[tuple[str, bytes], str]:
+    def linked(self, moves: list[Move]) -> dict[tuple[str, bytes], str]:
         wanted = {(then.link, then.content) for _, _, then in moves if then is not None and then.link}
         if not wanted:
             return {}
@@ -414,6 +454,3 @@ class Operations:
             while self.store.compact_one(0.2):
                 pass
         self.store.shrink()
-
-
-__all__ = ["ABSENT", "ACTIVE", "Operations", "Refused", "dress"]

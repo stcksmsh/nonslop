@@ -105,7 +105,6 @@ class Keeper:
         self.config_seen = self.config_stat()
         self.store = Store(directory)
         self.told: set[tuple[str, str]] = set()     # (session, warning) already shown
-        self.recovered = self.recover()
         limit = int(self.config["store_gb"] * 1e9)
         extra = [os.path.realpath(os.path.expanduser(os.path.join(root, path))) for path in self.config["extra"]]
         worktrees = [folder for folder in undo_git.linked_worktrees(root) if os.path.isdir(folder)]
@@ -114,6 +113,7 @@ class Keeper:
                          int(self.config["max_file_mb"] * 1e6), int(self.config["max_files"]), limit,
                          self.config["exclude"], [os.path.realpath(undo_client.state_home())])
         self.databases = Databases(self.store, self.tree, root, self.config)
+        self.recovered = self.recover()
         self.recorder = Recorder(self.store, self.tree, root, self.databases)
         self.holds = undo_hold.Holds(self.store)
         self.operations = Operations(self.recorder, self.config)
@@ -125,16 +125,22 @@ class Keeper:
 
     def recover(self) -> str:
         """Takes back an undo that a crash or power cut stopped half way."""
-        found = undo_restore.recover(self.store, os.path.join(self.directory, "saved", "after-crash"))
-        if found is None:
+        saved = os.path.join(self.directory, "saved", "after-crash")
+        found = undo_restore.recover(self.store, saved)
+        if found is not None and found[0] == "done":
             return ""
-        state, trouble = found
-        steps = self.store.steps("tool IN ('undo','redo') AND state='open'")
-        self.store.set("databases_back", str(steps[-1].before) if state == "databases" and steps else "")
+        plan = self.store.get("undo_databases")
+        trouble = found[1] if found else []
+        if plan:
+            trouble += self.databases.put_back(json.loads(plan), saved, found is not None and found[0] == "databases")
+        self.store.begin()
         self.store.db.execute("DELETE FROM steps WHERE tool IN ('undo','redo') AND state='open'")
-        if trouble:
-            return "an undo was cut off and these could not be put back: " + "; ".join(trouble)
-        return "an undo was cut off half way (crash or power cut); everything is back to before that undo"
+        self.store.set("undo_databases", "")
+        self.store.commit()
+        if found is None and not trouble:
+            return ""
+        text = "an undo was cut off half way (crash or power cut); everything is back to before that undo"
+        return f"{text}, except: {'; '.join(trouble)}" if trouble else text
 
     def begin_history(self) -> None:
         """The state now is the starting point, not a change somebody made."""
@@ -173,19 +179,22 @@ class Keeper:
 
     def hook(self, verb: str, payload: dict) -> bytes:
         if verb == "pre":
-            verdict = self.holds.judge(payload)
+            verdict = self.holds.judge(payload) if self.config["hold"] else None
             if verdict is not None and verdict["hookSpecificOutput"]["permissionDecision"] == "deny":
                 return json.dumps(verdict).encode()
-            self.recorder.before(payload)
+            if self.config["enabled"]:
+                self.recorder.before(payload)
             if verdict is not None:
                 return json.dumps(verdict).encode()
-            return self.warnings(payload)
+            return self.warnings(payload) if self.config["enabled"] else b""
+        if verb == "start" and self.config_stat() != self.config_seen:
+            self.leave = True  # the next message starts a process that has read the new settings
+        if not self.config["enabled"]:
+            return b""
         if verb == "post":
             self.recorder.after(payload)
         elif verb == "stop":
             self.recorder.stopped(payload)
-        elif verb == "start" and self.config_stat() != self.config_seen:
-            self.leave = True  # the next message starts a process that has read the new settings
         return b""
 
     def start_over(self) -> None:
@@ -197,8 +206,9 @@ class Keeper:
 
     def warnings(self, payload: dict) -> bytes:
         texts = [self.recovered, self.config_trouble]
-        full = sum(1 for entry, _, _ in self.tree.files.values() if entry.flaw == "limit") if self.tree.stored > self.tree.limit else 0
-        if full:
+        texts += self.databases.warnings()
+        if self.tree.stored > self.tree.limit:
+            full = sum(1 for entry, _, _ in self.tree.files.values() if entry.flaw == "limit")
             texts.append(f"undo: the store is at its limit of {self.config['store_gb']} GB; {full} files are not"
                          " covered. Raise store_gb in [undo], exclude folders, or run `nonslop undo clean`.")
         for text in filter(None, texts):
