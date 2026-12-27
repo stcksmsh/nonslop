@@ -1,9 +1,10 @@
-"""What the undo needs to know about git's own files. Nothing here runs git, so it is cheap enough for a hook."""
+"""What the undo needs to know about git's own files. Only `missing` runs git; the rest is cheap enough for a hook."""
 from __future__ import annotations
 
 import hashlib
 import os
 import struct
+import subprocess
 
 MARKER = f"{os.sep}.git{os.sep}"
 
@@ -20,6 +21,32 @@ def is_object(rel: str) -> bool:
     if rel == "objects" or rel.startswith("objects/"):
         return True
     return rel.startswith("modules/") and "/objects/" in rel and "/refs/" not in rel and "/logs/" not in rel
+
+
+def ids_in_pack(index: bytes, width: int) -> list[str]:
+    """The objects a pack index (version 2) lists; none when it cannot be read."""
+    if index[:8] != b"\xfftOc\0\0\0\2" or len(index) < 1032:
+        return []
+    count = int.from_bytes(index[1028:1032], "big")
+    if len(index) < 1032 + count * width:
+        return []
+    return [index[at:at + width].hex() for at in range(1032, 1032 + count * width, width)]
+
+
+def missing(git_dir: str, names: list[str]) -> set[str] | None:
+    """Which of these objects the repository does not have; None when git cannot tell."""
+    if not names:
+        return None
+    env = {**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"}
+    try:
+        done = subprocess.run(["git", f"--git-dir={git_dir}", "cat-file", "--batch-check"],
+                              input="\n".join(names) + "\n", capture_output=True, text=True, env=env, timeout=60,
+                              check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if done.returncode:
+        return None
+    return {line.split()[0] for line in done.stdout.splitlines() if line.endswith(" missing")}
 
 
 def is_index(path: str) -> bool:

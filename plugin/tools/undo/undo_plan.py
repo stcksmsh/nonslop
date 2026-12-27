@@ -7,6 +7,7 @@ same lines the person's version stays in place and the older one is saved as a c
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import tempfile
 from collections.abc import Callable
@@ -25,6 +26,8 @@ FLAWS = {
     "locked": "an application held the database locked",
 }
 MERGE_LIMIT = 4 << 20
+LOOSE = re.compile(r"/([0-9a-f]{2})/([0-9a-f]{38}|[0-9a-f]{62})$")
+PACK = re.compile(r"/pack/pack-([0-9a-f]{40}|[0-9a-f]{64})\.")
 UNITS = "qpm"  # databases: one unit, never merged
 
 
@@ -66,6 +69,7 @@ class Planner:
         self.finals: dict[str, Entry | None] = {}
         self.index_seen: dict[int, bytes] = {}
         self.touched: dict[str, bool] = {}
+        self.lost: dict[str, dict[str, Entry]] = {}     # object folder -> what is gone from it
 
     def make(self, only: list[str]) -> Plan:
         for path, rows in self.rows.items():
@@ -73,6 +77,8 @@ class Planner:
                 continue
             self.decide(path, rows)
         self.keep_refs()
+        for folder, gone in self.lost.items():
+            self.finals.update(self.needed(folder, gone))
         self.settle_shapes()
         for path, final in self.finals.items():
             self.act(path, final)
@@ -93,7 +99,7 @@ class Planner:
         now, then = self.tree.current(path), self.store.entry(rows[0].old)
         if not any(role in ("ours", "unsure") for role in roles):
             if "background" in roles and now is None and then is not None:
-                self.finals[path] = then  # putting back what a background command may have deleted loses nothing
+                self.back(path, then, now)  # what a background command may have deleted: this loses nothing
             elif self.everything:
                 self.back(path, then, now)
             elif "background" in roles and now is not None and not now.same(then) and undo_git.split(path) is None:
@@ -130,6 +136,10 @@ class Planner:
         return True
 
     def back(self, path: str, then: Entry | None, now: Entry | None) -> None:
+        git = undo_git.split(path)
+        if git is not None and undo_git.is_object(git[1]):
+            self.decide_git(path, git[1], then, now, [])
+            return
         if now is not None and now.kind != "d" and not now.same(then):
             self.copy(path, now, "now")
         self.finals[path] = then
@@ -203,8 +213,9 @@ class Planner:
         if undo_git.is_object(rel):
             # Objects are only put back, never deleted: a later commit of a person may need one, and one that nothing
             # leads to is harmless.
-            if then is not None:
-                self.finals[path] = then
+            if then is not None and now is None:
+                at = rel.index("objects")
+                self.lost.setdefault(path[:len(path) - len(rel) + at] + "objects", {})[path] = then
             return
         if not outside:
             self.finals[path] = then
@@ -214,6 +225,30 @@ class Planner:
         if rel.startswith(("refs/heads/", "refs/tags/")) or rel in ("HEAD", "index", "refs/stash"):
             what = rel.removeprefix("refs/heads/").removeprefix("refs/tags/")
             self.plan.kept.append((path, f"git: `{what}` was changed since by you; it stays where it is"))
+
+    def needed(self, folder: str, gone: dict[str, Entry]) -> dict[str, Entry]:
+        """What of the lost files of an object folder must come back. Git packs its objects now and then by itself, in
+        the background; then thousands of files are gone and nothing is lost."""
+        holds: dict[str, list[str]] = {}
+        for path, entry in gone.items():
+            if found := LOOSE.search(path):
+                holds[path] = [found[1] + found[2]]
+            elif (found := PACK.search(path)) and path.endswith(".idx") and entry.kind == "f" and not entry.flaw:
+                holds[path] = undo_git.ids_in_pack(self.store.read(entry), len(found[1]) // 2)
+        missing = undo_git.missing(os.path.dirname(folder), [name for names in holds.values() for name in names])
+        if missing is None:
+            return gone
+        back = {}
+        for path, entry in gone.items():
+            pack = PACK.search(path)
+            names = holds.get(path[:pack.end()] + "idx" if pack else path)
+            derived = "/info/commit-graph" in path or path.endswith("/info/packs") or "/multi-pack-index" in path
+            if entry.kind != "d" and not derived and (not names or not missing.isdisjoint(names)):
+                back[path] = entry
+        for path in list(back):
+            while (path := os.path.dirname(path)) in gone:
+                back[path] = gone[path]
+        return back
 
     def git_touched(self, git_dir: str) -> bool:
         """Whether somebody else used this repository since the chosen point."""

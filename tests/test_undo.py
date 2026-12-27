@@ -117,6 +117,24 @@ def test_lost_objects(work: Path) -> None:
         check("the repository is whole", p.sh("git fsck 2>&1 | grep -iE 'missing|broken|error'", ok=False) == "")
 
 
+def test_packed(work: Path) -> None:
+    """Git packs its objects by itself now and then. Their files are gone then, and nothing is lost."""
+    with filled(work, "packed") as p:
+        p.sh("for i in $(seq 40); do echo $i > n$i; done; git add n*; git commit -qm many; git gc -q")
+        p.sh("for i in $(seq 40); do echo $i$i > n$i; done; git commit -qam more")
+        step = p.step("echo x >> a.txt; git commit -qam third; git gc -q")
+        plan = p.ask("preview", to=str(step))
+        check("objects that git still has are left alone",
+              not [item for item in plan["actions"] if "/objects/" in item["path"]], plan["actions"])
+        p.undo(step)
+        check("history is back", p.sh("git log --format=%s") == "more\nmany\nfirst")
+        check("nothing is missing", p.sh("git fsck 2>&1 | grep -iE 'missing|broken|error'", ok=False) == "")
+        lost = p.step("rm -r .git/objects/pack")
+        p.undo(lost)
+        check("a lost pack comes back", p.sh("git fsck 2>&1 | grep -iE 'missing|broken|error'", ok=False) == ""
+              and p.sh("git show HEAD:n7") == "77")
+
+
 def test_worktree(work: Path) -> None:
     with filled(work, "main") as p:
         tree = work / "side-tree"
