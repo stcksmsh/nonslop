@@ -507,7 +507,8 @@ class Generator:
         rng = self.random
         steps = [self.constructed(plan)]
         if rng.random() < 0.2:
-            return (*steps, *self.filled(plan), *self.questions(plan))
+            room = [recipe[1] for recipe in step_inputs(steps[0]) if recipe[0] == "v" and recipe[1] in range(1, 7)]
+            return (*steps, *self.filled(plan, room), *self.questions(plan))
         owners = [0]
         if rng.random() < 0.15:
             steps.append(self.constructed(plan))
@@ -521,16 +522,16 @@ class Generator:
             steps += self.questions(plan)
         return tuple(steps)
 
-    def filled(self, plan: ClassPlan) -> list[tuple]:
+    def filled(self, plan: ClassPlan, room: list[int]) -> list[tuple]:
         """Fills the object with a few different things, touches some of them, then adds more: what a full cache drops
-        or what stands first in a queue depends on all three."""
+        or what stands first in a queue depends on all three. `room` has the numbers the object was made with."""
         rng = self.random
         taking = [op for op in plan.operations if any(param.required for param in op.params)]
         if not taking:
             return [self.operation(plan, 0) for _ in range(4)] if plan.operations else []
         step = self.applied(plan, rng.choice(taking), 0)  # what fills is seldom the operation that was rewritten
         inputs = step_inputs(step)
-        count = rng.randint(1, 5)
+        count = int(rng.choice(room)) if room and rng.random() < 0.7 else rng.randint(1, 5)
         fill = [with_inputs(step, [numbered(recipe, n) for recipe in inputs]) for n in range(count + 2)]
         between = []
         for _ in range(rng.choice((1, 1, 2, 3))):

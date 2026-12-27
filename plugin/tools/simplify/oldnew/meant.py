@@ -3,8 +3,10 @@
 A difference on an input nobody would pass, such as a list for a file name, is worth a line in the report and no more:
 treating it like a real one would turn away nearly every correct rewrite and hide the differences that matter.
 """
+from collections.abc import Callable
+
 from .plan import Operation, Param, Plan
-from .recipes import SEQUENCES, walk
+from .recipes import SEQUENCES, step_inputs, walk, with_inputs
 
 # MAYBE: the code would take it, but another kind of value fits its use just as well, so an error for a wrong type or a
 # used-up iterator says little.
@@ -170,6 +172,21 @@ class Meant:
         kinds = {shape[0] for shape in param.evidence}
         return (recipe[0] == "iter" or recipe == MADE_ITERATOR) and len(kinds) > 1 or (
             recipe[0] == "v" and type(recipe[1]) is float and "int" in kinds)
+
+    def mended(self, case: tuple, resolved: tuple, make: Callable[[Param, str], tuple]) -> tuple:
+        """The case with fitting values from `make` for the inputs that do not fit, the same one for each repeat."""
+        steps, owners, instead = [], [], {}
+        for step, known in zip(case, resolved, strict=True):
+            owners.append(step[1].split(".")[0] if step[0] == "call" else "")
+            target = step[1] if step[0] == "call" else f"{owners[step[1]]}.{step[2]}"
+            operation, inputs = self.operations.get(target), step_inputs(step)
+            for place, (param, value) in enumerate(operation and bound(operation.params, *known[-2:]) or ()):
+                if self.input(target, param, value) == UNUSUAL:
+                    if value not in instead or self.input(target, param, instead[value]) == UNUSUAL:
+                        instead[value] = make(param, target)
+                    inputs[place] = instead[value]
+            steps.append(with_inputs(step, inputs))
+        return tuple(steps)
 
     def counts(self, case: tuple, what: str, texts: tuple[str, str]) -> bool:
         """Whether a difference with these two answers matters. An error the old code raises itself for a wrong type is

@@ -19,6 +19,7 @@ from .worker import LoadError, Version, Worker, imports_of, preload
 ENOUGH_DIFFERENCES = 6
 MOST_UNUSUAL = 3
 POOL_RANDOM = 3000
+MENDED = 40  # ordinary inputs made from each unusual one that shows a difference
 MOST_UNSTABLE = 0.2
 
 
@@ -150,6 +151,15 @@ class Comparison:
         self.go_to_the_edges()
         if self.both:
             self.search.compare(self.generator.corpus[-1500:], look_often=True)
+
+    def mend_unusual(self) -> None:
+        """What differs on an input the code is not meant for often differs on an ordinary one of the same form too."""
+        if self.search.found or self.meant is None:
+            return
+        cases = [difference.case for difference in self.search.unusual.values()]
+        for case, known in zip(cases, self.old.ask_or(cases, "resolved", cases), strict=True):
+            self.search.compare(list(dict.fromkeys(
+                self.meant.mended(case, known, self.generator.argument) for _ in range(MENDED))))
 
     def go_to_the_edges(self) -> None:
         """In both versions: a comparison may be only in one of them."""
@@ -288,10 +298,13 @@ class Comparison:
     def compare(self) -> None:
         promised = self.promises()
         self.explore()
+        self.mend_unusual()
         if not self.search.found and not promised:
             self.measure_strength()
+            self.mend_unusual()
         if not self.search.found and not promised:
             self.search.explore(self.generator, self.until(0.82, 0.05), 1)
+            self.mend_unusual()
             self.measure_speed()
             self.try_slow_ones_again()
         self.result["differences"] = promised + self.described(self.search.found, ENOUGH_DIFFERENCES, 0.4)

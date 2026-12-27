@@ -206,7 +206,7 @@ def edges_and_queues(work: Path) -> None:
                  "cache2.py": cache.replace("        found = self._kept.pop(key)\n        self._kept[key] = found\n"
                                             "        return found\n", "        return self._kept[key]\n")})
     for name, why in (("span", "one exact distance"), ("cache", "which entry a full cache drops")):
-        code, data = compared(work, f"{name}.py", f"{name}2.py", "--seconds", "15")
+        code, data = compared(work, f"{name}.py", f"{name}2.py", "--seconds", "30")
         check(f"found: {why}", (code, data["results"][0]["verdict"]) == (1, "different"), data["results"][0])
 
 
