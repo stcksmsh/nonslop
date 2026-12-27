@@ -129,6 +129,8 @@ def test_packed(work: Path) -> None:
         p.undo(step)
         check("history is back", p.sh("git log --format=%s") == "more\nmany\nfirst")
         check("nothing is missing", p.sh("git fsck 2>&1 | grep -iE 'missing|broken|error'", ok=False) == "")
+        check("files that git has not finished are not copied",
+              p.ask("show", step=p.step("echo x > .git/objects/pack/tmp_pack_x"))["git_objects"] == 0)
         lost = p.step("rm -r .git/objects/pack")
         p.undo(lost)
         check("a lost pack comes back", p.sh("git fsck 2>&1 | grep -iE 'missing|broken|error'", ok=False) == ""

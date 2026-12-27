@@ -109,7 +109,9 @@ class Tree:
     def skipped(self, path: str, name: str) -> bool:
         if name.startswith((STAGE, MARK)) or path in self.hidden:
             return True
-        if name.endswith(".lock") and undo_git.MARKER in path:
+        # What git is still writing: a pack it makes in the background grows for seconds and would be read each time.
+        if (name.endswith(".lock") or name.startswith(("tmp_", ".tmp-")) and f"{os.sep}objects{os.sep}" in path) \
+                and undo_git.MARKER in path:
             return True
         for pattern in self.exclude:
             if fnmatch(name, pattern) or any(fnmatch(path, os.path.join(root, pattern)) for root in self.roots):
