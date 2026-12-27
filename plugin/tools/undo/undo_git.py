@@ -98,6 +98,21 @@ def first_line(path: str) -> str:
         return ""
 
 
+def outside(root: str, roots: list[str]) -> str:
+    """The git directory that serves this project from outside of what is recorded, "" when there is none."""
+    here = os.path.join(root, ".git")
+    if os.path.isdir(here):
+        return ""
+    if os.path.isfile(here):
+        found = os.path.normpath(os.path.join(root, first_line(here).removeprefix("gitdir:").strip()))
+        return "" if any(found == top or found.startswith(top + os.sep) for top in roots) else found
+    while (above := os.path.dirname(root)) != root:
+        root = above
+        if os.path.exists(os.path.join(root, ".git")):
+            return os.path.join(root, ".git")
+    return ""
+
+
 def linked_worktrees(root: str) -> dict[str, str]:
     """Folder of each linked worktree of the repository at `root` -> its git directory."""
     found = {}

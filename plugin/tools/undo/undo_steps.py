@@ -2,6 +2,10 @@
 
 The hook before a tool call closes the interval in which nothing of the agent's ran, the hook after it closes the
 interval in which the call ran. So a change belongs to the calls that were running, or to a person when none was.
+
+`who` of a change: empty for nobody's, `=3` when step 3 is an edit whose text explains the new content, `2,3` when it
+happened while steps 2 and 3 ran, `?3` when only the background command of step 3 was running. What that is worth also
+depends on how the steps ended: see `Operations.role`.
 """
 from __future__ import annotations
 
@@ -22,6 +26,11 @@ READ_SECONDS = 4.0      # how long a hook may wait for contents to be copied; th
 FOREGROUND_ENDS = 3600
 OWNERSHIP_ENDS = 6 * 3600
 SUMMARY = 2000
+EXPLAINED = 4 << 20     # edits of larger files are not followed
+NO_BEGINNING = ("there was no checkpoint before this command, so what it changed counts as yours and stays"
+                " (--everything takes it back)")
+LATE = ("the command may have begun before its checkpoint was ready; what it changed until then counts as yours and stays"
+        " (--everything takes it back)")
 DEFAULTS = {"enabled": True, "store_gb": 5.0, "max_file_mb": 256, "max_files": 300_000, "keep_days": 30,
             "exclude": [], "extra": [], "databases": True, "database_mb": 512, "hold": True}
 
@@ -72,6 +81,7 @@ class Running:
     started: float
     background: bool = False
     text: str = ""              # the command as written
+    given: dict = field(default_factory=dict)   # for edit tools: what they were told to write
     trees: frozenset[str] | None = None     # the checkouts there were when it began; None when not known any more
 
 
@@ -82,7 +92,6 @@ class Recorder:
     root: str
     databases: Databases
     running: dict[str, Running] = field(default_factory=dict)
-    interrupted: bool = False   # while closing calls that never reported back
     trees: dict[str, str] = field(default_factory=dict)     # the repository's other checkouts, as undo_git finds them
 
     restarted: bool = False     # the calls in `running` ended with the computer they ran on
@@ -106,7 +115,7 @@ class Recorder:
 
     # whose change it is
 
-    def who(self, path: str, _old: Entry | None, new: Entry | None) -> str:
+    def who(self, path: str, old: Entry | None, new: Entry | None) -> str:
         # A call without an end after this long belongs to a session that died: a person's edits must not become its own.
         for run in self.running.values():
             run.background = run.background or time.time() - run.started > FOREGROUND_ENDS
@@ -128,7 +137,31 @@ class Recorder:
                 # their work; `?` only brings back what is gone.
                 return "?" + ",".join(str(run.id) for run in shells)
             shells = near
-        return ("!" if self.interrupted else "") + ",".join(str(run.id) for run in sorted(shells, key=lambda r: r.id))
+        proven = len(editors) == 1 and self.explains(editors[0], old, new)
+        return ("=" if proven else "") + ",".join(str(run.id) for run in sorted(shells, key=lambda r: r.id))
+
+    def explains(self, run: Running, old: Entry | None, new: Entry | None) -> bool:
+        """Whether an edit alone leads from the old content to the new one. If not, a person may have saved the file
+        while the question whether to allow the edit was open."""
+        if new is None or new.flaw or new.kind not in "fd" or new.size > EXPLAINED:
+            return False
+        if new.kind == "d":
+            return old is None      # a folder the edit needed
+        now = self.store.read(new)
+        if run.tool == "Write":
+            return now == str(run.given.get("content")).encode(errors="replace")
+        if old is not None and (old.kind != "f" or old.flaw or old.size > EXPLAINED):
+            return False
+        text = self.store.read(old).decode(errors="replace") if old is not None else ""
+        edits = run.given.get("edits") if run.tool == "MultiEdit" else [run.given]
+        for edit in edits if isinstance(edits, list) else ():
+            if not isinstance(edit, dict) or not isinstance(edit.get("new_string"), str):
+                return False
+            before = str(edit.get("old_string") or "")
+            if before not in text or (text and not before):
+                return False
+            text = text.replace(before, edit["new_string"], -1 if edit.get("replace_all") else 1)
+        return bool(edits) and now == text.encode(errors="replace")
 
     def home(self, path: str) -> str | None:
         """The checkout a path belongs to; None for what all of them share."""
@@ -192,6 +225,12 @@ class Recorder:
 
     def before(self, payload: dict) -> int:
         """The hook before a tool call; returns the number of the new step."""
+        run = self.begin(payload)
+        self.enter(run, self.cut())
+        return run.id
+
+    def begin(self, payload: dict) -> Running:
+        """A call that is not in the ledger yet."""
         tool = str(payload.get("tool_name") or "")
         given = payload.get("tool_input")
         given = given if isinstance(given, dict) else {}
@@ -208,34 +247,53 @@ class Recorder:
                 for target in targets:
                     if not self.tree.covers(target) and not target.startswith(tuple(self.tree.hidden)):
                         self.tree.loose.add(target)
-        point = self.cut()
         agent, session = str(payload.get("agent_id") or ""), str(payload.get("session_id") or "")
         summary = str(given.get("command") or (targets[0] if targets else "") or given.get("description") or "")
+        return Running(0, str(payload.get("tool_use_id") or ""), session, agent, lane, tool, targets, time.time(),
+                       text=summary, given=given if targets else {})
+
+    def enter(self, run: Running, point: int) -> None:
+        """Into the ledger, as running from `point` on."""
+        run.trees = frozenset(self.trees)
         self.store.begin()
-        step = self.store.add_step(session, lane, tool, str(payload.get("tool_use_id") or ""), summary[:SUMMARY],
-                                   "\0".join(targets), point)
+        run.id = self.store.add_step(run.session, run.lane, run.tool, run.use_id, run.text[:SUMMARY],
+                                     "\0".join(run.targets), point)
         self.store.commit()
-        use_id = str(payload.get("tool_use_id") or f"step{step}")
-        self.running[use_id] = Running(step, use_id, session, agent, lane, tool, targets, time.time(), text=summary,
-                                       trees=frozenset(self.trees))
-        return step
+        run.use_id = run.use_id or f"step{run.id}"
+        self.running[run.use_id] = run
 
     def lane_belongs(self, lane: str) -> bool:
         found = checkout_of(lane)
         return found is not None and found[1] == self.root
 
     def after(self, payload: dict) -> None:
-        run = self.running.get(str(payload.get("tool_use_id") or ""))
+        """The hook after a tool call."""
+        use_id = str(payload.get("tool_use_id") or "")
+        run = self.running.get(use_id)
         if run is None:
+            if not self.store.steps("use_id=? AND use_id<>''", (use_id,)):
+                self.unannounced(payload)
             return
-        point = self.cut()
         given = payload.get("tool_input")
-        if isinstance(given, dict) and given.get("run_in_background"):
+        given = given if isinstance(given, dict) else {}
+        if run.targets and not run.given:
+            run.given = given   # the undo process is a new one since the hook before the call
+        point = self.cut()
+        if given.get("run_in_background"):
             run.background = True
             self.close(run, point, "background")
             return
         del self.running[run.use_id]
         self.close(run, point, "done")
+
+    def unannounced(self, payload: dict) -> None:
+        """The end of a call whose beginning nobody heard of. A person may have made the changes found now."""
+        run = self.begin(payload)
+        self.enter(run, self.store.last_point())
+        point = self.cut()
+        del self.running[run.use_id]
+        self.close(run, point, "stopped")
+        self.store.note_step(run.id, NO_BEGINNING)
 
     def close(self, run: Running, point: int, state: str) -> None:
         self.store.begin()
@@ -252,12 +310,9 @@ class Recorder:
             self.end(over)
 
     def end(self, over: list[Running]) -> None:
-        """Closes calls that will never report back; what changed since is theirs, but not for certain."""
-        self.interrupted = any(not run.background for run in over)
-        try:
-            point = self.cut()
-        finally:
-            self.interrupted = False
+        """Closes calls that will never report back. Whether they ran at all is not known, so by their state what
+        changed since counts as a person's."""
+        point = self.cut()
         for run in over:
             self.running = {key: value for key, value in self.running.items() if value is not run}
             self.close(run, point, "done" if run.background else "stopped")
@@ -276,7 +331,7 @@ class Recorder:
 
 
 def ids_in(who: str) -> set[int]:
-    return {int(part) for part in who.lstrip("!?").split(",") if part}
+    return {int(part) for part in who.lstrip("=?").split(",") if part}
 
 
 @dataclass

@@ -9,6 +9,7 @@ import os
 import sqlite3
 import stat
 import time
+from collections import deque
 from collections.abc import Callable
 from fnmatch import fnmatch
 
@@ -68,6 +69,7 @@ class Tree:
         self.waiting: dict[str, int] = {}           # path -> entry whose content is still to be read
         self.noticed: set[str] | None = None        # None: everything has to be looked at
         self.left_out: set[str] = set()
+        self.closed: set[str] = set()   # those of them that are not looked into any more
         self.loose: set[str] = set()    # single files outside the folders that an edit tool wrote to
         self.deadline = float("inf")
         self.stored = 0
@@ -155,7 +157,7 @@ class Tree:
 
     def look(self, path: str) -> None:
         name = os.path.basename(path)
-        if self.skipped(path, name) or any(path.startswith(top + os.sep) for top in self.hidden):
+        if self.skipped(path, name) or any(path.startswith(top + os.sep) for top in (*self.hidden, *self.closed)):
             return
         try:
             info = os.lstat(path)
@@ -174,7 +176,7 @@ class Tree:
             self.record(path, info)
 
     def scan(self, top: str) -> None:
-        stack = [top]
+        stack = deque([top])
         files, per_directory = self.files, self.watcher.per_directory
         try:
             device = os.lstat(top).st_dev
@@ -182,9 +184,11 @@ class Tree:
             return
         while stack:
             directory = stack.pop()
+            if directory in self.closed:
+                continue
             if len(files) > self.max_files and (rebuildable(directory) or len(files) > 2 * self.max_files) \
-                    and directory not in self.names:
-                self.left_out.add(directory)
+                    and not self.names.get(directory):
+                self.leave_out(directory)
                 continue
             if per_directory and not self.watcher.has(directory):
                 self.watcher.add(directory)
@@ -194,7 +198,10 @@ class Tree:
                 self.gone(directory)
                 continue
             except OSError:
-                self.left_out.add(directory)
+                if self.names.get(directory):
+                    self.left_out.add(directory)
+                else:
+                    self.leave_out(directory)
                 continue
             self.left_out.discard(directory)
             seen = set()
@@ -211,7 +218,9 @@ class Tree:
                 if stat.S_ISDIR(info.st_mode):
                     self.record_dir(path, info)
                     if getattr(info, "st_reparse_tag", 0) == JUNCTION or info.st_dev not in (0, device):
-                        self.left_out.add(path)  # another disk or a mount: a restore could not move files there
+                        self.leave_out(path)    # another disk or a mount: a restore could not move files there
+                    elif name in REBUILDABLE:
+                        stack.appendleft(path)  # last, so that the limit takes these and not what cannot be rebuilt
                     else:
                         stack.append(path)
                 elif known is None or known[2] != info.st_ctime_ns or known[0].size != info.st_size \
@@ -220,17 +229,29 @@ class Tree:
             for name in self.names.get(directory, set()) - seen:
                 self.gone(os.path.join(directory, name))
 
+    def leave_out(self, directory: str) -> None:
+        """For as long as this process runs: files that came into view later would look as if they had been made then,
+        and an undo would delete them. The mark on the folder tells later that it held more than is known."""
+        self.left_out.add(directory)
+        self.closed.add(directory)
+        try:
+            self.record_dir(directory, os.lstat(directory))
+        except OSError:
+            self.gone(directory)
+
     def record_dir(self, path: str, info: os.stat_result) -> None:
         known = self.files.get(path)
         mode = stat.S_IMODE(info.st_mode)
-        if known and known[0].kind == "d" and known[0][2:5] == (mode, info.st_uid, info.st_gid):
+        flaw = "left" if path in self.closed else ""
+        if known and known[0].kind == "d" and known[0].flaw == flaw \
+                and known[0][2:5] == (mode, info.st_uid, info.st_gid):
             if known[1] != info.st_ino:
                 self.files[path] = (known[0], info.st_ino, 0)
                 self.unsaved.add(path)
             return
         if known and known[0].kind != "d":
             self.gone(path)
-        self.note(path, self.store.add_entry("d", mode, info.st_uid, info.st_gid, 0, 0), info.st_ino)
+        self.note(path, self.store.add_entry("d", mode, info.st_uid, info.st_gid, 0, 0, flaw=flaw), info.st_ino)
 
     def record(self, path: str, info: os.stat_result) -> None:
         """Takes in a file or symlink when it differs from what is known."""
@@ -281,7 +302,7 @@ class Tree:
             return self.make(path, info, flaw="big"), info, True
         if self.stored > self.limit and rebuildable(path):
             return self.make(path, info, flaw="limit"), info, True
-        for attempt in range(3):
+        for _ in range(3):
             started = time.time_ns()
             try:
                 fd = os.open(path, READ_FLAGS)
@@ -314,10 +335,9 @@ class Tree:
             self.stored += size
             still = (after.st_size, after.st_mtime_ns, after.st_ctime_ns) == (info.st_size, info.st_mtime_ns,
                                                                              info.st_ctime_ns)
-            if (still and size == info.st_size) or attempt == 2:
-                clean = still and info.st_ctime_ns < started - RACY_NS
-                return self.make(path, after, content=pack(ids), size=size), after, clean
-        return None, info, False
+            if still and size == info.st_size:
+                return self.make(path, after, content=pack(ids), size=size), after, info.st_ctime_ns < started - RACY_NS
+        return self.make(path, after, flaw="torn"), after, False    # half of one version and half of another
 
     def capture_database(self, path: str, info: os.stat_result) -> tuple[Entry, os.stat_result, bool] | None:
         """None when it only looks like a database: then it is a plain file."""

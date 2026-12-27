@@ -155,7 +155,7 @@ def test_faults(work: Path, p: Project) -> None:
     start = time.monotonic()
     answer = p.hook("pre", {**call, "tool_input": {"command": "echo hi"}}, **env)
     check("without a store a harmless call goes on, and the person is told",
-          "hookSpecificOutput" not in answer and "no checkpoints" in answer.get("systemMessage", ""), answer)
+          "hookSpecificOutput" not in answer and "no checkpoint" in answer.get("systemMessage", ""), answer)
     check("without a long wait", time.monotonic() - start < 8, time.monotonic() - start)
     answer = p.hook("pre", {**call, "tool_input": {"command": "npm publish"}}, **env)
     check("an outside action is still asked about", verdict(answer)[0] == "ask", answer)

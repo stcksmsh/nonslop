@@ -135,8 +135,11 @@ def test_restart(work: Path) -> None:
         check("a command from before a restart is over", steps[-1]["state"] == "stopped", steps)
         p.write("mine.txt", "a person's\n")
         p.undo(steps[-1]["id"])
-        check("its half-done work is undone, a later edit stays",
-              (p.read("a.txt"), p.read("mine.txt")) == ("1\n", "a person's\n"), p.picture())
+        check("its half-done work cannot be told from a person's, so it stays, like a later edit",
+              (p.read("a.txt"), p.read("mine.txt")) == ("half\n", "a person's\n"), p.picture())
+        done = p.undo(steps[-1]["id"], everything=True)
+        check("asked for everything, it goes back with a copy", p.read("a.txt") == "1\n"
+              and any(Path(copy["copy"]).read_text() == "half\n" for copy in done["saved"]), done)
 
 
 def test_busy_edges(work: Path) -> None:
@@ -153,7 +156,7 @@ def test_busy_edges(work: Path) -> None:
 
 
 def test_broken_store(work: Path) -> None:
-    """A ledger that cannot be read: the session goes on, and the person hears it once."""
+    """A ledger that cannot be read: the session goes on, and the person hears it at every step."""
     with many(work, "broken") as p:
         p.step("echo x > d1/f1")
         p.close()
@@ -163,7 +166,7 @@ def test_broken_store(work: Path) -> None:
                 path.write_bytes(b"not a database at all" * 500)
         answers = [p.before("echo x")["answer"] for _ in range(2)]
         check("a broken ledger does not stop the tool call", "permissionDecision" not in json.dumps(answers), answers)
-        check("and it is said once", [("systemMessage" in answer) for answer in answers] == [True, False], answers)
+        check("and it is said each time", [("systemMessage" in answer) for answer in answers] == [True, True], answers)
         found = p.cli("list")
         check("the command line says it too, in words", found.returncode == 1 and "Traceback" not in found.stderr,
               found.stderr)
@@ -239,7 +242,7 @@ def inside_small_disks(work: Path) -> None:
         answers = [p.before("echo x")["answer"] for _ in range(3)]
         check("disk full in a checkpoint: the tool call goes on", "permissionDecision" not in json.dumps(answers),
               answers)
-        check("disk full in a checkpoint: it is said once", sum("systemMessage" in answer for answer in answers) == 1,
+        check("disk full in a checkpoint: it is said each time", all("systemMessage" in answer for answer in answers),
               answers)
         (p.root / "large").unlink()
         p.hook("stop", {"hook_event_name": "Stop"})

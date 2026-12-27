@@ -78,6 +78,11 @@ def test_live(work: Path, mode: str) -> None:
                       " d.execute(sys.argv[1]); d.commit()\" \"$1\"; }; sqlite 'DELETE FROM t WHERE v>3';"
                       " sqlite 'CREATE TABLE extra(x)'; echo two > a.txt")
         check(f"{mode}: the application sees the agent's delete", app.values() == [1, 2, 3], app.values()[:5])
+        done = p.undo(step)
+        check(f"{mode}: a database a program has open stays unless asked for", app.values() == [1, 2, 3]
+              and any(kept[0].endswith("app.db") and "--databases" in kept[1] for kept in done["kept"]), done["kept"])
+        p.undo("redo")
+        p.databases = True
         p.undo(step)
         check(f"{mode}: the application sees every row again, on the same connection",
               app.values() == list(range(1, 501)), app.values()[:5])
@@ -95,6 +100,7 @@ def test_live(work: Path, mode: str) -> None:
 def test_writer_at_work(work: Path) -> None:
     """An application that writes all the time while checkpoints and undos happen."""
     with Project(work, "busy") as p:
+        p.databases = True
         path = p.root / "app.db"
         app = App(path, "WAL")
         app.say("sql CREATE TABLE t(v INTEGER PRIMARY KEY AUTOINCREMENT, body)")
@@ -132,11 +138,13 @@ def test_deleted_file(work: Path) -> None:
         check("an overwritten database file is back", rows(path) == list(range(50)))
 
 
-def test_locked(work: Path) -> None:
-    """A database somebody holds locked: the undo waits, then says so and changes nothing."""
-    with Project(work, "locked") as p:
+def test_locked(work: Path, mode: str) -> None:
+    """A database somebody holds locked: the undo waits, then says so and changes nothing, then or later."""
+    with Project(work, f"locked-{mode}") as p:
+        p.databases = True
         path = p.root / "app.db"
         with sqlite3.connect(path) as db:
+            db.execute(f"PRAGMA journal_mode={mode}")
             db.execute("CREATE TABLE t(v)")
             db.execute("INSERT INTO t VALUES(1)")
         p.write("a.txt", "one\n")
@@ -144,15 +152,27 @@ def test_locked(work: Path) -> None:
                       " d.commit()\"; echo two > a.txt")
         holder = sqlite3.connect(path, isolation_level=None)
         holder.execute("BEGIN IMMEDIATE")
+        holder.execute("INSERT INTO t VALUES(7)")
         started = time.monotonic()
         found = p.ask("undo", to=step)
-        check("a locked database: said in words, nothing changed", "app.db" in found.get("error", "")
+        check(f"{mode}: a locked database: said in words, nothing changed", "app.db" in found.get("error", "")
               and p.read("a.txt") == "two\n", (found, time.monotonic() - started))
-        holder.execute("ROLLBACK")
+        check(f"{mode}: nobody is told that something could not be put back",
+              "could not be put back" not in found.get("error", ""), found)
+        holder.execute("COMMIT")
+        holder.execute("INSERT INTO t VALUES(8)")
+        check(f"{mode}: no half-done undo is left for the next start", not (p.store / "restore.json").exists())
+        left = [name for name in p.picture() if ".nonslop-undo" in name]
+        check(f"{mode}: and no working file in the project", not left, left)
+        p.kill()
+        p.ask("list")
+        check(f"{mode}: rows committed after it are there after the next start", rows(path) == [7, 8], rows(path))
         holder.close()
         db.close()
-        p.undo(step)
-        check("and it works once the lock is gone", rows(path) == [1] and p.read("a.txt") == "one\n")
+        done = p.undo(step)
+        check(f"{mode}: it works once the lock is gone", rows(path) == [1] and p.read("a.txt") == "one\n")
+        check(f"{mode}: with the program's rows in a copy it names",
+              any(rows(Path(copy["copy"])) == [7, 8] for copy in done["saved"]), done["saved"])
 
 
 def body(work: Path) -> None:
@@ -161,7 +181,8 @@ def body(work: Path) -> None:
     test_live(work, "DELETE")
     test_writer_at_work(work)
     test_deleted_file(work)
-    test_locked(work)
+    test_locked(work, "WAL")
+    test_locked(work, "DELETE")
 
 
 if __name__ == "__main__":

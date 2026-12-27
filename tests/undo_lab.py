@@ -39,6 +39,7 @@ class Project:
         self.root.mkdir(parents=True)
         self.home = work / f"{name}-home"
         self.count = 0
+        self.databases = False    # as with --databases: also databases that programs use go back
         self.env = {**os.environ, "NONSLOP_UNDO_HOME": str(self.home), "GIT_CONFIG_GLOBAL": os.devnull,
                     "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
                     "GIT_COMMITTER_EMAIL": "t@t"}
@@ -114,6 +115,8 @@ class Project:
     def ask(self, name: str, **request: object) -> dict:
         """Straight to the undo process, without the command line."""
         os.environ["NONSLOP_UNDO_HOME"] = str(self.home)
+        if self.databases:
+            request.setdefault("databases", True)
         body = json.dumps({"do": name, "cwd": str(self.root), **request}).encode()
         return json.loads(undo_client.ask(undo_client.find_root(str(self.root)), "call", body, 120))
 

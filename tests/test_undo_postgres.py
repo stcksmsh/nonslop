@@ -341,6 +341,7 @@ def test_ordinary_user(server: Server, work: Path) -> None:
                " INSERT INTO a SELECT generate_series(1, 50); INSERT INTO b SELECT id FROM a", "plain")
     url = server.url("plain").replace("boss", "plain")
     with Project(work, "plain", f'[undo]\ndatabases = ["{url}"]\n') as p:
+        p.databases = True
         for name, text in {"rows": "DELETE FROM a WHERE id>3; DELETE FROM n",
                            "tables": "DROP TABLE a CASCADE; ALTER TABLE b ADD x int; CREATE SCHEMA z"}.items():
             old = server.picture("plain")
@@ -368,6 +369,7 @@ def body(work: Path) -> None:
         server.sql("CREATE DATABASE app", "postgres")
         server.sql(SCHEMA)
         with Project(work, "live", f'[undo]\ndatabases = ["{server.url()}"]\n') as p:
+            p.databases = True
             for name, test in list(globals().items()):
                 if name.startswith("test_") and name not in ("test_no_way_in", "test_ordinary_user") and (
                         not chosen or name in chosen):

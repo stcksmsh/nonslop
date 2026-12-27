@@ -24,7 +24,7 @@ import undo_hold
 import undo_restore
 from undo_databases import Databases
 from undo_ops import Operations, Refused
-from undo_steps import Recorder, read_config
+from undo_steps import LATE, Recorder, read_config
 from undo_store import Store
 from undo_tree import Tree
 from undo_watch import open_watcher
@@ -36,7 +36,9 @@ CLEAN_EVERY = 600
 SQUEEZE_EVERY = 5       # when the store is over its limit
 AUDIT_EVERY = 900       # a look at every file, for writes that give no notice (memory maps)
 MESSAGE_MAX = 256 << 20
-
+FIRST_CLEAN = 30        # after the start: a keeper may never live as long as CLEAN_EVERY
+LOCK_WAIT = 3           # for a keeper that is on its way out
+SETTLED = 60            # two sessions with different copies of the plugin must not restart it at every message
 
 LOG = logging.getLogger("undo")
 
@@ -44,18 +46,22 @@ LOG = logging.getLogger("undo")
 def take_lock(store: str):
     """The lock file, held open for as long as this process lives; None when another one serves the project."""
     handle = open(os.path.join(store, "keeper.lock"), "a+b")
-    try:
-        if os.name == "nt":
-            import msvcrt
-            handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        handle.close()
-        return None
-    return handle
+    end = time.monotonic() + LOCK_WAIT
+    while True:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return handle
+        except OSError:
+            if time.monotonic() > end:
+                handle.close()
+                return None
+            time.sleep(0.05)
 
 
 class Door:
@@ -82,16 +88,21 @@ class Door:
                 handle.write(b"%d %s" % (self.listener.getsockname()[1], self.token))
             os.replace(self.port_file + ".part", self.port_file)
 
-    def message(self, conn: socket.socket) -> tuple[str, bytes] | None:
+    def message(self, conn: socket.socket) -> tuple[str, bytes, str, float] | None:
+        """(verb, body, the plugin copy it comes from, when its sender stops waiting)"""
         conn.settimeout(10)
         reader = conn.makefile("rb")
         if self.token and not secrets.compare_digest(reader.readline(200).strip(), b"token " + self.token):
             return None
-        verb, _, size = reader.readline(200).decode("ascii", "replace").partition(" ")
-        if not size.strip().isdigit() or int(size) > MESSAGE_MAX:
+        verb, size, protocol, build, deadline = (reader.readline(200).decode("ascii", "replace").split() + [""] * 5)[:5]
+        if not size.isdigit() or int(size) > MESSAGE_MAX:
             return None
         body = reader.read(int(size))
-        return (verb, body) if len(body) == int(size) else None
+        if len(body) != int(size):
+            return None
+        if protocol != undo_client.PROTOCOL:
+            return verb, b"", "", 0.0
+        return verb, body, build, float(deadline)
 
     def close(self) -> None:
         self.listener.close()
@@ -121,7 +132,9 @@ class Keeper:
         self.operations = Operations(self.recorder, self.config)
         if fresh:
             self.begin_history()
-        self.last_message = self.last_audit = self.last_clean = time.monotonic()
+        self.unsaid: list[str] = []     # failures of hooks nobody waits for; the next one says them
+        self.began = self.last_message = self.last_audit = time.monotonic()
+        self.last_clean = self.began - CLEAN_EVERY + FIRST_CLEAN
         self.quiet_from: float | None = None
         self.cleaning: Iterator[None] | None = None
         self.stuck = False      # cleaning did not get the store under its limit
@@ -163,7 +176,7 @@ class Keeper:
 
     # messages
 
-    def answer(self, verb: str, body: bytes) -> bytes:
+    def answer(self, verb: str, body: bytes, deadline: float) -> bytes:
         self.last_message = time.monotonic()
         if verb == "ping":
             return b"ok"
@@ -174,21 +187,27 @@ class Keeper:
             self.leave = True
             return b"ok"
         try:
-            return self.hook(verb, payload)
+            return self.hook(verb, payload, deadline)
         except Exception as error:  # a checkpoint that fails must not stop the session: say so and go on
             LOG.exception("no checkpoint")
             self.start_over()
             reason = undo_restore.explain(error)
-            return self.warn(payload, f"undo: no checkpoint of this step ({reason}). It cannot be undone.")
+            if verb == "pre":   # each time: nobody must count on a step that is not there
+                text = f"undo: no checkpoint of this step ({reason}). What it changes counts as yours: an undo leaves it alone."
+                return json.dumps({"systemMessage": text}).encode()
+            self.unsaid.append(f"undo: the end of a step was not recorded ({reason}). What it changed may count as yours.")
+            return b""
 
-    def hook(self, verb: str, payload: dict) -> bytes:
+    def hook(self, verb: str, payload: dict, deadline: float) -> bytes:
         if verb == "pre":
             verdict = self.judge(payload) if self.config["hold"] else None
             if verdict is not None and verdict["hookSpecificOutput"]["permissionDecision"] == "deny":
                 return json.dumps(verdict).encode()
             try:
                 if self.config["enabled"]:
-                    self.recorder.before(payload)
+                    step = self.recorder.before(payload)
+                    if time.monotonic() > deadline:     # the hook has given up, and the command runs already
+                        self.store.note_step(step, LATE)
             except Exception as error:
                 if verdict is None:
                     raise
@@ -229,6 +248,9 @@ class Keeper:
             self.leave = True
 
     def warnings(self, payload: dict) -> bytes:
+        if self.unsaid:
+            text, self.unsaid = "\n".join(dict.fromkeys(self.unsaid)), []
+            return json.dumps({"systemMessage": text}).encode()
         texts = [self.recovered, self.config_trouble]
         texts += self.databases.warnings()
         if self.tree.stored > self.tree.limit:
@@ -340,7 +362,18 @@ class Keeper:
                 message = door.message(conn)
                 if message is None:
                     return
-                conn.sendall(self.answer(*message))
+                verb, body, build, deadline = message
+                if not build:
+                    self.leave = True
+                    conn.sendall(b"other\n")
+                    return
+                if verb in ("post", "start"):
+                    conn.sendall(b"ok\n")
+                    self.answer(verb, body, deadline)
+                else:
+                    conn.sendall(b"ok\n" + self.answer(verb, body, deadline))
+                if build != undo_client.BUILD and time.monotonic() - self.began > SETTLED:
+                    self.leave = True   # the plugin was updated: the next message starts the new one
             except (OSError, ValueError) as error:  # the other side went away or sent nonsense
                 LOG.info("message dropped: %s", error)
 

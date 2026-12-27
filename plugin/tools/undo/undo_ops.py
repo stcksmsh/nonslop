@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import difflib
 import functools
+import glob
 import hashlib
 import os
 import re
@@ -16,7 +17,7 @@ import undo_git
 import undo_sqlite
 from undo_databases import Change as DatabaseChange
 from undo_databases import is_server_path, plan_text, server_name
-from undo_plan import UNITS, Plan, Planner
+from undo_plan import UNITS, Copy, Plan, Planner, Rules
 from undo_restore import Restore, RestoreError, explain
 from undo_steps import Recorder, history, ids_in
 from undo_store import Change, Entry, Step, StoreError
@@ -24,6 +25,9 @@ from undo_store import Change, Entry, Step, StoreError
 SECRET_NAMES = (".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa*", "id_ed25519*", "id_ecdsa*", ".netrc",
                 ".npmrc", ".pypirc", "credentials*", "*secret*")
 DIFF_LIMIT = 1 << 20
+COPY_FILES, COPY_BYTES = 2000, 200 << 20    # of versions that most likely are the agent's own
+REBUILT = {"node_modules", "__pycache__", ".venv", "venv", "dist", "build", "target", ".cache", ".next", ".tox"}
+PUSH = re.compile(r"\bgit(\s+-\S+(\s+[^-\s]\S*)?)*\s+push\b")
 FAILURES = (RestoreError, StoreError, OSError, sqlite3.Error, undo_sqlite.Locked)
 
 
@@ -67,7 +71,7 @@ class Operations:
         live = {step.id for step in history(steps, counts).live}
         rows = [{**step_facts(step, counts.get(step.id, 0)), "undone": step.tool not in ("undo", "redo")
                  and bool(counts.get(step.id)) and step.id not in live}
-                for step in steps if request.get("all") or counts.get(step.id) or step.state == "open"
+                for step in steps if request.get("all") or counts.get(step.id) or step.note or step.state == "open"
                 and step.tool not in ("undo", "redo")]
         limit = int(request.get("limit") or 0)
         return {"steps": rows[-limit:] if limit else rows, "total": len(steps), "hidden": len(steps) - len(rows),
@@ -129,14 +133,16 @@ class Operations:
         steps = self.store.steps()
         flaws: dict[str, list[str]] = {}
         for path, (entry, _, _) in self.tree.files.items():
-            if entry.flaw:
+            if entry.flaw and entry.kind != "d":
                 flaws.setdefault(entry.flaw, []).append(path)
         return {"root": self.recorder.root, "store": self.store.directory, "bytes": self.store.size(),
                 "limit": self.tree.limit, "files": len(self.tree.files), "roots": self.tree.roots,
                 "watcher": self.tree.watcher.name, "unwatched": len(getattr(self.tree.watcher, "unwatched", ())),
                 "steps": len(steps), "oldest": steps[0].started if steps else None,
                 "flaws": {flaw: {"count": len(paths), "first": sorted(paths)[:5]} for flaw, paths in flaws.items()},
-                "left_out": sorted(self.tree.left_out)[:20], "databases": self.recorder.databases.status(),
+                "left_out": sorted(self.tree.left_out)[:20],
+                "git_outside": undo_git.outside(self.recorder.root, self.tree.roots),
+                "databases": self.recorder.databases.status(),
                 "running": [run.id for run in self.recorder.running.values()], "pid": os.getpid()}
 
     # choosing
@@ -148,7 +154,9 @@ class Operations:
         past = history(steps, counts)
         if wanted == "last":
             if not past.live:
-                raise Refused("there is nothing to undo: no recorded step changed anything.")
+                noted = "".join(f"\n  step {step.id}: {step.note}" for step in steps if step.note)
+                raise Refused("there is nothing to undo: no recorded step changed anything."
+                              + (f" But not all is known:{noted}" if noted else ""))
             return past.live[-1], "undo"
         if wanted == "redo":
             if not past.undone:
@@ -177,22 +185,38 @@ class Operations:
                           " Add --only-session to keep its changes, or --all-sessions to undo them too.")
         return {other.id for other in later}
 
-    def plan(self, step: Step, request: dict, point: int | None = None) -> Plan:
+    @staticmethod
+    def role(who: str, target: Step, scope: set[int], steps: dict[int, Step]) -> tuple[str, int]:
+        """Whose a change is, seen from an undo of the steps in `scope`, and the step a message names for it. Only what
+        a finished step of theirs did counts as the agent's."""
+        numbers = ids_in(who)
+        if not numbers:
+            return "outside", 0
+        if who[0] == "?":
+            return "background", max(numbers)
+        others = [n for n in numbers - scope if n not in steps or steps[n].session != target.session]
+        ours = numbers & scope
+        if others or not ours:
+            return "other", max(others or numbers)
+        if who[0] == "=" or any(steps[n].tool in ("undo", "redo") for n in ours):
+            return "sure", max(ours)
+        return "ours" if any(steps[n].state == "done" for n in ours) else "unsure", max(ours)
+
+    def plan(self, step: Step, request: dict) -> Plan:
         scope = self.scope(step, request)
+        steps = {other.id: other for other in self.store.steps()}
+        role_of = functools.cache(lambda who: self.role(who, step, scope, steps))
 
         @functools.cache
-        def role_of(who: str) -> str:
-            if not who:
-                return "outside"
-            if not ids_in(who) & scope:
-                return "other"
-            return {"!": "unsure", "?": "background"}.get(who[0], "ours")
+        def unused(path: str) -> bool:
+            here, _ = undo_sqlite.users([path])
+            return here is not None and here[path] == []
 
         only = [os.path.normpath(os.path.join(str(request.get("cwd") or self.recorder.root), path))
                 for path in request.get("only") or []]
-        planner = Planner(self.store, self.tree, step.before if point is None else point,
-                          lambda change: role_of(change.who),
-                          bool(request.get("everything")))
+        planner = Planner(self.store, self.tree, step.before,
+                          Rules(lambda change: role_of(change.who), unused, bool(request.get("everything")),
+                                bool(request.get("databases"))))
         for path in only:
             if not any(known == path or known.startswith(path + os.sep) for known in planner.rows):
                 raise Refused(f"{path} has not changed since step {step.id} began.")
@@ -225,12 +249,38 @@ class Operations:
             actions.append({"path": action.path, "what": {"created": "bring back", "deleted": "remove",
                                                           "permissions": "permissions", "changed": "change back"}
                             [word(action.now, action.then)], "kind": (action.then or action.now).kind,
-                            "size": action.then.size if action.then else 0})
+                            "size": action.then.size if action.then else 0,
+                            "whole": unit and action.now is not None})
         running = [run.id for run in self.recorder.running.values() if run.id != step.id]
         return {"verb": verb, "step": step_facts(step, self.recorder.counts().get(step.id, 0)), "actions": actions,
-                "kept": plan.kept, "copies": [copy.path for copy in plan.copies], "trouble": plan.trouble,
-                "seal": seal.hexdigest(), "running": running, "root": self.recorder.root,
+                "kept": plan.kept, "copies": [copy.path for copy in plan.copies if not copy.maybe],
+                "trouble": plan.trouble, "seal": seal.hexdigest(), "running": running, "root": self.recorder.root,
+                "warnings": self.warnings(step, verb, plan), "further": "" if actions else self.further(step, verb),
                 "after": len(self.store.steps("id>? AND tool NOT IN ('undo','redo')", (step.id,)))}
+
+    def warnings(self, step: Step, verb: str, plan: Plan) -> list[str]:
+        """What a person would otherwise believe to be covered by this undo."""
+        found = list(plan.notes)
+        if verb == "undo":
+            later = [other for other in self.store.steps("id>=?", (step.id,)) if other.tool not in ("undo", "redo")]
+            found += [f"step {other.id}: {other.note}" for other in later if other.note]
+            if not plan.notes:
+                found += [f"step {other.id} ran `git push`: what it pushed stays on the server" for other in later
+                          if PUSH.search(other.summary)]
+        if where := undo_git.outside(self.recorder.root, self.tree.roots):
+            found.append(f"git history is not covered: the repository {where} is outside the project")
+        top = self.recorder.root + os.sep
+        if out := sorted(path.removeprefix(top) for path in self.tree.left_out):
+            more = f" and {len(out) - 5} more" if len(out) > 5 else ""
+            found.append(f"not recorded, so not covered: {', '.join(out[:5])}{more} (too many files, not readable, or on"
+                         " another disk)")
+        return found
+
+    def further(self, step: Step, verb: str) -> str:
+        """The step before this one that changed something, where this one leaves nothing to do."""
+        past = history(self.store.steps(), self.recorder.counts()).live
+        before = [other.id for other in past if other.id < step.id]
+        return str(before[-1]) if before and verb == "undo" else ""
 
     # doing
 
@@ -315,7 +365,8 @@ class Operations:
                                          f"{step.id}|{','.join(map(str, gone))}", self.store.last_point())
             self.store.set("undo_databases", plan_text(servers) if servers else "")
             folder = os.path.join(self.store.directory, "saved", f"{stamp}-step{number}")
-            saved = self.save_copies(plan, folder)
+            saved = self.save_copies([copy for copy in plan.copies if not copy.maybe], folder)
+            replaced = self.save_replaced([copy for copy in plan.copies if copy.maybe], folder)
             self.store.commit_to_disk()
             change.prepare(servers)
             remade = {path for path, now, then in moves if now is None or then is None}
@@ -329,7 +380,7 @@ class Operations:
             raise Refused(self.fall_back(error, number, restore, change)) from error
         self.store.commit_to_disk()     # until the ledger surely has the undo, a power cut needs what was set aside
         notes = restore.sweep()
-        return {"saved": saved, "number": number, "notes": notes + change.notes + self.check_refs(plan)}
+        return {"saved": saved, "replaced": replaced, "number": number, "notes": notes + change.notes + self.check_refs(plan)}
 
     def settle(self, number: int, moves: list[Move], servers: list[Move]) -> None:
         for path, _, then in moves:
@@ -345,7 +396,7 @@ class Operations:
             self.store.close_step(number, point, "done")
             self.store.set("undo_databases", "")
 
-        self.tree.cut(lambda path, old, new: str(number) if path in moved else who(path, old, new), closing)
+        self.tree.cut(lambda path, old, new: f"={number}" if path in moved else who(path, old, new), closing)
 
     def fall_back(self, error: BaseException, number: int, restore: Restore | None, change: DatabaseChange) -> str:
         """Takes everything back; returns what to tell the person."""
@@ -375,17 +426,38 @@ class Operations:
                     raise Refused(f"git is at work here: {lock} exists. Try again when it is done; if no git command"
                                   " is running, the file is a leftover and can be deleted.")
 
-    def save_copies(self, plan: Plan, folder: str) -> list[dict]:
+    def save_replaced(self, copies: list[Copy], folder: str) -> dict:
+        """What commands of the agent wrote may hold an edit of a person at the same moment. As much as is reasonable is
+        put next to the other copies; all of it is in the store."""
+        copies.sort(key=lambda copy: (not REBUILT.isdisjoint(copy.path.split(os.sep)), copy.entry.size))
+        chosen, size = [], 0
+        for copy in copies[:COPY_FILES]:
+            size += copy.entry.size
+            if size > COPY_BYTES:
+                break
+            chosen.append(copy)
+        self.save_copies(chosen, folder)
+        return {"count": len(chosen), "left": len(copies) - len(chosen), "folder": folder}
+
+    def save_copies(self, copies: list[Copy], folder: str) -> list[dict]:
         """Every version that will not be in place afterwards, where a person can find it."""
         saved = []
-        for copy in plan.copies:
+        for copy in copies:
             root = max((top for top in self.tree.roots if copy.path.startswith(top + os.sep)), key=len, default="")
             name = server_name(copy.path) if is_server_path(copy.path) else os.path.relpath(copy.path, root or os.sep)
-            target = os.path.join(folder, copy.label, name)
+            target = first = os.path.join(folder, copy.label, name)
+            number = 1
+            while glob.glob(glob.escape(target) + "*" if is_server_path(copy.path) else glob.escape(target)):
+                number += 1
+                target = f"{first}.{number}"
             if is_server_path(copy.path):
                 target = self.recorder.databases.export(copy.entry, target)
             else:
-                os.makedirs(os.path.dirname(target), mode=0o700, exist_ok=True)
+                try:
+                    os.makedirs(os.path.dirname(target), mode=0o700, exist_ok=True)
+                except (FileExistsError, NotADirectoryError):   # it was a file once and a folder at another time
+                    target = os.path.join(folder, f"{copy.label}-{len(saved)}", name)
+                    os.makedirs(os.path.dirname(target), mode=0o700)
                 if copy.entry.kind == "l":
                     os.symlink(os.fsdecode(copy.entry.content), target)
                 else:

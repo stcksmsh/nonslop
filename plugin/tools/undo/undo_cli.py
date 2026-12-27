@@ -22,8 +22,9 @@ EXAMPLES = """examples:
   nonslop undo to 12 src/a.py  only this file, as it was before step 12
   nonslop undo redo            take back the undo
 
-Everything an undo replaces is kept: `redo` brings it back, and edits you made
-yourself stay in place or are saved as a copy whose path is printed."""
+Everything an undo replaces is kept until keep_days are over: `redo` brings it back.
+Edits you made yourself stay in place or are saved as a copy whose path is printed;
+what cannot be shown to be the agent's counts as yours."""
 
 
 class Failed(Exception):
@@ -62,6 +63,10 @@ def parser() -> argparse.ArgumentParser:
         if name != "redo":
             each.add_argument("--everything", action="store_true",
                               help="also take back changes that no step made (your own edits); copies are saved")
+        each.add_argument("--databases", action="store_true",
+                          help="also put databases back that other programs use, as a whole, with what those wrote"
+                               " since; copies are saved")
+        if name != "redo":
             which = each.add_mutually_exclusive_group()
             which.add_argument("--only-session", action="store_true", help="keep what other sessions changed since")
             which.add_argument("--all-sessions", action="store_true", help="take back other sessions' changes too")
@@ -234,7 +239,7 @@ def print_show(answer: dict) -> None:
 
 
 FLAWS = {"big": "larger than max_file_mb", "limit": "over the limit of the store", "unreadable": "cannot be read",
-         "waiting": "still being written to", "locked": "locked by a program", "copying": "being copied right now"}
+         "waiting": "still being written to", "torn": "written to all the time", "locked": "locked by a program", "copying": "being copied right now"}
 
 
 def print_status(answer: dict) -> None:
@@ -259,6 +264,8 @@ def print_status(answer: dict) -> None:
             print(f"          {name_of(path, root)}")
     for path in answer["left_out"]:
         print(f"Left out: {name_of(path, root)}")
+    if answer["git_outside"]:
+        print(f"Git history is not covered: the repository {clear(answer['git_outside'])} is outside the project")
 
 
 def print_holds(answer: dict) -> None:
@@ -272,6 +279,7 @@ def print_holds(answer: dict) -> None:
 # changing
 
 NOTHING = "Nothing to do: all of it is as it was then already."
+NOTHING_MORE = "Nothing was changed: apart from what is named above, all of it is as it was then already."
 TROUBLE = "some paths cannot be put back, so nothing was changed. --force does the rest."
 
 
@@ -288,6 +296,7 @@ def at_terminal() -> bool:
 def go(args: argparse.Namespace) -> int:
     request = {"to": getattr(args, "step", args.command), "cwd": os.getcwd(), "only": getattr(args, "paths", []),
                "everything": getattr(args, "everything", False), "force": args.force,
+               "databases": args.databases,
                "sessions": "one" if getattr(args, "only_session", False) else
                            "all" if getattr(args, "all_sessions", False) else ""}
     if args.yes and not args.dry_run:
@@ -299,7 +308,7 @@ def go(args: argparse.Namespace) -> int:
     while True:
         print_preview(found)
         if not found["actions"] and not found["trouble"]:
-            print(NOTHING)
+            print(nothing(found))
             return 0
         if args.dry_run:
             return 0
@@ -335,8 +344,14 @@ def go_at_once(request: dict, as_json: bool) -> int:
     if done["done"]:
         print_done(done)
     else:
-        print(NOTHING)
+        print(nothing(done))
     return 0
+
+
+def nothing(found: dict) -> str:
+    text = NOTHING_MORE if found["kept"] or found["warnings"] else NOTHING
+    earlier = f" The step before it that changed something is {found['further']}." if found["further"] else ""
+    return text + earlier
 
 
 def print_preview(found: dict) -> None:
@@ -347,8 +362,10 @@ def print_preview(found: dict) -> None:
         more = f" and {plural(found['after'], 'step')} after it" if found["after"] else ""
         print(f"Back to before step {step['id']} ({moment(step['started'])}, {cut_to(headline(step), 70)}){more}")
     groups: dict[str, list[dict]] = {}
+    whole = [action for action in found["actions"] if action["whole"]]
     for action in found["actions"]:
-        groups.setdefault("git" if in_git(action["path"]) else action["what"], []).append(action)
+        if not action["whole"]:
+            groups.setdefault("git" if in_git(action["path"]) else action["what"], []).append(action)
     for what in ("bring back", "remove", "change back", "permissions"):
         rows = groups.get(what, [])
         for row in rows[:ROWS]:
@@ -359,6 +376,9 @@ def print_preview(found: dict) -> None:
                   f"{' (--json lists all)' if what != 'permissions' else ''}")
     if "git" in groups:
         print("  ~ git: " + git_words([row["path"] for row in groups["git"]]))
+    for action in whole:
+        print(f"  ~ {action['what']:<11}  {name_of(action['path'], root)}: as a whole, with whatever any program wrote"
+              " to it since")
     if found["kept"]:
         print("Stays as it is:")
         for path, why in found["kept"][:ROWS]:
@@ -372,6 +392,8 @@ def print_preview(found: dict) -> None:
         print("Cannot be put back:")
         for path, why in found["trouble"][:ROWS]:
             print(f"    {name_of(path, root)}: {why}")
+    for warning in found["warnings"]:
+        print(f"Careful: {clear(warning)}")
     if found["running"]:
         print(f"Careful: step {', '.join(map(str, found['running']))} is still running and may write again.")
 
@@ -408,6 +430,11 @@ def print_done(done: dict) -> None:
     print(f"\nDone in {done['seconds']:.2f} s: {' and '.join(parts)} put back. `nonslop undo redo` takes this back.")
     for saved in done["saved"]:
         print(f"Saved a copy of {name_of(saved['path'], done['root'])}: {clear(saved['copy'])}")
+    replaced = done["replaced"]
+    if replaced["count"]:
+        print(f"What the undo replaced is in {clear(replaced['folder'])}, in case some of it was yours"
+              + (f" (without {plural(replaced['left'], 'more file')}, which only `redo` brings back)"
+                 if replaced["left"] else "") + ".")
     for note in done["notes"]:
         print(f"Note: {clear(note)}")
 

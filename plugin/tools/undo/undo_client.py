@@ -1,7 +1,10 @@
 """Finds a project's undo store and talks to the keeper process that serves it.
 
 Every hook call imports this file, so it imports only what is cheap: argparse, json, re and subprocess stay out.
-A message is `<verb> <length>\\n` and that many bytes; the answer is everything up to the end of the stream.
+A message is `<verb> <length> <protocol> <build> <deadline>\\n` and that many bytes. The answer is a line with `ok` and
+everything after it up to the end of the stream; `other` stands for a keeper of another version, which then ends. After
+the deadline, on the clock all processes share, nobody waits for the answer any more. `post` and `start` are
+acknowledged when they arrive, the others when the work is done.
 """
 import os
 import sys
@@ -14,6 +17,8 @@ except ImportError:
     import socket as raw_socket
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+PROTOCOL = "2"          # goes up with every change of the messages or the ledger
+BUILD = f"{crc32(HERE.encode('utf-8', 'surrogateescape')):08x}"     # an updated plugin lies in another folder
 START_WAIT = 5.0
 SOCKET_PATH_MAX = 100  # the kernel's limit is 104 to 108 bytes
 
@@ -192,21 +197,29 @@ def reach(root: str, store: str, timeout: float):
 
 
 def ask(root: str, verb: str, body: bytes, timeout: float, start: bool = True, wait: bool = True) -> bytes:
-    """Sends one message. With `wait` False the answer is not waited for."""
+    """Sends one message. With `wait` False only its arrival is waited for."""
     store = store_dir(root)
-    conn = reach(root, store, timeout) if start else connect(store, timeout)
-    if conn is None:
-        raise NoKeeper("the undo process is not running")
-    try:
-        conn.sendall(f"{verb} {len(body)}\n".encode("ascii") + body)
-        parts = []
-        while wait:
-            part = conn.recv(65536)
-            if not part:
-                break
-            parts.append(part)
-        return b"".join(parts)
-    except OSError as error:
-        raise NoKeeper(f"the undo process did not answer: {error or 'time is up'}") from error
-    finally:
-        conn.close()
+    for _ in range(3):
+        conn = reach(root, store, timeout) if start else connect(store, timeout)
+        if conn is None:
+            raise NoKeeper("the undo process is not running")
+        try:
+            head = f"{verb} {len(body)} {PROTOCOL} {BUILD} {time.monotonic() + timeout:.3f}\n"
+            conn.sendall(head.encode("ascii") + body)
+            parts = []
+            while True:
+                part = conn.recv(65536 if wait else 6)
+                parts.append(part)
+                if not part or not wait:
+                    break
+        except OSError as error:
+            raise NoKeeper(f"the undo process did not answer: {error or 'time is up'}") from error
+        finally:
+            conn.close()
+        status, _, answer = b"".join(parts).partition(b"\n")
+        if status == b"ok":
+            return answer
+        if status != b"other":
+            break
+        time.sleep(0.05)    # it is on its way out
+    raise NoKeeper("the undo process broke off, or is one of another version")

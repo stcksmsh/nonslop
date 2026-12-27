@@ -2,8 +2,9 @@
 EVENT one of pre, post, stop, start.
 
 It runs on every tool call, so it imports next to nothing. When a checkpoint cannot be taken the tool call goes ahead
-and the person is told once per session: a broken undo must not stop the work. An outside action that cannot be undone
-is the exception: when the undo process cannot judge it, this hook does it here.
+and the person is told each time: a broken undo must not stop the work, and nobody must count on a step that is not
+there. An outside action that cannot be undone is the exception: when the undo process cannot judge it, this hook does
+it here.
 """
 import os
 import sys
@@ -40,8 +41,9 @@ def text_field(body: bytes, name: bytes) -> str:
     return value.decode("utf-8", "surrogateescape")
 
 
-def fail(body: bytes, store: str, reason: str) -> None:
-    """Says once per session that there is no checkpoint, and still judges what cannot be undone."""
+def fail(body: bytes, reason: str, store: str = "") -> None:
+    """Says that there is no checkpoint, and still judges what cannot be undone. With `store`, where the reason is one
+    that stays, once per session."""
     import json
 
     payload = payload_of(body)
@@ -53,15 +55,18 @@ def fail(body: bytes, store: str, reason: str) -> None:
         answer = undo_hold.judge_alone(payload) or {} if undo_steps.read_config(root)[0]["hold"] else {}
     except (ImportError, OSError, ValueError, RecursionError) as error:  # a fault here must not stop every tool call
         reason += f"; and outside actions are not checked: {error}"
-    session = "".join(c for c in str(payload.get("session_id")) if c.isalnum() or c == "-")[:64]
-    mark = os.path.join(store, f"told-{session}")
-    if not os.path.exists(mark):
-        answer["systemMessage"] = f"undo: no checkpoints right now ({reason}). Steps from here on may not be undoable."
+    text = f"undo: no checkpoint of this step ({reason}). What it changes counts as yours: an undo leaves it alone."
+    if store:
+        session = "".join(c for c in str(payload.get("session_id")) if c.isalnum() or c == "-")[:64]
+        mark = os.path.join(store, f"told-{session}")
+        text = "" if os.path.exists(mark) else f"undo: no checkpoints here: {reason}."
         try:
             with open(mark, "w"):
                 pass
         except OSError:
             pass  # then it is said again next time
+    if text:
+        answer["systemMessage"] = text
     if answer:
         sys.stdout.write(json.dumps(answer))
 
@@ -77,8 +82,8 @@ def main(event: str) -> int:
         if event == "pre":
             undo_client.private_dir(undo_client.state_home())
             undo_client.private_dir(store)
-            fail(body, store, f"{root} is a whole home, disk or temp folder, which is too much to record; put a"
-                              " .nonslop.toml into the folder of the project itself")
+            fail(body, f"{root} is a whole home, disk or temp folder, which is too much to record; put a .nonslop.toml"
+                       " into the folder of the project itself", store)
         return 0
     tired = os.path.join(store, "tired")
     wait = START_WAIT if event == "start" else PRE_WAIT
@@ -90,17 +95,20 @@ def main(event: str) -> int:
     except OSError:
         pass  # the usual case: it is not there
     try:
-        answer = undo_client.ask(root, event, body, wait, start=event in ("pre", "start"),
-                                 wait=event in ("pre", "stop"))
+        answer = undo_client.ask(root, event, body, wait, wait=event in ("pre", "stop"))
     except (undo_client.NoKeeper, OSError) as error:
+        if "time is up" in str(error) or "timed out" in str(error):
+            try:
+                with open(tired, "w"):
+                    pass
+            except OSError:
+                pass  # then the next hook waits again
         if event == "pre":
-            if "time is up" in str(error) or "timed out" in str(error):
-                try:
-                    with open(tired, "w"):
-                        pass
-                except OSError:
-                    pass  # then the next hook waits again
-            fail(body, store, str(error))
+            fail(body, str(error))
+        elif event == "post":
+            import json
+            text = f"undo: the end of this step was not recorded ({error}). What it changed may count as yours."
+            sys.stdout.write(json.dumps({"systemMessage": text}))
         return 0
     if answer:
         sys.stdout.write(answer.decode("utf-8"))
