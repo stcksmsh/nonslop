@@ -40,7 +40,16 @@ def split(corpus: Path, open_dir: Path, sealed: Path, share: float, months: int)
     if sealed.exists() and any(sealed.iterdir()):
         print("refused: the sealed folder is not empty; a seal is made once", file=sys.stderr)
         return 1
-    files = sorted(corpus.glob("*.json"))
+    files = []
+    for f in sorted(corpus.glob("*.json")):
+        if any(not p["merged_at"] for p in json.loads(f.read_text())["prs"]):
+            print(f"refused: {f.name} has a pull request without a merge date; nothing was moved", file=sys.stderr)
+            return 1
+        if json.loads(f.read_text())["prs"]:
+            files.append(f)  # one without pull requests stays where it is
+    if not files:
+        print("refused: the corpus holds no pull requests", file=sys.stderr)
+        return 1
     salt = secrets.token_hex(16)
     cutoff = newest_months(files, months)
     for d in (open_dir, sealed / "repos", sealed / "months"):

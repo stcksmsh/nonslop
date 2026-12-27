@@ -56,15 +56,22 @@ def events(pr: dict) -> list[tuple[str, int, int]]:
     return out
 
 
+def places(f: dict) -> list[int]:
+    """The lines a warning is about: one that joins repeats names the others in `also`."""
+    return [f["line"], *f.get("also", ())]
+
+
 def judged(pr: dict, f: dict) -> dict | None:
-    """One warning with what became of its line; None for a warning that has no added line."""
-    if f["rule"] in WHOLE or f["line"] not in pr["lines"].get(f["file"], ()):
+    """One warning with what became of its line; None for a warning that has no added line.
+    A warning about several lines was acted on if at least half of them were changed."""
+    fate, mine = pr["fate"].get(f["file"], {}), pr["lines"].get(f["file"], ())
+    codes = [fate.get(str(n), "kept") for n in places(f) if n in mine]
+    codes = [c for c in codes if c != "g"]
+    if f["rule"] in WHOLE or not codes:
         return None
-    fate = pr["fate"].get(f["file"], {})
-    code = fate.get(str(f["line"]), "kept")
-    return None if code == "g" else {"acted": code in ACTED, "chance": sum(v in ACTED for v in fate.values())
-                                     / len(pr["lines"][f["file"]]),
-                                     "commented": any(abs(c[0] - f["line"]) <= 2 for c in pr["commented"].get(f["file"], ()))}
+    return {"acted": 2 * sum(c in ACTED for c in codes) >= len(codes),
+            "chance": sum(v in ACTED for v in fate.values()) / len(mine),
+            "commented": any(abs(c[0] - n) <= 2 for c in pr["commented"].get(f["file"], ()) for n in places(f))}
 
 
 def load(linked: Path, part: str) -> dict[tuple[str, int], dict]:
@@ -115,7 +122,7 @@ def tally(prs: dict, found: dict) -> dict:
                 repo[0] += j["acted"]
                 repo[1] += 1
                 repo[4] += j["chance"]
-                by_rule_hits[f["rule"]] |= {i for i, a, b in near[f["file"]] if a <= f["line"] <= b}
+                by_rule_hits[f["rule"]] |= {i for i, a, b in near[f["file"]] if any(a <= n <= b for n in places(f))}
         for rule, hits in by_rule_hits.items():
             rules[rule]["hits"] += len(hits)
             hit |= hits
@@ -165,18 +172,25 @@ def report(name: str, t: dict) -> dict:
     return {"name": name, "total": total, "rules": rows}
 
 
+def chosen(findings: list[dict], sev: str | None, split: bool) -> list[dict]:
+    fs = [f for f in findings if sev in (None, f["sev"])]
+    return [{**f, "line": n, "also": []} for f in fs for n in places(f)] if split else fs
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--linked", type=Path, required=True)
     ap.add_argument("--findings", type=Path, action="append", required=True)
     ap.add_argument("--part", choices=("tune", "check", "all"), default="tune")
+    ap.add_argument("--sev", choices=("block", "warn"), help="score only blocking findings, or only advice")
+    ap.add_argument("--split", action="store_true", help="count a warning that joins repeats once per line")
     ap.add_argument("--json", type=Path, help="also write the numbers here")
     a = ap.parse_args()
     prs = load(a.linked, a.part)
     found = {}
     for file in a.findings:
         rows = map(json.loads, file.read_text().splitlines())
-        found[file.stem] = {(r["repo"], r["number"]): r["findings"] for r in rows
+        found[file.stem] = {(r["repo"], r["number"]): chosen(r["findings"], a.sev, a.split) for r in rows
                             if "findings" in r and (r["repo"], r["number"]) in prs}
     both = set.intersection(*(set(f) for f in found.values()))  # versions are compared on the same changes
     found = {name: {k: v for k, v in f.items() if k in both} for name, f in found.items()}

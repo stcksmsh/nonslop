@@ -212,7 +212,7 @@ CASES = [
                 except Exception:
                     pass
             """),
-         want={"py-except-fallback", "py-forwarding-wrapper", "stub-added", "ruff:S110", "versioned-name"}),
+         want={"silent-fallback", "py-forwarding-wrapper", "stub-added", "ruff:S110", "versioned-name"}),
     dict(name="python: test without assert, assertion removed", path="tests/test_svc.py", tools=["ast-grep"],
          base="def test_ok():\n    assert ok() == 1\n    assert ok() > 0\n",
          new="def test_ok():\n    ok()\n",
@@ -237,6 +237,9 @@ CASES = [
             def clamp(v: float, lo: float, hi: float) -> float:
                 \"\"\"Clamp v into [lo, hi].\"\"\"
                 return max(lo, min(hi, v))
+
+
+            LEVEL = clamp(4.0, 0.0, 1.0)
             """),
          want=set(), deny_all=True),
     # ---------------- kotlin
@@ -633,6 +636,299 @@ CASES = [
 # Rules that need an optional tool or a huge fixture to fire; every other rule id slop.py can emit
 # must be wanted by a case above, so a rule can never ship without a test that shows it going red.
 NOT_SEEDED = {"duplicate-code", "go-vet", "file-too-large", "test-deleted", "slop-crashed"}
+
+
+def advised(rule: str, path: str, bad: str, good: str) -> None:
+    """Two cases: `bad` gets the advisory `rule`, and `good`, the same code done right, gets no finding."""
+    head, dot, ext = path.rpartition(".")
+    CASES.append(dict(name=f"advice: {rule} in {path}", path=path, tools=[], base=None, new=D(bad), want={rule}))
+    CASES.append(dict(name=f"advice: no {rule} in {path} done right", path=f"{Path(head).parent}/right_{Path(head).name}{dot}{ext}",
+                      tools=[], base=None, new=D(good), want=set(), deny_all=True))
+
+
+advised("comment-mismatch", "adv/pages.py", """\
+    def test_first_row(page, size):
+        start = page * size  # pages count from 1
+        return start
+    """, """\
+    def test_first_row(page, size):
+        start = (page - 1) * size  # pages count from 1
+        return start
+    """)
+advised("comment-mismatch", "adv/shipping.py", """\
+    def test_fee(total_cents):
+        return 0 if total_cents > 5000 else 499  # free from 50.00 upwards
+    """, """\
+    def test_fee(total_cents):
+        return 0 if total_cents >= 5000 else 499  # free from 50.00 upwards
+    """)
+advised("comment-mismatch", "adv/limits.ts", """\
+    export const WAIT_MS = 3000 * 60; // 5 minutes
+    export const LIMIT = 5 * 1024; // 5 MB
+    """, """\
+    export const WAIT_MS = 5000 * 60; // 5 minutes
+    export const LIMIT = 5 * 1024 * 1024; // 5 MB
+    """)
+advised("weak-test", "tests/test_advice_tax.py", """\
+    from shop import tax
+
+
+    def test_tax():
+        result = tax(100)
+        assert result is not None
+        assert isinstance(result, int)
+    """, """\
+    from shop import tax
+
+
+    def test_tax():
+        result = tax(100)
+        assert result is not None
+        assert result == 20
+    """)
+advised("weak-test", "adv/tax.test.ts", """\
+    import { tax } from './tax';
+    it('adds tax', () => {
+      const r = tax(100);
+      expect(r).toBeDefined();
+    });
+    """, """\
+    import { tax } from './tax';
+    it('adds tax', () => {
+      const r = tax(100);
+      expect(r).toBeDefined();
+      expect(r).toBe(120);
+    });
+    """)
+advised("mocked-subject", "tests/test_advice_orders.py", """\
+    from unittest.mock import patch
+
+    import shop.orders
+
+
+    def test_subtotal():
+        with patch("shop.orders.subtotal", return_value=900) as fake:
+            assert shop.orders.subtotal([]) == 900
+            fake.assert_called_once()
+    """, """\
+    from unittest.mock import patch
+
+    import shop.orders
+
+
+    def test_total():
+        with patch("shop.orders.subtotal", return_value=900):
+            assert shop.orders.total([]) == 1080
+    """)
+advised("mocked-subject", "adv/orders.test.ts", """\
+    import * as orders from './orders';
+    it('totals', () => {
+      vi.spyOn(orders, 'subtotal').mockReturnValue(900);
+      expect(orders.subtotal([])).toBe(900);
+    });
+    """, """\
+    import * as orders from './orders';
+    it('totals', () => {
+      vi.spyOn(orders, 'subtotal').mockReturnValue(900);
+      expect(orders.total([])).toBe(1080);
+    });
+    """)
+advised("unused-function", "adv/lines.py", """\
+    def normalise_order_lines(lines):
+        return [x.strip() for x in lines]
+    """, """\
+    def strip_order_lines(lines):
+        return [x.strip() for x in lines]
+
+
+    ROWS = strip_order_lines([" a"])
+    """)
+advised("unused-function", "adv/lines.ts", """\
+    export function trimOrderLines(lines: string[]) {
+      return lines.filter(Boolean);
+    }
+    """, """\
+    export function splitOrderLines(lines: string[]) {
+      return lines.filter(Boolean);
+    }
+    export const rows = splitOrderLines(['a']);
+    """)
+advised("unknown-attribute", "adv/stamp.py", """\
+    from datetime import datetime
+    from pathlib import Path
+
+
+    def test_stamp(path: Path):
+        data = path.read_json()
+        data["at"] = datetime.now().to_iso()
+        return data
+    """, """\
+    import json
+    from datetime import UTC, datetime
+    from pathlib import Path
+
+
+    def test_stamp(path: Path):
+        data = json.loads(path.read_text())
+        data["at"] = datetime.now(UTC).isoformat()
+        return data
+    """)
+advised("missing-await", "adv/save.py", """\
+    async def test_save(row):
+        row.done = True
+
+
+    async def test_main(row):
+        test_save(row)
+    """, """\
+    async def test_save(row):
+        row.done = True
+
+
+    async def test_main(row):
+        await test_save(row)
+    """)
+advised("missing-await", "adv/save.test.ts", """\
+    import { save } from './save';
+    it('saves', () => {
+      expect(save()).resolves.toBe(3);
+    });
+    """, """\
+    import { save } from './save';
+    it('saves', async () => {
+      await expect(save()).resolves.toBe(3);
+    });
+    """)
+advised("missing-interpolation", "adv/greet.py", """\
+    def test_greeting(name):
+        raise ValueError("no user {name}")
+    """, """\
+    def test_greeting(name):
+        raise ValueError(f"no user {name}")
+    """)
+advised("missing-interpolation", "adv/greet.ts", """\
+    export const main = (name: string) => {
+      return 'hello ${name}';
+    };
+    """, """\
+    export const main = (name: string) => {
+      return `hello "${name}"`;
+    };
+    """)
+advised("unreachable-code", "adv/after.py", """\
+    def test_after(a):
+        return a
+        a.close()
+    """, """\
+    def test_after(a):
+        if a:
+            return a
+        a.close()
+    """)
+advised("same-branches", "adv/either.py", """\
+    def test_either(a):
+        if a:
+            x = 1
+        else:
+            x = 1
+        return x
+    """, """\
+    def test_either(a):
+        if a:
+            x = 1
+        else:
+            x = 2
+        return x
+    """)
+advised("doc-mismatch", "adv/retry.py", '''\
+    def test_retry(job, retries=3):
+        """Run a job until it succeeds.
+
+        Args:
+            job: called with nothing
+            retries: how often to try. Defaults to 5.
+        """
+        return [job() for _ in range(retries)]
+    ''', '''\
+    def test_retry(job, retries=3):
+        """Run a job until it succeeds.
+
+        Args:
+            job: called with nothing
+            retries: how often to try. Defaults to 3.
+        """
+        return [job() for _ in range(retries)]
+    ''')
+advised("doc-mismatch", "adv/add.ts", """\
+    /**
+     * The price with its fee.
+     * @param price before the fee
+     * @param rate share of the price
+     */
+    export const main = (price: number, fee: number) => {
+      return price + fee;
+    };
+    """, """\
+    /**
+     * The price with its fee.
+     * @param price before the fee
+     * @param fee in cents, not a share
+     */
+    export const main = (price: number, fee: number) => {
+      return price + fee;
+    };
+    """)
+advised("unused-import", "adv/pick.ts", """\
+    import { first, second } from './x';
+    export const third = first + 1;
+    """, """\
+    import { first, type Second } from './x';
+    export const third: Second = `${first}`;
+    """)
+advised("effect-no-cleanup", "adv/Clock.tsx", """\
+    export default () => {
+      useEffect(() => {
+        setInterval(tick, 1000);
+      }, []);
+    };
+    """, """\
+    export default () => {
+      useEffect(() => {
+        const t = setInterval(tick, 1000);
+        return () => clearInterval(t);
+      }, []);
+    };
+    """)
+advised("unclosed-body", "adv/ping.go", """\
+    package adv
+
+    import "net/http"
+
+    func ping() error {
+    	resp, err := http.Get("https://example.com")
+    	if err != nil {
+    		return err
+    	}
+    	return check(resp.StatusCode)
+    }
+    """, """\
+    package adv
+
+    import "net/http"
+
+    func ping() error {
+    	resp, err := http.Get("https://example.com")
+    	if err != nil {
+    		return err
+    	}
+    	defer resp.Body.Close()
+    	return check(resp.StatusCode)
+    }
+    """)
+CASES.append(dict(name="advice: stray-file, a note about the work", path="LOGIN_FIX_SUMMARY.md", tools=[], base=None,
+                  new="# What changed\n", want={"stray-file"}))
+CASES.append(dict(name="advice: stray-file leaves a real document alone", path="docs/login.md", tools=[], base=None,
+                  new="# Signing in\n", want=set(), deny_all=True))
 
 
 def branchy(name: str, score: int, indent: str = "") -> str:
@@ -1545,6 +1841,7 @@ def main(kit: Path) -> int:
             fails += 1
             print(f"FAIL renamed copy not detected, got={sorted(got)}")
 
+        emitted |= set(re.findall(r'\(\s*"([a-z]+-[a-z-]+)", ', (kit / "defects.py").read_text()))
         wanted.add("near-duplicate-code")
         unseeded = sorted(emitted - wanted - NOT_SEEDED)
         if unseeded:

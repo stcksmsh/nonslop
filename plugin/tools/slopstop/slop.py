@@ -1253,6 +1253,7 @@ def _stray_quote(line: str, span: tuple[int, int, int], i: int, lang: str | None
         return True
     return lang in MARKUP_LANGS and (line[i - 1:i].isalnum() or re.search(r"</|<!--|\{/\*", line[first:last]))
 
+@functools.lru_cache(maxsize=1 << 16)  # a file is split for its old and new lines, several times over
 def split_line(line: str, lang: str | None) -> tuple[str, str]:
     """(code, comment): `line` twice, same length, with string contents and everything that is not code, or not
     comment, blanked. Both are the whole line when one line alone does not say which is which: an open string,
