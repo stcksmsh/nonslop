@@ -2,22 +2,33 @@
 """Compares the fast hook program (fast/) with the Python hooks on generated and recorded commands.
 
     python3 tests/guard_fuzz.py reader <binary> [seed] [count]
+    python3 tests/guard_fuzz.py hooks <binary> [seed] [count]
+    python3 tests/guard_fuzz.py suite <binary> [test file ...]
 
 test_guard_fast.py runs a small part of it; run_all's glob does not match this file. The rule it
 checks: what the fast program answers itself is what Python answers, and it may hand over anything.
 """
 from __future__ import annotations
 
+import contextlib
+import importlib
+import io
 import json
+import os
 import random
 import re
 import subprocess
 import sys
+import tempfile
+import types
 from collections import Counter
 from pathlib import Path
 
+from guard_cases import PLUGIN, Project, hook_call
+
+ANSWERED, UNSURE = 42, 43  # exit codes in fast/main.go
 TESTS = Path(__file__).resolve().parent
-sys.path.insert(0, str(TESTS.parent / "plugin" / "tools" / "slopstop"))
+sys.path.insert(0, str(PLUGIN / "tools" / "slopstop"))
 import shellcmd  # noqa: E402
 
 WORDS = ("git push rm -rf / bash sh -c eval source . - -- env A=1 A=$(x) sudo -u timeout 5s nice -n xargs npx uv run npm exec "
@@ -119,13 +130,93 @@ def compare_reader(binary: str, commands: list[str]) -> tuple[Counter, list[tupl
     return handed, bad
 
 
+def python_says(module: types.ModuleType, args: list, call: dict) -> str:
+    """What a Python hook prints for the call, run in this process."""
+    out, old = io.StringIO(), sys.stdin
+    sys.stdin = io.StringIO(json.dumps(call))
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            module.main(*args)
+    finally:
+        sys.stdin = old
+    return out.getvalue().strip()
+
+
+def compare_hooks(binary: str, seed: int, count: int, work: Path) -> tuple[Counter, list[tuple]]:
+    """Asks Python about every generated call the fast program answered. A twentieth of the others shows
+    how many of those Python passes in silence: what the fast program could still learn to answer."""
+    sys.path.insert(0, str(PLUGIN / "scripts"))
+    guard, slop = importlib.import_module("guard"), importlib.import_module("slop")
+    r, project, real = random.Random(seed), Project(work), recorded()
+    calls = [hook_call(r, project, real) for _ in range(count)]
+    counts, bad, reasons = Counter(), [], Counter()
+    for name, module, args in (("scripts/guard.py", guard, []), ("tools/slopstop/slop.py hook pre", slop, [["hook", "pre"]])):
+        mine = [c for c in calls if module is guard or c["tool_name"] not in ("Read", "Grep")]
+        fast = subprocess.run([binary, "hooks", str(PLUGIN), *name.split()], input="\x1e".join(json.dumps(c) for c in mine).encode(),
+                              capture_output=True, check=True)
+        whys = fast.stdout.decode().split("\n")[:-1]
+        if len(whys) != len(mine):
+            raise SystemExit(f"{len(whys)} answers to {len(mine)} calls")
+        for call, why in zip(mine, whys, strict=True):
+            case = (name, call["tool_name"], call["cwd"], call.get("agent_id", ""), call["tool_input"])
+            counts[name, "asked"] += 1
+            if "crash" in why:
+                bad.append((case, "no crash", why))
+            elif not why:
+                counts[name, "answered"] += 1
+                if said := python_says(module, args, call):
+                    bad.append((case, said, "allowed"))
+            elif r.random() < 1 / 20:
+                counts[name, "sampled"] += 1
+                if not python_says(module, args, call):
+                    counts[name, "sampled and silent"] += 1
+                    reasons[why] += 1
+    print("handed over though silent:", reasons.most_common(25))
+    return counts, bad
+
+
+def suite(binary: str, names: list[str]) -> int:
+    """Runs hook test files with the fast program asked beside every hook they start (fast_compare/)."""
+    files = [Path(n) for n in names] or sorted(p for p in TESTS.glob("test_*.py") if re.search(
+        r"guard\.py|slop\.py|context_budget|session_start\.py|log_event", p.read_text(encoding="utf-8")))
+    calls = []
+    for path in files:
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder, "log")
+            env = {**os.environ, "PYTHONPATH": str(TESTS / "fast_compare"), "FAST_COMPARE": binary, "FAST_COMPARE_LOG": str(log)}
+            run = subprocess.run([sys.executable, str(path)], env=env, capture_output=True, text=True, check=False)
+            here = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+        calls += here
+        print(f"{path.name}: exit {run.returncode}, {len(here)} hook calls, {sum(c['code'] == ANSWERED for c in here)} answered fast",
+              flush=True)
+    bad = [c for c in calls if c["code"] == ANSWERED and c["said"] or c["code"] not in (ANSWERED, UNSURE) or "crash" in c["why"]]
+    for hook in sorted({c["hook"] for c in calls}):
+        here = [c for c in calls if c["hook"] == hook]
+        silent = [c for c in here if not c["said"]]
+        print(f"{hook}: {len(here)} calls, {len(silent)} that Python passes in silence, "
+              f"{sum(c['code'] == ANSWERED for c in here)} answered fast, "
+              f"handed over though silent: {Counter(c['why'] for c in silent if c['code'] != ANSWERED).most_common(12)}")
+    print(f"{len(calls)} compared, {len(bad)} different")
+    for c in bad[:20]:
+        print(json.dumps(c)[:900])
+    return 1 if bad else 0
+
+
 def main() -> int:
     what, binary = sys.argv[1:3]
+    if what == "suite":
+        return suite(binary, sys.argv[3:])
     seed, count = int((sys.argv[3:] or ["1"])[0]), int((sys.argv[4:] or ["20000"])[0])
     r = random.Random(seed)
     if what == "reader":
         cases = shell_cases(r, count)
         handed, bad = compare_reader(binary, cases)
+    elif what == "hooks":
+        with tempfile.TemporaryDirectory() as folder:
+            counts, bad = compare_hooks(binary, seed, count, Path(folder).resolve())
+        for (name, kind), n in sorted(counts.items()):
+            print(f"{name}, {kind}: {n}")
+        cases, handed = [n for (_, kind), n in counts.items() if kind == "answered" for _ in range(n)], Counter()
     else:
         raise SystemExit(__doc__)
     print(f"{len(cases)} compared, {sum(handed.values())} handed over {dict(handed)}, {len(bad)} different")

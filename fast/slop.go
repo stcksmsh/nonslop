@@ -254,7 +254,7 @@ func checkBypass(c *simple) {
 
 func opaqueProgram(c *simple, xargs bool) bool {
 	prog := c.prog()
-	return awks[prog] || prog == "find" || prog == "patch" || shells[prog] || inlineCode[prog] || interpreter.MatchString(prog) ||
+	return awks[prog] || prog == "find" || shells[prog] || inlineCode[prog] || interpreter.MatchString(prog) ||
 		xargs && (mutateAll[prog] || mutateLast[prog] || prog == "sed" || prog == "perl" || prog == "dd")
 }
 
@@ -293,6 +293,9 @@ func (s *slop) bash(command, cwd string) {
 	xargs, opaque := strings.Contains(command, "xargs"), false
 	for _, c := range simples {
 		checkBypass(c)
+		if c.prog() == "patch" {
+			giveUp("patch") // slop.py reads the patch for the files it names
+		}
 		opaque = opaque || opaqueProgram(c, xargs)
 		for _, t := range writeTargets(c) {
 			if strings.Contains(t, "$") {

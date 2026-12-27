@@ -20,11 +20,22 @@ var harmlessGit = set("GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "GIT_TERMINAL_PROMPT"
 	"GIT_COMMITTER_DATE", "GIT_SSH", "GIT_SSH_COMMAND", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "GIT_OPTIONAL_LOCKS",
 	"GIT_PROXY_SSL_CAINFO")
 
+// harmlessSetting is true for the variables that hand git settings about addresses and logins only, as
+// cloud machines do; GIT_CONFIG_VALUE_n says nothing without its key.
+func harmlessSetting(name, value string) bool {
+	if name == "GIT_CONFIG_COUNT" || strings.HasPrefix(name, "GIT_CONFIG_VALUE_") {
+		return true
+	}
+	section, _, _ := strings.Cut(strings.ToLower(value), ".")
+	return strings.HasPrefix(name, "GIT_CONFIG_KEY_") && (section == "url" || section == "credential" || section == "http")
+}
+
 // repoAt finds the repository of an existing, resolved folder as git does, without starting git; nil
 // when there is none. A layout git may read in another way is Python's to answer, which asks git.
 func repoAt(dir string) *repo {
 	for _, v := range os.Environ() {
-		if name, _, _ := strings.Cut(v, "="); strings.HasPrefix(name, "GIT_") && !harmlessGit[name] {
+		name, value, _ := strings.Cut(v, "=")
+		if strings.HasPrefix(name, "GIT_") && !harmlessGit[name] && !harmlessSetting(name, value) {
 			giveUp("git variable in the environment")
 		}
 	}

@@ -101,14 +101,14 @@ func checkVersion(plugin string) {
 }
 
 // hook answers one hook call: args are the plugin folder and then what launch.py would get.
-func hook(args []string) {
+func hook(args []string, input io.Reader) {
 	began := time.Now()
 	if pythonOnly || len(args) < 2 {
 		giveUp("nothing to answer here")
 	}
 	plugin := realPath(args[0])
 	checkVersion(plugin)
-	raw, err := io.ReadAll(io.LimitReader(os.Stdin, inputMax))
+	raw, err := io.ReadAll(io.LimitReader(input, inputMax))
 	if err != nil || len(raw) == inputMax {
 		giveUp("cannot read the whole input")
 	}
@@ -139,7 +139,7 @@ func main() {
 	switch mode {
 	case "hook":
 		time.AfterFunc(patience, func() { os.Exit(unsure) })
-		if why := attempt(func() { hook(os.Args[2:]) }); why != "" {
+		if why := attempt(func() { hook(os.Args[2:], os.Stdin) }); why != "" {
 			if os.Getenv("NONSLOP_FAST_WHY") != "" {
 				fmt.Fprintln(os.Stderr, why)
 			}
@@ -150,5 +150,10 @@ func main() {
 		fmt.Println(version)
 	case "read":
 		readAll()
+	case "hooks": // for the differential tester: hook calls separated by \x1e, a line each with why it hands over
+		in, _ := io.ReadAll(os.Stdin)
+		for _, call := range strings.Split(string(in), "\x1e") {
+			fmt.Println(strings.ReplaceAll(attempt(func() { hook(os.Args[2:], strings.NewReader(call)) }), "\n", " "))
+		}
 	}
 }
