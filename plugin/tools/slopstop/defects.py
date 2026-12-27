@@ -929,7 +929,8 @@ def stray_file(path: str, siblings: set[str]) -> tuple[str, str] | None:
 def defect_checks(path: str, lang: str, added: dict[int, str] | set[int], lines: list[str], is_test: bool,
                   uses: Callable[[str], int] | None = None) -> list[Hit]:
     """`uses(name)` counts the lines of the repository that hold the name; None skips the checks that need it."""
-    import slips  # here, because both build on this module
+    import facts  # here, because all three build on this module
+    import slips
     import traps
     text = "\n".join(lines)
     out: list[Hit] = []
@@ -968,6 +969,7 @@ def defect_checks(path: str, lang: str, added: dict[int, str] | set[int], lines:
         out += go_bodies(re.sub(r"(?m)//.*$", "", text), added)
     out += traps.trap_checks(lang, added, lines, is_test, module, js)
     out += slips.slip_checks(lang, added, lines, is_test, module, js)
+    out += facts.fact_checks(lang, added, lines, is_test, module, js)
     if uses and not is_test and lang in ("python", *JS):
         out += unused_functions(lang, tree, code, added, uses)
     return sorted(set(out), key=lambda h: h[1])

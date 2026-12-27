@@ -905,7 +905,7 @@ advised("unclosed-body", "adv/ping.go", """\
     import "net/http"
 
     func ping() error {
-    	resp, err := http.Get("https://example.com")
+    	resp, err := client.Get("https://example.com")
     	if err != nil {
     		return err
     	}
@@ -917,7 +917,7 @@ advised("unclosed-body", "adv/ping.go", """\
     import "net/http"
 
     func ping() error {
-    	resp, err := http.Get("https://example.com")
+    	resp, err := client.Get("https://example.com")
     	if err != nil {
     		return err
     	}
@@ -1536,6 +1536,347 @@ advised("half-await", "adv/session.py", """\
     async def test_purge(store, tokens):
         for t in tokens:
             await store.delete(t)
+    """)
+# facts.py: one documented fact about a library makes the first version wrong
+advised("false-is-true", "adv/flags.py", """\
+    import os
+
+    DEBUG = bool(os.environ.get("APP_DEBUG", ""))
+    """, """\
+    import os
+
+    DEBUG = os.environ.get("APP_DEBUG", "") == "true"
+    HAS_KEY = bool(os.environ.get("APP_KEY"))
+    """)
+advised("false-is-true", "adv/flags.ts", """\
+    export const verbose = Boolean(process.env.VERBOSE);
+    """, """\
+    export const verbose = process.env.VERBOSE === "true";
+    export const hasKey = Boolean(process.env.API_KEY);
+    """)
+advised("unsorted-groups", "adv/by_owner.py", """\
+    from itertools import groupby
+
+    def test_group(rows):
+        out = {}
+        for owner, items in groupby(rows, key=lambda r: r.owner):
+            out[owner] = list(items)
+        return out
+    """, """\
+    from itertools import groupby
+
+    def test_group(rows):
+        out = {}
+        for owner, items in groupby(sorted(rows, key=lambda r: r.owner), key=lambda r: r.owner):
+            out[owner] = list(items)
+        return out
+    """)
+advised("path-prefix", "adv/inside.py", """\
+    def test_inside(path, root):
+        return str(path.resolve()).startswith(str(root))
+    """, """\
+    def test_inside(path, root):
+        return path.resolve().is_relative_to(root)
+    """)
+advised("path-prefix", "adv/inside.ts", """\
+    import path from "node:path";
+
+    export function inside(name: string, rootDir: string): boolean {
+      const full = path.resolve(rootDir, name);
+      return full.startsWith(rootDir);
+    }
+    """, """\
+    import path from "node:path";
+
+    export function inside(name: string, rootDir: string): boolean {
+      const full = path.resolve(rootDir, name);
+      return full.startsWith(rootDir + path.sep);
+    }
+    """)
+advised("dropped-timezone", "adv/when.py", """\
+    from datetime import datetime
+
+    def test_when(text):
+        return datetime.fromisoformat(text.replace("Z", ""))
+    """, """\
+    from datetime import datetime
+
+    def test_when(text):
+        return datetime.fromisoformat(text.replace("Z", "+00:00"))
+    """)
+advised("dropped-timezone", "adv/epoch.py", """\
+    from datetime import datetime
+
+    def test_epoch(offset):
+        return offset + datetime.utcnow().timestamp()
+    """, """\
+    from datetime import UTC, datetime
+
+    def test_epoch(offset):
+        return offset + datetime.now(UTC).timestamp()
+    """)
+advised("part-of-duration", "adv/age.py", """\
+    from datetime import datetime
+
+    def test_age(since):
+        age = datetime.now(since.tzinfo) - since
+        return age.seconds > 3600
+    """, """\
+    from datetime import datetime
+
+    def test_age(since):
+        age = datetime.now(since.tzinfo) - since
+        return age.total_seconds() > 3600
+    """)
+advised("part-of-duration", "adv/age.rs", """\
+    pub fn slow(start: std::time::Instant) -> bool {
+        start.elapsed().subsec_millis() > 500
+    }
+    """, """\
+    pub fn slow(start: std::time::Instant) -> bool {
+        start.elapsed().as_millis() > 500
+    }
+    """)
+advised("uncommitted-write", "adv/add_user.py", """\
+    import sqlite3
+
+    def test_save(path, name):
+        conn = sqlite3.connect(path)
+        conn.execute("INSERT INTO users (name) VALUES (?)", (name,))
+        conn.close()
+    """, """\
+    import sqlite3
+
+    def test_save(path, name):
+        conn = sqlite3.connect(path)
+        conn.execute("INSERT INTO users (name) VALUES (?)", (name,))
+        conn.commit()
+        conn.close()
+    """)
+advised("secret-in-log", "adv/login.py", """\
+    import logging
+
+    logger = logging.getLogger(__name__)
+
+    def test_login(user, password):
+        logger.info("login %s %s", user, password)
+    """, """\
+    import logging
+
+    logger = logging.getLogger(__name__)
+
+    def test_login(user, password):
+        logger.info("login %s, password given %s", user, bool(password))
+    """)
+advised("secret-in-log", "adv/login.ts", """\
+    import { logger } from "./logger";
+
+    export function report(user: { name: string; accessToken: string }) {
+      logger.info(`signed in ${user.name} ${user.accessToken}`);
+    }
+    """, """\
+    import { logger } from "./logger";
+
+    export function report(user: { name: string; accessToken: string }) {
+      logger.info(`signed in ${user.name}`);
+    }
+    """)
+advised("unchecked-response", "adv/load.ts", """\
+    export async function load(id: string) {
+      const res = await fetch(`/api/items/${id}`);
+      return res.json();
+    }
+    """, """\
+    export async function load(id: string) {
+      const res = await fetch(`/api/items/${id}`);
+      if (!res.ok) throw new Error(`load failed: ${res.status}`);
+      return res.json();
+    }
+    """)
+advised("unchecked-response", "adv/send.ts", """\
+    export async function send(body: string) {
+      await fetch("/api/orders", { method: "POST", body });
+    }
+    """, """\
+    export async function send(body: string) {
+      const res = await fetch("/api/orders", { method: "POST", body });
+      if (!res.ok) throw new Error(`send failed: ${res.status}`);
+    }
+    """)
+advised("unchecked-response", "adv/ready.sh", """\
+    #!/usr/bin/env bash
+    if curl -s "$URL/health" >/dev/null; then
+      echo ready
+    fi
+    """, """\
+    #!/usr/bin/env bash
+    if curl -fs "$URL/health" >/dev/null; then
+      echo ready
+    fi
+    """)
+advised("changed-props", "adv/List.tsx", """\
+    export function List({ items }: { items: string[] }) {
+      const shown = items.sort();
+      return <p>{shown.join(", ")}</p>;
+    }
+    """, """\
+    export function List({ items }: { items: string[] }) {
+      const shown = [...items].sort();
+      return <p>{shown.join(", ")}</p>;
+    }
+    """)
+advised("new-timer-each-draw", "adv/Search.tsx", """\
+    import { useState } from "react";
+    import { debounce } from "lodash";
+
+    export function Search({ onSearch }: { onSearch: (text: string) => void }) {
+      const [text, setText] = useState("");
+      const later = debounce(onSearch, 300);
+      return <input value={text} onChange={(e) => { setText(e.target.value); later(e.target.value); }} />;
+    }
+    """, """\
+    import { useMemo, useState } from "react";
+    import { debounce } from "lodash";
+
+    export function Search({ onSearch }: { onSearch: (text: string) => void }) {
+      const [text, setText] = useState("");
+      const later = useMemo(() => debounce(onSearch, 300), [onSearch]);
+      return <input value={text} onChange={(e) => { setText(e.target.value); later(e.target.value); }} />;
+    }
+    """)
+advised("dropped-context", "adv/handler.go", """\
+    package adv
+
+    func handle(w http.ResponseWriter, r *http.Request) {
+    	rows, err := db.QueryContext(context.Background(), listQuery)
+    	write(w, rows, err)
+    }
+
+    func Handler(db *sql.DB) http.HandlerFunc {
+    	return func(w http.ResponseWriter, r *http.Request) {
+    		write(w, load(r.Context(), db), nil)
+    	}
+    }
+    """, """\
+    package adv
+
+    func handle(w http.ResponseWriter, r *http.Request) {
+    	rows, err := db.QueryContext(r.Context(), listQuery)
+    	write(w, rows, err)
+    }
+    """)
+advised("no-timeout", "adv/get.go", """\
+    package adv
+
+    func page(url string) (*http.Response, error) {
+    	return http.Get(url)
+    }
+    """, """\
+    package adv
+
+    var client = &http.Client{Timeout: 10 * time.Second}
+
+    func page(url string) (*http.Response, error) {
+    	return client.Get(url)
+    }
+    """)
+advised("lost-error", "adv/pick.go", """\
+    package adv
+
+    func pick(cached bool) (string, error) {
+    	var text string
+    	var err error
+    	if cached {
+    		value, err := fromCache()
+    		text = value
+    	}
+    	if err != nil {
+    		return "", err
+    	}
+    	return text, nil
+    }
+    """, """\
+    package adv
+
+    func pick(cached bool) (string, error) {
+    	var text string
+    	var err error
+    	if cached {
+    		text, err = fromCache()
+    	}
+    	if err != nil {
+    		return "", err
+    	}
+    	return text, nil
+    }
+    """)
+advised("split-character", "adv/cut.rs", """\
+    pub fn cut(text: &str, max: usize) -> String {
+        format!("{}...", text[..max].trim_end())
+    }
+    """, """\
+    pub fn cut(text: &str, max: usize) -> String {
+        text.chars().take(max).collect()
+    }
+    """)
+advised("lost-error", "adv/rows.rs", """\
+    pub fn rows(text: &str) -> Result<Vec<u32>, std::num::ParseIntError> {
+        Ok(text.lines().map(str::parse).filter_map(Result::ok).collect())
+    }
+    """, """\
+    pub fn rows(text: &str) -> Result<Vec<u32>, std::num::ParseIntError> {
+        text.lines().map(str::parse).collect()
+    }
+    """)
+advised("open-pattern", "adv/slug.py", """\
+    import re
+
+    SLUG = re.compile(r"[a-z]+(-[a-z]+)*")
+
+    def test_slug(value):
+        if len(value) > 40 or not SLUG.match(value):
+            raise ValueError("bad slug")
+        return value
+    """, """\
+    import re
+
+    SLUG = re.compile(r"[a-z]+(-[a-z]+)*")
+
+    def test_slug(value):
+        if len(value) > 40 or not SLUG.fullmatch(value):
+            raise ValueError("bad slug")
+        return value
+    """)
+advised("unlocked-map", "adv/limited.go", """\
+    package adv
+
+    func sums(paths []string) map[string]string {
+    	out := make(map[string]string)
+    	slots := make(chan struct{}, 8)
+    	for _, p := range paths {
+    		slots <- struct{}{}
+    		go func() {
+    			out[p] = sum(p)
+    			<-slots
+    		}()
+    	}
+    	return out
+    }
+    """, """\
+    package adv
+
+    func sums(paths []string) map[string]string {
+    	out := make(map[string]string)
+    	turn := make(chan struct{}, 1)
+    	for _, p := range paths {
+    		go func() {
+    			turn <- struct{}{}
+    			out[p] = sum(p)
+    			<-turn
+    		}()
+    	}
+    	return out
+    }
     """)
 advised("open-pattern", "adv/username.py", """\
     import re
@@ -2728,7 +3069,7 @@ def main(kit: Path) -> int:
             fails += 1
             print(f"FAIL renamed copy not detected, got={sorted(got)}")
 
-        for name in ("defects.py", "traps.py", "slips.py"):
+        for name in ("defects.py", "traps.py", "slips.py", "facts.py"):
             emitted |= set(re.findall(r'(?:\(\s*|return |yield )"([a-z]+-[a-z-]+)", ', (kit / name).read_text()))
         wanted.add("near-duplicate-code")
         unseeded = sorted(emitted - wanted - NOT_SEEDED)

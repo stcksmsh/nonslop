@@ -52,6 +52,8 @@ def python_slips(names: Python, added, lines: list[str]) -> Iterator[Hit]:
     for n in names.nodes:
         if getattr(n, "lineno", None) not in added:
             continue
+        if isinstance(n, ast.If) and isinstance(n.body[-1], ast.Raise):
+            yield from open_patterns(n, patterns)
         if isinstance(n, ast.Expr) and isinstance(n.value, ast.Call):
             f, call = n.value.func, n.value
             pure = isinstance(f, ast.Attribute) and (f.attr in NEW_TEXT and not call.keywords and len(call.args) < 2
@@ -77,13 +79,6 @@ def python_slips(names: Python, added, lines: list[str]) -> Iterator[Hit]:
         elif isinstance(n, ast.BinOp) and isinstance(n.op, ast.Mult) and isinstance(n.left, ast.BinOp) and isinstance(n.left.op, ast.FloorDiv) \
                 and getattr(n.right, "value", None) == 100 and not isinstance(n.left.right, ast.Constant):
             yield whole_number(n.lineno, ast.unparse(n.left))
-        elif isinstance(n, ast.If) and isinstance(n.test, ast.UnaryOp) and isinstance(n.test.op, ast.Not) and isinstance(n.test.operand, ast.Call) \
-                and isinstance(n.body[-1], ast.Raise):
-            f, a = dotted(n.test.operand.func), n.test.operand.args
-            shape = patterns.get(f.removesuffix(".match")) if f.endswith(".match") and f != "re.match" else \
-                a[0].value if f == "re.match" and isinstance(a[0], ast.Constant) else None
-            if isinstance(shape, str) and re.search(r"(?:\]|\\w|\\d)(?:[+*]|\{\d*,?\d*\})\)?$", shape):
-                yield ("open-pattern", n.lineno, "`match` only looks at the start, so anything may follow a valid beginning", "use `fullmatch`")
         elif isinstance(n, ast.Assign) and PAGES.search(dotted(n.targets[0])) and isinstance(n.value, ast.BinOp) and isinstance(n.value.op, ast.Add) \
                 and isinstance(n.value.left, ast.BinOp) and isinstance(n.value.left.op, ast.FloorDiv) and getattr(n.value.right, "value", None) == 1 \
                 and not re.search(r"- ?1\b", ast.unparse(n.value.left)):
@@ -102,6 +97,17 @@ def python_slips(names: Python, added, lines: list[str]) -> Iterator[Hit]:
                     yield value_in_sql(v.lineno if v.lineno in added else n.lineno, name)
                     break
                 before += " ? "
+
+
+def open_patterns(n: ast.If, patterns: dict[str, str]) -> Iterator[Hit]:
+    for t in n.test.values if isinstance(n.test, ast.BoolOp) and isinstance(n.test.op, ast.Or) else [n.test]:
+        if not isinstance(t, ast.UnaryOp) or not isinstance(t.op, ast.Not) or not isinstance(t.operand, ast.Call):
+            continue
+        f, a = dotted(t.operand.func), t.operand.args
+        shape = patterns.get(f.removesuffix(".match")) if f.endswith(".match") and f != "re.match" else \
+            a[0].value if f == "re.match" and isinstance(a[0], ast.Constant) else None
+        if isinstance(shape, str) and re.search(r"(?:\]|\\w|\\d|\))(?:[+*?]|\{\d*,?\d*\})\)?$", shape):
+            yield ("open-pattern", n.lineno, "`match` only looks at the start, so anything may follow a valid beginning", "use `fullmatch`")
 
 
 PAGES = re.compile(r"(?:^|_)(?:pages|page_?count|pagecount|last_?page|lastpage)$", re.I)
@@ -317,6 +323,11 @@ def js_catch_only(js: Script, added) -> Iterator[Hit]:
 GO_BARE = re.compile(r"^[ \t]*(json\.Unmarshal|xml\.Unmarshal|yaml\.Unmarshal|os\.(?:WriteFile|MkdirAll|Mkdir|Rename|Chmod)|io\.Copy|[\w.]+\.(?:Scan|Decode))\(", re.M)
 
 
+def alone(code: str, body: str) -> bool:
+    """A channel with room for one lets one goroutine in at a time."""
+    return any(re.search(rf"\b{c}\s*:?=\s*make\(\s*chan\b[^,()]*,\s*1\s*\)", code) for c in re.findall(r"\b(\w+)\s*<-|<-\s*(\w+)", body) for c in c if c)
+
+
 def go_slips(code: str, added, is_test: bool) -> Iterator[Hit]:
     if not is_test:
         for m in GO_BARE.finditer(code):
@@ -327,10 +338,10 @@ def go_slips(code: str, added, is_test: bool) -> Iterator[Hit]:
         body = code[m.start():closing(code, m.end() - 1)]
         if (a := re.search(r"\b(\w+)\.Add\(1\)", body)) and f"{a[1]}.Done()" in body and (n := line_at(code, m.start() + a.start())) in added:
             yield "late-wait", n, f"`{a[1]}.Wait` can finish before this goroutine counts itself", f"call `{a[1]}.Add(1)` before `go`"
-        looped = re.search(r"\bfor\b[^\n]*\{[^{}]*$", code[max(0, m.start() - 400):m.start()])
+        looped = re.search(r"\bfor\b[^\n]*\{(?:\{\}|[^{}])*$", code[max(0, m.start() - 400):m.start()])
         for w in re.finditer(r"^[ \t]*(\w+)\[[^\]\n]+\]\s*[-+]?=(?!=)", body, re.M):
             shared = re.search(rf"\b{w[1]}\s*:?=\s*(?:make\(\s*map\[|map\[)", code[:m.start()])
-            if looped and shared and not re.search(r"Lock\(\)|<-", body) and (n := line_at(code, m.start() + w.start(1))) in added:
+            if looped and shared and not re.search(r"Lock\(\)", body) and not alone(code, body) and (n := line_at(code, m.start() + w.start(1))) in added:
                 yield "unlocked-map", n, f"several goroutines write to the map `{w[1]}` at once, which can crash the program", "hold a `sync.Mutex` around the write"
                 break
     for m in re.finditer(r"^[ \t]*for\b[^\n]*\{(?=[ \t]*$)", code, re.M):
