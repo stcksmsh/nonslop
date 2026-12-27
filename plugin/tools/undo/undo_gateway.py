@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from base64 import b64encode
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
@@ -34,6 +35,7 @@ IDLE = 600.0
 CONNECT_WAIT = 30.0
 HELD_FOR = 900.0                # then an unanswered request is refused
 ASK_EVERY = 0.5
+LINGER = 5.0
 LOCAL_NAMES = "localhost,127.0.0.1,::1"
 NOT_OPENED = ("anthropic.com", "claude.ai", "claude.com")   # Claude's own login is nobody's business, this proxy's neither
 TRUST = ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "GIT_SSL_CAINFO",
@@ -82,7 +84,7 @@ def reason_to_hold(request: Request, host: str, body: bytes) -> str:
     """What this request does that cannot be taken back; empty when nothing known."""
     if near(host):
         return ""
-    if request.method == "DELETE":
+    if "DELETE" in (request.method.upper(), request.get("x-http-method-override").upper()):
         return "sends a DELETE request"
     for method, name, reason in PUBLISH:
         if request.method == method and re.search(name, host):
@@ -101,7 +103,7 @@ def reason_to_hold(request: Request, host: str, body: bytes) -> str:
 
 def shown(request: Request, address: str, body: bytes, whole: bool) -> str:
     """The exact request, with the login data blacked out."""
-    rows = [f"{request.method} {SECRET_VALUE.sub(r'\1[hidden]', address)}"]
+    rows = [request.method + " " + SECRET_VALUE.sub(r"\1[hidden]", address)]
     rows += [f"{key}: {'[hidden]' if SECRET_HEADER.search(key) else value}" for key, value in request.headers]
     if body:
         rows += ["", SECRET_VALUE.sub(r"\1[hidden]", body[:undo_hold.SHOWN].decode("utf-8", "replace"))]
@@ -137,6 +139,8 @@ class Inlet:
             if not self.rest:
                 return None
         first, *rows = self.line_end(b"\r\n\r\n", HEAD_MAX).decode("latin-1").removesuffix("\r\n\r\n").split("\r\n")
+        if re.search(r"[\r\n\0]", "".join([first, *rows])):     # some servers end a line there, and see another request
+            raise BadRequest("a line break in the middle of a header")
         words = first.split(" ")
         headers = []
         for row in rows:
@@ -151,7 +155,8 @@ class Inlet:
     def body(self, request: Request) -> Iterator[bytes]:
         """The body as it goes over the wire, chunk marks included, and not a byte more."""
         lengths = {value for key, value in request.headers if key.lower() == "content-length"}
-        chunked = request.get("transfer-encoding").lower()
+        codings = [value.lower() for key, value in request.headers if key.lower() == "transfer-encoding"]
+        chunked = ",".join(codings)
         if chunked and (chunked != "chunked" or lengths) or len(lengths) > 1 or not all(map(str.isdecimal, lengths)):
             raise BadRequest("a body whose length is not clear")
         if not chunked:
@@ -160,10 +165,10 @@ class Inlet:
         while True:
             size = self.line_end(b"\r\n", 4096)
             yield size
-            try:
-                count = int(size.split(b";")[0], 16)
-            except ValueError:
-                raise BadRequest("a chunk that cannot be read") from None
+            digits = re.match(rb"([0-9A-Fa-f]{1,15})[ \t]*(;[^\r\n]*)?\r\n$", size)
+            if not digits:
+                raise BadRequest("a chunk that cannot be read")
+            count = int(digits[1], 16)
             if count:
                 yield from self.exactly(count + 2)
                 continue
@@ -233,10 +238,13 @@ def split_address(address: str, port: int) -> tuple[str, int]:
 
 
 def pump(source: socket.socket, sink: socket.socket) -> None:
-    """Copies until the source ends, then tells the other side."""
+    """Copies until the source ends, then tells the other side. An end that came too early stays recognisable as one."""
     with contextlib.suppress(OSError):
         while part := source.recv(65536):
             sink.sendall(part)
+        if isinstance(sink, ssl.SSLSocket):
+            sink.settimeout(1)      # the other side need not answer the goodbye
+            sink.unwrap()
     with contextlib.suppress(OSError):
         sink.shutdown(socket.SHUT_WR)
 
@@ -293,14 +301,18 @@ class Gateway:
         conn.settimeout(IDLE)
         try:
             with conn:
-                request = Inlet(conn).request() if self.first_is_connect(conn) else None
-                if request is None:
+                if not self.first_is_connect(conn):
                     self.answer(Inlet(conn), "http", "", 80)
-                else:
-                    self.tunnel(conn, *split_address(request.target, 443))
-        except BadRequest as error:
-            with contextlib.suppress(OSError):
-                conn.sendall(refusal(400, f"the undo gateway cannot read this request: {error}"))
+                    return
+                try:
+                    request = Inlet(conn).request()
+                    host, port = split_address(request.target, 443)
+                    if not host:
+                        raise BadRequest("no host")
+                except BadRequest as error:
+                    turn_down(conn, 400, f"the undo gateway cannot read this request: {error}")
+                    return
+                self.tunnel(conn, host, port)
         except OSError as error:
             if not self.closing.is_set() and not isinstance(error, (ConnectionError, TimeoutError)):
                 self.say(f"a connection failed: {error}")
@@ -312,13 +324,11 @@ class Gateway:
     # HTTPS
 
     def tunnel(self, conn: socket.socket, host: str, port: int) -> None:
-        if not host:
-            raise BadRequest("no host")
         if self.authority is None or closed_book(host):
             try:
                 far = self.dial("https", host, port)
             except OSError as error:
-                conn.sendall(refusal(502, f"{host} cannot be reached: {error}"))
+                turn_down(conn, 502, f"{host} cannot be reached: {error}")
                 return
             with far:
                 conn.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
@@ -339,6 +349,12 @@ class Gateway:
     # one request
 
     def answer(self, inlet: Inlet, scheme: str, host: str, port: int) -> None:
+        try:
+            self.pass_on(inlet, scheme, host, port)
+        except BadRequest as error:
+            turn_down(inlet.conn, 400, f"the undo gateway cannot read this request: {error}")
+
+    def pass_on(self, inlet: Inlet, scheme: str, host: str, port: int) -> None:
         """Judges one request and passes it on. The connection closes after it, so that the next one is judged too."""
         request = inlet.request()
         if request is None:
@@ -363,7 +379,7 @@ class Gateway:
         address = f"{scheme}://{host}{'' if port in (80, 443) else f':{port}'}{target}"
         reason = reason_to_hold(request, host, peeked)
         if reason and not self.allowed(request, address, reason, peeked, whole):
-            conn.sendall(refusal(403, f"nobody allowed this request; it {reason}, which undo cannot take back"))
+            turn_down(conn, 403, f"nobody allowed this request; it {reason}, which undo cannot take back")
             return
         upgrade = bool(request.get("upgrade"))
         dropped = {"proxy-connection", "proxy-authorization", "expect"} | (set() if upgrade else {"connection", "keep-alive"})
@@ -374,14 +390,23 @@ class Gateway:
         try:
             far = self.dial(scheme, host, port)
         except OSError as error:
-            conn.sendall(refusal(502, f"{host} cannot be reached: {error}"))
+            turn_down(conn, 502, f"{host} cannot be reached: {error}")
             return
         with far:
             head = "".join(f"{key}: {value}\r\n" for key, value in headers) + ("" if upgrade else "Connection: close\r\n")
             far.sendall(f"{request.method} {target} HTTP/1.1\r\n{head}\r\n".encode("latin-1") + peeked)
             if upgrade:
-                far.sendall(b"".join(pieces))
-                self.both_ways(conn, far)
+                for part in pieces:
+                    far.sendall(part)
+                reply = Inlet(far)
+                head = reply.line_end(b"\r\n\r\n", HEAD_MAX)
+                conn.sendall(head + reply.rest)
+                # Only a server that did switch gets what comes next: to any other it would be a request nobody judged.
+                if head.split(b" ")[1:2] == [b"101"]:
+                    self.both_ways(conn, far)
+                else:
+                    socket.socket.shutdown(far, socket.SHUT_WR)     # no more requests; SSLSocket's own would also stop reading
+                    pump(far, conn)
                 return
             back = threading.Thread(target=pump, args=(far, conn), daemon=True)
             back.start()
@@ -429,7 +454,7 @@ class Gateway:
         if scheme == "http" or self.authority is None or closed_book(host):
             return far
         try:
-            return self.outward.wrap_socket(far, server_hostname=host)
+            return self.outward.wrap_socket(far, server_hostname=host, suppress_ragged_eofs=False)
         except OSError:
             far.close()
             raise
@@ -442,11 +467,34 @@ class Gateway:
         back.join()
 
 
+def turn_down(conn: socket.socket, code: int, text: str) -> None:
+    """Answers instead of the server. What the client still sends is read and dropped: closing on it would lose the answer."""
+    with contextlib.suppress(OSError):
+        conn.sendall(refusal(code, text))
+        conn.shutdown(socket.SHUT_WR)
+        conn.settimeout(1)
+        end = time.monotonic() + LINGER
+        while time.monotonic() < end and conn.recv(65536):
+            pass
+
+
 def refusal(code: int, text: str) -> bytes:
     names = {400: "Bad Request", 403: "Forbidden", 502: "Bad Gateway"}
     body = f"nonslop undo: {text}\n".encode()
     return (f"HTTP/1.1 {code} {names[code]}\r\nContent-Type: text/plain; charset=utf-8\r\n"
             f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n").encode() + body
+
+
+def gone(pid: int) -> bool:
+    if os.name == "nt":
+        return False    # signal 0 would end the process there; what a killed run left behind is useless, only untidy
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        pass
+    return False
 
 
 def run(command: list[str], call: Callable[..., dict], store: str) -> int:
@@ -461,7 +509,10 @@ def run(command: list[str], call: Callable[..., dict], store: str) -> int:
     if program is None:
         say(f"there is no program {command[0]}")
         return 127
-    folder = Path(tempfile.mkdtemp(prefix="gateway-", dir=store))   # 0700
+    for left in Path(store).glob("gateway-*"):
+        if gone(int(left.name.split("-")[1])):
+            shutil.rmtree(left, ignore_errors=True)
+    folder = Path(tempfile.mkdtemp(prefix=f"gateway-{os.getpid()}-", dir=store))   # 0700
     try:
         gateway = Gateway(call, say, folder)
         if gateway.authority is None:
