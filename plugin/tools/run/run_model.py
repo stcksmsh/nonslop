@@ -67,6 +67,13 @@ def models(chosen: list[str]) -> dict[str, str]:
     return out
 
 
+def duration(seconds: float) -> str:
+    for size, unit in ((86400, "days"), (3600, "h"), (60, "min")):
+        if seconds >= 2 * size:
+            return f"{seconds / size:.0f} {unit}"
+    return f"{seconds:.0f} s"
+
+
 def problem_with(data: object, schema: dict, where: str = "the answer") -> str:
     """Why `data` does not have the form `schema` asks for, or "". Only the parts of JSON Schema used here."""
     kinds = {"object": dict, "array": list, "string": str, "integer": int, "boolean": bool}
@@ -118,7 +125,7 @@ class Caller:
             left = self.left(role)
             asked = prompt if attempt == 1 or not why else f"{prompt}\n\nYour last answer could not be used: {why}."
             number = self.run.start_call(role=role, slice=change, model=model or "default", prompt_chars=len(asked))
-            started, answer, why, passing = time.monotonic(), None, "", False
+            started, seconds, answer, why, passing = time.monotonic(), 0.0, None, "", False
             try:
                 answer = self._ask(asked, cwd=cwd, tools=tools, schema=schema, max_turns=turns,
                                    model=model or None, max_usd=left)
@@ -128,9 +135,11 @@ class Caller:
             finally:
                 known = {"cost_usd": answer.cost_usd, "input_tokens": answer.input_tokens, "turns": answer.turns,
                          "output_tokens": answer.output_tokens} if answer else {}
-                self.run.end_call(number, seconds=round(time.monotonic() - started, 1), error=why[:300], **known)
-            note = f"{known['turns']} turns, ${known['cost_usd'] or 0:.2f}" if known else "cost unknown"
-            # At the cost cap too, work that was paid for is kept and checked. The next call is the one refused.
+                seconds = time.monotonic() - started
+                self.run.end_call(number, seconds=round(seconds, 1), error=why[:300], **known)
+            note = f"answered after {duration(seconds)}" + (
+                f", {known['turns']} turns, ${known['cost_usd'] or 0:.2f}" if known else ", cost unknown")
+            # At the cost cap too, work that was paid for is kept. The next call is the one refused.
             if re.search(r"used all .*turns|cost cap", why):
                 return Reply({}, cut=True, note=note)
             if why and not passing and "requested form" not in why:

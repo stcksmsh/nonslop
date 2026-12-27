@@ -94,7 +94,8 @@ def start(job: Job, item: dict) -> None:
         if not (earlier["stage"] == "done" or head and run_tree.merged_into(project.main, project.base_ref, head)):
             raise Waiting(f"it builds on \"{earlier['title']}\": merge `{earlier['branch']}`, then resume")
     if not item.get("busy_ok") and (why := in_the_way(job, item)):
-        raise NeedsPerson("busy", f"{why} Build this now all the same?", ["yes", "no"])
+        raise NeedsPerson("busy", f"{why} Build \"{item['title']}\" now all the same? Without an answer it waits, and "
+                          "is looked at again at every resume.", ["yes", "stop"])
     write_record(job, item)
     item |= {"from": project.base_sha, "stage": "build"}
 
@@ -138,7 +139,7 @@ def build(job: Job, item: dict) -> None:
         if not item["merging"]:  # the base moved again, and the conflict with it
             item |= {"before": before, "answer": {}, "stage": "commit"}
             return
-    job.caller.left("strong" if full else "builder")  # before the tree is marked: no money, no edits lost
+    job.caller.left("builder")  # before the tree is marked: no money, no edits lost
     item |= {"before": before, "unsafe": True}
     job.run.save()
     model = job.caller.models["strong" if full else "builder"]
@@ -286,6 +287,15 @@ def keep_allowed(job: Job, item: dict, tree: Path, answer: dict) -> list[str]:
     return remarks
 
 
+def put_back(item: dict, paths: list[str]) -> None:
+    """Undo the edits to `paths` in the slice's worktree."""
+    tree = Path(item.get("tree") or "/nowhere")
+    if tree.is_dir():
+        for state, path in run_tree.changes(tree):
+            if path in paths:
+                run_tree.undo(tree, state, path, merging=bool(item.get("merging")))
+
+
 def outside(job: Job, item: dict, path: str, explained: bool, taken: set[str]) -> str:
     """Why an edit to `path` goes too far for this slice, or ""."""
     if slices.in_scope(path, item["scope_in"]):
@@ -310,13 +320,12 @@ def protected(job: Job, tree: Path, path: str, config: dict) -> bool:
 
 
 def shared_files(job: Job, item: dict) -> set[str]:
-    """What other unfinished slices, of this run and of others, are to change."""
+    """What other open changes, of this run and of others, work on."""
     others = [other["scope_in"] for other in job.run.data["slices"]
-              if other is not item and other["stage"] not in ("done", "dropped", "ready")]
+              if other is not item and other["stage"] not in ("done", "dropped")]
     others += [record.get("scope_in") or [] for record in run_plan.others_open(job)]
     globs = [glob for scope in others for glob in scope]
     return set(globs) | {path for path in run_plan.all_files(job) if slices.in_scope(path, globs)}
-
 
 
 def docs_trailers(said: list[str]) -> list[str]:

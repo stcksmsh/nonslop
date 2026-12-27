@@ -4,6 +4,7 @@ same rules as a coordinator's brief before a line is built.
 
 import re
 import sys
+import time
 from pathlib import PurePosixPath
 
 import run_checks
@@ -24,6 +25,7 @@ import slop
 
 LOOK = ["Read", "Grep", "Glob"]
 PLAN_TURNS = 15
+STARTING = 6 * 3600
 KEPT = ("title", "branch", "scope_in", "scope_out", "done", "gate_files")  # what a brief says, as a record holds it
 
 
@@ -162,11 +164,17 @@ def busy_text(job: Job) -> str:
 
 
 def others_open(job: Job) -> list[dict]:
-    """Slices other sessions have in flight. A record whose branch is gone holds nobody up."""
+    """Slices other sessions have in flight. A record whose branch is gone or merged holds nobody up."""
     main, mine = job.project.main, {item["branch"] for item in job.run.data["slices"]}
-    return [record for record in slices.all_records(job.project.config, main)
-            if record["branch"] not in mine and record.get("status") in slices.OPEN
-            and (run_tree.tip(main, record["branch"]) or run_tree.commit_of(main, f"origin/{record['branch']}"))]
+    out = []
+    for record in slices.all_records(job.project.config, main):
+        if record["branch"] not in mine and record.get("status") in slices.OPEN:
+            head = run_tree.tip(main, record["branch"]) or run_tree.commit_of(main, f"origin/{record['branch']}")
+            # Without a branch it was either only just started or is long gone.
+            recent = time.time() - (record.get("created") or 0) < STARTING
+            if recent if not head else not run_tree.merged_into(main, job.project.base_ref, head):
+                out.append(record)
+    return out
 
 
 # ---------------------------------------------------------------- holding a plan to the rules

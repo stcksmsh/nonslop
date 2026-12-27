@@ -93,7 +93,7 @@ def review(job: Job, item: dict) -> None:
     if verdict.get("sha") != head:
         last = slices.last_review(record)
         if last and last.get("verdict") != "must-fix" and slices.review_holds(project.main, record, head, against=project.base_ref):
-            item["stage"] = "ready"  # only the base was merged in since
+            item["stage"] = "passed"  # only the base was merged in since
             return
         verdict = ask_reviewer(job, item, head, last.get("sha", ""))
         item["verdict"] = verdict
@@ -103,7 +103,7 @@ def review(job: Job, item: dict) -> None:
         if remark not in item.setdefault("minor", []):
             item["minor"].append(remark)
     if verdict["verdict"] != "must-fix":
-        item |= {"stage": "ready", "findings": []}
+        item |= {"stage": "passed", "findings": []}
         return
     item["findings"] = verdict["problems"]
     rounds, most = slices.must_fix_rounds(record), slice_cli.review_cap(project.judged_by) + item.get("extra_rounds", 0)
@@ -156,7 +156,8 @@ def decide(job: Job, item: dict, results: dict[int, dict], findings: list[dict],
     job.say(f"  {verdict}" + (f": {len(problems)} to fix" if problems else f": {len(minor)} remarks" if minor else ""))
     for problem in problems:
         job.say(f"  - {problem.splitlines()[0][:200]}")
-    return {"verdict": verdict, "problems": problems, "minor": minor}
+    evidence = {str(number): " ".join(found["where"].split()) for number, found in results.items() if found["result"] == "pass"}
+    return {"verdict": verdict, "problems": problems, "minor": minor, "evidence": evidence}
 
 
 def review_prompt(job: Job, item: dict, head: str, last: str) -> tuple[str, bool]:
