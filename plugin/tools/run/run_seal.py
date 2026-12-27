@@ -3,7 +3,7 @@ in a log for every time they are opened.
 
 Standard library only, so the cipher is SHAKE-256 as a key stream with an HMAC over the result. It is there to keep an
 agent that works on the setups from reading the answers by accident or habit, not to withstand an attacker: whoever
-has the repository can look the changes up there.
+has the repository, or the network where it is public, can look the changes up there.
 """
 
 import hashlib

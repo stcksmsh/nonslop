@@ -311,6 +311,8 @@ def test_cap_and_crash(work: Path, built: Replay) -> None:
     going.kill()
     going.communicate()
     check("the replay was killed, and its model program was not", bool(programs(case)))
+    place = json.loads((case.tasks / "attempts.jsonl").read_text().splitlines()[0])["place"]
+    shared = subprocess.Popen(["sleep", "120"], cwd="/", env=case.env | {"NONSLOP_REPLAY_PLACE": place})
     done = case.attempt("--setup", "plain", "--each", "1")
     check("the price tells what the killed attempt may have cost", "up to $1.00 for the attempts already made" in done.stdout
           and "--spend 5" in done.stdout, done.stdout)
@@ -328,7 +330,10 @@ def test_cap_and_crash(work: Path, built: Replay) -> None:
     check("the cap counts everything in the folder, and stops before it could be passed",
           done.returncode == 1 and "Stopped before attempt 4 of 4" in done.stdout and len(case.calls()) == 4, done.stdout + done.stderr)
     check("the killed attempt's folder is gone, and its model program with it", not list((work / "tmp").iterdir())
-          and not programs(case), str(programs(case)))
+          and not [line for line in programs(case) if line.split() != ["sleep", "120"]], str(programs(case)))
+    check("... while a program it started for the whole machine is left alone", shared.poll() is None)
+    shared.kill()
+    shared.wait()
     done = case.attempt("--setup", "plain", "--each", "1", "--spend", "4")
     row = case.scores()["setups"][0]
     check("a higher cap goes on from there", done.returncode == 0 and row["accepted"] == 4 and row["cut_off_or_broken"] == 1

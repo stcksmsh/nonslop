@@ -269,6 +269,14 @@ def test_nothing_closed(work: Path) -> None:
     check("a run closes the issue it was started from and no other", out.returncode == 0 and closing == ["Closes #7"],
           (closing, out.stdout + out.stderr))
     check("... and calls nobody", "someone" in text and "@someone" not in text, text)
+    # A brief brings a title that no planner answer has gone through.
+    case = Hub(work / "brief", {"builder": [builds()], "reviewer": [reviews()]})
+    (work / "brief.md").write_text("# Fix #98 for @someone\n\n## Task\nAdd it.\n\n## Branch\n`nonslop/shout` from origin/main\n\n"
+                                   "## Scope\nIn: `greet.py`, `test_greet.py`\n\n## Done means\n1. shout('a') returns 'A!'\n")
+    out = case.run("--merge", str(work / "brief.md"))
+    titles = [pull["title"] for pull in case.pulls()] + [case.there("log", "-1", "--format=%s", "main")]
+    check("a brief's title closes nothing and calls nobody either", out.returncode == 0 and len(titles) == 2
+          and all("98" in title and "#98" not in title and "@" not in title for title in titles), (titles, out.stdout + out.stderr))
 
 
 def test_local_ahead(work: Path) -> None:
@@ -280,7 +288,7 @@ def test_local_ahead(work: Path) -> None:
     before = git(case.repo, "rev-parse", "main")
     out = case.run("--merge", "add a shout function")
     check("--merge onto a main that origin does not have yet stops before a model is asked", out.returncode == 1
-          and "push" in out.stderr and not case.calls() and git(case.repo, "rev-parse", "main") == before, out.stdout + out.stderr)
+          and "push it first" in out.stderr and not case.calls() and git(case.repo, "rev-parse", "main") == before, out.stdout + out.stderr)
     git(case.repo, "push", "-q", "origin", "main")
     out = case.run("--merge", "add a shout function")
     check("... and goes through a pull request once it was pushed", out.returncode == 0 and case.pulls()[0]["state"] == "closed"

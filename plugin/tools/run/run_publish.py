@@ -39,12 +39,16 @@ def wanted(job: Job, item: dict) -> bool:
     return bool(options.get("pr") or options.get("merge")) and item.get("published") != item["head"]
 
 
+def owner_merges(config: dict) -> bool:
+    """Whether merging waits for the owner. As at session start, a policy that is not known is taken for the strict one."""
+    return config.get("merge", {}).get("coordinator", "auto") != "auto"
+
+
 def merge_refusal(project: Project) -> str:
     """Why this program may not merge here, or "". An origin's pull request, CI and rules are never gone around by
     merging on this machine, and whoever starts an agent has not thereby said yes to a merge."""
-    asks = any(config.get("merge", {}).get("coordinator") == "ask" for config in (project.config, project.judged_by))
-    if asks and (os.environ.get("CLAUDECODE") or not sys.stdin.isatty()):
-        return ('this project leaves merging to its owner ([merge] coordinator = "ask"). Leave --merge out (--pr opens a '
+    if any(map(owner_merges, (project.config, project.judged_by))) and (os.environ.get("CLAUDECODE") or not sys.stdin.isatty()):
+        return ('this project leaves merging to its owner ([merge] coordinator is not "auto"). Leave --merge out (--pr opens a '
                 "pull request), or have the owner run this in their own terminal")
     if project.base_ref.startswith("origin/"):
         return ""

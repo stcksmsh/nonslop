@@ -4,9 +4,9 @@
   nonslop run replay run <folder> --setup <setup> ...      say what trying them would cost at most; --spend starts it
   nonslop run replay score <folder>                        dollars per accepted change, failed attempts included
 
-A task is the repository as it was before a merged change, the text of what was asked for, and the tests that came with
-the change. An attempt sees only the first two. It is accepted when it ended by itself with a result and the project
-then passes the hidden tests, which run in a sandbox.
+A task is the repository as it was before a merged change, what was asked for as an issue said it before the work, and
+the tests that came with the change. An attempt is given only the first two. It is accepted when it ended by itself
+with a result and the project then passes the hidden tests, which run in a sandbox.
 Setups: `run` (this command), `plain` (one agent, no plugin), `workflow` (the coordinator skill, in a project with a
 .nonslop.toml), or `<name>=<command>`, which is run in the repository with the request's file in REPLAY_REQUEST and the
 dollars it may use in REPLAY_BUDGET, and may end by printing {"cost_usd": <number>}.
@@ -36,6 +36,7 @@ from gates import ending_signals
 from nonslop_config import ConfigError, load_config, write_json
 from run_model import contract, duration, end_leftovers, models, program_missing
 from run_project import Stop, open_project
+from run_publish import owner_merges
 
 RUN = [sys.executable, str(Path(__file__).resolve().parent / "run_cli.py")]
 NO_REQUEST = "no text from before the work says what was asked for"
@@ -323,7 +324,7 @@ def try_tasks(args: argparse.Namespace, folder: Path, data: dict) -> int:
     if not all(run_tree.commit_of(source, task["start"]) for task in tasks):
         raise Stop(f"the repository the tasks were made from is not at {source} any more, or has lost their commits")
     for setup, unfit, why in (("workflow", lambda config: config is None, "the project had no .nonslop.toml yet"),
-                              ("run", lambda config: (config or {}).get("merge", {}).get("coordinator") == "ask",
+                              ("run", lambda config: owner_merges(config or {}),
                                "the project leaves merging to its owner, whom a replay cannot ask")):
         out = [pair for pair in wanted if pair[1] == setup and unfit(config_at(source, pair[0]["start"]))]
         wanted = [pair for pair in wanted if pair not in out]

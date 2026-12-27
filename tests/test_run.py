@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from run_fake import BAD, BASE, GOOD, PROGRAM, ROOT, Case, builds, change, check, finding, git, plans, repo, reviews, run_tests
 
 sys.path[:0] = [str(ROOT / "plugin" / "tools" / "run"), str(ROOT / "plugin" / "scripts")]
+import run_build  # noqa: E402
 import run_judge  # noqa: E402
 import run_model  # noqa: E402
 import run_state  # noqa: E402
@@ -152,7 +153,8 @@ def test_unpriced(work: Path) -> None:
     """A call that ends without a price is taken at the most it could have cost, so no number of them passes the cap."""
     def capped(case: Case) -> float:
         return sum(float(call["argv"][call["argv"].index("--max-budget-usd") + 1]) for call in case.calls())
-    for name, entry in (("failed", {"fail": "connection error"}), ("a cost of null", {"answer": {}, "cost": None}),
+    for name, entry in (("failed", {"fail": "connection error"}),
+                        ("timed out", {"fail": "no answer within 1800 s"}), ("a cost of null", {"answer": {}, "cost": None}),
                         ("a cost of 0", {"answer": {}, "cost": 0})):
         case = Case(work / name, {"planner": [plans(cost=0.05)], "builder": [{**entry, "repeat": True}]})
         hurried(case)
@@ -418,9 +420,12 @@ def test_merge_is_the_owners(work: Path) -> None:
     config = ("[commands]\ntest = 'python3 -m unittest discover'\n[verify]\nrun = ['test']\n[merge]\ncoordinator = 'ask'\n"
               "[docs]\ncheck = false\n")
     case = Case(work, {"planner": [plans()], "builder": [builds()], "reviewer": [reviews()]}, files={**BASE, ".nonslop.toml": config})
-    first = git(case.repo, "rev-parse", "main")
-    for who, more in (("a session", {"CLAUDECODE": "1"}), ("a script", {})):
+    for who, more in (("a session", {"CLAUDECODE": "1"}), ("a script", {}), ("a script under a misspelt policy", {})):
         case.env |= more
+        if "misspelt" in who:
+            (case.repo / ".nonslop.toml").write_text(config.replace("'ask'", "'Asks'"))
+            git(case.repo, "commit", "-qam", "Misspell the policy")
+        first = git(case.repo, "rev-parse", "main")
         out = case.run("--merge", "add a shout function")
         check(f"where merging is the owner's, {who} cannot merge on this machine either", out.returncode == 1
               and "owner" in out.stderr and not case.calls(), out.stdout + out.stderr)
@@ -458,6 +463,12 @@ def test_references(_work: Path) -> None:
     for text in ("ask @someone", "(@someone)", "@someone: look", "cc @org/team", "&#64;someone", "@@someone", "`@someone`", "a/@someone"):
         out = plain(text)
         check(f"calls nobody: {text!r}", "@" not in out and "&#64;" not in out and ("someone" in out or "org/team" in out), out)
+
+
+def test_docs_reason(_work: Path) -> None:
+    said = run_build.docs_trailers(["docs/a.md: fixes #99 as @someone said"])
+    check("the reason a doc stays as it is closes nothing and calls nobody", said == [
+        "Docs-unchanged: docs/a.md: fixes issue 99 as someone said"], said)
 
 
 def test_stop_keeps_the_work(work: Path) -> None:
