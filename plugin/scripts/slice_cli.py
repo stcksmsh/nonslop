@@ -238,46 +238,18 @@ def missing_slop_tools(tree: Path, changed: list[str], ref: str | None) -> list[
     return sorted(tool for tool in need if not any(slop.have(name) for name in tool.split("|")))
 
 
-def cmd_verify(args: list[str]) -> int:
-    if len(args) != 1:
-        usage_error("usage: nonslop slice verify <branch>")
-    config, root = project()
-    branch = args[0]
-    main = main_root(root) or root
-    default = default_branch(main)
-    head = remote_head(main, branch, local=False)
-    if head is None:
-        if remote_head(main, branch, fetch=False):
-            sys.exit(f"nonslop: `{branch}` is not on origin: push it, then verify (verify checks the pushed head)")
-        sys.exit(f"nonslop: no branch `{branch}` on origin or locally")
-    # Without it the config judged by would be the branch's own, and scope and slop checks would have no base.
-    if problem := missing_base(main, default, head):
-        sys.exit(f"nonslop: {problem}")
-    record = slices.load(config, main, branch)
-    if not record.get("scope_in"):
-        sys.exit("nonslop: no slice record: run `nonslop slice new <brief>` first")
-    against = slices.base_of(record, main)
-    if against != default and not fetch_base(main, against):
-        sys.exit(f"nonslop: this slice's base `{against}` is not on origin (deleted since `slice new`?), or origin "
-                 "cannot be read. Name the pull request's base in the brief's `## Branch` line, re-run "
-                 "`nonslop slice new <brief> --force`, then verify")
+def judge(config: dict, main: Path, record: dict, head: str, against: str, rules: str,
+          trusted: dict | None) -> tuple[list[str], list[str], list[str]]:
+    """Every check of the slice `record` at `head`, in a fresh worktree: what failed, notes, and what a pass does
+    not prove. `against` is the ref the slice must contain. The slice is judged by `trusted`, the config at the
+    ref `rules`; None when that ref has no config."""
     failures: list[str] = []
     notes: list[str] = []
-    caveats: list[str] = []  # what a passing verdict did not prove
-    # The default branch's config judges the branch: the branch's own could switch off what checks it.
-    code, text = git_out(["show", f"origin/{default}:.nonslop.toml"], main)
-    if code == 0:
-        try:
-            default_config: dict | None = apply_profile(tomllib.loads(text))
-        except tomllib.TOMLDecodeError as error:
-            sys.exit(f"nonslop: origin/{default}:.nonslop.toml: {error}")
-        slop_args = ["--config-ref", f"origin/{default}"]
-    else:
-        default_config, slop_args = None, []
-        notes.append(f"origin/{default} has no .nonslop.toml: verified with the branch's own config")
-    base = git_out(["merge-base", f"origin/{against}", head], main)[1]
-    if git_out(["merge-base", "--is-ancestor", f"origin/{against}", head], main)[0] != 0:
-        failures.append(f"`{branch}` does not contain the current `origin/{against}`: merge it in and re-run the checks")
+    caveats: list[str] = []
+    slop_args = ["--config-ref", rules] if has_config(main, rules) else []
+    base = git_out(["merge-base", against, head], main)[1]
+    if git_out(["merge-base", "--is-ancestor", against, head], main)[0] != 0:
+        failures.append(f"`{record['branch']}` does not contain the current `{against}`: merge it in and re-run the checks")
     # The pid keeps two verifies of one head out of each other's tree.
     tree = state_dir(config, main) / "verify" / f"{head[:12]}-{os.getpid()}"
     # Each verify leaves its gate logs behind; only those per-run logs are pruned, never a gate-<name>.log.
@@ -306,19 +278,19 @@ def cmd_verify(args: list[str]) -> int:
     if code != 0:
         sys.exit(f"nonslop: could not create a worktree for {head[:9]} at {tree}")
     try:
-        tree_config = default_config
+        tree_config = trusted
         if tree_config is None:  # the head's config is read only when the default branch has none
             loaded = load_config(tree)
             tree_config = loaded[0] if loaded else config
         try:
             if no_attribution(tree_config):
-                failures.extend(slices.attribution_failures(main, f"origin/{against}", head))
+                failures.extend(slices.attribution_failures(main, against, head))
         except ConfigError as error:
             failures.append(f".nonslop.toml: {error}")
         try:
             check_commits, subject_max, need_body = slices.commit_settings(tree_config)
             if check_commits:
-                failures.extend(slices.commit_failures(main, f"origin/{against}", head, subject_max, need_body))
+                failures.extend(slices.commit_failures(main, against, head, subject_max, need_body))
         except ConfigError as error:
             failures.append(f".nonslop.toml: {error}")
         if base:
@@ -334,10 +306,10 @@ def cmd_verify(args: list[str]) -> int:
                 failures.append(f".nonslop.toml: {error}")
             else:
                 if check_docs:
-                    failures.extend(docs_check.docs_failures(main, base, head, index, f"origin/{default}"))
+                    failures.extend(docs_check.docs_failures(main, base, head, index, rules))
             failures.extend(slices.slop_failures(tree, base, slop_args, record, notes))
             # before setup, which may install what the checks above did not have
-            if missing := missing_slop_tools(tree, changed, f"origin/{default}" if slop_args else None):
+            if missing := missing_slop_tools(tree, changed, rules if slop_args else None):
                 caveats.append(f"slop tools missing: {', '.join(missing)}")
         log_dir = state_dir(config, main) / "verify"
         error = config_error(tree_config)
@@ -358,6 +330,49 @@ def cmd_verify(args: list[str]) -> int:
             notes.append("no gates configured in [done].run or [verify].run: only slop checks and scope were verified")
     finally:
         git_out(["worktree", "remove", "--force", str(tree)], main)
+    return failures, notes, caveats
+
+
+def has_config(root: Path, ref: str) -> bool:
+    return git_out(["cat-file", "-e", f"{ref}:.nonslop.toml"], root)[0] == 0
+
+
+def cmd_verify(args: list[str]) -> int:
+    if len(args) != 1:
+        usage_error("usage: nonslop slice verify <branch>")
+    config, root = project()
+    branch = args[0]
+    main = main_root(root) or root
+    default = default_branch(main)
+    head = remote_head(main, branch, local=False)
+    if head is None:
+        if remote_head(main, branch, fetch=False):
+            sys.exit(f"nonslop: `{branch}` is not on origin: push it, then verify (verify checks the pushed head)")
+        sys.exit(f"nonslop: no branch `{branch}` on origin or locally")
+    # Without it the config judged by would be the branch's own, and scope and slop checks would have no base.
+    if problem := missing_base(main, default, head):
+        sys.exit(f"nonslop: {problem}")
+    record = slices.load(config, main, branch)
+    if not record.get("scope_in"):
+        sys.exit("nonslop: no slice record: run `nonslop slice new <brief>` first")
+    against = slices.base_of(record, main)
+    if against != default and not fetch_base(main, against):
+        sys.exit(f"nonslop: this slice's base `{against}` is not on origin (deleted since `slice new`?), or origin "
+                 "cannot be read. Name the pull request's base in the brief's `## Branch` line, re-run "
+                 "`nonslop slice new <brief> --force`, then verify")
+    unwired: list[str] = []
+    # The default branch's config judges the branch: the branch's own could switch off what checks it.
+    code, text = git_out(["show", f"origin/{default}:.nonslop.toml"], main)
+    if code == 0:
+        try:
+            default_config: dict | None = apply_profile(tomllib.loads(text))
+        except tomllib.TOMLDecodeError as error:
+            sys.exit(f"nonslop: origin/{default}:.nonslop.toml: {error}")
+    else:
+        default_config = None
+        unwired.append(f"origin/{default} has no .nonslop.toml: verified with the branch's own config")
+    failures, notes, caveats = judge(config, main, record, head, f"origin/{against}", f"origin/{default}", default_config)
+    notes = unwired + notes
     verdict = {"sha": head, "base": against, "ok": not failures, "failures": failures, "notes": notes,
                "ts": int(time.time())}
     record_verify(config, main, record, verdict)
@@ -394,6 +409,16 @@ def record_verify(config: dict, main: Path, judged: dict, verdict: dict) -> None
 
 # ---------------------------------------------------------------- review / close / show
 
+def record_review(config: dict, main: Path, branch: str, head: str, verdict: str) -> dict:
+    def change(record: dict) -> dict:
+        record = record or {"branch": branch, "status": "open", "scope_in": [], "done": []}
+        reviews = [r for r in record.get("reviews", []) if r.get("sha") != head]
+        record["reviews"] = [*reviews, {"sha": head, "verdict": verdict, "ts": int(time.time())}]
+        return record
+
+    return slices.update(config, main, branch, change)
+
+
 def cmd_review(args: list[str]) -> int:
     sha = None
     if "--sha" in args:
@@ -413,13 +438,7 @@ def cmd_review(args: list[str]) -> int:
         print(f"nonslop: the reviewer judged {sha[:9]} but `{branch}` is now at {head[:9]}. "
               "That verdict is stale: review the new head.")
         return 1
-    def change(record: dict) -> dict:
-        record = record or {"branch": branch, "status": "open", "scope_in": [], "done": []}
-        reviews = [r for r in record.get("reviews", []) if r.get("sha") != head]
-        record["reviews"] = [*reviews, {"sha": head, "verdict": verdict, "ts": int(time.time())}]
-        return record
-
-    record = slices.update(config, main, branch, change)
+    record = record_review(config, main, branch, head, verdict)
     rounds = slices.must_fix_rounds(record)
     print(f"ok  {branch} at {head[:9]}: {verdict} (must-fix rounds so far: {rounds})")
     if verdict == "must-fix" and rounds >= review_cap(config):
