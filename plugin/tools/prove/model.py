@@ -1,0 +1,139 @@
+"""Asks the model through the user's own Claude Code login: `ask(prompt, cwd=..., tools=[...]) -> Answer`.
+
+NONSLOP_MODEL_CMD replaces the `claude` program (tests use a fake). It gets the same arguments, the prompt on stdin, and
+must print the same JSON as `claude -p --output-format json`.
+"""
+import json
+import os
+import re
+import shlex
+import signal
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+READ_ONLY = {"Read", "Grep", "Glob"}
+WRITERS = {"Edit", "Write", "NotebookEdit"}
+# Set by a Claude Code session around this process; they would make the new one act as part of it.
+SESSION_VARIABLES = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT", "CLAUDE_CODE_SESSION_ID",
+                     "CLAUDE_CODE_CHILD_SESSION")
+
+
+@dataclass
+class Answer:
+    text: str
+    data: dict | list | None
+    cost_usd: float  # as Claude Code reports it: list price, also under a subscription where nothing extra is billed
+    input_tokens: int
+    output_tokens: int
+    turns: int
+    session_id: str = ""
+
+
+class ModelError(RuntimeError):
+    """The call gave no usable answer. `answer` holds what it cost, when that is known."""
+
+    def __init__(self, message: str, answer: Answer | None = None) -> None:
+        super().__init__(message)
+        self.answer = answer
+
+
+def _command(tools: list[str], schema: dict | None, max_turns: int, model: str | None, max_usd: float | None,
+             effort: str | None, resume: str | None, keep_session: bool, trusted: bool) -> list[str]:
+    names = [re.sub(r"\(.*", "", t, flags=re.DOTALL) for t in tools]
+    argv = [*shlex.split(os.environ.get("NONSLOP_MODEL_CMD") or "claude"), "-p", "--output-format", "json",
+            "--max-turns", str(max_turns), "--tools", ",".join(dict.fromkeys(names))]
+    # Reading inside the working directory needs no grant; granting Read by name would open the whole disk.
+    granted = [t for t, name in zip(tools, names, strict=True) if name not in READ_ONLY | WRITERS or "(" in t]
+    if granted:
+        argv += ["--allowedTools", *granted]
+    argv += ["--permission-mode", "acceptEdits" if WRITERS & set(names) else "dontAsk"]
+    if not trusted:
+        argv += ["--restricted", "--safe-mode", "--strict-mcp-config"]
+    if schema:
+        argv += ["--json-schema", json.dumps(schema)]
+    if max_usd is not None:
+        argv += ["--max-budget-usd", f"{max_usd:.4f}"]
+    for flag, value in (("--model", model), ("--effort", effort), ("--resume", resume)):
+        if value:
+            argv += [flag, value]
+    return argv if keep_session or resume else [*argv, "--no-session-persistence"]
+
+
+def _json_in(text: str) -> dict | list | None:
+    """The JSON value a model wrote as text: the whole reply, or its last fenced block."""
+    for candidate in [text, *reversed(re.findall(r"```(?:json)?\s*\n(.*?)```", text, re.DOTALL))]:
+        try:
+            value = json.loads(candidate)
+        except ValueError:
+            continue
+        if isinstance(value, dict | list):
+            return value
+    return None
+
+
+def _parse(stdout: str) -> dict:
+    try:
+        reply = json.loads(stdout)
+    except ValueError:
+        return {}
+    if isinstance(reply, list):  # --verbose prints every message, the result last
+        reply = next((m for m in reversed(reply) if isinstance(m, dict) and m.get("type") == "result"), {})
+    return reply if isinstance(reply, dict) else {}
+
+
+def _answer(reply: dict) -> Answer:
+    usage = reply.get("usage") or {}
+    text = reply.get("result") or ""
+    data = reply.get("structured_output")
+    return Answer(text=text, data=_json_in(text) if data is None else data,
+                  cost_usd=float(reply.get("total_cost_usd") or 0),
+                  input_tokens=sum(int(usage.get(k) or 0) for k in
+                                   ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")),
+                  output_tokens=int(usage.get("output_tokens") or 0), turns=int(reply.get("num_turns") or 0),
+                  session_id=reply.get("session_id") or "")
+
+
+def ask(prompt: str, *, cwd: Path, tools: list[str], schema: dict | None = None, max_turns: int = 30,
+        model: str | None = None, max_usd: float | None = None, timeout: float = 1800, effort: str | None = None,
+        resume: str | None = None, keep_session: bool = False, trusted: bool = False) -> Answer:
+    """One model call. Raises ModelError when it fails, runs out of turns or budget, or breaks `schema`'s JSON.
+
+    tools         tool names, or rules such as "Bash(git diff *)". File tools are confined to `cwd`. A plain "Bash"
+                  runs on this machine as this user: never give it for a project that is not the user's own.
+    model         also settable for every call with NONSLOP_MODEL
+    max_usd       stop when the call has cost this much
+    keep_session  keep the conversation, so that a later call can go on from it with `resume=answer.session_id`
+    trusted       load the user's and the project's settings, hooks, CLAUDE.md and servers. Off by default: a hook in
+                  a stranger's repository would otherwise run on this machine.
+    """
+    argv = _command(tools, schema, max_turns, model or os.environ.get("NONSLOP_MODEL"), max_usd, effort, resume,
+                    keep_session, trusted)
+    env = {k: v for k, v in os.environ.items() if k not in SESSION_VARIABLES}
+    try:
+        proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+                                start_new_session=True)
+    except FileNotFoundError:
+        raise ModelError(f"{argv[0]} is not installed: install Claude Code and log in with `claude`") from None
+    try:
+        out, err = proc.communicate(prompt, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise ModelError(f"no answer within {timeout:.0f} seconds") from None
+    finally:
+        if proc.returncode is None:  # timed out, or the user pressed Ctrl-C
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
+    reply = _parse(out)
+    if not reply:
+        said = (err.strip() or out.strip())[-500:]
+        hint = " (this needs a newer Claude Code: run `claude update`)" if "unknown option" in said else ""
+        raise ModelError(f"the model program failed with code {proc.returncode}: {said}{hint}")
+    answer = _answer(reply)
+    subtype = reply.get("subtype") or ""
+    if reply.get("is_error") or subtype.startswith("error"):
+        why = {"error_max_turns": f"it used all {max_turns} turns", "error_max_budget_usd": "it reached the cost cap"}
+        raise ModelError(why.get(subtype) or answer.text[:500] or subtype or "unknown error", answer)
+    if schema and answer.data is None:
+        raise ModelError("the answer was not in the requested form", answer)
+    return answer
