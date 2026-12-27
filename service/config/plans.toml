@@ -1,0 +1,81 @@
+# Prices, limits and links of the service. This is the only file with prices in it: change it and restart.
+# The owner sets every number here. The dollar amounts are placeholders until then.
+
+currency = "usd"
+
+# Real money stays off until the owner turns this on: with false, live Stripe keys and live events are refused.
+allow_live_payments = false
+
+[service]
+# Shown in the footer and on the sign-up page. Empty links are left out; a paid service needs all three.
+operator = ""
+terms_url = ""
+privacy_url = ""
+support_email = ""
+
+# Whole-service ceiling for reviews that run on the service's own model key, in dollars per UTC day.
+# 0 means the service's key is not lent to anybody.
+own_key_daily_cap = 50.0
+
+[model]
+default = "claude-opus-5-6"
+allowed = ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"]
+# Most one review may spend, whoever pays for the key. An account can set a lower number.
+review_cap = 6.0
+
+# `self` is what every account gets when NONSLOP_BILLING=off (you host it for yourself).
+[plans.self]
+name = "Self-hosted"
+seat_price = 0
+stripe_price = ""
+private_org_repos = true
+own_key_included = true       # may use the service's key, because it is the host's own
+monthly_cap = 0               # dollars per account and month on the service's key; 0 is no limit
+reviews_per_day = 0           # 0 is no limit
+concurrent = 2
+retention_days = 365
+
+[plans.free]
+name = "Free"
+seat_price = 0
+stripe_price = ""
+private_org_repos = false     # public repositories and personal projects, public or private
+own_key_included = false      # bring your own model key
+monthly_cap = 0
+reviews_per_day = 20
+concurrent = 1
+retention_days = 90
+
+[plans.team]
+name = "Team"
+seat_price = 24               # dollars per developer and month; must match the Stripe price below
+stripe_price = ""             # price_... from your Stripe account
+private_org_repos = true
+own_key_included = true
+seat_cap = 12.0               # dollars of the service's key each paid seat adds per month
+reviews_per_day = 200
+concurrent = 4
+retention_days = 365
+
+# Dollars per million tokens. cache_write_1h is for the one hour cache, cache_write for the five minute one.
+[prices.claude-opus-5-6]
+input = 4.0
+output = 20.0
+cache_read = 0.20
+cache_write = 5.0
+cache_write_1h = 8.0
+
+[prices.claude-sonnet-5-6]
+input = 2.0
+output = 10.0
+cache_read = 0.10
+cache_write = 2.5
+cache_write_1h = 4.0
+
+# Priced at the rate for prompts over 100K tokens, so a cap is never passed by a long prompt.
+[prices.claude-haiku-5-5]
+input = 0.50
+output = 2.50
+cache_read = 0.05
+cache_write = 0.625
+cache_write_1h = 1.0
