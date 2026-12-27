@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import sys
 import time
 from collections.abc import Callable
@@ -25,7 +26,7 @@ import mergeq
 import passes
 import replay
 import testpick
-from nonslop_config import git_out, load_config, worktree_root
+from nonslop_config import git_out, load_config, main_root, worktree_root
 
 LAND_TRIES = 3
 REASONS_SHOWN = 10
@@ -69,6 +70,8 @@ def _named(repo: mergeq.Repo, name: str) -> mergeq.Change:
     name = name.removeprefix("origin/")
     if not (sha := repo.branch_head(name)):
         raise mergeq.QueueError(f"there is no branch `{name}` here or on origin")
+    if not repo.commit_of(sha) and git_out(["fetch", "-q", "origin", name], repo.root, 120)[0] != 0:
+        raise mergeq.QueueError(f"cannot fetch `{name}` from origin")
     if name == repo.base:
         raise mergeq.QueueError(f"`{name}` is the main branch")
     return mergeq.Change(name, sha, git_out(["log", "-1", "--format=%s", sha], repo.root)[1])
@@ -120,13 +123,13 @@ def cmd_list(project: Project, args: argparse.Namespace) -> int:
         for change in changes:
             print(f"{'set aside' if change.aside else 'waiting':9}  {change.name}  {change.sha[:9]}  {change.title}  "
                   f"(added {testpick.ago(change.added)})")
-            _print_aside(change)
+            _print_why(change)
     return 0
 
 
-def _print_aside(change: mergeq.Change) -> None:
-    if change.aside:
-        print(f"    {change.aside}")
+def _print_why(change: mergeq.Change) -> None:
+    if why := change.aside or change.flaky:
+        print(f"    {why}")
     if change.log:
         print(f"    log: {change.log}")
 
@@ -144,7 +147,7 @@ def cmd_remove(project: Project, args: argparse.Namespace) -> int:
 def cmd_run(project: Project, args: argparse.Namespace) -> int:
     if args.merge and os.environ.get("CLAUDECODE"):
         raise mergeq.QueueError("only the owner merges, and this shell belongs to a Claude Code session. For the owner to "
-                                f"run in their own terminal:\n  nonslop queue {' '.join(args.words)}")
+                                f"run in their own terminal:\n  nonslop queue {args.words}")
     repo = mergeq.Repo(Path.cwd(), project.config, args.base)
     with repo.running():
         run = _run(repo, args)
@@ -158,7 +161,7 @@ def cmd_run(project: Project, args: argparse.Namespace) -> int:
         as_json(asdict(run))
     else:
         _show(repo, run, args)
-    return 1 if run.aside or run.trouble or not (run.ready or run.already) else 0
+    return 1 if run.aside or run.flaky or run.trouble or not (run.ready or run.already) else 0
 
 
 def _run(repo: mergeq.Repo, args: argparse.Namespace) -> mergeq.Run | None:
@@ -171,20 +174,20 @@ def _run(repo: mergeq.Repo, args: argparse.Namespace) -> mergeq.Run | None:
                 say(f"not added: {error}")
     run = _attempt(repo, args)
     for _ in range(LAND_TRIES - 1):
-        if run is None or not run.moved:
+        if run is None or not run.again:
             return run
-        say(f"{repo.base} moved while the changes were tested: testing them again on top of it")
+        say(f"{run.again} while the changes were tested: testing them again")
         run = _attempt(repo, args)
-    if run and run.moved:
-        run.trouble = f"{repo.base} moved during each of {LAND_TRIES} runs, so nothing was merged"
+    if run and run.again:
+        run.trouble = (f"{run.again}, and something moved during each of {LAND_TRIES} runs, so nothing was "
+                       + ("merged" if args.merge else "decided"))
+        run.ready, run.commit = [], ""
     return run
 
 
 def _attempt(repo: mergeq.Repo, args: argparse.Namespace) -> mergeq.Run | None:
-    base_sha, squash = repo.base_sha(fetch=True), args.method == "squash"
-    changes = repo.waiting()
-    mergeq.drop(repo, merged := hubq.refresh(changes))
-    changes = [change for change in changes if change not in merged]
+    base_sha = repo.base_sha(fetch=True)
+    changes = [change for change in repo.waiting() if change.into in ("", repo.base)]
     if not changes:
         return None
     config = repo.base_config(base_sha)
@@ -193,24 +196,16 @@ def _attempt(repo: mergeq.Repo, args: argparse.Namespace) -> mergeq.Run | None:
         check, what = hubq.ci_check(repo, prefix, args.timeout, args.interval, say), "the repository's CI"
     else:
         check, what = mergeq.local_check(repo, config, args.cmd)
+
+    def problem(change: mergeq.Change) -> str:
+        if why := hubq.problem(repo, change, args.merge) if change.pr else repo.outdated(change):
+            return why
+        lacks = repo.unproven(change, config)
+        return f"not ready: {'; '.join(lacks)}" if lacks else ""
+
     say(f"testing on {repo.base} {base_sha[:9]} with: {what}")
-    combiner = mergeq.Combiner(repo, base_sha, check, squash, say)
-    run = mergeq.prepare(repo, changes, config, combiner, prefix)
-    if not args.merge or not run.ready:
-        return run
-    pulls = sum(bool(change.pr) for change in run.ready)
-    if squash and 0 < pulls < len(run.ready):
-        run.trouble = "with --method squash, pull requests and plain branches cannot be merged in one run"
-    elif repo.base_sha(fetch=True) != base_sha:
-        run.moved = True
-    elif squash and pulls:
-        # A merge commit has the pull request's own commit in it, so GitHub marks the pull request merged when the
-        # tested commit arrives. A squash has not, so there GitHub must make it.
-        run.trouble = hubq.merge(repo, run, combiner)
-    else:
-        run.trouble = mergeq.land(repo, run)
-        run.moved = not run.landed and repo.base_sha(fetch=True) != base_sha
-    return run
+    combiner = mergeq.Combiner(repo, base_sha, check, args.method == "squash", say)
+    return mergeq.prepare(repo, changes, combiner, prefix, problem, args.merge)
 
 
 def _show(repo: mergeq.Repo, run: mergeq.Run, args: argparse.Namespace) -> None:
@@ -219,20 +214,29 @@ def _show(repo: mergeq.Repo, run: mergeq.Run, args: argparse.Namespace) -> None:
         print(f"already in {run.base}: {change.name}")
     for change in run.aside:
         print(f"set aside: {change.name}")
-        _print_aside(change)
+        _print_why(change)
+    for change in run.flaky:
+        print(f"still waiting: {change.name}")
+        _print_why(change)
     if run.landed:
         print(f"merged into {run.base}{' on origin' if repo.origin else ''}: {names}")
+        pulls = [str(change.pr) for change in run.ready if change.pr]
+        if args.method == "squash" and pulls:  # a merge commit has the pull request's own commit in it, a squash has not
+            print("GitHub cannot tell that these pull requests are in, and shows them as open. To close them:")
+            for number in pulls:
+                print(f"  {shlex.join(['gh', 'pr', 'close', number, '--comment', f'Merged as part of {run.commit}'])}")
     elif run.ready:
         print(f"ready: {names}")
     print(f"{run.tests} combination(s) tested in {run.seconds:.0f} s")
     if run.trouble:
         print(f"stopped: {run.trouble}")
     elif run.ready and not run.landed:
-        onto = f"git push origin {run.commit}:{run.base}" if repo.origin else f"git merge --ff-only {run.branch}"
+        onto = (["git", "push", "origin", f"{run.commit}:refs/heads/{run.base}"] if repo.origin else
+                ["git", "merge", "--ff-only", run.branch])
         where = "" if repo.origin else f", with {run.base} checked out"
         print(f"{run.base} is unchanged. The tested result is the local branch {run.branch} ({run.commit[:9]}).\n"
-              f"To put exactly that on {run.base}{where}:\n  {onto}\n"
-              "Or test and merge in one go:\n  nonslop queue " + " ".join([*args.words, "--merge"]))
+              f"To put exactly that on {run.base}{where}:\n  {shlex.join(onto)}\n"
+              f"Or test and merge in one go:\n  nonslop queue {args.words} --merge")
 
 
 # ---------------------------------------------------------------- test choice
@@ -375,7 +379,8 @@ def cmd_replay(project: Project, args: argparse.Namespace) -> int:
         raise mergeq.QueueError(project.no_key)
     mergeq.keep(project.folder)
     changes = replay.look(project.root, settings, project.store, args.last)
-    checked = replay.sample(project.root, settings, project.store, project.folder, testpick.scratch_of(project.config),
+    checked = replay.sample(project.root, settings, project.store, project.folder,
+                            mergeq.outside(main_root(project.root) or project.root, "replay"), testpick.scratch_of(project.config),
                             args.sample, args.minutes, say) if args.sample else []
     if args.json:
         as_json({"asked": args.last, "changes": [asdict(change) for change in changes],
@@ -463,7 +468,7 @@ def _count(text: str) -> int:
 def cmd_queue(argv: list[str]) -> int:
     parser = _parser()
     args = parser.parse_args(argv or ["--help"])
-    args.words = [word if word.replace("-", "").isalnum() else json.dumps(word) for word in argv]
+    args.words = shlex.join(argv)  # for commands to paste: a shell must take every word as it was given
     if args.command == "run" and args.ci and args.cmd:
         parser.error("--ci and --cmd are two ways to test: choose one")
     try:

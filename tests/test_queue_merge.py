@@ -6,7 +6,6 @@ import json
 import os
 import subprocess
 import sys
-import types
 from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
@@ -53,7 +52,7 @@ def queued(repo: Path) -> dict[str, str]:
 
 def leftovers(repo: Path) -> list[str]:
     trees = git(repo, "worktree", "list", "--porcelain").count("worktree ")
-    return [f"{trees} worktrees"] * (trees > 1) + [str(path) for path in repo.glob(".claude/tmp/queue/trees/*")]
+    return [f"{trees} worktrees"] * (trees > 1) + [str(path) for path in mergeq.outside(repo, "queue").iterdir()]
 
 
 def splitting(work: Path) -> None:
@@ -184,7 +183,7 @@ def merging(work: Path) -> None:
     always = f"{CHECK} && cd {other} && git pull -q && git commit -q --allow-empty -m theirs && git push -q origin main"
     done = cli(repo, "run", "--cmd", always, "--merge")
     check("one that never stops moving ends the run with nothing merged", done.returncode == 1
-          and "moved during each of 3 runs" in done.stdout and "Merge two" not in git(hub, "log", "--format=%s", "main"), done.stdout)
+          and "main moved, and something moved during each of 3 runs" in done.stdout and "Merge two" not in git(hub, "log", "--format=%s", "main"), done.stdout)
     hook = hub / "hooks" / "pre-receive"
     hook.write_text("#!/bin/sh\necho no >&2\nexit 1\n")
     hook.chmod(0o755)
@@ -261,14 +260,24 @@ def pulls(hub: Hub, repo: mergeq.Repo, sha: str) -> None:
         why = refused(lambda: hubq.change_of(repo, 2))
         check(f"a pull request that is not to be merged ({what}) is refused", what in why, why)
 
-    def changed(**more: object) -> tuple[list, str]:
-        change = mergeq.Change("#1", sha, pr=1)
+    ok = review("APPROVED", sha)
+
+    def problem(reviews: list, approval: bool = True, **more: object) -> str:
         hub.pull(1, **{"sha": sha, **more})
-        return hubq.refresh([change]), change.aside
-    check("one that is as it was added goes on", changed() == ([], ""))
-    check("one with new commits is set aside", "new commits" in changed(sha="0" * 40)[1])
-    check("one closed meanwhile is set aside", "closed" in changed(state="closed")[1])
-    check("one merged meanwhile is dropped", len(changed(state="closed", merged=True)[0]) == 1)
+        hub.answers["pulls/1/reviews"] = reviews
+        return hubq.problem(repo, mergeq.Change("#1", sha, pr=1), approval)
+    check("one that is as it was added goes on", problem([ok]) == "", problem([ok]))
+    for what, said, reviews, more in (
+            ("one with new commits", "new commits", [ok], {"sha": "0" * 40}), ("one closed meanwhile", "closed", [ok], {"state": "closed"}),
+            ("one turned into a draft", "a draft", [ok], {"draft": True}),
+            ("one that goes elsewhere now", "goes into next", [ok], {"base": {"ref": "next"}}),
+            ("one that nobody approved", "no approval", [], {}),
+            ("one approved before its last commit", "no approval", [review("APPROVED", "R")], {}),
+            ("one with a request for changes", "request for changes", [ok, review("CHANGES_REQUESTED", sha, "bob")], {})):
+        found = problem(reviews, **more)
+        check(f"{what} is not merged", said in found, found)
+    check("without --merge the approval is not asked for", problem([], approval=False) == "")
+    check("one merged meanwhile is told apart", problem([ok], state="closed", merged=True) == mergeq.MERGED)
 
 
 def in_ci(hub: Hub, repo: mergeq.Repo, origin: Path, sha: str) -> None:
@@ -277,12 +286,12 @@ def in_ci(hub: Hub, repo: mergeq.Repo, origin: Path, sha: str) -> None:
     def nap(seconds: float) -> None:
         clock[0] += seconds
 
-    def done(name: str, end: str | None) -> dict:
-        return {"name": name, "status": "completed" if end else "in_progress", "conclusion": end, "html_url": "u",
+    def done(name: str, end: str | None, number: int = 0) -> dict:
+        return {"id": number or name, "name": name, "status": "completed" if end else "in_progress", "conclusion": end, "html_url": "u",
                 "started_at": "2026-01-01T00:00:00Z"}
 
-    def wait(*steps: list[dict]) -> mergeq.Outcome:
-        clock[0], left = 0.0, list(steps)
+    def wait(*steps: list[dict], before: tuple = ()) -> mergeq.Outcome:
+        clock[0], left = 0.0, [list(before), *steps]
         hub.answers[f"commits/{sha}/check-runs"] = lambda: {"check_runs": left.pop(0) if len(left) > 1 else left[0]}
         hub.answers[f"commits/{sha}/status"] = {"statuses": []}
         with mock.patch.multiple(hubq, clock=lambda: clock[0], sleep=nap):
@@ -299,52 +308,17 @@ def in_ci(hub: Hub, repo: mergeq.Repo, origin: Path, sha: str) -> None:
     check("CI that never ends stops the run, blaming nobody", "did not finish within 3600 s" in why, why)
     why = refused(lambda: wait([done("check", "skipped")]))
     check("CI that skips everything is not a pass", "skipped every check" in why, why)
+    failed = done("check", "failure", 1)
+    check("a result that the commit had before this try does not count",
+          wait([failed], [failed, done("check", "success", 2)], before=(failed,)).ok)
+    left, taken = "nonslop/queue/ci-1", "nonslop/queue/ci-2"
+    git(repo.root, "push", "-q", "origin", f"{sha}:refs/heads/{left}", f"{sha}:refs/heads/{taken}")
+    repo.note("ci", {left: sha, taken: "0" * 40})
+    hubq.ci_check(repo, "nonslop/queue/", 1, 1, print)
+    found = git(origin, "for-each-ref", "--format=%(refname:short)").split()
+    check("a branch left by a killed run is deleted, one that somebody else moved is not", found == ["main", taken], found)
+    git(repo.root, "push", "-q", "origin", f":refs/heads/{taken}")
     check("the branches made for CI are gone", git(origin, "for-each-ref", "--format=%(refname)") == "refs/heads/main")
-
-
-def squashing(repo: mergeq.Repo, origin: Path, shas: list[str]) -> None:
-    """Merging pull requests one by one, with GitHub's own squash played by git."""
-    sent = []
-    real = subprocess.run
-
-    def gh(words: list[str], **how: object) -> object:
-        if words[0] != "gh":
-            return real(words, **how)
-        number, body = int(words[4].split("/")[-2]), json.loads(how["input"])
-        sent.append((number, body))
-        if number in fails:
-            return types.SimpleNamespace(returncode=1, stdout="", stderr="gh: Head branch was modified (HTTP 409)")
-        extra = ["other"] if number in races else []
-        clone = repo.root.parent / f"github-{len(sent)}-{len(races)}"
-        git(repo.root.parent, "clone", "-q", str(origin), str(clone))
-        git(clone, "fetch", "-q", str(repo.root), body["sha"])
-        git(clone, "merge", "-q", "--squash", "FETCH_HEAD")
-        for name in extra:
-            write(clone, {name: "x"})
-            git(clone, "add", name)
-        git(clone, "commit", "-q", "-m", f"squash {number}")
-        git(clone, "push", "-q", "origin", "main")
-        return types.SimpleNamespace(returncode=0, stdout="{}", stderr="")
-
-    def go(numbers: list[int]) -> tuple[mergeq.Run, str]:
-        base = repo.base_sha(fetch=True)
-        run_ = mergeq.Run("main", base, [mergeq.Change(f"#{number}", shas[number], pr=number) for number in numbers])
-        combiner = mergeq.Combiner(repo, base, lambda _: mergeq.Outcome(True), True, lambda _: None)
-        with mock.patch.object(subprocess, "run", gh):
-            return run_, hubq.merge(repo, run_, combiner)
-
-    fails, races = set(), set()
-    run_, why = go([0, 1])
-    check("squash asks GitHub to merge each one at exactly the tested commit", run_.landed and not why and sent == [
-        (number, {"sha": shas[number], "merge_method": "squash"}) for number in (0, 1)], (why, sent))
-    fails = {3}
-    run_, why = go([2, 3])
-    check("one that GitHub refuses stops the rest, and says what was merged", not run_.landed and "did not merge #3" in why
-          and "Merged before it: #2" in why, why)
-    races = {4}
-    run_, why = go([4, 5])
-    check("another merge in between is noticed, and the rest is not merged", not run_.landed
-          and "does not hold the tested files after merging #4" in why and sent[-1][0] == 4, why)
 
 
 def github(work: Path) -> None:
@@ -364,7 +338,6 @@ def github(work: Path) -> None:
         hub.answers["pulls"] = [hub.pull(7, shas[0]), hub.pull(8, shas[1]), hub.pull(9, shas[2], draft=True)]
         hub.answers |= {"pulls/7/reviews": [review("APPROVED", shas[0])], "pulls/8/reviews": []}
         check("--github takes the approved ones that are no drafts", hubq.approved_pulls(repo) == [7], hubq.approved_pulls(repo))
-    squashing(repo, origin, shas)
 
 
 def never_forced() -> None:
