@@ -208,7 +208,7 @@ def again(args: argparse.Namespace) -> tuple[run_state.Run, Callable[[], Job]]:
         allowed(project, options)
         job = Job(project, run, Caller(run, models(options["models"]), options["budget"], say), say)
         say(f"Going on with {run.id}: {run.data['title']}")
-        if stopped := end_leftovers(run.id):
+        if stopped := end_leftovers(run.mark):
             say(f"  ended {stopped} model program(s) the last try left behind")
         run.data |= {"status": "running", "reason": "", "over_budget": False, "base_ref": project.base_ref}
         run_tree.drop_tree(project.main, run.data.get("base_tree", ""))
@@ -270,7 +270,7 @@ def drive(run: run_state.Run, ready: Callable[[], Job], args: argparse.Namespace
         except Stop as stop:
             run.data |= {"status": "stopped", "reason": str(stop)}
         except (KeyboardInterrupt, SystemExit) as ended:
-            end_leftovers(run.id)
+            end_leftovers(run.mark)
             run.data |= {"status": "stopped", "reason": "it was interrupted"}
             print(f"\nInterrupted. What was done is kept. To go on: {run_report.command(run)}", file=sys.stderr, flush=True)
             raise SystemExit(130 if isinstance(ended, KeyboardInterrupt) else ended.code) from None

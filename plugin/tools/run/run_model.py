@@ -97,7 +97,7 @@ class Caller:
 
     def __post_init__(self) -> None:
         self._ask, self._error = contract()
-        os.environ[RUN_VARIABLE] = self.run.id
+        os.environ[RUN_VARIABLE] = self.run.mark
 
     def left(self, role: str) -> float:
         """What may still be spent. A rest that never yet paid for a call of this role would only be thrown away."""

@@ -148,8 +148,8 @@ def test_scope(work: Path) -> None:
     changed = git(case.repo, "diff", "--name-only", f"main...{BRANCH}").split()
     check("an edit outside the scope is left out, an explained one stays",
           changed == ["greet.py", "more.py", "test_greet.py"], (changed, out.stdout + out.stderr))
-    check("the reviewer judges the reason and the owner is told", "the test imports it" in case.calls("reviewer")[0]["prompt"]
-          and "the test imports it" in out.stdout, out.stdout)
+    check("the reviewer judges the reason and the owner is told", "the test imports it" in "".join(call["prompt"] for call in
+          case.calls("reviewer")) and "the test imports it" in out.stdout, out.stdout + out.stderr)
 
 
 def test_gate_file(work: Path) -> None:

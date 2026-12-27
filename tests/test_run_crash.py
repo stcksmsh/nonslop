@@ -102,6 +102,22 @@ def test_kill_during_model_call(work: Path) -> None:
         check("... and says that a call's cost is not known", "before saying what it cost" in out.stdout, out.stdout)
 
 
+def test_only_its_own(work: Path) -> None:
+    """The same request in the same second gives a run in another repository the same id."""
+    case = Case(work, script())
+    case.run("add a shout function", "--budget", "0.05")
+    folder = next(case.repo.glob(".claude/**/state.json")).parent
+    others = [subprocess.Popen(["sleep", "60"], env={**os.environ, "NONSLOP_RUN": mark})
+              for mark in (str(folder), folder.name, str(work / "elsewhere" / folder.name))]
+    out = case.run("--resume", "--budget", "5")
+    ended = [other.poll() is not None for other in others]
+    for other in others:
+        other.kill()
+        other.wait()
+    check("a resume ends the programs its own run left behind and no others", ended == [True, False, False]
+          and out.returncode == 0 and "ended 1 model program" in out.stdout, (ended, out.stdout + out.stderr))
+
+
 def test_interrupt(work: Path) -> None:
     answers = script()
     case = Case(work, {**answers, "builder": [{**builds(), "sleep": 60}, *answers["builder"]]})

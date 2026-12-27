@@ -33,6 +33,11 @@ class Run:
     def id(self) -> str:
         return self.folder.name
 
+    @property
+    def mark(self) -> str:
+        """Tells its programs from any other's: two repositories can each have a run of the same id."""
+        return str(self.folder.resolve())
+
     def save(self) -> None:
         self.data["updated"] = int(time.time())
         write_json(self.folder / "state.json", self.data)
