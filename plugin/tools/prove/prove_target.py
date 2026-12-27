@@ -107,7 +107,7 @@ def _gh(args: list[str], host: str, data: str | None = None) -> Any:
         if "gh auth login" in said or "HTTP 401" in said:
             raise Fatal("`gh` is not logged in to GitHub. Run `gh auth login`.")
         if "HTTP 404" in said:
-            path = next(arg for arg in args if arg.startswith("repos/"))
+            path = next((arg for arg in args if arg.startswith("repos/")), args[0])
             raise Fatal(f"GitHub has no {path.removeprefix('repos/')}, or your `gh` login may not see it (`gh auth status` "
                         "shows the login).")
         raise Fatal(f"GitHub refused the request: {said}")
@@ -117,6 +117,13 @@ def _gh(args: list[str], host: str, data: str | None = None) -> Any:
 def gh_all(path: str, host: str) -> list:
     pages = _gh([path, "--paginate", "--slurp"], host)
     return [item for page in pages for item in page]
+
+
+def gh_login(host: str) -> str | None:
+    try:
+        return _gh(["user"], host)["login"]
+    except Fatal:  # the login of a workflow may not ask who it is
+        return None
 
 
 def gh_send(method: str, path: str, host: str, body: dict) -> dict:

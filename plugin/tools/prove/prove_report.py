@@ -10,8 +10,8 @@ sys.path[:0] = [str(Path(__file__).resolve().parent)]
 
 from prove_review import Claim, Review
 from prove_run import clean, excerpt
-from prove_store import Fatal, digest
-from prove_target import Target, gh_all, gh_send
+from prove_store import digest
+from prove_target import Target, gh_all, gh_login, gh_send
 
 MARK = "<!-- nonslop-prove -->"
 MOST_COMMENT = 65_000  # GitHub takes 65,536
@@ -255,10 +255,7 @@ def post(target: Target, text: str) -> str:
     """Puts the review on the pull request, in place of the one this program put there before. Returns its address."""
     pull = target.pull
     path = f"repos/{pull['owner']}/{pull['repo']}"
-    try:
-        me = gh_send("GET", "user", pull["host"], {}).get("login")
-    except Fatal:  # the login of a workflow may not ask who it is
-        me = None
+    me = gh_login(pull["host"])
     for comment in gh_all(f"{path}/issues/{pull['number']}/comments?per_page=100", pull["host"]):
         author = comment.get("user") or {}
         own = author.get("login") == me if me else author.get("type") == "Bot"

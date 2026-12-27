@@ -31,6 +31,24 @@ FITS = ("import sys; from pip._vendor.packaging.specifiers import SpecifierSet a
         "sys.exit('%d.%d.%d' % sys.version_info[:3] not in S(sys.argv[1]))")
 TEST_GROUPS = ("dev", "develop", "development", "test", "tests", "testing")
 MOST_STACKS = 4
+# Maven takes a proxy from its own settings only.
+MAVEN_PROXY = """at=${HTTPS_PROXY#*://}; mkdir -p "$HOME/.m2"
+if [ -n "$at" ] && [ ! -f "$HOME/.m2/settings.xml" ]; then
+  for kind in http https; do
+    echo "<proxy><id>$kind</id><active>true</active><protocol>$kind</protocol><host>${at%:*}</host><port>${at##*:}</port></proxy>"
+  done | { echo "<settings><proxies>"; cat; echo "</proxies></settings>"; } > "$HOME/.m2/settings.xml"
+fi
+"""
+# Checks of licence headers and style, which would refuse a proof's new file.
+MAVEN_SKIP = "-Drat.skip -Dcheckstyle.skip -Dlicense.skip -Dspotless.check.skip"
+# Uses the Java that is here where the project asks for a version that is not.
+GRADLE_JAVA = """mkdir -p "$HOME/.gradle/init.d"
+cat > "$HOME/.gradle/init.d/prove.gradle" <<'END'
+allprojects { afterEvaluate { project ->
+  project.extensions.findByName('java')?.toolchain?.languageVersion?.set(JavaLanguageVersion.of(JavaVersion.current().majorVersion))
+} }
+END
+"""
 
 
 @dataclass
@@ -259,13 +277,16 @@ def _maven(root: Path) -> tuple[str, list[Step], str]:
     release = re.search(r"<(?:maven\.compiler\.release|java\.version|release)>(\d+)<", pom)
     image = f"maven:3-eclipse-temurin-{25 if release and int(release[1]) > 21 else 21}"
     pick = 'command -v mvn >/dev/null && mvn=mvn || mvn="sh ./mvnw"\n'
-    none = "-Dtest=NoSuchTestAtAll -DfailIfNoTests=false -Dsurefire.failIfNoSpecifiedTests=false"
-    return (image, [Step("downloading Maven dependencies", f"{pick}$mvn -B -q -ntp test-compile; code=$?\n"
-                         # Running no test makes Maven fetch what runs tests, which it otherwise gets only then.
-                         f"$mvn -B -q -ntp test {none} || $mvn -B -q -ntp dependency:go-offline\nexit $code", minutes=25)],
+    # Maven fetches what runs tests only when there is one to run. The project's smallest is likely quick.
+    one = ('one=$(find . -path "*/src/test/*" -name "*Test.java" -printf "%s %f\\n" | sort -n | head -n 1); one=${one#* }\n'
+           f'[ -n "$one" ] && timeout 300 $mvn -B -q -ntp test "-Dtest=${{one%.java}}" {MAVEN_SKIP} -DfailIfNoTests=false '
+           "-Dsurefire.failIfNoSpecifiedTests=false")
+    return (image, [Step("downloading Maven dependencies", f"{MAVEN_PROXY}{pick}$mvn -B -q -ntp test-compile; code=$?\n"
+                         f"{one} || $mvn -B -q -ntp dependency:go-offline\nexit $code", minutes=25)],
             f"Dependencies are in ~/.m2; use `{'mvn' if not (root / 'mvnw').is_file() else 'mvn, or sh ./mvnw'} -o -B -q test "
-            "-Dtest=ProofTest -Dsurefire.failIfNoSpecifiedTests=false -DtrimStackTrace=false` with a new test class in the "
-            "module's src/test/java. In a project with modules add `-pl <module> -am`.")
+            f"-Dtest=ProofTest -Dsurefire.failIfNoSpecifiedTests=false -DtrimStackTrace=false {MAVEN_SKIP}` "
+            "(the last four turn off checks of licence headers and style, which would refuse a new file) with a new test class in "
+            "the module's src/test/java. In a project with modules add `-pl <module> -am`.")
 
 
 def _gradle(root: Path) -> tuple[str, list[Step], str]:
@@ -274,7 +295,8 @@ def _gradle(root: Path) -> tuple[str, list[Step], str]:
     java = 11 if version < 703 else 17 if version < 805 else 21
     run = "sh ./gradlew" if (root / "gradlew").is_file() else "gradle"
     return (f"gradle:8-jdk{java}",
-            [Step("downloading Gradle dependencies", f"{run} --no-daemon -q testClasses; code=$?\n"
+            [Step("downloading Gradle dependencies", f"{run} --no-daemon -q testClasses\ncode=$?\nif [ $code != 0 ]; then\n{GRADLE_JAVA}"
+                  f"{run} --no-daemon -q testClasses; code=$?\nfi\n"
                   # Asking for a test that is not there resolves what is needed to run one, then fails.
                   f"{run} --no-daemon -q test --tests NoSuchTestAtAll >/dev/null 2>&1\nexit $code", minutes=25)],
             f"Dependencies are downloaded. Use `{run} --offline --no-daemon test --tests '*ProofTest' -i` with a new test class "
@@ -289,8 +311,10 @@ def _ruby(root: Path) -> tuple[str, list[Step], str]:
 
 
 def _php(_root: Path) -> tuple[str, list[Step], str]:
-    return ("composer:2", [Step("installing PHP packages", "composer install --no-interaction --no-progress "
-                                "--ignore-platform-reqs")],
+    install = "composer install --no-interaction --no-progress"
+    # Packages for another PHP version are better than none, and so is a project whose own install hooks fail.
+    return ("composer:2", [Step("installing PHP packages", f"{install} || {install} --ignore-platform-reqs || "
+                                f"{install} --ignore-platform-reqs --no-scripts --no-plugins")],
             "Packages are in vendor; run `vendor/bin/phpunit path/XTest.php` or a plain script that requires "
             "vendor/autoload.php.")
 
@@ -314,7 +338,7 @@ KINDS = (
     _Kind("Java", ("pom.xml",), (".java", ".kt", ".scala"), _maven, ("pom.xml",)),
     _Kind("Java", ("build.gradle", "build.gradle.kts"), (".java", ".kt", ".groovy"), _gradle,
           ("settings.gradle", "settings.gradle.kts")),
-    _Kind("Ruby", ("Gemfile",), (".rb", ".erb", ".rake"), _ruby),
+    _Kind("Ruby", ("Gemfile", "gems.rb"), (".rb", ".erb", ".rake"), _ruby),
     _Kind("PHP", ("composer.json",), (".php",), _php),
 )
 

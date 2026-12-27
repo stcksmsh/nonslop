@@ -128,6 +128,9 @@ def _review(args: argparse.Namespace, target: prove_target.Target, folder: Path,
         stacks[side], left_out = prove_stack.detect(view / side, names)
         if left_out and side == "head":
             target.notes.append(f"This change touches many projects. These were not installed: {', '.join(left_out)}")
+    if not stacks["head"]:
+        target.notes.append("No package manager's file (such as package.json or pyproject.toml) was found for the changed files, "
+                            "so nothing was installed.")
     meter = Meter(folder, args.max_cost, args.max_minutes, args.model)
     if meter.spent:
         say(f"going on with an earlier review, which cost ${meter.spent:.2f} so far")
@@ -163,7 +166,8 @@ def cmd_prove(argv: list[str]) -> int:
 
     def say(text: str) -> None:
         minutes, seconds = divmod(int(time.monotonic() - began), 60)
-        print(f"[{minutes:02}:{seconds:02}] {clean(text)}", file=sys.stderr, flush=True)
+        # One write, so that lines of several threads do not mix.
+        print(f"[{minutes:02}:{seconds:02}] {clean(text)}\n", end="", file=sys.stderr, flush=True)
 
     try:
         target = prove_target.find(Path.cwd(), args.what, args.dirty)
@@ -172,7 +176,7 @@ def cmd_prove(argv: list[str]) -> int:
             return 2
         say(f"reviewing {target.label}")
         with opened(target.key, args.fresh) as folder:
-            wanted = digest(args.depth, args.model)
+            wanted = digest(args.depth, args.model, args.allow_host)
             kept = read_json(folder / "report.json")
             if kept and kept["options"] == wanted and kept["report"]["complete"]:
                 report = kept["report"]

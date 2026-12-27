@@ -27,6 +27,8 @@ MARKER = re.compile(r"^[^\S\n]*(?:\[[^\]\n]{1,20}\][^\S\n]*)?NONSLOP-(BUG|OK)\b"
 ESCAPES = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b.?")
 # Control characters, and those that hide or reorder text on a screen.
 HIDDEN = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]")
+# The line of a failed installation that most likely says why.
+COMPLAINT = re.compile(r"\b(error|fail(ed|ure)?|not found|no such|cannot|can't|could not|unable|denied)\b", re.IGNORECASE)
 MOST_FILE_CHARS, MOST_WORDS, MOST_SECONDS = 200_000, 200, 600
 PROGRAMS = ("python3", "node", "npm", "pnpm", "yarn", "bun", "go", "cargo", "java", "mvn", "gradle", "ruby", "php", "gcc",
             "g++", "make", "cmake", "git", "sqlite3")
@@ -180,8 +182,8 @@ class Bench:
         self.failed.append({"side": side, "label": stack.label, "title": step.title, "script": step.script,
                             "network": step.network, "output": output})
         end = "ran out of time" if done.timed_out else f"failed with code {done.code}"
-        last = next((line.strip()[:200] for line in reversed(output.splitlines()) if line.strip()), "it printed nothing")
-        note = f"{what[0].upper()}{what[1:]} {end}: {last}"
+        lines = [line.strip()[:200] for line in reversed(output.splitlines()) if line.strip()] or ["it printed nothing"]
+        note = f"{what[0].upper()}{what[1:]} {end}: {next(filter(COMPLAINT.search, lines), lines[0])}"
         if done.refused_hosts:
             hosts = done.refused_hosts[:5]
             note += (f" It asked for {', '.join(hosts)}, which the sandbox does not allow. If you trust "
@@ -193,7 +195,8 @@ class Bench:
     def prepare(self) -> None:
         """Copies both versions and installs their dependencies, or takes what an interrupted review left."""
         ready = self.folder / "ready.json"
-        if kept := read_json(ready):
+        kept = read_json(ready)
+        if kept and kept["hosts"] == list(self.allow_hosts):
             self.notes, self.failed = kept["notes"], kept["failed"]
             return
         self.clear()
@@ -210,7 +213,7 @@ class Bench:
         self._install("head")
         for side in ("base", "head"):
             self._box(side, ["sh", "-c", f"rm -r -f {LEFTOVERS}"], None, 120)
-        write_json(ready, {"notes": self.notes, "failed": self.failed})
+        write_json(ready, {"notes": self.notes, "failed": self.failed, "hosts": self.allow_hosts})
 
     def clear(self) -> None:
         sandbox.remove_tree(self.folder)
@@ -230,7 +233,7 @@ class Bench:
 
     def _run(self, side: str, proof: Proof, stack: Stack | None, attempt: int, fix: dict[str, str]) -> tuple[str, str]:
         """The verdict of one run and its output. Runs already made for this review are not repeated."""
-        kept = self.runs / f"{digest(side, proof.files, proof.command, proof.timeout, attempt, fix)}.json"
+        kept = self.runs / f"{digest(side, proof.files, proof.command, proof.timeout, attempt, fix, self.allow_hosts)}.json"
         if found := read_json(kept):
             return found["verdict"], found["output"]
         done = self._box(side, prove_stack.wrapped(proof.command), stack, proof.timeout, discard=True,
