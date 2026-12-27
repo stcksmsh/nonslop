@@ -54,8 +54,8 @@ class Part:
 
     @property
     def score(self) -> float:
-        """Long code without any known sign still has some chance to shrink, hence the tenth."""
-        return (self.saves + self.lines / 10) * SAFETY[self.safety]
+        """Long code without any known sign still has some chance to shrink, but less than any code with one."""
+        return (self.saves + min(self.lines, 100) / 101) * SAFETY[self.safety]
 
     def as_dict(self) -> dict:
         return {**dataclasses.asdict(self), "could_save": self.saves, "score": round(self.score, 1)}
@@ -188,14 +188,45 @@ def is_append(statement: ast.stmt, name: str) -> bool:
         and isinstance(call.func.value, ast.Name) and call.func.value.id == name
 
 
+def only_fills(body: list[ast.stmt], name: str) -> bool:
+    """Whether every way through a loop only works out values and appends them to the one list."""
+    *before, last = body
+    if any(not isinstance(statement, ast.Assign) or not isinstance(statement.targets[0], (ast.Name, ast.Tuple))
+           for statement in before):
+        return False
+    if isinstance(last, ast.If) and last.orelse:
+        return only_fills(last.body, name) and only_fills(last.orelse, name)
+    return is_append(last, name)
+
+
+def counts_up(statement: ast.stmt) -> bool:
+    """`total += x` or `total = total + x`."""
+    if isinstance(statement, ast.AugAssign):
+        return isinstance(statement.op, ast.Add)
+    return isinstance(statement, ast.Assign) and isinstance(statement.value, ast.BinOp) \
+        and isinstance(statement.value.op, ast.Add) \
+        and ast.unparse(statement.targets[0]) == ast.unparse(statement.value.left)
+
+
+def asks_for_key(node: ast.If) -> bool:
+    """`if key in table: use table[key], else: set table[key]`, which get, setdefault or a Counter do in one line."""
+    test = node.test
+    if not (isinstance(test, ast.Compare) and isinstance(test.ops[0], (ast.In, ast.NotIn)) and len(node.body) == 1
+            and len(node.orelse) < 2):
+        return False
+    entry = f"{ast.unparse(test.comparators[0])}[{ast.unparse(test.left)}]"
+    absent = node.body if isinstance(test.ops[0], ast.NotIn) else node.orelse
+    return bool(absent) and isinstance(absent[0], ast.Assign) and ast.unparse(absent[0].targets[0]) == entry
+
+
 def pair_hints(first: ast.stmt, second: ast.stmt) -> Iterator[Hint]:
     """Two statements in a row that one could replace."""
     name = first.targets[0].id if isinstance(first, ast.Assign) and isinstance(first.targets[0], ast.Name) else None
     if name and isinstance(second, ast.Return) and isinstance(second.value, ast.Name) and second.value.id == name:
         yield Hint(first.lineno, 1, "a name only for the value returned on the next line")
     if name and isinstance(first.value, ast.List) and not first.value.elts and isinstance(second, ast.For) \
-            and len(second.body) == 1 and is_append(second.body[0], name):
-        yield Hint(second.lineno, span([second]) - 1 + (first.lineno != second.lineno),
+            and not second.orelse and only_fills(second.body, name):
+        yield Hint(second.lineno, max(1, min(span([second]) - 1, 4)),
                    "a loop that only fills a list")
     if isinstance(first, ast.If) and not first.orelse and isinstance(second, ast.Return):
         values = returned(first.body), second.value
@@ -216,6 +247,10 @@ def statement_hints(node: ast.AST) -> Iterator[Hint]:
         branches, same_name = chain(node)
         if branches >= 4 and same_name:
             yield Hint(node.lineno, branches - 2, f"{branches} branches that could be a table")
+        if asks_for_key(node):
+            yield Hint(node.lineno, span([node]) - 1, "asks whether a key is there before it uses it")
+    if isinstance(node, ast.For) and not node.orelse and all(map(counts_up, node.body)):
+        yield Hint(node.lineno, len(node.body) + 1, "adds up or counts by hand")
     if isinstance(node, ast.For) and isinstance(node.iter, ast.Call) and ast.unparse(node.iter).startswith("range(len("):
         yield Hint(node.lineno, 1, "a loop over positions instead of items")
     if isinstance(node, ast.While) and isinstance(node.test, ast.Compare) and "len(" in ast.unparse(node.test) \

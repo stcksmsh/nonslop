@@ -56,7 +56,7 @@ class Comparison:
     def version(self, side: dict, area: str, name: str) -> Version:
         settings = self.settings
         larger = 3 if name == "new" else 1
-        return Version(side["root"], side["module"], side["path"], side.get("overlay", {}), os.path.join(area, name),
+        return Version(os.path.abspath(side["root"]), side["module"], side["path"], side.get("overlay", {}), os.path.join(area, name),
                        tuple(self.job.get("also", ())), settings.limit * larger, (1 << 30) + (larger - 1) * (1 << 28),
                        settings.strict, settings.digits, tuple(settings.ignore))
 

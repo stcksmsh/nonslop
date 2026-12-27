@@ -10,11 +10,18 @@ NOT_PROOF = "This is evidence, not proof: it says what was tried, and an input n
 NEVER_SEEN = ("Not looked at in any comparison: the network and other programs (calls to them are stopped), threads, "
               "output written past Python's own functions, memory use, and slowdowns on inputs larger than the ones "
               "tried.")
+PROGRAM_NEVER_SEEN = ("Not looked at in any comparison: what happens inside the program, which of its lines ran, a real terminal, "
+                      "the clock and random numbers (both versions get the real ones), memory use, and slowdowns on inputs "
+                      "larger than the ones tried.")
 SIDES = {"old": "the old version", "new": "the new version", "unclear": "cannot be told"}
 
 
 def count(number: int, thing: str, many: str | None = None) -> str:
     return f"{number:,} {thing if number == 1 else many or thing + 's'}"
+
+
+def line(text: str, most: int = 160) -> str:
+    return cut(text.replace("\n", "\\n"), most)
 
 
 def cut(text: str, most: int = 300) -> str:
@@ -27,8 +34,9 @@ def tried(result: dict) -> str:
     if result.get("inputs"):
         ends = result.get("outcomes", {})
         failed = ends.get("raised", 0) + ends.get("wrong_type", 0)
-        said.append(f"Both versions got the same {count(result['inputs'], 'generated input')} "
-                    f"({count(result['calls'], 'call')}, {failed:,} of them ended in an exception).")
+        said.append(f"Both versions got the same {count(result['inputs'], 'generated input')} " + (
+            f"({failed:,} of them ended with an error code)." if result.get("as_program") else
+            f"({count(result['calls'], 'call')}, {failed:,} of them ended in an exception)."))
         if result.get("inputs_from_tests"):
             said.append(f"{count(result['inputs_from_tests'], 'input')} came from the project's own tests.")
     strength = result.get("strength")
@@ -225,7 +233,7 @@ def evidence(page: Page, result: dict) -> None:
                       f"the old version took {speed['old_seconds']:.3f} s and the new one {speed['new_seconds']:.3f} s; "
                       f"on the input that got worst the new one took {speed['worst_ratio']:.2f} times as long.")
     page.add("h3", "Not covered")
-    page.add("list", [*gaps(result), NEVER_SEEN])
+    page.add("list", [*gaps(result), PROGRAM_NEVER_SEEN if result.get("as_program") else NEVER_SEEN])
 
 
 def summary_rows(results: list[dict]) -> tuple:
@@ -241,7 +249,9 @@ def share(result: dict) -> str:
 def comparison_page(old: str, new: str, results: list[dict], notes: list[str]) -> Page:
     page = Page(f"Comparison of {old} and {new}")
     page.add("p", "Both versions were run side by side on the same generated inputs, and everything a caller can see was "
-                  "compared: results, exceptions, changed arguments and objects, printed text, files, and speed.")
+                  "compared: " + ("output, errors, exit code, files, and speed." if any(
+                      each.get("as_program") for each in results) else
+                      "results, exceptions, changed arguments and objects, printed text, files, and speed."))
     if not results:
         page.add("p", "No Python, JavaScript or TypeScript file differs in code.")
     if len(results) > 1:
@@ -365,8 +375,8 @@ def findings(result: dict) -> list[dict]:
 def terminal(result: dict) -> str:
     lines = [f"{result['path']}: {headline(result)}"]
     for each in result.get("differences", [])[:5]:
-        lines += ["", *(f"    {line}" for line in each["input"].splitlines()),
-                  f"      {each['what']}, old: {cut(each['old'], 160)}", f"      {each['what']}, new: {cut(each['new'], 160)}"]
+        lines += ["", *(f"    {text}" for text in each["input"].splitlines()),
+                  f"      {each['what']}, old: {line(each['old'])}", f"      {each['what']}, new: {line(each['new'])}"]
         if each["side"] != "unclear":
             lines.append(f"      looks wrong: {SIDES[each['side']]}; {each['why']}")
     more = len(result.get("differences", [])) - 5

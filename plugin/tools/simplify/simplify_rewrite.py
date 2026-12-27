@@ -141,11 +141,11 @@ class Run:
                 with Workspace(self.tree, self.options, self.note, packages=self.root) as self.space:
                     self.check_tests()
                     self.work_through(self.parts())
-            finally:
+            finally:  # also when it is interrupted: what was kept so far is worth having
                 git(self.root, "worktree", "remove", "--force", str(self.tree))
                 if not self.kept():
                     git(self.root, "branch", "-d", self.branch)
-        self.record()
+                self.record()
 
     def parts(self) -> list[simplify_rank.Part]:
         inside = self.tree / self.inside.relative_to(self.root)
