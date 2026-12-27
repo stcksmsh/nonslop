@@ -1,0 +1,333 @@
+"""The undo process of one project: `undo_keeper.py ROOT STORE`, started by the first hook or command that needs it.
+
+It holds the index of the project in memory and the kernel's change notices, which is why a checkpoint costs a hook
+only one message. One thread answers messages one after the other, so two sessions cannot disturb each other. It ends
+by itself after two hours without a message; the next hook starts it again.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import secrets
+import selectors
+import socket
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import undo_client
+import undo_git
+import undo_hold
+import undo_restore
+from undo_databases import Databases
+from undo_ops import Operations, Refused
+from undo_steps import Recorder, read_config
+from undo_store import Store
+from undo_tree import Tree
+from undo_watch import open_watcher
+
+IDLE_EXIT = 2 * 3600
+QUIET = 0.15            # changes are read this long after the last notice, before anybody asks
+EAGER_READ = 0.25       # and at most this long at a time, so that a hook never waits for it
+CLEAN_EVERY = 600
+AUDIT_EVERY = 900       # a look at every file, for writes that give no notice (memory maps)
+MESSAGE_MAX = 256 << 20
+
+
+LOG = logging.getLogger("undo")
+
+
+def take_lock(store: str):
+    """The lock file, held open for as long as this process lives; None when another one serves the project."""
+    handle = open(os.path.join(store, "keeper.lock"), "a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    return handle
+
+
+class Door:
+    """Where messages come in: a socket file only the owner can reach, or a local port with a secret word."""
+
+    def __init__(self, store: str) -> None:
+        self.token = b""
+        self.path = os.path.join(store, "sock")
+        self.port_file = os.path.join(store, "port")
+        for name in (self.path, self.port_file):
+            if os.path.lexists(name):
+                os.unlink(name)
+        if hasattr(socket, "AF_UNIX") and len(os.fsencode(self.path)) < undo_client.SOCKET_PATH_MAX:
+            self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.listener.bind(self.path)
+        else:
+            self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            self.listener.bind(("127.0.0.1", 0))
+            self.token = secrets.token_hex(16).encode("ascii")
+        self.listener.listen(64)
+        if self.token:
+            fd = os.open(self.port_file + ".part", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(b"%d %s" % (self.listener.getsockname()[1], self.token))
+            os.replace(self.port_file + ".part", self.port_file)
+
+    def message(self, conn: socket.socket) -> tuple[str, bytes] | None:
+        conn.settimeout(10)
+        reader = conn.makefile("rb")
+        if self.token and not secrets.compare_digest(reader.readline(200).strip(), b"token " + self.token):
+            return None
+        verb, _, size = reader.readline(200).decode("ascii", "replace").partition(" ")
+        if not size.strip().isdigit() or int(size) > MESSAGE_MAX:
+            return None
+        body = reader.read(int(size))
+        return (verb, body) if len(body) == int(size) else None
+
+    def close(self) -> None:
+        self.listener.close()
+        for name in (self.path, self.port_file):
+            if os.path.lexists(name):
+                os.unlink(name)
+
+
+class Keeper:
+    def __init__(self, root: str, directory: str) -> None:
+        self.root, self.directory = root, directory
+        self.config, self.config_trouble = read_config(root)
+        self.config_seen = self.config_stat()
+        self.store = Store(directory)
+        self.told: set[tuple[str, str]] = set()     # (session, warning) already shown
+        self.recovered = self.recover()
+        limit = int(self.config["store_gb"] * 1e9)
+        extra = [os.path.realpath(os.path.expanduser(os.path.join(root, path))) for path in self.config["extra"]]
+        worktrees = [folder for folder in undo_git.linked_worktrees(root) if os.path.isdir(folder)]
+        fresh = not self.store.get("root")
+        self.tree = Tree(self.store, open_watcher(directory), [root, *worktrees, *extra],
+                         int(self.config["max_file_mb"] * 1e6), int(self.config["max_files"]), limit,
+                         self.config["exclude"], [os.path.realpath(undo_client.state_home())])
+        self.databases = Databases(self.store, self.tree, root, self.config)
+        self.recorder = Recorder(self.store, self.tree, root, self.databases)
+        self.holds = undo_hold.Holds(self.store)
+        self.operations = Operations(self.recorder, self.config)
+        if fresh:
+            self.begin_history()
+        self.last_message = self.last_audit = self.last_clean = time.monotonic()
+        self.quiet_from: float | None = None
+        self.leave = False
+
+    def recover(self) -> str:
+        """Takes back an undo that a crash or power cut stopped half way."""
+        found = undo_restore.recover(self.store, os.path.join(self.directory, "saved", "after-crash"))
+        if found is None:
+            return ""
+        state, trouble = found
+        steps = self.store.steps("tool IN ('undo','redo') AND state='open'")
+        self.store.set("databases_back", str(steps[-1].before) if state == "databases" and steps else "")
+        self.store.db.execute("DELETE FROM steps WHERE tool IN ('undo','redo') AND state='open'")
+        if trouble:
+            return "an undo was cut off and these could not be put back: " + "; ".join(trouble)
+        return "an undo was cut off half way (crash or power cut); everything is back to before that undo"
+
+    def begin_history(self) -> None:
+        """The state now is the starting point, not a change somebody made."""
+        self.tree.sync(4.0)
+        for path, entry in self.databases.look():
+            self.tree.note(path, entry)
+        self.tree.accept()
+        self.store.set("root", self.root)
+        self.tree.cut(self.recorder.who)
+
+    def config_stat(self) -> int:
+        try:
+            return os.stat(os.path.join(self.root, ".nonslop.toml")).st_mtime_ns
+        except OSError:
+            return 0
+
+    # messages
+
+    def answer(self, verb: str, body: bytes) -> bytes:
+        self.last_message = time.monotonic()
+        if verb == "ping":
+            return b"ok"
+        payload = json.loads(body) if body else {}
+        if verb == "call":
+            return self.call(payload)
+        if verb == "quit":
+            self.leave = True
+            return b"ok"
+        try:
+            return self.hook(verb, payload)
+        except Exception as error:  # a checkpoint that fails must not stop the session: say so and go on
+            LOG.exception("no checkpoint")
+            self.start_over()
+            reason = undo_restore.explain(error)
+            return self.warn(payload, f"undo: no checkpoint of this step ({reason}). It cannot be undone.")
+
+    def hook(self, verb: str, payload: dict) -> bytes:
+        if verb == "pre":
+            verdict = self.holds.judge(payload)
+            if verdict is not None and verdict["hookSpecificOutput"]["permissionDecision"] == "deny":
+                return json.dumps(verdict).encode()
+            self.recorder.before(payload)
+            if verdict is not None:
+                return json.dumps(verdict).encode()
+            return self.warnings(payload)
+        if verb == "post":
+            self.recorder.after(payload)
+        elif verb == "stop":
+            self.recorder.stopped(payload)
+        elif verb == "start" and self.config_stat() != self.config_seen:
+            self.leave = True  # the next message starts a process that has read the new settings
+        return b""
+
+    def start_over(self) -> None:
+        try:
+            self.tree.abandon()
+        except Exception:
+            LOG.exception("cannot read the ledger again")
+            self.leave = True
+
+    def warnings(self, payload: dict) -> bytes:
+        texts = [self.recovered, self.config_trouble]
+        full = sum(1 for entry, _, _ in self.tree.files.values() if entry.flaw == "limit") if self.tree.stored > self.tree.limit else 0
+        if full:
+            texts.append(f"undo: the store is at its limit of {self.config['store_gb']} GB; {full} files are not"
+                         " covered. Raise store_gb in [undo], exclude folders, or run `nonslop undo clean`.")
+        for text in filter(None, texts):
+            out = self.warn(payload, text)
+            if out:
+                return out
+        return b""
+
+    def warn(self, payload: dict, text: str) -> bytes:
+        """A message for the person, once per session."""
+        key = (str(payload.get("session_id")), text)
+        if key in self.told:
+            return b""
+        self.told.add(key)
+        return json.dumps({"systemMessage": text}).encode()
+
+    def call(self, request: dict) -> bytes:
+        name = str(request.get("do"))
+        try:
+            if name in ("list", "show", "status", "preview", "undo", "clean"):
+                if name == "clean" and self.databases.busy():
+                    raise Refused("a database is being copied right now; try again in a moment.")
+                result = getattr(self.operations, name)(request)
+            elif name in ("holds", "approve", "refuse"):
+                result = getattr(self.holds, name)(request)
+            else:
+                raise Refused(f"unknown request {name!r}")
+        except Refused as refusal:
+            result = {"error": str(refusal)}
+        except Exception as error:
+            LOG.exception("%s failed", name)
+            self.start_over()
+            result = {"error": f"{undo_restore.explain(error)} (details: {os.path.join(self.directory, 'keeper.log')})"}
+        if self.recovered:
+            result["notice"], self.recovered = self.recovered, ""
+        return json.dumps(result).encode()
+
+    # between messages
+
+    def idle(self) -> None:
+        """Work nobody waits for. Each round is short, so a hook that arrives is answered at once."""
+        now = time.monotonic()
+        try:
+            self.operations.sweep_leftovers()
+            if self.quiet_from is not None and now >= self.quiet_from:
+                self.quiet_from = None
+                self.tree.sync(EAGER_READ)
+                self.tree.save()
+            elif self.tree.waiting:
+                self.tree.sync(EAGER_READ)
+                self.tree.save()
+            elif now - self.last_clean > CLEAN_EVERY and not self.databases.busy() and not self.recorder.running:
+                self.last_clean = now
+                self.operations.keep_within_limits()
+            elif now - self.last_audit > AUDIT_EVERY:
+                self.last_audit = now
+                self.tree.sync(EAGER_READ, full=True)
+                self.tree.save()
+        except Exception:
+            LOG.exception("work between messages failed")
+            self.start_over()
+            self.last_audit = self.last_clean = now
+
+    def next_wait(self) -> float:
+        if self.tree.waiting:
+            return 0.0
+        now = time.monotonic()
+        times = [self.last_clean + CLEAN_EVERY, self.last_audit + AUDIT_EVERY, self.last_message + IDLE_EXIT]
+        if self.quiet_from is not None:
+            times.append(self.quiet_from)
+        return max(0.0, min(times) - now)
+
+    def serve(self, door: Door) -> None:
+        selector = selectors.DefaultSelector()
+        selector.register(door.listener, selectors.EVENT_READ)
+        notices = self.tree.watcher.fileno()
+        if notices >= 0:
+            selector.register(notices, selectors.EVENT_READ)
+        while not self.leave:
+            ready = {key.fd for key, _ in selector.select(self.next_wait())}
+            if notices in ready and self.tree.collect():
+                self.quiet_from = time.monotonic() + QUIET
+            if door.listener.fileno() in ready:
+                self.welcome(door)
+            else:
+                self.idle()
+            if time.monotonic() - self.last_message > IDLE_EXIT and not self.databases.busy():
+                return
+
+    def welcome(self, door: Door) -> None:
+        conn, _ = door.listener.accept()
+        with conn:
+            try:
+                message = door.message(conn)
+                if message is None:
+                    return
+                conn.sendall(self.answer(*message))
+            except (OSError, ValueError) as error:  # the other side went away or sent nonsense
+                LOG.info("message dropped: %s", error)
+
+    def close(self) -> None:
+        self.databases.close()
+        self.store.close()
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 2:
+        sys.stderr.write(__doc__ or "")
+        return 2
+    os.umask(0o077)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", stream=sys.stderr)
+    root, directory = argv
+    lock = take_lock(directory)
+    if lock is None:
+        return 0
+    door = Door(directory)  # before the first scan: a hook can already connect and wait
+    try:
+        keeper = Keeper(root, directory)
+    except BaseException:
+        door.close()
+        raise
+    LOG.info("serving %s, %d paths, notices: %s", root, len(keeper.tree.files), keeper.tree.watcher.name)
+    try:
+        keeper.serve(door)
+    finally:
+        door.close()
+        keeper.close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
