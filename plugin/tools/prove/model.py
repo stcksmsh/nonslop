@@ -70,7 +70,7 @@ def _failure(message: str, answer: Answer | None = None) -> ModelError:
 
 
 def _command(tools: list[str], schema: dict | None, max_turns: int, model: str | None, max_usd: float | None,
-             effort: str | None, resume: str | None, keep_session: bool, trusted: bool) -> list[str]:
+             resume: str | None, keep_session: bool, trusted: bool) -> list[str]:
     names = [re.sub(r"\(.*", "", t, flags=re.DOTALL) for t in tools]
     argv = [*shlex.split(os.environ.get("NONSLOP_MODEL_CMD") or "claude"), "-p", "--output-format", "json",
             "--max-turns", str(max_turns), "--tools", ",".join(dict.fromkeys(names))]
@@ -85,7 +85,7 @@ def _command(tools: list[str], schema: dict | None, max_turns: int, model: str |
         argv += ["--json-schema", json.dumps(schema)]
     if max_usd is not None:
         argv += ["--max-budget-usd", f"{max_usd:.4f}"]
-    for flag, value in (("--model", model), ("--effort", effort), ("--resume", resume)):
+    for flag, value in (("--model", model), ("--resume", resume)):
         if value:
             argv += [flag, value]
     return argv if keep_session or resume else [*argv, "--no-session-persistence"]
@@ -175,7 +175,7 @@ def stop_all() -> None:
 
 
 def ask(prompt: str, *, cwd: Path, tools: list[str], schema: dict | None = None, max_turns: int = 30,
-        model: str | None = None, max_usd: float | None = None, timeout: float = 1800, effort: str | None = None,
+        model: str | None = None, max_usd: float | None = None, timeout: float = 1800,
         resume: str | None = None, keep_session: bool = False, trusted: bool = False) -> Answer:
     """One model call. Raises ModelError when it fails, runs out of turns or budget, or breaks `schema`'s JSON.
 
@@ -187,7 +187,7 @@ def ask(prompt: str, *, cwd: Path, tools: list[str], schema: dict | None = None,
     trusted       load the user's and the project's settings, hooks, CLAUDE.md and servers. Off by default: a hook in
                   a stranger's repository would otherwise run on this machine.
     """
-    argv = _command(tools, schema, max_turns, model or os.environ.get("NONSLOP_MODEL"), max_usd, effort, resume,
+    argv = _command(tools, schema, max_turns, model or os.environ.get("NONSLOP_MODEL"), max_usd, resume,
                     keep_session, trusted)
     env = {k: v for k, v in os.environ.items() if k not in SESSION_VARIABLES}
     # Files, not pipes: a pipe stays open, and reading it blocks, for as long as anything the program started lives.

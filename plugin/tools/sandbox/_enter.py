@@ -149,20 +149,6 @@ def add_devices(root: str) -> None:
         os.symlink(target, f"{root}/dev/{link}")
 
 
-def add_throwaway(root: str, source: str, target: str, upper: str) -> None:
-    """Lays a writable layer over `source` at `target`; the layer lives in `upper` and dies with it."""
-    # The lower directory is bound to a fixed name first: a ':' or ',' in its path would split the options.
-    lower, store = root + "/.lower", root + "/.upper"
-    for path in (lower, store, target):
-        os.makedirs(path, exist_ok=True)
-    mount(source, lower, None, MS_BIND | MS_REC)
-    mount(upper, store, None, MS_BIND)
-    mount("overlay", target, "overlay", MS_NOSUID | MS_NODEV,
-          f"lowerdir={lower},upperdir={store}/up,workdir={store}/work,userxattr")
-    check(LIBC.umount2(store.encode(), MNT_DETACH), "detach the overlay store")
-    check(LIBC.umount2(lower.encode(), MNT_DETACH), "detach the overlay source")
-
-
 def add_proc(root: str) -> None:
     os.makedirs(root + "/proc", exist_ok=True)
     mount("proc", root + "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC)
@@ -194,14 +180,11 @@ def build_root(spec: dict) -> None:
         touch(root + path)
         write(root + path, text)
     add_devices(root)
-    for path, size in (("/dev/shm", "512m"), ("/tmp", spec["tmp_size"]), ("/run", "16m"), ("/var/tmp", "512m")):
+    for path, size in (("/dev/shm", "512m"), ("/tmp", "2g"), ("/run", "16m"), ("/var/tmp", "512m")):
         os.makedirs(root + path, exist_ok=True)
         mount("tmpfs", root + path, "tmpfs", MS_NOSUID | MS_NODEV, f"mode=1777,size={size}")
-    for item in spec["writable"]:
-        if item.get("upper"):
-            add_throwaway(root, item["source"], root + item["target"], item["upper"])
-        else:
-            bind(item["source"], root + item["target"], writable=True)
+    for source, target in spec["writable"]:
+        bind(source, root + target, writable=True)
     for source, target in spec["locked"]:
         mount(source, root + target, None, MS_BIND | MS_REC)
         set_flags(root + target, NOSUID | NODEV | RDONLY)

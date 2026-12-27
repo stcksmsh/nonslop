@@ -158,8 +158,8 @@ class Bench:
         return [self.folder / "head", self.folder / "base"]
 
     def _image(self, stack: Stack | None) -> str | None:
-        """The container image, for Docker: the user's choice, or the stack's, or a general one when that is missing."""
-        if stack is None or os.environ.get("NONSLOP_SANDBOX_IMAGE") or sandbox.backend() != "docker":
+        """The container image, for Docker: the stack's, or a general one when that is missing."""
+        if stack is None or sandbox.backend() != "docker":
             return None
         if stack.image not in self._images:
             self._images[stack.image] = stack.image

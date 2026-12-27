@@ -75,16 +75,15 @@ def main() -> int:
         except prove_store.Fatal as e:
             print(f"the review could not be made: {e}", file=sys.stderr)
             return 1
-        cost = report["cost"]
+        print(prove_report.terminal(report, Path("proofs"), 110))
         if not report["complete"]:
             # A normal file would claim a full review, and be scored as one.
-            print(prove_report.terminal(report, Path("proofs"), 110))
             print(f"no result file was written: the review is not finished: {report['stopped']}", file=sys.stderr)
             return 1
         result["findings"] = findings(report, wanted["findings"], agent)
+        cost = report["cost"]
         result["usage"] = {"time_in_ms": round(report["seconds"] * 1000), "cost_usd": cost["usd"],
                            "prompt_tokens": cost["input_tokens"], "completion_tokens": cost["output_tokens"]}
-        print(prove_report.terminal(report, Path("proofs"), 110))
     prove_store.write_json(Path(os.environ["RB_OUT"]), result)
     print(f"{len(result['findings'])} findings written")
     return 0

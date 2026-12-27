@@ -95,7 +95,7 @@ def raises(kind: type[Exception], call: Callable[[], object]) -> str:
 
 
 def confinement(name: str, work: Path) -> None:
-    project = work / f"{name} pro,ject:1"  # the characters an overlay mount option would trip on
+    project = work / f"{name} pro,ject:1"  # the characters that mean something in a mount option
     home = work / f"{name}-home"
     project.mkdir()
     home.mkdir()
@@ -278,7 +278,7 @@ def extra_files(name: str, work: Path) -> None:
     for path in ("../out.txt", "/abs.txt", "sub/../../x"):
         check(f"{name}: a given file cannot be at {path}",
               "inside" in raises(ValueError, lambda path=path: sandbox.run(["true"], project, discard=True, files={path: ""})))
-    with suppress(ValueError):  # refused, or written over the link in the throwaway layer
+    with suppress(ValueError):  # refused, or written over the link in the copy
         sandbox.run(["true"], project, discard=True, files={"link/planted": "x"})
     check(f"{name}: nor behind a link", not (work / "planted").exists())
     check(f"{name}: files need a throwaway run",
@@ -468,7 +468,6 @@ def refusals(work: Path) -> None:
 def body(work: Path) -> None:
     tunnel()
     refusals(work)
-    os.environ.setdefault("NONSLOP_SANDBOX_IMAGE", "python:3.13")
     broken = {name: sandbox._probe(name) for name in sandbox.BACKENDS}
     working = [name for name, why in broken.items() if not why]
     for name, why in broken.items():

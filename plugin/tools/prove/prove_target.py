@@ -156,7 +156,7 @@ def _pull(host: str, owner: str, repo: str, number: int) -> Target:
         # An empty helper first: it clears the user's list, which might ask for a password.
         login = ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"]
         git([*login, "fetch", "-q", "--depth", "1", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
-             f"https://{host}/{owner}/{repo}.git", base, f"{head}"], store, timeout=1800,
+             f"https://{host}/{owner}/{repo}.git", base, head], store, timeout=1800,
             why=f"cannot fetch pull request {number} of {owner}/{repo}")
     return Target(store, f"{owner}/{repo}", f"pull request {owner}/{repo}#{number}", base, head, pull["title"] or "",
                   pull["body"] or "", {"host": host, "owner": owner, "repo": repo, "number": number, "head": head})

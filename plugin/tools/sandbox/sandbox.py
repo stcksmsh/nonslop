@@ -179,16 +179,11 @@ def _execute(argv: list[str], timeout: float, on_timeout: Callable[[], None] | N
 
 # ---- what the box contains ----
 
-def _home_toolchains() -> list[Path]:
-    home = Path.home()
-    return [home / part for part in HOME_TOOLCHAINS if (home / part).exists()]
-
-
 def _readonly_paths() -> list[str]:
     paths = [Path(p) for p in SYSTEM_PATHS]
     for pattern in ETC_PATHS:
         paths += sorted(Path("/etc").glob(pattern))
-    paths += _home_toolchains()
+    paths += [Path.home() / part for part in HOME_TOOLCHAINS]
     base = Path(sys.base_prefix)
     if not any(base.is_relative_to(p) for p in paths):
         paths.append(base)
@@ -220,14 +215,6 @@ def _base_env() -> dict[str, str]:
             "TMPDIR": "/tmp", "CI": "1", "NO_COLOR": "1", "TERM": "dumb"}
 
 
-def _host_env(readonly: list[str]) -> dict[str, str]:
-    env = _base_env() | {"PATH": _path_variable(readonly)}
-    rustup = Path.home() / ".rustup"
-    if rustup.exists():
-        env["RUSTUP_HOME"] = str(rustup)
-    return env
-
-
 def _proxy_env(address: str) -> dict[str, str]:
     host, port = address.split(":")
     url = f"http://{address}"
@@ -251,6 +238,21 @@ def _certificates(readonly: list[str]) -> tuple[dict[str, str], dict[str, str]]:
     if real and any(real.startswith(os.path.realpath(p) + "/") for p in readonly):
         env["JAVA_TOOL_OPTIONS"] = " ".join(trust)
     return env, files
+
+
+def _host_view(proxied: bool) -> tuple[list[str], dict[str, str], dict[str, str]]:
+    """What a box made from this machine's own system shows: (read-only paths, environment, {file: text})."""
+    readonly = _readonly_paths()
+    ca_env, ca_files = _certificates(readonly)
+    env = _base_env() | {"PATH": _path_variable(readonly)} | ca_env
+    rustup = Path.home() / ".rustup"
+    if rustup.exists():
+        env["RUSTUP_HOME"] = str(rustup)
+    if proxied:
+        java = env.get("JAVA_TOOL_OPTIONS", "")
+        env |= _proxy_env(f"127.0.0.1:{PROXY_PORT}")
+        env["JAVA_TOOL_OPTIONS"] += f" {java}"
+    return readonly, env, _etc_files() | ca_files
 
 
 def _etc_files() -> dict[str, str]:
@@ -342,11 +344,6 @@ def _named_in(file: Path, prefix: str) -> Path:
     except OSError:
         return file  # an ordinary .git directory has no commondir
     return (file.parent / text.removeprefix(prefix)).resolve() if "\0" not in text else file
-
-
-def _identity(path: Path) -> tuple[int, int]:
-    there = path.lstat()
-    return there.st_dev, there.st_ino
 
 
 def _everything(tree: Path) -> Iterator[tuple[str, os.stat_result]]:
@@ -452,31 +449,13 @@ def _boxed(argv: Callable[[int], list[str]], job: _Job, what: str, **popen) -> t
     return result
 
 
-def _run_unshare(job: _Job, socket_path: Path | None, discard: bool,
-                 files: dict[str, str] | None = None) -> tuple[int, str, str, float, bool]:
-    readonly = _readonly_paths()
-    ca_env, ca_files = _certificates(readonly)
-    writable = []
-    for number, (source, target) in enumerate(job.pairs):
-        item = {"source": str(source), "target": target}
-        if discard:
-            upper = job.scratch / f"upper{number}"
-            (upper / "up").mkdir(parents=True)
-            (upper / "work").mkdir()
-            item["upper"] = str(upper)
-            if target == WORK:
-                _place(files or {}, upper / "up", source)
-        writable.append(item)
+def _run_unshare(job: _Job, socket_path: Path | None) -> tuple[int, str, str, float, bool]:
+    readonly, env, files = _host_view(proxied=bool(socket_path))
     root = job.scratch / "root"
     root.mkdir()
-    full_env = _host_env(readonly) | ca_env
-    if socket_path:
-        java = full_env.get("JAVA_TOOL_OPTIONS", "")
-        full_env |= _proxy_env(f"127.0.0.1:{PROXY_PORT}")
-        full_env["JAVA_TOOL_OPTIONS"] += f" {java}"
-    spec = {"cmd": job.cmd, "cwd": WORK, "env": full_env | job.env, "root": str(root), "readonly": readonly,
+    spec = {"cmd": job.cmd, "cwd": WORK, "env": env | job.env, "root": str(root), "readonly": readonly,
             "hidden": _private(tuple(readonly)), "locked": job.locked_pairs(),
-            "files": _etc_files() | ca_files, "writable": writable, "tmp_size": "2g", "limits": LIMITS,
+            "files": files, "writable": [(str(source), target) for source, target in job.pairs], "limits": LIMITS,
             "proxy_socket": str(socket_path) if socket_path else None, "proxy_port": PROXY_PORT}
     with _cgroups(job.notes) as (groups, watch):
         spec |= {"cgroups": groups, "watch": watch}
@@ -500,9 +479,7 @@ def _bwrap_sizes() -> bool:
 
 
 def _run_bwrap(job: _Job, socket_path: Path | None) -> tuple[int, str, str, float, bool]:
-    readonly = _readonly_paths()
-    ca_env, ca_files = _certificates(readonly)
-    full_env = _host_env(readonly) | ca_env
+    readonly, env, files = _host_view(proxied=bool(socket_path))
     argv = ["bwrap", "--unshare-all", "--as-pid-1", "--die-with-parent", "--new-session", "--clearenv", "--uid", "1000",
             "--gid", "1000", "--hostname", "sandbox", "--proc", "/proc", "--remount-ro", "/proc", "--dev", "/dev"]
     if os.getuid() == 0:
@@ -523,7 +500,7 @@ def _run_bwrap(job: _Job, socket_path: Path | None) -> tuple[int, str, str, floa
         argv += ["--tmpfs", path, "--remount-ro", path] if os.path.isdir(path) else ["--ro-bind", str(empty), path]
     etc = job.scratch / "etc"
     etc.mkdir()
-    for path, text in (_etc_files() | ca_files).items():
+    for path, text in files.items():
         (etc / Path(path).name).write_text(text)
         argv += ["--ro-bind", str(etc / Path(path).name), path]
     for source, target in job.pairs:
@@ -531,12 +508,9 @@ def _run_bwrap(job: _Job, socket_path: Path | None) -> tuple[int, str, str, floa
     for source, target in job.locked_pairs():
         argv += ["--ro-bind", source, target]
     if socket_path:
-        java = full_env.get("JAVA_TOOL_OPTIONS", "")
-        full_env |= _proxy_env(f"127.0.0.1:{PROXY_PORT}")
-        full_env["JAVA_TOOL_OPTIONS"] += f" {java}"
         argv += ["--ro-bind", str(socket_path), "/run/nonslop.sock"]
     argv += ["--ro-bind", str(HERE / "_enter.py"), "/run/enter.py", "--remount-ro", "/dev", "--remount-ro", "/"]
-    for name, value in (full_env | job.env).items():
+    for name, value in (env | job.env).items():
         argv += ["--setenv", name, value]
     with tempfile.TemporaryFile(dir=job.scratch) as seccomp, _cgroups(job.notes) as (groups, watch):
         seccomp.write(_enter.seccomp_filter(os.uname().machine, hidden_memory="memory" not in watch))
@@ -544,20 +518,17 @@ def _run_bwrap(job: _Job, socket_path: Path | None) -> tuple[int, str, str, floa
         settings = {"limits": LIMITS, "watch": watch, "port": PROXY_PORT if socket_path else 0}
         argv += ["--seccomp", str(seccomp.fileno()), "--chdir", WORK, "--",
                  os.path.realpath(sys.executable), "-I", "-S", "/run/enter.py", "inside", json.dumps(settings)]
-        env = {"PATH": os.environ.get("PATH", "")}
         join = "".join(f"echo $$ > {place} || exit 1; "
                        for place in ("/proc/self/oom_score_adj", *(f"{group}/cgroup.procs" for group in groups)))
         join = join.replace("$$", "1000", 1)
         return _boxed(lambda status: ["/bin/sh", "-c", f'{join}exec "$@"', "sh", *argv, str(status), "--", *job.cmd],
-                      job, "the bubblewrap sandbox", pass_fds=(seccomp.fileno(),), env=env)
+                      job, "the bubblewrap sandbox", pass_fds=(seccomp.fileno(),),
+                      env={"PATH": os.environ.get("PATH", "")})
 
 
 # ---- Docker ----
 
 def image_for(workdir: Path) -> str:
-    chosen = os.environ.get("NONSLOP_SANDBOX_IMAGE")
-    if chosen:
-        return chosen
     return next((image for marker, image in IMAGES if (workdir / marker).is_file()), DEFAULT_IMAGE)
 
 
@@ -651,10 +622,11 @@ def _upstream_flags() -> list[str]:
             "--add-host", "host.docker.internal:host-gateway"]
 
 
-def _run_docker(job: _Job, image: str, name: str, network: str | None,
-                network_env: dict[str, str]) -> tuple[int, str, str, float, bool]:
+def _run_docker(job: _Job, image: str, name: str,
+                network_env: dict[str, str] | None = None) -> tuple[int, str, str, float, bool]:
+    """`network_env` leads to the proxy on the network called `name`; without it there is no network."""
     _have_image(image)
-    argv = ["create", "--init", "--name", name, "--network", network or "none", "--cap-drop", "ALL",
+    argv = ["create", "--init", "--name", name, "--network", name if network_env else "none", "--cap-drop", "ALL",
             "--security-opt", "no-new-privileges", "--pids-limit", str(LIMITS["processes"]),
             "--cpus", str(LIMITS["cpus"]), "--cpu-shares", "512",
             "--memory", str(LIMITS["memory"]), "--memory-swap", str(LIMITS["memory"]), "--read-only",
@@ -671,13 +643,13 @@ def _run_docker(job: _Job, image: str, name: str, network: str | None,
         kept.write_text(text)
         argv += _mount(kept, path, "readonly")
     # PATH and toolchain homes stay the image's own.
-    for key, value in (_base_env() | ca_env | network_env | job.env).items():
+    for key, value in (_base_env() | ca_env | (network_env or {}) | job.env).items():
         argv += ["--env", f"{key}={value}"]
     made = _docker(*argv, image, *job.cmd)
     if made.returncode != 0:
         raise SandboxUnavailable(f"Docker could not make the sandbox: {made.stderr.strip()[-300:]}")
-    notes = [line for line in made.stderr.splitlines() if "limit" in line.lower()]  # "Your kernel does not support ..."
-    job.notes.extend(notes)
+    # "Your kernel does not support ..."
+    job.notes.extend(line for line in made.stderr.splitlines() if "limit" in line.lower())
     result = _execute(["docker", "start", "--attach", name], job.timeout,
                       on_timeout=lambda: _docker("kill", name) and None)
     # Its own word on whether the command started; the exit code and the output are the command's to choose.
@@ -870,7 +842,7 @@ def _dispatch(name: str, cmd: list[str], workdir: Path, image: str | None, timeo
     refused: set[str] = set()
     guard_git = not discard and not writable_git
     git = _git_places(workdir) if guard_git else []
-    known_git = {_identity(path) for path in git}
+    known_git = {(there.st_dev, there.st_ino) for there in map(Path.lstat, git)}
     links = {path: os.readlink(path) for path in git if path.is_symlink()}
     with tempfile.TemporaryDirectory(prefix="nonslop-box-", ignore_cleanup_errors=True) as folder:
         scratch = Path(folder)
@@ -882,8 +854,7 @@ def _dispatch(name: str, cmd: list[str], workdir: Path, image: str | None, timeo
         job = _Job(cmd, [(workdir, WORK), (home, HOME)], env, timeout, scratch,
                    [path for path in git if path not in links], guard_git)
         try:
-            overlay = discard and name == "unshare" and _overlay_works()
-            if discard and not overlay:
+            if discard:
                 job.pairs = _copied(job.pairs, scratch)
                 _place(files, job.pairs[0][0], workdir)
             if name == "docker":
@@ -891,10 +862,10 @@ def _dispatch(name: str, cmd: list[str], workdir: Path, image: str | None, timeo
                 with _docker_name() as own_name:
                     if network:
                         with _docker_network(own_name, hosts, job.notes) as (net_env, asked):
-                            done = _run_docker(job, chosen, own_name, own_name, net_env)
+                            done = _run_docker(job, chosen, own_name, net_env)
                             refused = asked()
                     else:
-                        done = _run_docker(job, chosen, own_name, None, {})
+                        done = _run_docker(job, chosen, own_name)
             elif name == "container":
                 if network:
                     with _served(socket.create_server(("127.0.0.1", 0)), hosts) as gate:
@@ -903,8 +874,7 @@ def _dispatch(name: str, cmd: list[str], workdir: Path, image: str | None, timeo
                 else:
                     done = _run_container(job, None)
             else:
-                runner = (functools.partial(_run_unshare, discard=overlay, files=files) if name == "unshare"
-                          else _run_bwrap)
+                runner = _run_unshare if name == "unshare" else _run_bwrap
                 if network:
                     listener = socket.socket(socket.AF_UNIX)
                     listener.bind(str(scratch / "proxy.sock"))
@@ -935,31 +905,13 @@ def _dispatch(name: str, cmd: list[str], workdir: Path, image: str | None, timeo
     return Result(*done, name, tuple(sorted(refused)), tuple(job.notes))
 
 
-@functools.cache
-def _overlay_works() -> bool:
-    """Whether a throwaway layer can be laid over a directory here. Not when /tmp is itself such a layer."""
-    with tempfile.TemporaryDirectory(prefix="nonslop-probe-", ignore_cleanup_errors=True) as folder:
-        base = Path(folder)
-        for part in ("work", "home", "box"):
-            (base / part).mkdir()
-        pairs = [(base / "work", WORK), (base / "home", HOME)]
-        job = _Job(["/bin/sh", "-c", "echo x > made"], pairs, {}, 30, base / "box")
-        try:
-            done = _run_unshare(job, None, True)
-        except (SandboxUnavailable, OSError):
-            return False
-        finally:
-            remove_tree(base / "box")
-        return done[0] == 0 and not (base / "work" / "made").exists()
-
-
 def run(cmd: list[str], workdir: Path, *, image: str | None = None, timeout: float = 300, network: bool = False,
         env: dict[str, str] | None = None, home: Path | None = None, discard: bool = False,
         allow_hosts: tuple[str, ...] = (), files: dict[str, str] | None = None,
         writable_git: bool = False) -> Result:
     """Runs `cmd` with `workdir` as /work, its current directory. Raises SandboxUnavailable rather than run unboxed.
 
-    image       container image (Docker only); default by the project's marker file, or NONSLOP_SANDBOX_IMAGE
+    image       container image (Docker only); default by the project's marker file
     network     reach package registries (proxy.REGISTRIES plus `allow_hosts`) over HTTPS; without it loopback still
                 works, except in the "container" backend
     env         added to a clean environment; the caller's own variables are never passed on

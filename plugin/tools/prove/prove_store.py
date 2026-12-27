@@ -141,14 +141,11 @@ class Meter:
 
     def report(self) -> dict:
         entries = list(self._ledger.values())
-        stages: dict[str, float] = {}
-        for entry in entries:
-            stages[entry["stage"]] = stages.get(entry["stage"], 0.0) + entry["usd"]
         this_run = sum(entry["usd"] for name, entry in list(self._ledger.items()) if name not in self._earlier)
         return {"usd": round(self.spent, 4), "this_run_usd": round(this_run, 4),
                 "calls_without_bill": sum(entry.get("at_most", False) for entry in entries),
                 "input_tokens": sum(e["input"] for e in entries), "output_tokens": sum(e["output"] for e in entries),
-                "model_calls": len(entries), "by_stage": {name: round(usd, 4) for name, usd in stages.items()}}
+                "model_calls": len(entries)}
 
     def missing(self) -> str:
         """Why the review is not finished; empty only when every part of it is."""
