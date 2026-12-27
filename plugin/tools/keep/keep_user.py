@@ -21,11 +21,16 @@ def messages(store: Store) -> list[dict]:
     return store.state("prompts").get("said", [])
 
 
+def tell(store: Store, line: str) -> None:
+    """Leaves a line for the user, which the stop hook shows once."""
+    lines = store.state("tell").get("lines", [])
+    store.save_state("tell", {"lines": [*lines, line][-20:]})
+
+
 def tell_user(store: Store, line: str) -> None:
-    """Leaves a line for the user, which the stop hook shows once: an agent changed what the record expects."""
+    """For what an agent changed in the record; a user who typed the command has seen what it did."""
     if inside_agent():
-        lines = store.state("tell").get("lines", [])
-        store.save_state("tell", {"lines": [*lines, line][-20:]})
+        tell(store, line)
 
 
 # -- whose words a text holds

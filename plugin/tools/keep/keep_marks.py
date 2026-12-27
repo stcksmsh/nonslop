@@ -30,6 +30,11 @@ MARK = re.compile(r"<<(?:any file|any|lines|time|uuid|num|hex|dir|home|tmp|port|
 TOKEN = re.compile(rf"{MARK.pattern}|{TIME}|{UUID}|0x[0-9a-fA-F]+|\d+\.\d+|\w+|\s+|.", re.DOTALL)
 NOW = re.compile(rf"{TIME}|{EPOCH}")
 TOOK = re.compile(r"(?i)(\b(?:in|took|elapsed|duration|time)\b[:=]?\s*)\d+\.\d+(?=\s*(?:ms|s|sec|secs|seconds)\b)")
+# What tokens of well-known services and private keys look like.
+SECRET = re.compile(
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)"
+    r"|\b(?:sk|pk|rk)[-_][\w-]{16,}|\bgh[pousr]_\w{20,}|\bgithub_pat_\w{20,}|\bglpat-[\w-]{16,}|\bxox[abeprs]-[\w-]{10,}"
+    r"|\bA(?:KIA|SIA)[0-9A-Z]{16}\b|\bAIza[\w-]{30,}|\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*")
 KINDS = (("time", re.compile(WILD["time"])), ("uuid", re.compile(UUID)), ("num", re.compile(NUMBER)),
          ("hex", re.compile(HEX)))
 FORMATS = ("%Y-%m-%d", "%Y/%m/%d", "%a %b %d %H:%M:%S %Y", "%a %b %d %H:%M:%S %Z %Y", "%Y-%m-%d %H:%M:%S",
@@ -75,12 +80,18 @@ def is_now(text: str, now: datetime) -> bool:
     return found is not None and abs(found - now) <= timedelta(days=2)
 
 
+def without_tokens(text: str, given: str = "") -> str:
+    """`text` with a mark for each token in it, but for one that the check itself hands to the program."""
+    return SECRET.sub(lambda match: match[0] if match[0] in given else "<<secret>>", text)
+
+
 def marked(text: str, places: dict[str, str], given: str, now: datetime) -> str:
     """`text` as it is recorded: paths and the port of this run, the current time and durations become marks.
     A time that stands in `given`, what the check hands the program, is the program's answer and stays."""
     text = text.replace("<<", "<<lt>>")
     for place, name in places.items():
         text = text.replace(place, f"<<{name}>>")
+    text = without_tokens(text, given)
 
     def hide(match: re.Match) -> str:
         return "<<time>>" if match[0] not in given and is_now(match[0], now) else match[0]
@@ -285,6 +296,9 @@ def _shown_differs(step: dict, seen: dict) -> list[str]:
     """What a step's `shown`, the output a request states, finds wrong with `seen`."""
     shown = step["shown"]
     found: list[str] = []
+    if (part := shown.get("contains")) is not None and not any(part in seen.get(name, "") for name in ("out", "err", "reply")):
+        said = "\n".join(seen[name] for name in ("out", "err", "reply") if seen.get(name))
+        found += [f"- contains {part!r}", *(f"+ {line}" for line in said.split("\n")[:12])]
     if "reply" in seen:
         if "status" in shown and shown["status"] != seen["status"]:
             found += [f"- status {shown['status']}", f"+ status {seen['status']}"]
@@ -294,7 +308,7 @@ def _shown_differs(step: dict, seen: dict) -> list[str]:
         return found
     if "raises" in shown:
         want, got = shown["raises"], seen.get("raises", "")
-        return [] if loosely(want, got) else [f"- raises {want}", f"+ {'raises ' + got if got else 'raises nothing'}"]
+        return found + ([] if loosely(want, got) else [f"- raises {want}", f"+ {'raises ' + got if got else 'raises nothing'}"])
     if "exit" in shown and shown["exit"] != seen["exit"]:
         found += [f"- exit code {shown['exit']}", f"+ exit code {seen['exit']}"]
     if "out" not in shown:

@@ -1,28 +1,31 @@
 """Finds behaviours to record where no request states them: commands run in a session, public Python functions, commits
 that fixed a bug, and, when asked for, a model that writes checks for the requirements that have none.
 
-Whatever is found here was not typed by the user as a check, so only plain calls of the project's own program are run.
+Nothing runs because it was found: each `*_plan` only collects, so that the user can be asked once about all of it.
 """
 import ast
 import json
 import re
+import shlex
 import sys
 from pathlib import Path
 
-from keep_change import add_item
+from keep_change import add_item, checked_item, item_check
 from keep_learn import freeze, make_check
 from keep_marks import MARK
+from keep_replay import entry_points
 from keep_run import listed_files, record
 from keep_store import KeepError, Store, git, slug, today
-from keep_trust import PURE, brought_code, imports, own_call, plain_python, trust
+from keep_trust import trust_like
 
 SESSION_LIMIT = 40
 VALUES = {"str": ["", "a b", "Hello, World"], "int": [0, 1, -1, 12], "float": [0.0, 1.5, -2.25], "bool": [False, True],
           "bytes": [b"", b"ab"], "list[str]": [[], ["b", "a", "b"]], "list[int]": [[], [3, 1, 2, 1]],
           "list[float]": [[], [2.5, 1.0]], "list": [[], [3, 1, 2]], "dict": [{}, {"a": 1}], "dict[str,int]": [{}, {"b": 2, "a": 1}],
           "dict[str,str]": [{}, {"k": "v"}], "tuple": [(), (1, 2)], "set[str]": [set(), {"a"}], "set[int]": [set(), {1}]}
-HANDS = {"open", "input", "exec", "eval", "exit", "quit", "breakpoint", "__import__"}  # built in, but not only computing
 CALLS = 8  # per function
+LAUNCHERS = re.compile(r"(?:python[\d.]*|node|deno|bun|ruby|php|perl|bash|sh|java|dotnet|go|cargo|npx|uv)")
+TESTING = re.compile(r"(?:^|[/_.])tests?(?:$|[/_.])|^pytest$")
 WRONG_CALL = re.compile(r"(?:TypeError|AttributeError|ImportError|ModuleNotFoundError|NameError)\b")
 FIX = re.compile(r"\b(?:fix(?:e[sd])?|bug(?:s|fix)?|regression|hotfix|crash(?:e[sd])?)\b", re.IGNORECASE)
 NO_FIX = re.compile(r"\b(?:typos?|lint\w*|ci|tests?|docs?|readme|format\w*|typing|types?|flaky|build|changelog|merge)\b",
@@ -40,8 +43,24 @@ def newest_transcript(root: Path) -> Path:
     return found[-1]
 
 
-def session_commands(store: Store, transcript: Path) -> list[str]:
-    """The calls of the project's program that the session made, the latest ones when there are many."""
+def uses_program(command: str, files: set[str], names: set[str]) -> bool:
+    """Whether the command looks like a use of the project's program. It only picks what is worth recording: whether it
+    may run is not decided here."""
+    try:
+        first, *rest = shlex.split(command)
+    except ValueError:
+        return False
+    if any(TESTING.search(word) for word in (first, *rest)):
+        return False
+    module = rest[1].replace(".", "/") if len(rest) > 1 and rest[0] == "-m" else ""
+    return first in names or first.removeprefix("./") in files or bool(LAUNCHERS.fullmatch(first)) and (
+        any(word.removeprefix("./") in files for word in rest[:2]) or bool({f"{module}.py", f"{module}/__main__.py"} & files))
+
+
+def session_plan(store: Store, transcript: Path) -> list[dict]:
+    """A check for each call of the project's program that the session made, for the latest ones when there are many."""
+    files = set(listed_files(store.root, "--cached", "--others"))
+    names = {*entry_points(store.root), *store.settings.get("programs", ())}
     found: dict[str, None] = {}
     for line in transcript.read_text(encoding="utf-8", errors="replace").split("\n"):
         try:
@@ -53,17 +72,15 @@ def session_commands(store: Store, transcript: Path) -> list[str]:
                 continue
             for command in re.split(r"\s*(?:&&|;|\n)\s*", str(part.get("input", {}).get("command", ""))):
                 command = re.sub(r"\s*(?:2>&1|2>/dev/null|\|\s*(?:head|tail|cat)\b[^|]*)\s*", "", command).strip()
-                if command and own_call(store, command):
+                if command and uses_program(command, files, names):
                     found.pop(command, None)
                     found[command] = None
-    return list(found)[-SESSION_LIMIT:]
+    checks = [make_check([{"run": command}], origin="observed", proves=[]) for command in list(found)[-SESSION_LIMIT:]]
+    return [check for check in checks if check["id"] not in store.checks]
 
 
-def learn_commands(store: Store, commands: list[str]) -> dict[str, tuple[str, list[str]]]:
+def learn_commands(store: Store, checks: list[dict]) -> dict[str, tuple[str, list[str]]]:
     """Records each command as it behaves now. A failing one counts too, unless it crashes."""
-    checks = [make_check([{"run": command}], origin="observed", proves=[]) for command in commands]
-    checks = [check for check in checks if check["id"] not in store.checks]
-    trust(store, checks)
     outcomes: dict[str, tuple[str, list[str]]] = {}
     expected = []
     for name, one in (record(store, checks) if checks else {}).items():
@@ -85,54 +102,6 @@ def module_of(path: str) -> str:
     if parts[0] == "src":
         parts = parts[1:]
     return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
-
-
-def needs(store: Store, path: str, seen: set[str], part: ast.Module | None = None) -> set[str]:
-    """The modules outside PURE that the file, or `part` of it, imports, also through the project's own modules."""
-    seen.add(path)
-    missing = set()
-    for name in imports(part or ast.parse((store.root / path).read_text(encoding="utf-8"))):
-        if name.split(".")[0] in PURE:
-            continue
-        top = store.root / ("src" if path.startswith("src/") else "")
-        bare = name.lstrip(".")
-        level = len(name) - len(bare)
-        start = (store.root / path).parents[level - 1] if level else top
-        place = start.joinpath(*bare.split(".")) if bare else start
-        options = [place.with_suffix(".py"), place / "__init__.py"]
-        own = next((option.relative_to(store.root).as_posix() for option in options if option.is_file()), None)
-        if own is None:
-            missing.add(name)
-        elif own not in seen:
-            missing |= needs(store, own, seen)
-    return missing
-
-
-def reach(store: Store, path: str, names: set[str]) -> set[str]:
-    """The modules outside PURE that these names of the file use, directly or through what they call."""
-    tree = ast.parse((store.root / path).read_text(encoding="utf-8"))
-    own = {part: node for node in tree.body for part in defined(node)}
-    outside, waiting, seen = set(), list(names), set()
-    while waiting:
-        name = waiting.pop()
-        if name in seen or name not in own:
-            continue
-        seen.add(name)
-        node = own[name]
-        outside |= needs(store, path, set(), ast.Module([node], []))  # also imports inside a function
-        if not isinstance(node, (ast.Import, ast.ImportFrom)):
-            used = {part.id for part in ast.walk(node) if isinstance(part, ast.Name)}
-            waiting += used
-            outside |= used & HANDS
-    return outside
-
-
-def defined(node: ast.stmt) -> set[str]:
-    if isinstance(node, (ast.Import, ast.ImportFrom)):
-        return {(name.asname or name.name).split(".")[0] for name in node.names}
-    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-        return {node.name}
-    return {part.id for part in ast.walk(node) if isinstance(part, ast.Name) and isinstance(part.ctx, ast.Store)}
 
 
 def literal_calls(store: Store, names: set[str]) -> dict[str, list[str]]:
@@ -181,9 +150,9 @@ def made_up_calls(function: ast.FunctionDef) -> list[str]:
     return [f"{function.name}({', '.join(f'{name}={one!r}' for name, one in call.items())})" for call in calls]
 
 
-def learn_functions(store: Store, path: str) -> dict:
-    """Records what the file's public functions return: for calls that stand in the project, and for made-up values
-    when the module does nothing but compute."""
+def functions_plan(store: Store, path: str) -> tuple[dict[str, dict], dict[str, str]]:
+    """A check for each public function of the file, with the calls of it that stand in the project and calls with
+    made-up values; and why there is none for the others."""
     try:
         tree = ast.parse((store.root / path).read_text(encoding="utf-8"))
     except (OSError, SyntaxError, ValueError) as error:
@@ -191,23 +160,23 @@ def learn_functions(store: Store, path: str) -> dict:
     functions = {node.name: node for node in tree.body
                  if isinstance(node, ast.FunctionDef) and not node.name.startswith(("_", "test")) and node.name != "main"}
     known = literal_calls(store, set(functions))
-    kept, without = [], {}
-    plans = {}
+    plans, without = {}, {}
     for name, function in functions.items():
-        outside = reach(store, path, {name})
-        calls = known[name] + ([] if outside else made_up_calls(function))
-        calls = list(dict.fromkeys(calls))[:CALLS]
+        calls = list(dict.fromkeys(known[name] + made_up_calls(function)))[:CALLS]
         if calls:
-            plans[name] = [{"python": f"from {module_of(path)} import {name}", "quiet": True},
-                           *({"python": call} for call in calls)]
+            plans[name] = make_check([{"python": f"from {module_of(path)} import {name}", "quiet": True},
+                                      *({"python": call} for call in calls)], origin="observed", proves=[])
         else:
-            without[name] = (f"it uses {', '.join(sorted(outside))}, so it is not called with made-up values"
-                             if outside else "no call with plain values was found")
-    checks = {name: make_check(steps, origin="observed", proves=[]) for name, steps in plans.items()}
-    trust(store, list(checks.values()))
-    found = record(store, list(checks.values())) if checks else {}
-    final = {}
-    for name, check in checks.items():
+            without[name] = "no call with plain values was found"
+    return plans, without
+
+
+def learn_functions(store: Store, path: str, plans: dict[str, dict]) -> tuple[list[str], dict[str, str]]:
+    """Records what the functions return, for the calls that give the same each time. Returns the names of the recorded
+    functions, and why the others were not."""
+    found = record(store, list(plans.values())) if plans else {}
+    final, without = {}, {}
+    for name, check in plans.items():
         one = found[check["id"]]
         steady = [step for step, result in zip(check["step"][1:], one["step"][1:], strict=False)
                   if not WRONG_CALL.match(result.get("raises", "")) and "ended with" not in result.get("raises", "")
@@ -215,16 +184,20 @@ def learn_functions(store: Store, path: str) -> dict:
         if not steady:
             without[name] = one["why"] or "no call gave a result that stays the same"
             continue
-        final[name] = make_check([check["step"][0], *steady], origin="observed", proves=[])
-        final[name]["title"] = f"{module_of(path)}.{name}"
-    fresh = [check for check in final.values() if check["id"] not in store.checks]
-    trust(store, fresh)
-    for name, one in (record(store, fresh) if fresh else {}).items():
-        check = next(check for check in fresh if check["id"] == name)
-        if not one["why"]:
+        fewer = make_check([check["step"][0], *steady], origin="observed", proves=[])
+        trust_like(store, fewer, [check])
+        if fewer["id"] not in store.checks:
+            final[name] = {**fewer, "title": f"{module_of(path)}.{name}"}
+    kept = []
+    done = record(store, list(final.values())) if final else {}
+    for name, check in final.items():
+        one = done[check["id"]]
+        if one["why"]:
+            without[name] = one["why"]
+        else:
             store.save_check({**check, "step": one["step"], "wrote": one["wrote"]})
             kept.append(name)
-    return {"kept": kept, "without": without}
+    return kept, without
 
 
 # -- bugs already fixed
@@ -280,7 +253,7 @@ The last step states what the requirement asks for: `exit` or `status`, and `con
 Take expected results from the requirement's words, not from the code: a program that gives something else has a bug, and the check has to show it.
 Leave out a requirement that no run of the program can show, such as one about code style.
 
-Commands known to work:
+Commands recorded so far:
 {known}
 
 Requirements, each with its id for `proves`:
@@ -288,9 +261,9 @@ Requirements, each with its id for `proves`:
 """
 
 
-def model_checks(store: Store) -> tuple[list[dict], list[str], float]:
-    """Lets a model write checks for the requirements without one, and records those the program passes. Returns the
-    outcomes, what was refused, and the cost in dollars."""
+def model_plan(store: Store) -> tuple[list[dict], list[str], float]:
+    """Lets a model write checks for the requirements without one. Returns them as entries of a batch, what cannot be
+    used of the answer, and the cost in dollars."""
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "prove"))
     try:
         import model
@@ -306,28 +279,27 @@ def model_checks(store: Store) -> tuple[list[dict], list[str], float]:
         answer = model.ask(text, cwd=store.root, tools=["Read", "Grep", "Glob"], schema=ANSWER)
     except (OSError, RuntimeError, ValueError) as error:
         raise KeepError(f"the model gave no answer: {error}") from error
-    outcomes, refused = [], []
+    items, refused = [], []
     for item in (answer.data or {}).get("checks", []):
-        trouble = next((why for step in item.get("step", []) if (why := not_plain(store, step))), "")
-        if code := brought_code(store, item):
-            trouble = f"it brings its own {code}"
-        if trouble:
-            refused.append(trouble)
-            continue
         fixes = [store.requests[name.partition("#")[0]] for name in item.get("proves", []) if name.startswith("bug-")
                  and name.partition("#")[0] in store.requests]
         commit = next((one["source"].split()[1] for one in fixes if one.get("source", "").startswith("commit ")), "")
+        item = {**item, **({"before": f"{commit}~1"} if commit else {})}
         try:
-            outcomes.append(add_item(store, {**item, **({"before": f"{commit}~1"} if commit else {})}))
+            item_check(store, checked_item(item))
         except KeepError as error:
             refused.append(str(error))
-    return outcomes, refused, answer.cost_usd or 0.0
+        else:
+            items.append(item)
+    return items, refused, answer.cost_usd or 0.0
 
 
-def not_plain(store: Store, step: dict) -> str:
-    """Why a step written by a model is not run: it is more than a call of the project's own program."""
-    if "run" in step and not own_call(store, step["run"]):
-        return f"`{step['run']}` is no plain call of the project's program"
-    if "python" in step and (why := plain_python(store, step["python"])):
-        return f"`{step['python']}`: {why}"
-    return ""
+def learn_items(store: Store, items: list[dict]) -> tuple[list[dict], list[str]]:
+    """Records those that the program passes. Returns the outcomes, and what could not be used."""
+    outcomes, refused = [], []
+    for item in items:
+        try:
+            outcomes.append(add_item(store, item))
+        except KeepError as error:
+            refused.append(str(error))
+    return outcomes, refused

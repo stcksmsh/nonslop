@@ -8,7 +8,7 @@ from pathlib import Path
 
 import test_keep
 from harness import PLUGIN, run
-from test_keep import check
+from test_keep import check, yes
 from test_keep import keep as typed
 
 HOOK = PLUGIN / "tools" / "keep" / "keep_hook.py"
@@ -38,8 +38,9 @@ def silent(done: subprocess.CompletedProcess[str]) -> bool:
     return (done.returncode, done.stdout, done.stderr) == (0, "", "")
 
 
-def keep(folder: Path, *argv: str, agent: bool = False) -> subprocess.CompletedProcess[str]:
-    env = {name: item for name, item in os.environ.items() if name != "CLAUDECODE"} | ({"CLAUDECODE": "1"} if agent else {})
+def keep(folder: Path, *argv: str) -> subprocess.CompletedProcess[str]:
+    """The command as an agent runs it."""
+    env = {**os.environ, "CLAUDECODE": "1"}
     return subprocess.run([sys.executable, "-c", KEEP_CLI, str(HOOK.parent), *argv], cwd=folder, env=env, check=False,
                           capture_output=True, text=True)
 
@@ -57,10 +58,10 @@ def project(work: Path, name: str, settings: str = "", recorded: bool = True) ->
     if settings:
         (folder / ".nonslop/keep").mkdir(parents=True)
         (folder / ".nonslop/keep/keep.toml").write_text(settings)
-        typed(folder, "check", "--trust", terminal=True, stdin="y\n")  # as it was written by hand
+        yes(folder, "check", "--trust")  # as it was written by hand
     if recorded:
-        keep(folder, "add", "--", "python3 calc.py add 1 2")
-        keep(folder, "add", "--", "python3 calc.py sub 5 1")
+        typed(folder, "add", "--", "python3 calc.py add 1 2")
+        typed(folder, "add", "--", "python3 calc.py sub 5 1")
     git(folder, "add", "--", *git(folder, "ls-files", "-o").split())
     git(folder, "commit", "-qm", "start")
     return folder
@@ -174,11 +175,11 @@ def test_messages(work: Path) -> None:
     done = hook(folder, "stop")
     [name] = [path.stem for path in (folder / ".nonslop/keep/checks").glob("*.toml") if "add" in path.stem]
     check("a wanted change is shown once, with the check's name", done.returncode == 2 and name in done.stderr, done)
-    said = keep(folder, "accept", name, "--because", "prints the sum with two decimals", agent=True)
+    said = keep(folder, "accept", name, "--because", "prints the sum with two decimals")
     check("the agent accepts it with the words of the message", said.returncode == 0, said)
     check("then the stop is silent", silent(hook(folder, "stop")))
     [other] = [path.stem for path in (folder / ".nonslop/keep/checks").glob("*.toml") if "sub" in path.stem]
-    keep(folder, "retire", other, "--because", "it seemed unused", agent=True)
+    keep(folder, "retire", other, "--because", "it seemed unused")
     done = hook(folder, "stop")
     check("what an agent takes out without a request is told to the user", done.returncode == 0
           and "it seemed unused" in done.stdout, done)
@@ -201,6 +202,8 @@ def test_messages(work: Path) -> None:
           "1 example" in done.stdout and "refuse a word" in ledger.read_text(), done)
     hook(folder, "prompt", prompt="<task-notification>`x` must be done</task-notification>")
     check("a notification is no request", len(list((folder / ".nonslop/keep/requests").glob("*.toml"))) == 1)
+    check("and the user is told where the text of it now is", "requests/message-1" in hook(folder, "stop").stdout)
+    yes(folder, "check", "--trust")
     edit(folder, SUB, MUL + SUM + "\n" + SUB)
     done = hook(folder, "stop")
     check("an example that is not met is told",

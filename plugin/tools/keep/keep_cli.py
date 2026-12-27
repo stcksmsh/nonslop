@@ -9,13 +9,14 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import keep_sources  # noqa: E402
-from keep_change import accept, add_item, retire  # noqa: E402
-from keep_check import (FOR_AGENT, SHORT, TO_TRUST, count, missing_lines, notes, problems, replay,  # noqa: E402
-                        requirement_line, unmet_text)
-from keep_learn import freeze_all, is_open_check, learn_file, learn_text, open_checks  # noqa: E402
+from keep_change import accept, add_item, checked_item, item_check, retire  # noqa: E402
+from keep_check import (FOR_AGENT, NOTHING_RAN, SHORT, SOME_NOT_RUN, TO_TRUST, count, exit_code,  # noqa: E402
+                        missing_lines, not_run, not_run_lines, notes, problems, replay, requirement_line, unmet_text)
+from keep_learn import freeze_all, is_open_check, learn_file, learn_text, open_checks, to_ask  # noqa: E402
 from keep_marks import visible  # noqa: E402
+from keep_run import allow  # noqa: E402
 from keep_store import KEEP, KeepError, Store, dump, find_root, slug  # noqa: E402
-from keep_trust import ask_user, change_settings, untrusted, waiting  # noqa: E402
+from keep_trust import ask_user, by_hand, change_settings, untrusted, waiting  # noqa: E402
 from keep_user import inside_agent, messages, tell_user  # noqa: E402
 
 SPECS = r"(?:readme|spec\w*|requirements?|prd|usage|task|request)\.(?:md|markdown|rst|txt)"
@@ -102,7 +103,8 @@ def parser() -> argparse.ArgumentParser:
     one.add_argument("words", nargs="*", metavar="-- COMMAND", help="the command to record")
 
     one = command("check", "run the record again and show what changed",
-                  "Runs the record again. Exit code 1 when a recorded behaviour changed.")
+                  "Runs the record again. Exit code 0 when all of it ran and nothing changed, 1 when a recorded behaviour "
+                  "changed, 3 when nothing could be run, 4 when some of it could not.")
     one.add_argument("ids", nargs="*", metavar="ID", help="only these checks")
     one.add_argument("--strict", action="store_true",
                      help="also fail when an example is not met or a requirement has no check")
@@ -110,7 +112,9 @@ def parser() -> argparse.ArgumentParser:
                      help="show what came from elsewhere, and let it run on this machine without the sandbox (asks "
                           "you, in a terminal)")
 
-    one = command("accept", "record a changed behaviour as wanted")
+    one = command("accept", "record a changed behaviour as wanted",
+                  "Records a changed behaviour as wanted. The words you give are kept in the record, which is committed "
+                  "with the project.")
     one.add_argument("ids", nargs="+", metavar="ID", help="ids from `nonslop keep check`, or `all` that changed")
     why = one.add_mutually_exclusive_group()
     why.add_argument("--because", default="", metavar="WORDS", help="the words of the request that ask for it")
@@ -187,39 +191,42 @@ def cmd_learn(store: Store, args: argparse.Namespace) -> int:
     for report in reports:
         tell_changes(store, report)
     data: dict = {"requests": reports}
-    if args.functions:
-        data["functions"] = found = {}
-        for name in args.functions:
-            path = Path(name).resolve()
-            if not path.is_relative_to(store.root):
-                raise KeepError(f"{name} is outside the project {store.root}")
-            one = keep_sources.learn_functions(store, path.relative_to(store.root).as_posix())
-            found[name] = one
-            lines += [f"{name}: recorded {count(len(one['kept']), 'function')}",
-                      *(f"  not {function}: {why}" for function, why in one["without"].items())]
-    if args.session is not None:
-        path = Path(args.session) if args.session else keep_sources.newest_transcript(store.root)
-        if not path.is_file():
-            raise KeepError(f"there is no transcript {path}")
-        done = keep_sources.learn_commands(store, keep_sources.session_commands(store, path))
-        data["session"] = outcomes(done)
-        lines += [f"session {path.stem}:", *outcome_lines(store, done, "not recorded")]
     if args.bugs is not None:
         data["bugs"] = new = keep_sources.learn_bugs(store, args.bugs)
         lines.append(f"{count(len(new), 'fixed bug')} found in the history")
+    # all that would run is collected first, so that the user is asked once
     unmet = open_checks(store)
+    functions = {name: keep_sources.functions_plan(store, project_file(store, name)) for name in args.functions}
+    calls = session_calls(store, args.session) if args.session is not None else []
+    items, refused, cost = keep_sources.model_plan(store) if args.with_model else ([], [], 0.0)
+    found = [*(check for plans, _ in functions.values() for check in plans.values()), *calls]
+    allow(store, [*to_ask(store, unmet), *(item_check(store, checked_item(item)) for item in items), *found])
+    if functions:
+        data["functions"] = {}
+    for name, (plans, without) in functions.items():
+        kept, failed = keep_sources.learn_functions(store, project_file(store, name), plans)
+        data["functions"][name] = {"kept": kept, "without": without | failed}
+        lines += [f"{name}: recorded {count(len(kept), 'function')}",
+                  *(f"  not {function}: {why}" for function, why in (without | failed).items())]
+    if args.session is not None:
+        done = keep_sources.learn_commands(store, calls)
+        data["session"] = outcomes(done)
+        lines += ["calls made in the session:", *outcome_lines(titles(store, calls), done, "not recorded")]
     done = freeze_all(store, unmet)
     data["examples"] = outcomes(done)
-    held = [name for name in untrusted(store, unmet) if done.get(name, ("",))[0]]
+    held = untrusted(store, unmet) & {name for name, (why, _) in done.items() if why}
     tried = {name: one for name, one in done.items() if name not in held}
     if tried:
-        lines += outcome_lines(store, tried, "of the requests not met yet (- is what the request says)")
+        lines += outcome_lines(titles(store, unmet), tried, "of the requests not met yet (- is what the request says)")
     if held:
-        lines += held_lines(store, held)
+        lines += held_lines([check for check in unmet if check["id"] in held], "example",
+                            "`nonslop keep check --trust`: it")
     if args.with_model:
-        made, refused, cost = keep_sources.model_checks(store)
-        data["model"] = {"made": made, "refused": refused, "cost_usd": cost}
-        lines += model_lines(made, refused, cost)
+        made, more = keep_sources.learn_items(store, items)
+        data["model"] = {"made": made, "refused": [*refused, *more], "cost_usd": cost}
+        lines += model_lines(made, [*refused, *more], cost)
+    if held := [check for check in found if check["id"] in untrusted(store, found)]:
+        lines += held_lines(held, "call", "the same command: without a sandbox it")
     missing = store.unproven()
     data["without_check"] = list(missing)
     lines += missing_lines(store, missing)
@@ -256,16 +263,35 @@ def tell_changes(store: Store, report: dict) -> None:
                          f"{requirement_line(store, one)}")
 
 
-def held_lines(store: Store, names: list[str]) -> list[str]:
-    return [f"{count(len(names), 'example')} not run: more than a plain call of this project's program, or not let in on "
-            f"this machine: {waiting(store, names)}", f"  {FOR_AGENT if inside_agent() else TO_TRUST}"]
+def project_file(store: Store, name: str) -> str:
+    path = Path(name).resolve()
+    if not path.is_relative_to(store.root):
+        raise KeepError(f"{name} is outside the project {store.root}")
+    return path.relative_to(store.root).as_posix()
+
+
+def session_calls(store: Store, name: str) -> list[dict]:
+    path = Path(name) if name else keep_sources.newest_transcript(store.root)
+    if not path.is_file():
+        raise KeepError(f"there is no transcript {path}")
+    return keep_sources.session_plan(store, path)
+
+
+def held_lines(checks: list[dict], thing: str, how: str) -> list[str]:
+    """What waits for the user's yes, and what to type for it."""
+    return [f"{count(len(checks), thing)} not run without a sandbox or the user's yes: {waiting(checks)}",
+            f"  {FOR_AGENT}" if inside_agent() else f"  For that, type {how} shows each one and asks, in a terminal"]
+
+
+def titles(store: Store, checks: list[dict]) -> dict[str, str]:
+    return {check["id"]: check["title"] for check in (*checks, *store.checks.values())}
 
 
 def outcomes(done: dict) -> list[dict]:
     return [{"id": name, "why": why, "lines": lines} for name, (why, lines) in done.items()]
 
 
-def outcome_lines(store: Store, done: dict, label: str) -> list[str]:
+def outcome_lines(names: dict[str, str], done: dict, label: str) -> list[str]:
     kept = [name for name, (why, _) in done.items() if not why]
     lines = [f"recorded {count(len(kept), 'behaviour')}"] if kept else []
     missed = {name: one for name, one in done.items() if one[0]}
@@ -273,17 +299,19 @@ def outcome_lines(store: Store, done: dict, label: str) -> list[str]:
         lines.append(f"{count(len(missed), 'example') if 'request' in label else len(missed)} {label}:")
         alike: dict[tuple, list[str]] = {}
         for name, (why, shown) in missed.items():
-            alike.setdefault((why, *shown), []).append(store.checks[name]["title"] if name in store.checks else name)
-        for (why, *shown), titles in alike.items():
-            lines += [f"  {'; '.join(titles)}: {why}", *(f"    {line}" for line in shown)]
+            alike.setdefault((why, *shown), []).append(names[name])
+        for (why, *shown), which in alike.items():
+            lines += [f"  {'; '.join(which)}: {why}", *(f"    {line}" for line in shown)]
     return lines or ["nothing new to record"]
 
 
 def model_lines(made: list[dict], refused: list[str], cost: float) -> list[str]:
-    kept = [one for one in made if "id" in one]
+    kept = [one for one in made if "id" in one and not one.get("held")]
     lines = [f"the model wrote {count(len(kept), 'check')} that the program passes ({cost:.2f} USD at list price)"]
+    if held := [one["check"] for one in made if one.get("held")]:
+        lines += held_lines(held, "check", "`nonslop keep check --trust`: it")
     for one in made:
-        if "why" in one:
+        if "why" in one and not one["held"]:
             lines += [f"  may be a bug: {one['check']['title']}: {one['why']}", *(f"    {line}" for line in one["lines"])]
     return lines + [f"  not run: {why}" for why in refused]
 
@@ -312,21 +340,28 @@ def cmd_add(store: Store, args: argparse.Namespace) -> int:
     results = []
     for item in items:
         try:
-            results.append(add_item(store, item))
+            results.append(add_item(store, item, typed=by_hand() and not args.batch))
         except KeepError as error:
             if not args.batch:
                 raise
             results.append({"why": str(error), "lines": [], "check": {"title": json.dumps(item)[:80]}})
     lines = []
+    held = [one for one in results if one.get("held")]
     for one in results:
-        if "why" in one:
+        if one.get("held") and "id" in one:
+            lines.append(f"kept as it is stated, not run yet: {one['check']['title']}  ({one['id']}): {one['note']}")
+        elif "why" in one:
             lines += [f"not recorded: {one['check']['title']}: {one['why']}", *(f"  {line}" for line in one["lines"])]
         else:
             lines += [f"{'recorded again' if one['again'] else 'recorded'}: {one['check']['title']}  ({one['id']})",
                       *(f"  {line}" for line in seen_lines(one["check"])),
                       *([f"  note: {one['note']}"] * bool(one["note"]))]
+    if held:
+        lines.append(FOR_AGENT if inside_agent() else TO_TRUST)
     say(args, [{name: part for name, part in one.items() if name != "check"} for one in results], lines)
-    return 1 if any("why" in one for one in results) else 0
+    if any("why" in one and one not in held for one in results):
+        return 1
+    return NOTHING_RAN if held and len(held) == len(results) else SOME_NOT_RUN if held else 0
 
 
 def described(args: argparse.Namespace) -> dict:
@@ -395,7 +430,12 @@ def cmd_check(store: Store, args: argparse.Namespace) -> int:
         if not names:
             raise KeepError("these are requirements or retired checks; none of them runs")
     if args.trust:
-        ask_user(store, [store.checks[name] for name in names or store.active()])
+        chosen = [store.checks[name] for name in names or store.active()]
+        waited = [check for check in chosen if check["id"] in untrusted(store, chosen) and is_open_check(check)]
+        if not ask_user(store, to_ask(store, chosen)):
+            raise KeepError("nothing was let in")
+        freeze_all(store, waited)  # what is only stated yet is recorded in full, now that it can run
+        names = names and ([name for name in names if name in store.active()] or None)
     report = replay(store, names)
     missing = store.unproven() if args.strict else {}
     bad = bool(report["build"] or report["groups"] or report["unreadable"])
@@ -406,10 +446,11 @@ def cmd_check(store: Store, args: argparse.Namespace) -> int:
     if missing:
         parts.append("\n".join(missing_lines(store, missing)))
     good = report["passed"] + len(report["met"])
+    report["not_run"], _ = not_run(store, report)
     parts.append("\n".join([f"{count(good, 'behaviour')} unchanged ({report['seconds']:.1f} s)",
-                            *notes(store, report, agent=inside_agent())]))
+                            *not_run_lines(store, report, agent=inside_agent()), *notes(report)]))
     say(args, report, parts)
-    return 1 if bad else 0
+    return exit_code(report, report["not_run"], bad=bad)
 
 
 def cmd_accept(store: Store, args: argparse.Namespace) -> int:

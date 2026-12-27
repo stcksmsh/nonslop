@@ -14,7 +14,7 @@ KEEP = ".nonslop/keep"
 SETTINGS = f"{KEEP}/keep.toml"
 CALL = ("run", "request", "headers", "body", "python", "stdin")
 KNOWN = {"build": str, "serve": str, "python": str, "where": str, "image": str, "link": [str], "pass_env": [str],
-         "ignore": [str], "programs": [str], "env": TEXTS, "port": int, "budget": int, "step_timeout": int,
+         "secret_files": [str], "ignore": [str], "programs": [str], "env": TEXTS, "port": int, "budget": int, "step_timeout": int,
          "serve_timeout": int, "build_timeout": int, "learn_prompts": bool, "ask_for_checks": bool}
 ORDER = ("title", "from", "recorded", "proves", "timeout", "files", "step", "wrote", "exact", "shown_files", "changed",
          "retired")
@@ -235,9 +235,9 @@ class Store(Local):
                 raise KeepError(f"{SETTINGS}: `{name}` is no setting. Settings: {', '.join(sorted(KNOWN))}")
             if why := fault(item, KNOWN[name], name):
                 raise KeepError(f"{SETTINGS}: {why}")
-        for name in settings.get("link", ()):
+        for name in (*settings.get("link", ()), *settings.get("secret_files", ())):
             if Path(name).is_absolute() or ".." in Path(name).parts:
-                raise KeepError(f"{SETTINGS}: `link` names folders of the project, not {name}")
+                raise KeepError(f"{SETTINGS}: `link` and `secret_files` name places in the project, not {name}")
         return settings
 
     def _read(self, path: Path) -> list[dict]:

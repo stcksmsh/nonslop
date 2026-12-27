@@ -41,4 +41,4 @@ def load(path: Path) -> Project:
     return Project(**data, steps=steps)
 
 
-PROJECTS = [load(Path(__file__).with_suffix("") / f"{name}.toml") for name in ("todo", "shop", "report", "span")]
+PROJECTS = [load(Path(__file__).with_suffix("") / f"{name}.toml") for name in ("todo", "shop", "report", "span", "split", "links")]

@@ -9,6 +9,7 @@ from keep_run import run_checks
 from keep_store import Store, call_of, digest, first_line
 from keep_trust import settings_trusted, untrusted, waiting
 
+NOTHING_RAN, SOME_NOT_RUN = 3, 4  # exit codes
 LATE = "not reached in time"
 SHOWN = 4  # names of checks with the same change
 SHORT = 12  # lines of a list that is cut in the middle of a longer report
@@ -142,6 +143,32 @@ def hint(store: Store, found: list[dict], proves: set[str]) -> str:
     return best
 
 
+def held_back(store: Store, report: dict) -> list[str]:
+    """The checks that did not run because the user has not let them."""
+    return sorted(report["skipped"].keys() & untrusted(store, store.active().values()))
+
+
+def not_run(store: Store, report: dict) -> tuple[int, str]:
+    """How many of the checks did not run, and one line about them. After a failed build it is all of them."""
+    held = len(held_back(store, report))
+    cannot = len(report["skipped"]) - held + sum(one["cannot_run"] for one in report["unmet"])
+    late = len(report["late"])
+    number = report["total"] if report["build"] else held + cannot + late
+    parts = [text for some, text in (
+        (held, f"{held} may not run without a sandbox or your yes, for which you type `nonslop keep check --trust` in "
+               "a terminal of your own"),
+        (late, f"{late} {LATE}, first in line next time"),
+        (cannot, f"{cannot} cannot run on this machine")) if some]
+    return number, f"{number} of {count(report['total'], 'check')} not run: {'; '.join(parts)}" if parts else ""
+
+
+def exit_code(report: dict, number: int, *, bad: bool) -> int:
+    """1 for a finding, else 0 only when everything ran; `number` is how many checks did not."""
+    if bad:
+        return 1
+    return NOTHING_RAN if number == report["total"] else SOME_NOT_RUN if number else 0
+
+
 # -- as text
 
 
@@ -230,30 +257,36 @@ def missing_lines(store: Store, missing: dict[str, dict]) -> list[str]:
             "run can show: `nonslop keep retire ID --because WHY`"]
 
 
-def notes(store: Store, report: dict, *, agent: bool) -> list[str]:
-    """One line for each thing that is no break but worth knowing, for the user or for an agent."""
+def not_run_lines(store: Store, report: dict, *, agent: bool) -> list[str]:
+    """What did not run and why, in full, for the user or for an agent."""
     lines = []
     cannot: dict[str, list[str]] = {}
     for one in report["unmet"]:
         if one["cannot_run"]:
             cannot.setdefault(one["found"][0]["lines"][-1].removeprefix("+ "), []).append(one["title"])
     lines += [f"cannot run here: {'; '.join(titles)}: {why}" for why, titles in cannot.items()]
-    if report["met"]:
-        lines.append(f"{count(len(report['met']), 'example')} now met: `nonslop keep learn` records the full output")
-    for one in report["unsteady"]:
-        lines.append(f"unsteady, passed on another run: {one['title']} (`nonslop keep accept {one['id']} --unsteady` "
-                     "masks what changes)")
     reasons: dict[str, list[str]] = {}
     for name, why in report["skipped"].items():
         reasons.setdefault(why, []).append(name)
     for why, names in reasons.items():
         lines.append(f"not run: {count(len(names), 'check')}: {why}")
-        if held := [name for name in names if name in untrusted(store, store.checks.values())]:
+        if held := [name for name in names if name in held_back(store, report)]:
             settings = "" if settings_trusted(store) else "the settings in .nonslop/keep/keep.toml and "
-            lines.append(f"  {settings}what {count(len(held), 'check')} would run came from elsewhere and was never let in "
-                         f"on this machine: {waiting(store, held)}. {FOR_AGENT if agent else TO_TRUST}")
+            lines.append(f"  {settings}what {count(len(held), 'check')} would run was never let in on this machine: "
+                         f"{waiting([store.checks[name] for name in held])}. {FOR_AGENT if agent else TO_TRUST}")
     if report["late"]:
-        lines.append(f"{LATE}: {count(len(report['late']), 'check')}, which come first next time")
+        lines.append(f"{LATE}: {count(len(report['late']), 'check')}, first in line next time")
+    return lines
+
+
+def notes(report: dict) -> list[str]:
+    """One line for each thing that is no break but worth knowing."""
+    lines = []
+    if report["met"]:
+        lines.append(f"{count(len(report['met']), 'example')} now met: `nonslop keep learn` records the full output")
+    for one in report["unsteady"]:
+        lines.append(f"unsteady, passed on another run: {one['title']} (`nonslop keep accept {one['id']} --unsteady` "
+                     "masks what changes)")
     if report["conflicts"]:
         settled = (f"; `nonslop keep accept {' '.join(report['sides'])}` keeps the side that the program follows"
                    if report["sides"] else "")

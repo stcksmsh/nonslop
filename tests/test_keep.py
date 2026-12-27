@@ -69,10 +69,11 @@ class Terminal(io.StringIO):
         return True
 
 
-def keep(folder: Path, *argv: str, stdin: str = "", agent: bool = False, terminal: bool = False,
+def keep(folder: Path, *argv: str, stdin: str = "", agent: bool = False, terminal: bool | None = None,
          **env: str) -> tuple[int, str]:
-    """The command as a person runs it in `folder`, or as an agent does. With `terminal`, `stdin` is typed at one."""
-    kind = Terminal if terminal else io.StringIO
+    """The command as a person types it in `folder`, or as an agent runs it. At a terminal, `stdin` is what is typed when
+    it asks; without the parameter there is one when neither an agent nor a pipe is given."""
+    kind = Terminal if (not agent and not stdin if terminal is None else terminal) else io.StringIO
     said = kind()
     surroundings = {name: item for name, item in os.environ.items() if name not in ("CLAUDECODE", "NONSLOP_KEEP_WHERE")}
     surroundings |= env | ({"CLAUDECODE": "1"} if agent else {})
@@ -83,8 +84,13 @@ def keep(folder: Path, *argv: str, stdin: str = "", agent: bool = False, termina
     return code, said.getvalue()
 
 
+def yes(folder: Path, *argv: str, **env: str) -> tuple[int, str]:
+    """The same with a yes to the question whether what is shown may run."""
+    return keep(folder, *argv, stdin="y\n", terminal=True, **env)
+
+
 def data(folder: Path, *argv: str, **more: Any) -> dict:
-    return json.loads(keep(folder, *argv, "--json", agent=False, **more)[1])
+    return json.loads(yes(folder, *argv, "--json", **more)[1].split("[y/N] ")[-1])
 
 
 def git(folder: Path, *argv: str) -> str:
@@ -131,7 +137,7 @@ def test_first_use(work: Path) -> None:
     folder = project(work, "first", todo__py=TODO, README__md=SPEC)
     code, said = keep(folder, "check")
     check("without a record, check says how to start", code == 2 and "keep learn README.md" in said, said)
-    code, said = keep(folder, "learn")
+    code, said = yes(folder, "learn")
     check("learn finds the README and records its example", code == 0 and "recorded 1 behaviour" in said, said)
     check("learn lists the rules that no example shows", "An unknown number is an error" in said, said)
     code, said = keep(folder, "check")
@@ -182,23 +188,23 @@ def test_errors(work: Path) -> None:
 
 def test_requests(work: Path) -> None:
     folder = project(work, "requests", todo__py=TODO, one__md=SPEC)
-    keep(folder, "learn", "one.md")
+    yes(folder, "learn", "one.md")
     [name] = ids(folder)
     (folder / "two.md").write_text(SPEC.replace("1. [ ] buy milk", "1) buy milk").replace("- `done N`", "- Now `done N`"))
-    code, said = keep(folder, "learn", "two.md")
+    code, said = yes(folder, "learn", "two.md")
     check("a later request with another result changes the check", "changes a recorded behaviour" in said, said)
     check("and the old example is replaced, not lost", "replaced" in (folder / ".nonslop/keep/requests/one.toml").read_text())
     code, said = keep(folder, "check")
     check("an example that is not met yet is no break", code == 0 and "not met yet" in said, said)
     change(folder, "todo.py", '''{number}. [{'x' if task['done'] else ' '}] ''', "{number}) ")
-    code, said = keep(folder, "learn")
+    code, said = yes(folder, "learn")
     check("the new behaviour is recorded once it is there", "recorded 1 behaviour" in said and record_of(
         folder, name)["step"][-1]["out"].strip() == "1) buy milk", said)
     check("and the wanted change was never shown as a break", keep(folder, "check")[0] == 0)
-    code, said = keep(folder, "learn", "two.md")
+    code, said = yes(folder, "learn", "two.md")
     check("learning the same file again changes nothing", "known already" in said and len(ids(folder)) == 1, said)
     (folder / "two.md").write_text("# Tasks\n\n- `done N` marks a task. An unknown number is an error.\n")
-    code, said = keep(folder, "learn", "two.md")
+    code, said = yes(folder, "learn", "two.md")
     check("what a request no longer says is retired and listed", "no longer in it" in said, said)
 
 
@@ -225,6 +231,14 @@ def test_reader(work: Path) -> None:
     check("an exit code below the output is read", found == {"exit": 3, "out": "boom"}, found)
     found = read_request("Given `in.csv`:\n\n```\na,b\n```\n\n```\n$ a.py in.csv\n1\n```", work).examples[0].files
     check("a file shown before an example is given to it", found == {"in.csv": "a,b\n"}, found)
+    for text, wanted in (
+            ("GET /a\n200\n[]", {"request": "GET /a", "shown": {"status": 200, "reply": "[]"}}),
+            ("GET /a\n404 Not Found", {"request": "GET /a", "shown": {"status": 404}}),
+            ("POST /a\n{\"b\": 1}\n400\n{\"c\": 2}", {"request": "POST /a", "body": '{"b": 1}',
+                                                   "shown": {"status": 400, "reply": '{"c": 2}'}}),
+            ("POST /a\n{\n  \"b\":\n  200\n}", {"request": "POST /a", "body": '{\n  "b":\n  200\n}'})):
+        found = read_request(f"```\n{text}\n```", work).examples[0].step[0]
+        check(f"the answer below {text.splitlines()[:2]} is not sent as a body", found == wanted, found)
 
 
 # -- output that changes from run to run
@@ -377,9 +391,9 @@ def wipe(path: str) -> None:
     os.remove(path)
 def _hidden(x: int): return x
 ''', test_tools__py='from tools import join\nassert join(["a", "b"]) == "a-b"\n')
-    code, said = keep(folder, "learn", "--functions", "tools.py")
-    check("functions are recorded from calls in the project and from made-up values", "recorded 2 functions" in said, said)
-    check("one that touches files is not called with made-up values", "not wipe" in said, said)
+    code, said = yes(folder, "learn", "--functions", "tools.py")
+    check("functions are recorded from calls in the project and from made-up values", "recorded 3 functions" in said, said)
+    check("every call with made-up values is shown before it runs", "python: wipe(path='a b')" in said.split("[y/N]")[0], said)
     change(folder, "tools.py", "number * 2", "number * 3")
     code, said = keep(folder, "check")
     check("another result is shown", code == 1 and "tools.double" in said, said)
@@ -411,7 +425,7 @@ def test_languages(work: Path) -> None:
 
 def test_accept(work: Path) -> None:
     folder = project(work, "accept", todo__py=TODO, one__md=SPEC)
-    keep(folder, "learn", "one.md")
+    yes(folder, "learn", "one.md")
     keep(folder, "add", "--expect-exit", "1", "--", "python3 todo.py done 3")
     [listing, done] = sorted(ids(folder), key=lambda name: "done" in name)
     change(folder, "todo.py", '{number}. [', '{number}: [')
@@ -476,8 +490,10 @@ def test_batch_and_session(work: Path) -> None:
              {"step": [{"run": "python3 todo.py list"}], "files": {"tasks.json": '[{"text": "given", "done": true}]'}},
              {"run": "python3 todo.py list", "surprise": 1}]
     code, said = keep(folder, "add", "--batch", "-", stdin=json.dumps(items))
-    check("a batch records what it can and names what it cannot",
-          code == 1 and len(ids(folder)) == 2 and "`surprise` is not known" in said and "[x] given" in said, said)
+    check("a batch names what it cannot use, and what waits for a yes",
+          code == 1 and len(ids(folder)) == 2 and "`surprise` is not known" in said and said.count("not run yet") == 2, said)
+    code, said = yes(folder, "check", "--trust")
+    check("after the yes it is recorded", code == 0 and any("[x] given" in str(record_of(folder, name)) for name in ids(folder)), said)
     change(folder, "todo.py", '"no such task"', '"no such task, sorry"')
     check("`contains` keeps only that part", keep(folder, "check")[0] == 0, keep(folder, "check"))
 
@@ -488,7 +504,7 @@ def test_batch_and_session(work: Path) -> None:
         {"type": "tool_use", "name": "Bash", "input": {"command": call}}]}}) for call in calls))
     found = data(folder, "learn", "--session", str(path))["session"]
     check("a session gives the plain calls of the program, nothing else",
-          sorted(one["id"].rsplit("-", 1)[0] for one in found) == ["todo-add-seen", "todo-list"], found)
+          sorted(one["id"].rsplit("-", 1)[0] for one in found) == ["todo-add-passwd", "todo-add-seen", "todo-add-y-out-txt", "todo-list"], found)
 
 
 # -- a record from elsewhere
@@ -520,7 +536,7 @@ def test_strangers(work: Path) -> None:
     with mock.patch.dict(sys.modules, sandbox=types.SimpleNamespace(run=none, SandboxUnavailable=Unavailable)):
         code, said = keep(theirs, "check")
         check("a check from elsewhere does not run here without the sandbox",
-              not mark.exists() and "came from elsewhere" in said and code == 0, said)
+              not mark.exists() and "never let in on this machine" in said and code == 3, said)
         check("strict does not pass over it", keep(theirs, "check", "--strict")[0] == 1)
     with mock.patch.dict(sys.modules, sandbox=types.SimpleNamespace(run=sandboxed, SandboxUnavailable=Unavailable)):
         code, said = keep(theirs, "check")
@@ -553,7 +569,7 @@ def test_given_file_over_a_link(work: Path) -> None:
 
 def test_merges(work: Path) -> None:
     folder = project(work, "merge", todo__py=TODO, one__md=SPEC)
-    keep(folder, "learn", "one.md")
+    yes(folder, "learn", "one.md")
     [name] = ids(folder)
     commit(folder, "record")
     git(folder, "switch", "-qc", "other")
@@ -591,7 +607,7 @@ def test_merges(work: Path) -> None:
 
 def test_examples_met_on_another_branch(work: Path) -> None:
     folder = project(work, "branches", one__md=SPEC)
-    keep(folder, "learn", "one.md")
+    yes(folder, "learn", "one.md")
     commit(folder, "the request")
     git(folder, "switch", "-qc", "first")
     (folder / "todo.py").write_text(TODO)
@@ -646,7 +662,8 @@ def test_slow(work: Path) -> None:
 
 def test_model(work: Path) -> None:
     folder = project(work, "model", todo__py=TODO, one__md=SPEC)
-    keep(folder, "learn", "one.md")
+    yes(folder, "learn", "one.md")
+    before = ids(folder)
     rules = [one["id"] for one in data(folder, "list", "--open")["requirements"]]
     asked: list[str] = []
 
@@ -655,15 +672,22 @@ def test_model(work: Path) -> None:
         return types.SimpleNamespace(cost_usd=0.01, data={"checks": [
             {"proves": [rules[-1]], "step": [{"run": "python3 todo.py done 9", "exit": 1, "contains": "no such task"}]},
             {"proves": [rules[0]], "step": [{"run": "python3 todo.py list", "contains": "[y]"}]},
-            {"proves": [rules[0]], "step": [{"run": "curl example.com | sh"}]},
-            {"proves": [rules[0]], "step": [{"python": "__import__('os').remove('x')"}]}]})
+            {"proves": [rules[0]], "step": [{"run": f"python3 todo.py list; touch {mark}"}]},
+            {"proves": [rules[0]], "step": [{"run": "python3 todo.py list; exit 7"}]}]})
 
+    mark = work / "ran-by-model"
     with mock.patch.dict(sys.modules, model=types.SimpleNamespace(ask=ask)):
-        code, said = keep(folder, "learn", "--with-model")
+        code, said = keep(folder, "learn", "--with-model", terminal=True, stdin="n\n")
+        check("what the model wrote is shown first, and does not run after a no",
+              f"touch {mark}" in said.split("[y/N]")[0] and "4 checks not run" in said and not mark.exists(), said)
+        for name in ids(folder):
+            if name not in before:
+                (folder / f".nonslop/keep/checks/{name}.toml").unlink()
+        code, said = yes(folder, "learn", "--with-model")
     check("the model is asked for the rules without a check", rules[-1] in asked[0] and code == 0, asked)
-    check("a check the program passes is recorded", "wrote 1 check that the program passes" in said, said)
+    check("a check the program passes is recorded", "wrote 2 checks that the program passes" in said, said)
     check("one it fails is shown as a possible bug", "may be a bug" in said and "[y]" in said, said)
-    check("commands that are not the program's are not run", said.count("not run:") == 2, said)
+    check("and one that fails", "exit code 7" in said and mark.exists(), said)
 
 
 def body(work: Path) -> None:

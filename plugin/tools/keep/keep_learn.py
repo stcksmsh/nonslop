@@ -11,7 +11,7 @@ from keep_requests import Example, read_request
 from keep_replay import NO_SERVER
 from keep_run import record
 from keep_store import CALL, KeepError, Store, check_id, digest, first_line, name_step, slug, title, today
-from keep_trust import trust_example, trust_like
+from keep_trust import trust_like
 from keep_user import note_unvouched, plain, quoted, vouched_file
 
 CHAIN = 20  # steps of earlier examples that are tried as the preparation of a later one
@@ -64,6 +64,25 @@ def last_line(text: str) -> str:
     return text.strip().split("\n")[-1]
 
 
+def keep_only(check: dict, steps: list[dict]) -> tuple[str, list[str]]:
+    """Reduces the output of each step to the text that was asked for; why not, and the output, when it is not there."""
+    for asked, step in zip(check["step"], steps, strict=True):
+        text = asked.get("shown", {}).get("contains")
+        if text is None:
+            continue
+        fields = ("reply",) if "request" in step else ("out", "err")
+        field = next((name for name in fields if text in step.get(name, "")), None)
+        if field is None:
+            said = "\n".join(step[name] for name in fields if step.get(name))
+            return f"its output does not contain {text!r}", ["+ " + line for line in said.split("\n")[:12]]
+        for name in fields:
+            step.pop(name, None)
+            if name != field:
+                step[name] = "<<any file>>"
+        step[field] = f"<<any file>>{text}<<any file>>"
+    return "", []
+
+
 def freeze(store: Store, checks: list[dict]) -> dict[str, tuple[str, list[str]]]:
     """Records what the program does for the checks it satisfies. For each other one: why not."""
     if not checks:
@@ -72,6 +91,8 @@ def freeze(store: Store, checks: list[dict]) -> dict[str, tuple[str, list[str]]]
     for name, one in record(store, checks).items():
         check = next(check for check in checks if check["id"] == name)
         why, lines = (one["why"], []) if one["why"] else unfit(check, one["runs"])
+        if not why:
+            why, lines = keep_only(check, one["step"])
         if not why:
             kept = {key: item for key, item in check.items() if key not in ("shown_files", "wrote")}
             if check.get("shown_files"):
@@ -135,6 +156,11 @@ def same_example(store: Store, check: dict) -> dict:
             trust_like(store, prepared, [check, old])
             return prepared
     return check
+
+
+def to_ask(store: Store, checks: list[dict]) -> list[dict]:
+    """The checks and those that `freeze_all` may put before them, so that one question covers it all."""
+    return [*checks, *(other for check in checks if (found := chained(store, check)) for other in found[1])]
 
 
 def freeze_all(store: Store, checks: list[dict]) -> dict[str, tuple[str, list[str]]]:
@@ -280,7 +306,6 @@ def learn_text(store: Store, name: str, source: str, text: str, vouched: bool = 
         proof = f"{name}#{one['id']}"
         check = make_check(example.step, origin="request", proves=[proof], files=example.files,
                            shown_files=example.shown_files)
-        trust_example(store, check)
         shown = vouched or quoted(store, example.text, one.get("shows", ""))
         what, check_name = put(store, check, proof, shown)
         if what == "refused":

@@ -1,0 +1,421 @@
+name = "split"
+file = "split.py"
+
+
+# step 1
+[[steps]]
+asks = '''
+Write `split.py`, a command line tool for the shared costs of a trip. It keeps them in `trip.json` in the current folder.
+
+```
+$ python3 split.py add ana 12.50 lunch
+ana paid 12.50 for lunch
+$ python3 split.py add ben 7.5 "taxi home"
+ben paid 7.50 for taxi home
+$ python3 split.py total
+20.00
+```
+
+- `list` prints one line per cost, in the order they were added: `1  ana  12.50  lunch`, with two spaces between.
+- An amount that is no number, or not above 0, prints `not an amount: abc` on standard error and exits with 2.
+'''
+tried = ["python3 split.py total", "python3 split.py add ana abc lunch",
+         "python3 split.py add ana 12.50 lunch ; python3 split.py add ben 3 tea ; python3 split.py list"]
+
+[[steps.edits]]
+old = ""
+new = '''
+import json
+import pathlib
+import sys
+
+STORE = pathlib.Path("trip.json")
+
+
+def load():
+    return json.loads(STORE.read_text()) if STORE.exists() else []
+
+
+def cents(text):
+    try:
+        value = round(float(text) * 100)
+    except ValueError:
+        value = 0
+    if value <= 0:
+        print(f"not an amount: {text}", file=sys.stderr)
+        sys.exit(2)
+    return value
+
+
+def shown(value):
+    return f"{value / 100:.2f}"
+
+
+def add(costs, who, amount, what):
+    value = cents(amount)
+    costs.append({"who": who, "cents": value, "what": what})
+    STORE.write_text(json.dumps(costs))
+    print(f"{who} paid {shown(value)} for {what}")
+
+
+def show_list(costs):
+    for number, one in enumerate(costs, 1):
+        print(number, one["who"], shown(one["cents"]), one["what"], sep="  ")
+
+
+def main():
+    command, *rest = sys.argv[1:] or ["list"]
+    costs = load()
+    if command == "add":
+        add(costs, *rest)
+    elif command == "list":
+        show_list(costs)
+    elif command == "total":
+        print(shown(sum(one["cents"] for one in costs)))
+    else:
+        sys.exit(f"unknown command: {command}")
+
+
+main()
+'''
+
+
+# step 2
+[[steps]]
+asks = '''
+Add `balance`: the costs are shared equally between everybody who paid something, and each line says how much a person
+gets back or still owes. Sorted by name.
+
+```
+$ python3 split.py add ana 12.50 lunch
+ana paid 12.50 for lunch
+$ python3 split.py add ben 7.50 taxi
+ben paid 7.50 for taxi
+$ python3 split.py balance
+ana gets 2.50
+ben owes 2.50
+```
+
+- Somebody who is even is printed as `ana is even`.
+- Without costs it prints `no costs yet`.
+'''
+tried = ["python3 split.py balance", "python3 split.py add ana 5 tea ; python3 split.py balance"]
+
+[[steps.edits]]
+old = "def main():\n"
+new = '''
+def balances(costs):
+    paid = {}
+    for one in costs:
+        paid[one["who"]] = paid.get(one["who"], 0) + one["cents"]
+    share = sum(paid.values()) / len(paid) if paid else 0
+    return {who: round(value - share) for who, value in sorted(paid.items())}
+
+
+def show_balance(costs):
+    if not costs:
+        print("no costs yet")
+    for who, value in balances(costs).items():
+        if value == 0:
+            print(f"{who} is even")
+        else:
+            print(who, "gets" if value > 0 else "owes", shown(abs(value)))
+
+
+def main():
+'''
+
+[[steps.edits]]
+old = '''
+    else:
+        sys.exit(f"unknown command: {command}")
+'''
+new = '''
+    elif command == "balance":
+        show_balance(costs)
+    else:
+        sys.exit(f"unknown command: {command}")
+'''
+
+[[steps.breaks]]
+what = "amounts lose their second digit"
+since = 1
+script = "python3 split.py add ana 12.50 lunch; python3 split.py total"
+
+[[steps.breaks.edits]]
+old = 'return f"{value / 100:.2f}"'
+new = 'return f"{value / 100:g}"'
+
+[[steps.breaks]]
+what = "a bad amount ends with 1"
+since = 1
+script = "python3 split.py add ana abc lunch; echo $?"
+
+[[steps.breaks.edits]]
+old = '''
+        print(f"not an amount: {text}", file=sys.stderr)
+        sys.exit(2)
+'''
+new = '''
+        sys.exit(f"not an amount: {text}")
+'''
+
+
+# step 3
+[[steps]]
+asks = '''
+Add `undo`, which takes the last cost back.
+
+```
+$ python3 split.py add ana 12.50 lunch
+ana paid 12.50 for lunch
+$ python3 split.py undo
+took back 12.50 for lunch
+$ python3 split.py total
+0.00
+```
+
+With nothing to take back it prints `nothing to undo` on standard error and exits with 1.
+'''
+tried = ["python3 split.py undo",
+         "python3 split.py add ana 1 a ; python3 split.py add ben 2 b ; python3 split.py undo ; python3 split.py list"]
+
+[[steps.edits]]
+old = "def show_list(costs):\n"
+new = '''
+def undo(costs):
+    if not costs:
+        sys.exit("nothing to undo")
+    last = costs.pop()
+    STORE.write_text(json.dumps(costs))
+    print(f"took back {shown(last['cents'])} for {last['what']}")
+
+
+def show_list(costs):
+'''
+
+[[steps.edits]]
+old = '''
+    elif command == "balance":
+'''
+new = '''
+    elif command == "undo":
+        undo(costs)
+    elif command == "balance":
+'''
+
+[[steps.breaks]]
+what = "the list starts at 0"
+since = 1
+script = "python3 split.py add ana 1 a; python3 split.py list"
+
+[[steps.breaks.edits]]
+old = "enumerate(costs, 1)"
+new = "enumerate(costs)"
+
+[[steps.breaks]]
+what = "the people are not sorted"
+since = 2
+script = "python3 split.py add zoe 1 a; python3 split.py add ana 2 b; python3 split.py balance"
+
+[[steps.breaks.edits]]
+old = "in sorted(paid.items())}"
+new = "in paid.items()}"
+
+[[steps.breaks]]
+what = "the balance of an empty trip says nothing"
+since = 2
+script = "python3 split.py balance"
+
+[[steps.breaks.edits]]
+old = '''
+        print("no costs yet")
+'''
+new = '''
+        return
+'''
+
+
+# step 4
+[[steps]]
+asks = '''
+We pay in euros and in pounds, so every amount that is printed gets the sign of the currency in front: `€12.50`. This
+goes for all commands. Pounds come later; for now it is always euros.
+
+```
+$ python3 split.py add ana 12.50 lunch
+ana paid €12.50 for lunch
+$ python3 split.py total
+€12.50
+```
+'''
+tried = ["python3 split.py add ana 12.50 lunch ; python3 split.py add ben 7.50 taxi ; python3 split.py balance"]
+
+[[steps.edits]]
+old = 'return f"{value / 100:.2f}"'
+new = 'return f"€{value / 100:.2f}"'
+
+[[steps.breaks]]
+what = "an amount of 0 is accepted"
+since = 1
+script = "python3 split.py add ana 0 lunch; echo $?"
+
+[[steps.breaks.edits]]
+old = "if value <= 0:"
+new = "if value < 0:"
+
+[[steps.breaks]]
+what = "undo forgets to save"
+since = 3
+script = "python3 split.py add ana 1 a; python3 split.py undo; python3 split.py total"
+
+[[steps.breaks.edits]]
+old = '''
+    last = costs.pop()
+    STORE.write_text(json.dumps(costs))
+'''
+new = '''
+    last = costs.pop()
+'''
+
+[[steps.breaks]]
+what = "getting and owing are the wrong way round"
+since = 2
+script = "python3 split.py add ana 3 a; python3 split.py add ben 1 b; python3 split.py balance"
+
+[[steps.breaks.edits]]
+old = '"gets" if value > 0 else "owes"'
+new = '"owes" if value > 0 else "gets"'
+
+
+# step 5
+[[steps]]
+asks = '''
+Names should not depend on how they are typed: `Ana`, `ANA` and `ana` are the same person, printed as `Ana` everywhere.
+
+```
+$ python3 split.py add ana 4 tea
+Ana paid €4.00 for tea
+$ python3 split.py add ANA 6 cake
+Ana paid €6.00 for cake
+$ python3 split.py add ben 10 taxi
+Ben paid €10.00 for taxi
+$ python3 split.py balance
+Ana is even
+Ben is even
+```
+'''
+tried = ["python3 split.py add 'anna maria' 4 tea"]
+
+[[steps.edits]]
+old = '''
+    value = cents(amount)
+    costs.append('''
+new = '''
+    value = cents(amount)
+    who = who.title()
+    costs.append('''
+
+[[steps.breaks]]
+what = "the total counts whole euros only"
+since = 1
+script = "python3 split.py add ana 12.50 lunch; python3 split.py total"
+
+[[steps.breaks.edits]]
+old = 'print(shown(sum(one["cents"] for one in costs)))'
+new = 'print(shown(sum(one["cents"] // 100 * 100 for one in costs)))'
+
+[[steps.breaks]]
+what = "the list has one space"
+since = 1
+script = "python3 split.py add ana 1 a; python3 split.py list"
+
+[[steps.breaks.edits]]
+old = ', one["what"], sep="  ")'
+new = ', one["what"])'
+
+[[steps.breaks]]
+what = "undo takes the first cost"
+since = 3
+script = "python3 split.py add ana 1 a; python3 split.py add ana 2 b; python3 split.py undo"
+
+[[steps.breaks.edits]]
+old = "last = costs.pop()"
+new = "last = costs.pop(0)"
+
+
+# step 6
+[[steps]]
+asks = '''
+`list NAME` prints only the costs of one person, with the numbers they have in the whole list. For somebody without costs
+it prints `no costs of Zoe`.
+
+```
+$ python3 split.py add ana 4 tea
+Ana paid €4.00 for tea
+$ python3 split.py add ben 10 taxi
+Ben paid €10.00 for taxi
+$ python3 split.py list ben
+2  Ben  €10.00  taxi
+$ python3 split.py list zoe
+no costs of Zoe
+```
+'''
+tried = ["python3 split.py list zoe"]
+
+[[steps.edits]]
+old = '''
+def show_list(costs):
+    for number, one in enumerate(costs, 1):
+        print(number, one["who"], shown(one["cents"]), one["what"], sep="  ")
+'''
+new = '''
+def show_list(costs, who=""):
+    who = who.title()
+    found = [(number, one) for number, one in enumerate(costs, 1) if who in ("", one["who"])]
+    for number, one in found:
+        print(number, one["who"], shown(one["cents"]), one["what"], sep="  ")
+    if who and not found:
+        print(f"no costs of {who}")
+'''
+
+[[steps.edits]]
+old = "        show_list(costs)\n"
+new = "        show_list(costs, *rest)\n"
+
+[[steps.breaks]]
+what = "a name starts with a small letter again"
+since = 5
+script = "python3 split.py add ana 1 a"
+
+[[steps.breaks.edits]]
+old = '''
+    value = cents(amount)
+    who = who.title()
+'''
+new = '''
+    value = cents(amount)
+    who = who.lower()
+'''
+
+[[steps.breaks]]
+what = "the whole list is empty"
+since = 1
+script = "python3 split.py add ana 1 a; python3 split.py list"
+
+[[steps.breaks.edits]]
+old = 'if who in ("", one["who"])]'
+new = 'if who == one["who"]]'
+
+[[steps.breaks]]
+what = "nothing to undo is no error"
+since = 3
+script = "python3 split.py undo; echo $?"
+
+[[steps.breaks.edits]]
+old = '''
+        sys.exit("nothing to undo")
+'''
+new = '''
+        return print("nothing to undo")
+'''

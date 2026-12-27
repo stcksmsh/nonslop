@@ -199,7 +199,7 @@ def curl_step(command: str) -> dict | None:
 def response(lines: list[str]) -> dict:
     """What a stated HTTP answer says: its status when it opens with one, and its body."""
     status = STATUS_LINE.fullmatch(lines[0].strip()) if lines else None
-    if status and (len(lines) == 1 or not lines[1].strip() or ":" in lines[1] or lines[0].startswith("HTTP")):
+    if status:
         rest = lines[1:]
         blank = next((i for i, line in enumerate(rest) if not line.strip()), len(rest))
         headed = all(re.match(r"[\w-]+: ", line) for line in rest[:blank])
@@ -212,7 +212,7 @@ def response(lines: list[str]) -> dict:
 def http_step(lines: list[str]) -> dict:
     """A written-out HTTP request, with the answer when it follows in the same block."""
     [(method, path)] = REQUEST_LINE.findall(lines[0].strip())
-    answer = next((i for i, line in enumerate(lines) if i and re.match(r"HTTP/[\d.]+ \d{3}", line.strip())), len(lines))
+    answer = next((i for i, line in enumerate(lines) if i and STATUS_LINE.fullmatch(line.rstrip())), len(lines))
     asked = lines[1:answer]
     blank = next((i for i, line in enumerate(asked) if not re.match(r"[\w-]+: ", line)), len(asked))
     headers = dict(line.split(": ", 1) for line in asked[:blank]

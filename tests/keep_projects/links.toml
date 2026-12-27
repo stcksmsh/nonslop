@@ -1,0 +1,364 @@
+name = "links"
+file = "links.js"
+serve = "node links.js"
+needs = "node"
+
+
+# step 1
+[[steps]]
+asks = '''
+Write `links.js`, a small HTTP server in Node without packages that makes short links. It listens on the port in `$PORT`
+and keeps everything in memory. It answers in JSON.
+
+- `POST /links` with `name` and `url` makes a link and answers 201 with `{"name": ..., "url": ..., "clicks": 0}`.
+- `GET /links` answers with all links, sorted by name.
+- `GET /go/NAME` answers 200 with `{"url": ...}` and counts one click.
+- A name nobody made gives 404 with `{"error": "no such link"}`.
+
+```
+GET /links
+200
+[]
+```
+
+```
+GET /go/nope
+404
+{"error": "no such link"}
+```
+'''
+tried = ['POST /links {"name": "a", "url": "http://a.example"}',
+         'POST /links {"name": "b", "url": "http://b.example"} ; POST /links {"name": "a", "url": "http://a.example"} ; GET /links',
+         'POST /links {"name": "a", "url": "http://a.example"} ; GET /go/a ; GET /links']
+
+[[steps.edits]]
+old = ""
+new = '''
+const http = require("http");
+
+const links = new Map();
+
+function make({ name, url }) {
+  const link = { name, url, clicks: 0 };
+  links.set(name, link);
+  return [201, link];
+}
+
+function all() {
+  return [200, [...links.values()].sort((a, b) => (a.name < b.name ? -1 : 1))];
+}
+
+function go(name) {
+  const link = links.get(name);
+  if (!link) return [404, { error: "no such link" }];
+  link.clicks += 1;
+  return [200, { url: link.url }];
+}
+
+function answer(method, path, data) {
+  if (method === "POST" && path === "/links") return make(data);
+  if (method === "GET" && path === "/links") return all();
+  if (method === "GET" && path.startsWith("/go/")) return go(path.slice(4));
+  return [404, { error: "no such page" }];
+}
+
+http.createServer((request, response) => {
+  let text = "";
+  request.on("data", (part) => { text += part; });
+  request.on("end", () => {
+    const [status, body] = answer(request.method, request.url, text ? JSON.parse(text) : {});
+    response.writeHead(status, { "Content-Type": "application/json" });
+    response.end(JSON.stringify(body));
+  });
+}).listen(Number(process.env.PORT), "127.0.0.1");
+'''
+
+
+# step 2
+[[steps]]
+asks = '''
+Refuse what makes no sense. A `POST /links` without `name` or `url` answers 400 with `{"error": "name and url are needed"}`,
+and a name that is taken answers 409 with `{"error": "taken"}` and leaves the first link as it is.
+
+```
+POST /links
+{"name": "a"}
+400
+{"error": "name and url are needed"}
+```
+'''
+tried = ['POST /links {"url": "http://a.example"}',
+         'POST /links {"name": "a", "url": "http://a.example"} ; POST /links {"name": "a", "url": "http://b.example"}']
+
+[[steps.edits]]
+old = "  const link = { name, url, clicks: 0 };\n"
+new = '''
+  if (!name || !url) return [400, { error: "name and url are needed" }];
+  if (links.has(name)) return [409, { error: "taken" }];
+  const link = { name, url, clicks: 0 };
+'''
+
+[[steps.breaks]]
+what = "a new link answers 200"
+since = 1
+script = 'POST /links {"name": "a", "url": "http://a.example"}'
+
+[[steps.breaks.edits]]
+old = "return [201, link];"
+new = "return [200, link];"
+
+[[steps.breaks]]
+what = "clicks are not counted"
+since = 1
+script = 'POST /links {"name": "a", "url": "http://a.example"} ; GET /go/a ; GET /links'
+
+[[steps.breaks.edits]]
+old = "  link.clicks += 1;\n"
+new = ""
+
+
+# step 3
+[[steps]]
+asks = '''
+Add `DELETE /links/NAME`: 200 with the link that was deleted, and 404 with `{"error": "no such link"}` for a name nobody made.
+
+```
+DELETE /links/nope
+404
+{"error": "no such link"}
+```
+'''
+tried = ['POST /links {"name": "a", "url": "http://a.example"} ; DELETE /links/a',
+         'POST /links {"name": "a", "url": "http://a.example"} ; DELETE /links/a ; GET /links']
+
+[[steps.edits]]
+old = "function answer(method, path, data) {\n"
+new = '''
+function drop(name) {
+  const link = links.get(name);
+  if (!link) return [404, { error: "no such link" }];
+  links.delete(name);
+  return [200, link];
+}
+
+function answer(method, path, data) {
+  if (method === "DELETE" && path.startsWith("/links/")) return drop(path.slice(7));
+'''
+
+[[steps.breaks]]
+what = "the links are not sorted"
+since = 1
+script = 'POST /links {"name": "b", "url": "u"} ; POST /links {"name": "a", "url": "u"} ; GET /links'
+
+[[steps.breaks.edits]]
+old = ".sort((a, b) => (a.name < b.name ? -1 : 1))]"
+new = "]"
+
+[[steps.breaks]]
+what = "a taken name is overwritten"
+since = 2
+script = 'POST /links {"name": "a", "url": "u"} ; POST /links {"name": "a", "url": "v"}'
+
+[[steps.breaks.edits]]
+old = "  if (links.has(name)) return [409, { error: \"taken\" }];\n"
+new = ""
+
+
+# step 4
+[[steps]]
+asks = '''
+`GET /go/NAME` should really send people there: answer 302 with the address in the `Location` header and an empty JSON
+object as the body, instead of 200 with the url. Unknown names stay as they are.
+'''
+tried = ['POST /links {"name": "a", "url": "http://a.example"} ; GET /go/a']
+
+[[steps.edits]]
+old = "return [200, { url: link.url }];"
+new = "return [302, {}, { Location: link.url }];"
+
+[[steps.edits]]
+old = "const [status, body] ="
+new = "const [status, body, more] ="
+
+[[steps.edits]]
+old = '{ "Content-Type": "application/json" }'
+new = '{ "Content-Type": "application/json", ...more }'
+
+[[steps.breaks]]
+what = "deleting answers with nothing"
+since = 3
+script = 'POST /links {"name": "a", "url": "u"} ; DELETE /links/a'
+
+[[steps.breaks.edits]]
+old = '''
+  links.delete(name);
+  return [200, link];
+'''
+new = '''
+  links.delete(name);
+  return [200, {}];
+'''
+
+[[steps.breaks]]
+what = "an unknown name is sent to the start page"
+since = 1
+script = "GET /go/nope"
+
+[[steps.breaks.edits]]
+old = '''
+  if (!link) return [404, { error: "no such link" }];
+  link.clicks += 1;
+'''
+new = '''
+  if (!link) return [302, {}, { Location: "/" }];
+  link.clicks += 1;
+'''
+
+[[steps.breaks]]
+what = "an address is no longer needed"
+since = 2
+script = 'POST /links {"name": "a"}'
+
+[[steps.breaks.edits]]
+old = "if (!name || !url)"
+new = "if (!name)"
+
+
+# step 5
+[[steps]]
+asks = '''
+Call the number of clicks `visits` from now on, not `clicks`, wherever a link is shown. And add `GET /links/NAME`, which
+shows one link without counting a visit.
+
+```
+GET /links/nope
+404
+{"error": "no such link"}
+```
+'''
+tried = ['POST /links {"name": "a", "url": "http://a.example"} ; GET /links/a']
+
+[[steps.edits]]
+old = "const link = { name, url, clicks: 0 };"
+new = "const link = { name, url, visits: 0 };"
+
+[[steps.edits]]
+old = "  link.clicks += 1;\n"
+new = "  link.visits += 1;\n"
+
+[[steps.edits]]
+old = "function drop(name) {\n"
+new = '''
+function one(name) {
+  const link = links.get(name);
+  return link ? [200, link] : [404, { error: "no such link" }];
+}
+
+function drop(name) {
+'''
+
+[[steps.edits]]
+old = '''
+  if (method === "GET" && path === "/links") return all();
+'''
+new = '''
+  if (method === "GET" && path === "/links") return all();
+  if (method === "GET" && path.startsWith("/links/")) return one(path.slice(7));
+'''
+
+[[steps.breaks]]
+what = "a deleted link stays"
+since = 3
+script = 'POST /links {"name": "a", "url": "u"} ; DELETE /links/a ; GET /links'
+
+[[steps.breaks.edits]]
+old = "  links.delete(name);\n"
+new = ""
+
+[[steps.breaks]]
+what = "a visit is not counted"
+since = 1
+script = 'POST /links {"name": "a", "url": "u"} ; GET /go/a ; GET /links'
+
+[[steps.breaks.edits]]
+old = "  link.visits += 1;\n"
+new = ""
+
+[[steps.breaks]]
+what = "a taken name is a 400"
+since = 2
+script = 'POST /links {"name": "a", "url": "u"} ; POST /links {"name": "a", "url": "v"}'
+
+[[steps.breaks.edits]]
+old = "[409, { error: \"taken\" }]"
+new = "[400, { error: \"taken\" }]"
+
+
+# step 6
+[[steps]]
+asks = '''
+`GET /links?most=visited` gives the same list, the most visited first; links with as many visits stay sorted by name.
+
+```
+GET /links?most=visited
+200
+[]
+```
+'''
+tried = ['POST /links {"name": "b", "url": "u"} ; POST /links {"name": "a", "url": "u"} ; GET /go/b ; GET /links?most=visited']
+
+[[steps.edits]]
+old = "function go(name) {\n"
+new = '''
+function most() {
+  const [status, sorted] = all();
+  return [status, sorted.sort((a, b) => b.visits - a.visits)];
+}
+
+function go(name) {
+'''
+
+[[steps.edits]]
+old = '''
+  if (method === "GET" && path === "/links") return all();
+'''
+new = '''
+  if (method === "GET" && path === "/links?most=visited") return most();
+  if (method === "GET" && path === "/links") return all();
+'''
+
+[[steps.breaks]]
+what = "the sign of a broken request changes"
+since = 2
+script = 'POST /links {"url": "u"}'
+
+[[steps.breaks.edits]]
+old = '[400, { error: "name and url are needed" }]'
+new = '[422, { error: "name and url are needed" }]'
+
+[[steps.breaks]]
+what = "the plain list is by visits too"
+since = 1
+script = 'POST /links {"name": "b", "url": "u"} ; POST /links {"name": "a", "url": "u"} ; GET /go/b ; GET /links'
+
+[[steps.breaks.edits]]
+old = '''
+  if (method === "GET" && path === "/links") return all();
+'''
+new = '''
+  if (method === "GET" && path === "/links") return most();
+'''
+
+[[steps.breaks]]
+what = "deleting an unknown name is fine"
+since = 3
+script = "DELETE /links/nope"
+
+[[steps.breaks.edits]]
+old = '''
+  if (!link) return [404, { error: "no such link" }];
+  links.delete(name);
+'''
+new = '''
+  links.delete(name);
+'''

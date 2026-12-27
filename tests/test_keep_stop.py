@@ -7,7 +7,7 @@ from pathlib import Path
 
 import test_keep
 from harness import run
-from test_keep import change, check, git, ids, keep
+from test_keep import change, check, git, ids, keep, yes
 from test_keep import project as folder_with
 from test_keep_hook import DIFFERENCE, PROGRAM, SUM, edit, hook, project, silent
 
@@ -77,11 +77,63 @@ def test_a_break_that_returns(work: Path) -> None:
     check("breaking it again sends the agent back again", done.returncode == 2 and "- 3" in done.stderr, done)
 
     hook(folder, "stop")
+    (folder / "calc.py").write_text(PROGRAM)
+    check("a repair in the same turn is silent", silent(hook(folder, "stop")))
+    edit(folder, SUM, DIFFERENCE)
+    done = hook(folder, "stop")
+    check("breaking it once more in that turn sends the agent back", done.returncode == 2 and "- 3" in done.stderr, done)
+
+    hook(folder, "stop")
     (folder / "calc.py").write_text(PROGRAM)  # by the user, between two turns
     hook(folder, "prompt", prompt="four")
     edit(folder, SUM, DIFFERENCE)
     done = hook(folder, "stop")
     check("also when it was the user who repaired it", done.returncode == 2 and "- 3" in done.stderr, done)
+
+
+def test_a_turn_that_was_broken_off(work: Path) -> None:
+    prompts = {"continue": "continue", "a notice": "<task-notification>done</task-notification>",
+               "a system notice": "<system-reminder>note</system-reminder>"}
+    for number, (what, prompt) in enumerate(prompts.items()):
+        folder = project(work, f"broken-off-{number}")
+        hook(folder, "prompt", prompt="one")
+        edit(folder, SUM, DIFFERENCE)
+        for _ in range(2):  # no Stop hook ran: the user pressed Esc, or the notice came in the middle of the turn
+            hook(folder, "prompt", prompt=prompt)
+        done = hook(folder, "stop")
+        check(f"{what}: a break from before it sends the agent back", done.returncode == 2 and "- 3" in done.stderr, done)
+    folder = project(work, "broken-off-new")
+    edit(folder, SUM, DIFFERENCE)
+    said = []
+    for prompt in ("one", "two", "three"):
+        hook(folder, "prompt", prompt=prompt)
+        said.append(hook(folder, "stop").stdout)
+    check("a session that starts on a broken project says so at every stop",
+          all("1 recorded behaviour changed" in one for one in said), said)
+
+
+def test_what_did_not_run(work: Path) -> None:
+    folder = folder_with(work, "not-run", app__py="print('a')\n")
+    code, said = keep(folder, "check")
+    check("with an empty record `check` is no pass", code == 2, (code, said))
+    keep(folder, "add", "--", "python3 app.py", agent=True)
+    code, said = keep(folder, "check")
+    check("when nothing ran it is not one either", code == 3 and "not run" in said, (code, said))
+    said = []
+    for prompt in ("one", "two", "three"):
+        hook(folder, "prompt", prompt=prompt)
+        said.append(hook(folder, "stop").stdout)
+    check("each stop says how many did not run, in one line", all("1 of 1 check not run" in one for one in said), said)
+    keep(folder, "add", "--", "python3 app.py two")
+    code, said = keep(folder, "check")
+    check("when some did not run the exit code says so", code == 4, (code, said))
+    change(folder, "app.py", "'a'", "'b'")
+    code, said = keep(folder, "check")
+    check("a break counts for more", code == 1, (code, said))
+    change(folder, "app.py", "'b'", "'a'")
+    yes(folder, "check", "--trust")
+    code, said = keep(folder, "check")
+    check("when all ran it is 0", code == 0 and silent(hook(folder, "stop")), (code, said))
 
 
 def test_a_build_that_fails(work: Path) -> None:
@@ -112,7 +164,7 @@ def test_a_build_that_fails(work: Path) -> None:
 
 def learned(work: Path, name: str, prompt: str) -> Path:
     folder = folder_with(work, name, app__py="print('total 6')\n", spec__md="```\n$ python3 app.py\ntotal 6\n```\n")
-    keep(folder, "learn", "spec.md")
+    yes(folder, "learn", "spec.md")
     test_keep.commit(folder, "record")
     hook(folder, "prompt", prompt=prompt)
     change(folder, "app.py", "total 6", "total 999")
@@ -230,7 +282,8 @@ def test_one_bad_file(work: Path) -> None:
 
 def body(work: Path) -> None:
     os.environ["XDG_STATE_HOME"] = str(work / "state")  # not the real one
-    for test in (test_without_git, test_a_break_that_returns, test_a_build_that_fails, test_a_text_the_agent_wrote,
+    for test in (test_without_git, test_a_break_that_returns, test_a_turn_that_was_broken_off,
+                 test_what_did_not_run, test_a_build_that_fails, test_a_text_the_agent_wrote,
                  test_late_is_said_each_time, test_replies, test_what_was_started_is_stopped, test_one_bad_file):
         test(work)
 

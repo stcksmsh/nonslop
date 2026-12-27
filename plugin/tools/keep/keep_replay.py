@@ -1,14 +1,16 @@
-"""Runs recorded checks in throwaway copies of a project: python3 keep_replay.py JOB.json RESULTS.jsonl
+"""Runs recorded checks in throwaway copies of a project: python3 keep_replay.py JOB.json prints a packed result a line.
 
 Every check starts from the same files: it runs in a copy, what it changed is read, and the copy is put back.
 Used as a module for checks that may run on this machine, and as a script inside the sandbox for all others, so this
 file and the two it uses (keep_marks, keep_python) are standard library only and import nothing else of nonslop.
 """
+import base64
 import contextlib
 import hashlib
 import http.client
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -18,6 +20,7 @@ import sys
 import threading
 import time
 import tomllib
+import zlib
 from collections.abc import Callable
 from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor
 from concurrent.futures import wait as wait_for
@@ -27,7 +30,7 @@ from queue import Empty, SimpleQueue
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from keep_marks import CRASH, judge, marked, plain_errors, pretty_json  # noqa: E402
+from keep_marks import CRASH, judge, marked, plain_errors, pretty_json, without_tokens  # noqa: E402
 
 NO_SERVER = "say how the server starts, on the port in $PORT: `nonslop keep learn --serve COMMAND`"
 TEXT_LIMIT = 64_000  # longer output is compared by its hash
@@ -222,8 +225,12 @@ class Stage:
             program.chmod(0o755)
         self.caches = self.shared_caches(top / "caches")
         self.env = self.environment(0)
-        self.secrets = sorted({self.env[name] for name in settings.get("secrets", ())
-                               if len(self.env[name]) >= SECRET_SIZE}, key=len, reverse=True)
+        values = {self.env[name] for name in settings.get("secrets", ())}
+        for name in settings.get("secret_files", ()):
+            if (path := self.project / name).is_file():
+                for line in path.read_text(encoding="utf-8", errors="replace").split("\n"):
+                    values |= {part.strip(" \t\r,;\"'") for part in (line, *re.split("[=:]", line, maxsplit=1)[1:])}
+        self.secrets = sorted((one for one in values if len(one) >= SECRET_SIZE), key=len, reverse=True)
 
     def shared_caches(self, own: Path) -> dict[str, str]:
         real = Path(self.settings["home"])
@@ -237,10 +244,10 @@ class Stage:
         return found
 
     def hidden(self, text: str) -> str:
-        """`text` without the values that the user's own environment gave to the program."""
+        """`text` without the values that the user's environment and secret files gave to the program."""
         for secret in self.secrets:
             text = text.replace(secret, "<<secret>>")
-        return text
+        return without_tokens(text)
 
     def fresh(self) -> None:
         for place in (self.home, self.tmp):
@@ -504,11 +511,16 @@ def build(job: dict, base: Path, top: Path, deadline: float) -> str:
     return "" if done["exit"] == 0 else f"`{command}` ended with {done['exit']}\n" + "\n".join(said.split("\n")[-15:])
 
 
+def judged(check: dict, seen: dict, settings: dict) -> list[dict]:
+    days = (date.today() - date.fromisoformat(check["recorded"])).days if "recorded" in check else 0
+    return judge(check, seen, days, tuple(settings.get("ignore", ())))
+
+
 def replay(job: dict, emit: Callable[[dict], None]) -> None:
     """Runs the job's checks and emits one result each; a check without a result was not reached in time.
 
-    `times` 0 compares: `{"id", "found", "unsteady", "seen"}`, with up to `retries` more runs of a check that
-    differs. Otherwise each check runs `times` times and its result holds all `runs`.
+    With `times` 0 a check runs once, and up to `retries` times more while it differs; else it runs `times` times. Its
+    result holds what the `runs` gave and no verdict: that is for the caller, whom the code under test cannot reach.
     """
     base, top = Path(job["base"]).resolve(), Path(job["work"]).resolve()
     settings, checks, times = job["settings"], job["checks"], job.get("times", 0)
@@ -528,18 +540,14 @@ def replay(job: dict, emit: Callable[[dict], None]) -> None:
     lock = threading.Lock()
     stop = threading.Event()
 
-    def compare(stage: Stage, check: dict) -> dict:
-        days = (date.today() - date.fromisoformat(check["recorded"])).days if "recorded" in check else 0
-        ignore = tuple(settings.get("ignore", ()))
-        seen = stage.run_check(check, 0)
-        found = judge(check, seen, days, ignore)
-        for attempt in range(1, job.get("retries", 2) + 1 if found else 1):
-            again = stage.run_check(check, attempt, patience=2)
-            if not judge(check, again, days, ignore):
-                return {"id": check["id"], "found": [], "unsteady": found, "seen": again}
-            if any(step.get("exit") == "timeout" or step.get("reply") == LATE_REPLY for step in again["steps"]):
-                break  # one longer wait is enough
-        return {"id": check["id"], "found": found, "unsteady": [], "seen": seen}
+    def until_same(stage: Stage, check: dict) -> list[dict]:
+        tried: list[dict] = []
+        while len(tried) <= job.get("retries", 2):
+            tried.append(stage.run_check(check, len(tried), patience=2 if tried else 1))
+            if not judged(check, tried[-1], settings) or len(tried) > 1 and any(
+                    step.get("exit") == "timeout" or step.get("reply") == LATE_REPLY for step in tried[-1]["steps"]):
+                break  # the same, or not even with the longer wait
+        return tried
 
     def work(number: int) -> None:
         stage = None
@@ -552,7 +560,7 @@ def replay(job: dict, emit: Callable[[dict], None]) -> None:
                 stage = stage or Stage(top / f"copy-{number}", base, settings, deadline)
                 try:
                     if not times:
-                        result = compare(stage, check)
+                        result = {"id": check["id"], "runs": until_same(stage, check)}
                         with lock:
                             emit(result)
                         continue
@@ -587,12 +595,11 @@ def main() -> None:
     job = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
     job["settings"] = {"path": os.environ.get("PATH", os.defpath), "home": os.environ.get("HOME", "/"),
                        **job["settings"]}
-    with open(sys.argv[2], "w", encoding="utf-8") as results:
-        def emit(result: dict) -> None:
-            results.write(json.dumps(result) + "\n")
-            results.flush()
 
-        replay(job, emit)
+    def emit(result: dict) -> None:  # packed, as the sandbox passes on a limited amount of output
+        print(base64.b64encode(zlib.compress(json.dumps(result).encode())).decode(), flush=True)
+
+    replay(job, emit)
 
 
 if __name__ == "__main__":

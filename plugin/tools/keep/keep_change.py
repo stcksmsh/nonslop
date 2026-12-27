@@ -3,7 +3,7 @@ is retired. Nothing is deleted: the file says when, why and by which words of a 
 import json
 import re
 
-from keep_learn import last_line, make_check, mark_requirement, unfit
+from keep_learn import keep_only, last_line, make_check, mark_requirement, unfit
 from keep_marks import is_open, judge
 from keep_run import record, run_checks
 from keep_store import KeepError, Store, git, name_step, slug, today
@@ -38,53 +38,36 @@ def checked_item(item: object) -> dict:
     return {**rest, "step": steps}
 
 
-def item_check(store: Store, item: dict) -> tuple[dict, dict[int, str]]:
-    """The check that `item` describes, and the text each step's output has to contain."""
+def item_check(store: Store, item: dict) -> dict:
+    """The check that `item` describes, with what it states under `shown`."""
     known = store.requirements()
     for name in item.get("proves", []):
         if name not in known:
             raise KeepError(f"no requirement is called {name}; `nonslop keep list` shows them")
-    steps, contains = [], {}
-    for number, step in enumerate(item["step"]):
-        shown = {name: step[name] for name in STATED if name in step and name != "contains"}
-        if "contains" in step:
-            contains[number] = step["contains"]
+    steps = []
+    for step in item["step"]:
+        shown = {name: step[name] for name in STATED if name in step}
         kept = {name: part for name, part in step.items() if name not in STATED}
         if re.search(r"\s(?:--help|-h|help)$", step.get("run", "")):  # its text changes with every added option
             kept["exit_only"] = True
         steps.append(kept | ({"shown": shown} if shown else {}))
     origin = "bug" if item.get("bug") else "request" if item.get("proves") else "observed"
     return make_check(steps, origin=origin, proves=[*item.get("proves", [])], files=item.get("files"),
-                      shown_files=item.get("shown_files"), timeout=item.get("timeout", 0)), contains
+                      shown_files=item.get("shown_files"), timeout=item.get("timeout", 0))
 
 
-def keep_only(steps: list[dict], contains: dict[int, str]) -> tuple[str, list[str]]:
-    """Reduces the output of each step to the text that was asked for; why not, and the output, when it is not there."""
-    for number, text in contains.items():
-        step = steps[number]
-        fields = ("reply",) if "request" in step else ("out", "err")
-        field = next((name for name in fields if text in step.get(name, "")), None)
-        if field is None:
-            said = "\n".join(step[name] for name in fields if step.get(name))
-            return f"its output does not contain {text!r}", ["+ " + line for line in said.split("\n")[:12]]
-        for name in fields:
-            step.pop(name, None)
-            if name != field:
-                step[name] = "<<any file>>"
-        step[field] = f"<<any file>>{text}<<any file>>"
-    return "", []
-
-
-def add_item(store: Store, item: dict) -> dict:
+def add_item(store: Store, item: dict, typed: bool = False) -> dict:
     """Runs what `item` describes and records it when the program does what the item states. The outcome holds `id`
-    and `note`, or `why` and `lines` when it was not recorded."""
+    and `note`, or `why` and `lines` when it was not recorded. What may not run yet is kept as it is stated, with
+    `held` in the outcome. `typed` says that the user typed it, so it may run."""
     item = checked_item(item)
-    check, contains = item_check(store, item)
-    trust(store, [check])
+    check = item_check(store, item)
+    if typed:
+        trust(store, [check])
     one = record(store, [check])[check["id"]]
     why, lines = (one["why"], []) if one["why"] else unfit(check, one["runs"])
     if not why:
-        why, lines = keep_only(one["step"], contains)
+        why, lines = keep_only(check, one["step"])
     for step in one["step"]:
         if step.get("quiet") and step.get("exit"):
             why = f"the step before it, `{name_step(step)}`, ends with exit code {step['exit']}"
@@ -94,8 +77,14 @@ def add_item(store: Store, item: dict) -> dict:
         why = (f"it is recorded with another result. If the change is wanted: nonslop keep accept {check['id']} "
                '--because "the words of the request that ask for it"')
         lines = [line for part in found for line in part["lines"]]
+    if one["held"] and not in_force:
+        if item.get("bug"):
+            check["proves"] = [*check.get("proves", []), note_bug(store, item["bug"])]
+        store.save_check(check)
+        return {"id": check["id"], "check": check, "again": False, "held": True,
+                "note": why + ("; it was not shown to fail before the fix" if item.get("bug") else "")}
     if why:
-        return {"why": why, "lines": lines, "check": check}
+        return {"why": why, "lines": lines, "check": check, "held": one["held"]}
     proves = list(dict.fromkeys([*old.get("proves", []), *check.get("proves", [])]))
     check = {**{name: part for name, part in check.items() if name != "shown_files"}, "step": one["step"],
              "wrote": one["wrote"], "proves": proves, "changed": old.get("changed", [])}

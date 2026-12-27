@@ -13,6 +13,7 @@ import re
 import subprocess
 import sys
 import time
+from dataclasses import dataclass, field
 from pathlib import Path
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -27,13 +28,14 @@ from nonslop_config import (BUILDER, git_deadline, handback_report, last_handbac
                             start_dir, tree_state)
 
 sys.path.insert(0, str(PLUGIN_ROOT / "tools" / "keep"))
-from keep_check import LATE, count, missing_lines, notes, problems, replay, stated_mark, unmet_text  # noqa: E402
+from keep_check import count, missing_lines, not_run, notes, problems, replay, stated_mark, unmet_text  # noqa: E402
 from keep_learn import learn_text  # noqa: E402
 from keep_marks import visible  # noqa: E402
 from keep_replay import snapshot  # noqa: E402
-from keep_run import LINKED, ignored  # noqa: E402
+from keep_run import LINKED, ignored, the_sandbox  # noqa: E402
 from keep_store import KEEP, KeepError, Local, Store, digest, find_root, git, slug, title  # noqa: E402
-from keep_trust import settings_trusted  # noqa: E402
+from keep_trust import lines_of, settings_trusted  # noqa: E402
+from keep_user import tell  # noqa: E402
 
 BUDGET_S = 20  # for the replay; `budget` in the settings changes it, up to what hooks.json allows the hook
 LONGEST_S = 90
@@ -44,7 +46,8 @@ PROMPT_SIZE = 100_000
 KEPT_S = 14 * 24 * 3600  # how long the state of a session stays
 NO_BUILD = "the project still does not build, so none of its recorded behaviour was checked"
 NO_RECORD = "nothing was checked, as the record cannot be used"
-UNCHECKED = (LATE, NO_BUILD, NO_RECORD)  # said at every stop: silence would mean that nothing broke
+GOOD = 20  # states of the project in which everything ran and nothing was broken
+ASKED = ("unmet:", "open:")  # what a request asks for and was never there is told once
 MADE_BY_MACHINE = re.compile(r"\s*<(?:task-notification|system-reminder|local-command|command-name|wake\b)")
 FAILURES = (AttributeError, KeepError, LookupError, OSError, RuntimeError, TypeError, ValueError,
             subprocess.SubprocessError)
@@ -81,25 +84,30 @@ def on_prompt(hook_input: dict) -> int:
         return 0
     store = Store(root)
     lines = []
-    if text.strip() and not MADE_BY_MACHINE.match(text):
+    name = session_state(hook_input, root)
+    state = store.state(name)
+    of_user = bool(text.strip()) and not MADE_BY_MACHINE.match(text)
+    if state and not of_user:
+        return 0
+    if of_user:
         said = store.state("prompts").get("said", [])
         again = any(one["text"] == text[:PROMPT_SIZE] for one in said)
         store.save_state("prompts", {"said": [*said, {"text": text[:PROMPT_SIZE], "when": time.time()}][-PROMPTS:]})
         if store.settings.get("learn_prompts") and settings_trusted(store) and not again:
             lines = entered(store, text)
-    name = session_state(hook_input, root)
-    state = store.state(name)
+    # taken after the request was entered, which is no change the agent made
+    tree = tree_of(root)
     if not state:
         forget_old(store)
         behaviours = count(len(store.active()), "behaviour")
         lines.insert(0, f"This project keeps a record of what it already does right ({KEEP}, {behaviours}). "
                         "`nonslop keep check` replays it and shows only what changed.")
-    # taken after the request was entered, which is no change the agent made
-    tree = tree_of(root)
+        state = {"start": tree}  # never moved: a turn that was broken off may have left something broken
     if tree != state.get("judged"):  # changed between the turns, perhaps repaired: a break from here on is a new one
-        state["let_go"] = {}
-    store.save_state(name, {**state, "began": tree, "fine": "", "sent": [], "broken": [],
-                            "files": store.files(), "branch": store.on_branch("")})
+        state |= {"let_go": {}, "told_at": ""}
+    if state.get("branch") != (branch := store.on_branch("")):
+        state |= {"files": store.files(), "branch": branch}
+    store.save_state(name, {**state, "began": tree, "sent": [], "broken": []})
     if lines:
         print(shown("\n".join(lines)))
     return 0
@@ -118,6 +126,8 @@ def entered(store: Store, text: str) -> list[str]:
     if report["changed"]:
         line += f" It changes {count(len(report['changed']), 'recorded behaviour')}: " + "; ".join(
             title(store.checks[one]) for one in report["changed"][:4]) + "."
+    tell(store, f"the text of your message is now in {KEEP}/requests/{name}.toml, which is committed with the project "
+                "(setting `learn_prompts`)")
     return [line]
 
 
@@ -158,51 +168,74 @@ def on_stop(hook_input: dict) -> int:
     local = Local(root)  # readable when the record is not
     name = session_state(hook_input, root)
     state = local.state(name)
-    if tree in (state.get("began"), state.get("fine")):
-        return finish(local, [])
+    once = []
+    if state.get("branch") == local.on_branch("") and (edited := local.by_hand(state["files"])):
+        once.append("changed without a keep command, by hand or by a merge: " + ", ".join(edited))
+        state["files"] = local.files()
+        local.save_state(name, state)
+    now = digest([tree, local.files(), sorted(lines_of(local)), bool(the_sandbox())])
+    good = local.state("good").get("states", [])
+    if now in good:
+        if state.get("told_at"):  # what was broken works again, so breaking it once more is a new break
+            local.save_state(name, {**state, "let_go": {}, "told_at": "", "sent": []})
+        return finish(local, once)
+    if now == state.get("told_at") and (tree == state.get("began") or not state["late"]):  # nothing to learn from
+        return finish(local, once + state["always"])                                       # another replay
+    unchanged = tree in (state.get("start"), state.get("began"))
     let_go = state.get("let_go", {})
     try:
-        text, broken, told, let_go = look(Store(root), let_go)
+        seen = look(Store(root), let_go, new_examples=not unchanged)
     except KeepError as error:
-        text, broken, told = f"The record of what this project does cannot be used: {error}\n", {"settings": str(error)}, []
+        seen = Look(f"The record of what this project does cannot be used: {error}\n", {"settings": str(error)})
         if let_go.get("settings") == str(error):
-            broken, told = {}, [f"{NO_RECORD}: {error}"]
-    state |= {"judged": tree, "let_go": let_go}
-    if state.get("branch") == local.on_branch("") and (edited := local.by_hand(state["files"])):
-        told.append("changed without a keep command, by hand or by a merge: " + ", ".join(edited))
-    sent, before = state.get("sent", []), state.get("broken", [])
-    if broken and tree not in sent and before.count(sorted(broken)) < SENT_BACK and len(sent) < SENT_BACK_IN_ALL:
+            seen = Look(always=[f"{NO_RECORD}: {error}"], let_go=let_go)
+    state |= {"judged": tree, "let_go": seen.let_go}
+    sent, before, broken = state.get("sent", []), state.get("broken", []), seen.broken
+    if broken and tree != state.get("start") and tree not in sent and (
+            before.count(sorted(broken)) < SENT_BACK and len(sent) < SENT_BACK_IN_ALL):
         # saved first: an agent sent back by a hook that cannot remember it would never get to stop
         local.save_state(name, {**state, "sent": [*sent, tree], "broken": [*before, sorted(broken)]})
-        print(shown(f"nonslop keep: {text}"), file=sys.stderr)
+        print(shown(f"nonslop keep: {seen.text}"), file=sys.stderr)
         return 2
-    fresh = [line for line in told if line.startswith(UNCHECKED) or line not in state.get("said", [])]
-    state |= {"said": [*state.get("said", []), *fresh][-50:]}
-    if broken:
-        state["let_go"] = {**let_go, **broken}
-        fresh.insert(0, f"the agent ended with {count(len(broken), 'recorded behaviour')} changed; `nonslop keep check` "
-                        "shows them")
-    elif not any(line.startswith(UNCHECKED) for line in told):
-        state["fine"] = tree
-    local.save_state(name, state)
-    return finish(local, fresh)
+    once += [line for line in seen.once if line not in state.get("said", [])]
+    state |= {"said": [*state.get("said", []), *once][-50:], "let_go": {**seen.let_go, **broken}}
+    always = list(seen.always)
+    if still := [mark for mark in state["let_go"] if mark not in ("build", "settings") and not mark.startswith(ASKED)]:
+        always.insert(0, f"{count(len(still), 'recorded behaviour')} changed and not repaired or accepted; `nonslop "
+                         "keep check` shows them")
+    if broken.keys() & {"build", "settings"}:
+        always.append(NO_BUILD if "build" in broken else f"{NO_RECORD}: {broken['settings']}")
+    if not always:  # the only way for a state to become one that is not looked at again
+        local.save_state("good", {"states": [*good, now][-GOOD:]})
+    local.save_state(name, {**state, "told_at": now, "always": always, "late": seen.late})
+    return finish(local, once + always)
 
 
-def look(store: Store, let_go: dict[str, str]) -> tuple[str, dict[str, str], list[str], dict[str, str]]:
-    """Replays the record. What to send the agent back with, a mark for each thing in it, lines for the user, and what
-    is left of `let_go`. The agent was let go with that before in this session, so it is left out as long as it stays
-    the same. Once it works again it is forgotten, and breaking it a second time is a new break."""
+@dataclass
+class Look:
+    text: str = ""  # to send the agent back with
+    broken: dict[str, str] = field(default_factory=dict)  # a mark for each thing in `text`
+    once: list[str] = field(default_factory=list)  # lines for the user
+    always: list[str] = field(default_factory=list)  # the ones to repeat at every stop, as silence means that all is well
+    let_go: dict[str, str] = field(default_factory=dict)
+    late: bool = False
+
+
+def look(store: Store, let_go: dict[str, str], *, new_examples: bool) -> Look:
+    """Replays the record. The agent was let go with `let_go` before in this session, so that is left out of the text as
+    long as it stays the same. Once it works again it is forgotten, and breaking it a second time is a new break.
+    `new_examples` says whether an example that was never met is worth sending the agent back for."""
     if not store.checks and not store.requests and not store.broken:
-        return "", {}, [], {}
+        return Look()
     report = replay(store, budget=min(store.settings.get("budget", BUDGET_S), LONGEST_S))
+    always = [line for line in [not_run(store, report)[1]] if line]
     now = {one["id"]: lost(group["found"]) for group in report["groups"] for one in group["checks"]}
     now |= dict.fromkeys(report["unreadable"], "unreadable")
     if report["build"]:  # times and sizes in what it says can differ on every run
         now["build"] = digest(re.sub(r"\d+", "", report["build"]))[:16]
-    not_run = store.checks.keys() if report["build"] else {*report["late"], *report["skipped"]}
-    let_go = {name: mark for name, mark in let_go.items() if now.get(name) == mark or name in not_run}
+    unknown = store.checks.keys() if report["build"] else {*report["late"], *report["skipped"]}
+    let_go = {name: mark for name, mark in let_go.items() if now.get(name) == mark or name in unknown}
     marks = {}
-    told = []
     groups = []
     for group in report["groups"]:
         new = {one["id"]: now[one["id"]] for one in group["checks"]}
@@ -212,7 +245,7 @@ def look(store: Store, let_go: dict[str, str]) -> tuple[str, dict[str, str], lis
     report["groups"] = groups
     if "build" in let_go:
         report["build"] = ""
-        told.append(NO_BUILD)
+        always.append(NO_BUILD)
     elif report["build"]:
         marks["build"] = now["build"]
     report["unreadable"] = [text for text in report["unreadable"] if text not in let_go]
@@ -224,19 +257,19 @@ def look(store: Store, let_go: dict[str, str]) -> tuple[str, dict[str, str], lis
     ledger = store.on_branch("told")
     known = {name: mark for state in [*store.merged("told"), store.state(ledger)] for name, mark in state.items()}
     fresh = {f"unmet:{one['id']}": stated_mark(store.checks[one["id"]])
-             for one in report["unmet"] if not one["cannot_run"]}
+             for one in report["unmet"] if new_examples and not one["cannot_run"]}
     fresh = {name: mark for name, mark in fresh.items() if known.get(name) != mark}
     report["unmet"] = [one for one in report["unmet"] if one["cannot_run"] or f"unmet:{one['id']}" in fresh]
     if unmet := unmet_text(report):
         text += f"{unmet}Meet them, or say in your report why not. This is said once.\n"
-    if store.settings.get("ask_for_checks"):
+    if store.settings.get("ask_for_checks") and new_examples:
         missing = {name: one for name, one in store.unproven().items() if f"open:{name}" not in known}
         if missing:
             text += "\n".join(missing_lines(store, missing)) + "\nThis is said once.\n"
             fresh |= dict.fromkeys((f"open:{name}" for name in missing), "told")
     if fresh:
         store.save_state(ledger, {**known, **fresh})
-    return text, marks | fresh, told + notes(store, {**report, "met": []}, agent=False), let_go
+    return Look(text, marks | fresh, notes({**report, "met": []}), always, let_go, bool(report["late"]))
 
 
 def lost(found: list[dict]) -> str:
