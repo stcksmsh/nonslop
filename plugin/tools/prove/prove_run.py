@@ -1,24 +1,29 @@
 """Runs proofs. This program decides whether one shows its bug, from what it prints and how it ends; no model does.
 
 A proof prints a line that starts with NONSLOP-BUG and fails when it meets the bug, or NONSLOP-OK and succeeds when the
-code does the right thing. Anything else, such as a missing module or a mistake in the proof itself, shows nothing.
+code does the right thing. Anything else, such as a missing module or a mistake in the proof itself, shows nothing. Nor
+does a proof that changes the project's files, or one that never ran the code at fault.
 """
 import importlib
 import os
 import re
+import secrets
 import shlex
 import sys
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import NamedTuple
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "sandbox")]
 
 import prove_stack
+import prove_trace
 from prove_stack import Stack, Step
 from prove_store import Meter, digest, read_json, write_json
+from prove_target import LOCKS
 
 sandbox = importlib.import_module("sandbox")
 
@@ -68,9 +73,16 @@ class Proof:
     timeout: int = 120
 
 
+class Run(NamedTuple):
+    verdict: str  # as `verdict` gives it, or changed when the proof changed the project
+    output: str
+    changed: list[str]  # files of the project that the proof changed
+    seen: bool  # the marked code ran
+
+
 @dataclass
 class Outcome:
-    result: str  # proven, new-code, both, flaky, not-shown, unusable
+    result: str  # proven, new-code, both, flaky, not-shown, not-comparable, unusable
     why: str  # one or more sentences for the next attempt
     head: str = ""
     base: str = ""
@@ -99,7 +111,7 @@ def read_proof(reply: dict, trees: list[Path]) -> tuple[Proof | None, str]:
         if not parts or Path(name).is_absolute() or ".." in parts or ".git" in parts:
             return None, f"the file path {name!r} is not inside the project"
         if any(os.path.lexists(tree / name) for tree in trees):
-            return None, f"{name} is a file of the project; a proof may only add new files"
+            return None, f"{name} is there already; a proof may only add new files"
     seconds = reply.get("timeout_seconds")
     return Proof(files, command, min(max(int(seconds), 10), MOST_SECONDS) if isinstance(seconds, int | float) else 120), ""
 
@@ -130,7 +142,7 @@ class Bench:
         self.folder, self.runs, self.view, self.meter, self.say = folder / "bench", folder / "runs", view, meter, say
         self.stacks, self.allow_hosts = stacks, allow_hosts
         self.notes: list[str] = []
-        self.failed: list[dict] = []  # installation steps that failed: side, stack, title, output
+        self.failed: list[dict] = []  # installation steps that failed, each with its side, stack, title and output
         self.runs_made = 0
         self._turns = threading.Semaphore(max(1, (os.cpu_count() or 2) // 2))
         self._images: dict[str, str | None] = {}
@@ -140,6 +152,10 @@ class Bench:
     @property
     def trees(self) -> list[Path]:
         return [self.view / "head", self.view / "base"]
+
+    @property
+    def installed(self) -> list[Path]:
+        return [self.folder / "head", self.folder / "base"]
 
     def _image(self, stack: Stack | None) -> str | None:
         """The container image, for Docker: the user's choice, or the stack's, or a general one when that is missing."""
@@ -180,7 +196,7 @@ class Bench:
             return True
         output = excerpt(clean(done.out + "\n" + done.err), 3000)
         self.failed.append({"side": side, "label": stack.label, "title": step.title, "script": step.script,
-                            "network": step.network, "output": output})
+                            "network": step.network, "compiles": step.compiles, "output": output})
         end = "ran out of time" if done.timed_out else f"failed with code {done.code}"
         lines = [line.strip()[:200] for line in reversed(output.splitlines()) if line.strip()] or ["it printed nothing"]
         note = f"{what[0].upper()}{what[1:]} {end}: {next(filter(COMPLAINT.search, lines), lines[0])}"
@@ -198,7 +214,9 @@ class Bench:
         kept = read_json(ready)
         if kept and kept["hosts"] == list(self.allow_hosts):
             self.notes, self.failed = kept["notes"], kept["failed"]
-            return
+            if not any(self.one_sided(stack) for stack in self.stacks["head"]):
+                return
+            self.notes, self.failed = [], []  # what failed for one version only may work this time
         self.clear()
         for side in ("base", "head"):
             sandbox.copy_tree(self.view / side, self.folder / side)
@@ -219,6 +237,23 @@ class Bench:
         sandbox.remove_tree(self.folder)
         self.folder.mkdir(parents=True)
 
+    def one_sided(self, stack: Stack | None) -> str:
+        """Why the two versions cannot be compared: an installation that worked for one of them only. Empty when they can.
+
+        A step that builds the project's own code is not meant: there the change itself can be the reason.
+        """
+        failed = {side: self._failed(side, stack, compiles=False) for side in ("base", "head")}
+        for side, other in (("base", "head"), ("head", "base")):
+            if only := sorted(failed[side] - failed[other]):
+                old = side == "base"
+                return (f"{', '.join(only)} failed for the {'old' if old else 'new'} version and not for the "
+                        f"{'new' if old else 'old'} one, so what differs between them may come from that and not from the code.")
+        return ""
+
+    def _failed(self, side: str, stack: Stack | None, *, compiles: bool) -> set[str]:
+        return {step["title"] for step in self.failed
+                if stack and (step["side"], step["label"], step["compiles"]) == (side, stack.label, compiles)}
+
     def programs(self, stack: Stack | None) -> str:
         """Which common programs a proof can use, with their versions where that is cheap to ask."""
         image = self._image(stack)
@@ -231,20 +266,32 @@ class Bench:
 
     # ---- proofs ----
 
-    def _run(self, side: str, proof: Proof, stack: Stack | None, attempt: int, fix: dict[str, str]) -> tuple[str, str]:
-        """The verdict of one run and its output. Runs already made for this review are not repeated."""
-        kept = self.runs / f"{digest(side, proof.files, proof.command, proof.timeout, attempt, fix, self.allow_hosts)}.json"
+    def _run(self, side: str, proof: Proof, stack: Stack | None, attempt: int, other: dict[str, str],
+             sign: str = "prove-no-sign") -> Run:
+        """One run, with `other` in place of the project's files of those names. Runs already made are not repeated."""
+        installed = [(step["side"], step["label"], step["title"]) for step in self.failed]
+        kept = self.runs / (digest(side, proof.files, proof.command, proof.timeout, attempt, other, self.allow_hosts, sign,
+                                   installed) + ".json")
         if found := read_json(kept):
-            return found["verdict"], found["output"]
-        done = self._box(side, prove_stack.wrapped(proof.command), stack, proof.timeout, discard=True,
-                         files=proof.files | fix)
+            return Run(**found)
+        word = secrets.token_hex(8)  # the proof cannot print this by chance
+        done = self._box(side, prove_stack.wrapped(proof.command, sign, word), stack, proof.timeout, discard=True,
+                         files=proof.files | other)
         self.runs_made += 1
-        output = clean(done.out + ("\n" + done.err if done.err.strip() else ""))
+        ours = [line.removeprefix(word)[1:] for line in done.out.splitlines() if line.startswith(word)]
+        said = "\n".join(line for line in done.out.split("\n") if not line.startswith(word)).rstrip("\n")
+        output = clean(said + ("\n" + done.err if done.err.strip() else ""))
+        # Only what the project keeps: running it may well build things or renew a lock file.
+        names = {line.split(" ./", 1)[1] for line in ours if " ./" in line}
+        changed = sorted(name for name in names if (self.view / side / name).is_file() and not LOCKS.search(name))
         result = verdict(done.code, output, done.timed_out)
+        if result in ("bug", "ok") and (changed or "end" not in ours):
+            result = "changed" if changed else "invalid"
         end = f"stopped after {proof.timeout} seconds" if done.timed_out else f"exit code {done.code}"
-        output = f"{excerpt(output, 6000)}\n[{end}]".lstrip("\n")
-        write_json(kept, {"verdict": result, "output": output})
-        return result, output
+        run = Run(result, f"{excerpt(output, 6000)}\n[{end}]".lstrip("\n"), changed,
+                  sign in ours or re.search(rf"^\s*{sign}\s*$", output, re.MULTILINE) is not None)
+        write_json(kept, run._asdict())
+        return run
 
     def check(self, proof: Proof, stack: Stack | None, edits: list[dict]) -> Outcome:
         """Runs a proof on the new and the old version, twice each, and with its fix when there is one."""
@@ -259,30 +306,40 @@ class Bench:
         return outcome
 
     def _compare(self, proof: Proof, stack: Stack | None, fix: dict[str, str]) -> Outcome:
-        head, head_output = self._run("head", proof, stack, 1, {})
+        def edits(run: Run) -> str:
+            return (f"The proof changed {', '.join(run.changed[:5])}, which the project already has. It has to show what the "
+                    "project's own code does, as it is in each version: change nothing, and put what you need in new files.")
+
+        head, head_output, *_ = first = self._run("head", proof, stack, 1, {})
         if head != "bug":
             why = {"ok": "On the new version the proof printed NONSLOP-OK: the code did the right thing.",
+                   "changed": edits(first),
                    "timeout": f"On the new version the proof did not end within {proof.timeout} seconds. If the bug is a hang, "
                               "the proof itself has to limit the time of that step and report it.",
                    "invalid": "On the new version the proof did not work: it must print exactly one kind of marker line, and "
                               "exit with a code other than 0 after NONSLOP-BUG and with 0 after NONSLOP-OK."}[head]
             return Outcome("not-shown", why, head_output)
-        base, base_output = self._run("base", proof, stack, 1, {})
+        base, base_output, *_ = second = self._run("base", proof, stack, 1, {})
+        if base == "changed":
+            return Outcome("not-shown", edits(second), head_output, base_output)
         if base == "bug":
             return Outcome("both", "The old version has the same fault, so this change did not bring it in.", head_output,
                            base_output)
-        runs = [self._run("head", proof, stack, 2, {})[0] == "bug"]
+        runs = [self._run("head", proof, stack, 2, {}).verdict == "bug"]
         if base == "ok":
-            runs.append(self._run("base", proof, stack, 2, {})[0] == "ok")
+            runs.append(self._run("base", proof, stack, 2, {}).verdict == "ok")
         if not all(runs):
             return Outcome("flaky", "Run a second time, the proof gave another result. It must not depend on timing, order, "
                                     "ports or chance.", head_output, base_output)
-        fixed = bool(fix) and all(self._run("head", proof, stack, attempt, fix)[0] == "ok" for attempt in (1, 2))
-        note = "" if fixed or not fix else "the proof does not pass with it: " + self._run("head", proof, stack, 1, fix)[1][-1500:]
+        fixed = bool(fix) and all(self._run("head", proof, stack, attempt, fix).verdict == "ok" for attempt in (1, 2))
+        note = "" if fixed or not fix else "the proof does not pass with it: " + self._run("head", proof, stack, 1, fix).output[-1500:]
         kept = fix if fixed else {}
         if base == "ok":
             return Outcome("proven", "It fails on the new version and passes on the old one, twice each.", head_output,
                            base_output, kept, note)
+        if fixed and self._failed("base", stack, compiles=True) - self._failed("head", stack, compiles=True):
+            return Outcome("not-comparable", "It fails on the new version and passes with the fix, but the old version does not "
+                           "build, so nothing tells whether this change brought the bug in.", head_output, base_output)
         if fixed:
             return Outcome("new-code", "It fails on the new version and passes with the fix, twice each. The old version "
                                        "cannot run it.", head_output, base_output, kept)
@@ -293,4 +350,39 @@ class Bench:
 
     def passes_with(self, proof: Proof, stack: Stack | None, fix: dict[str, str]) -> bool:
         """Whether another bug's fix makes this proof pass too, which makes the two one bug."""
-        return not set(fix) & set(proof.files) and self._run("head", proof, stack, 1, fix)[0] == "ok"
+        return not set(fix) & set(proof.files) and self._run("head", proof, stack, 1, fix).verdict == "ok"
+
+    def evidence(self, proof: Proof, stack: Stack | None, name: str, line: int, lines: set[int]) -> tuple[str, str]:
+        """Whether a proof that shows its bug ran the code at `line`, or in a function that holds one of `lines`.
+
+        Two empty strings when it did. Else the weaker result it gets, and why.
+        """
+        source = self.view / "head" / name
+        here = source.is_file()
+        source = source.resolve() if here else (self.view / "base" / name).resolve()  # files cannot be put in place of a link
+        side = "head" if here else "base"
+        name = str(source.relative_to((self.view / side).resolve()))
+        text = source.read_bytes().decode("utf-8", "replace")
+        ends = "bug" if here else "ok"  # what the proof says as long as it does not notice the file
+
+        def notices(content: str) -> bool:
+            return self._run(side, proof, stack, 1, {name: content}).verdict != ends
+
+        broken = self._failed("head", stack, compiles=True) - self._failed("base", stack, compiles=True)
+        if here and (broken or not prove_trace.parses(text, name)):
+            return "", ""  # code that cannot be loaded is the bug, so none of it can run
+        inside = prove_trace.traced(text, name, {line}, "") is not None
+        if here:
+            sign = "prove" + digest(text, proof.files, proof.command, line, sorted(lines))[:12]
+            marked = prove_trace.traced(text, name, lines | {line}, sign) if inside else prove_trace.loaded(text, name, sign)
+            if marked and self._run("head", proof, stack, 1, {name: marked}, sign).seen:
+                return "", ""
+        if notices(prove_trace.spoiled(text)):
+            if not here or not inside and Path(name).suffix.lower() not in prove_trace.UNMARKED:
+                return "", ""
+            return "unseen", (f"The proof fails as wanted, but nothing shows that it ran the code at {name}:{line}. It has to call "
+                              "that code and look at what it does.")
+        if notices(""):
+            return "unseen", f"The proof says the same when {name} cannot be loaded at all, so it may only have looked at its text."
+        return "not-shown", (f"The proof says the same whatever is in {name}, so it does not depend on that code. It has to run "
+                             f"the code at {name}:{line} and look at what it does.")

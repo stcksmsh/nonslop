@@ -9,7 +9,7 @@ import re
 import shlex
 import tomllib
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 # Before every command. An install script puts what later commands need into ~/.prove-env.
@@ -57,6 +57,7 @@ class Step:
     script: str
     network: bool = True
     minutes: int = 15
+    compiles: bool = False  # builds the project's own code, so the change itself may be what makes it fail
 
 
 @dataclass
@@ -78,8 +79,25 @@ def shell(script: str) -> list[str]:
     return ["sh", "-c", SHELL + HOME_ENV + script]
 
 
-def wrapped(cmd: list[str]) -> list[str]:
-    return ["sh", "-c", SHELL + HOME_ENV + 'exec "$@"', "sh", *cmd]
+# A proof's command between two looks at the project's files. @WORD@ begins each line that is not the proof's own.
+# The time of a file's last change cannot be set back, so a file that was changed and restored shows as well.
+WATCHED = r"""look() { find . \( -name node_modules -o -name .git -o -name target \) -prune -o -type f -exec stat -c '%z %n' {} +; }
+rm -f /tmp/@SIGN@
+before=$(look)
+"$@"
+code=$?
+echo
+after=$(look)
+printf '%s\n' "$before" "$after" "$after" | sort | uniq -u | sed 's/^/@WORD@ /'
+[ ! -e /tmp/@SIGN@ ] || echo '@WORD@ @SIGN@'
+echo '@WORD@ end'
+exit $code"""
+
+
+def wrapped(cmd: list[str], sign: str, word: str) -> list[str]:
+    """A proof's command, and after it lines that begin with `word`: each file of the project that the command changed,
+    `sign` when there is a file of that name in /tmp, and "end"."""
+    return ["sh", "-c", SHELL + HOME_ENV + WATCHED.replace("@SIGN@", sign).replace("@WORD@", word), "sh", *cmd]
 
 
 def _text(path: Path) -> str:
@@ -251,7 +269,7 @@ def _go(root: Path) -> tuple[str, list[Step], str]:
     wanted = re.search(r"^go (\d+\.\d+)", _text(root / "go.mod"), re.MULTILINE)
     image = f"golang:{wanted[1]}" if wanted and int(wanted[1].split(".")[1]) > 21 else "golang:1"
     return (image, [Step("downloading Go modules", "go mod download"),
-                    Step("compiling Go packages", "go test -run '^$' ./...", network=False, minutes=10)],
+                    Step("compiling Go packages", "go test -run '^$' ./...", network=False, minutes=10, compiles=True)],
             "Modules are downloaded. A new _test.go file next to the code can use its unexported names: "
             "`go test -count=1 -v -run '^TestProof$' ./pkg`. Print with fmt.Println, not t.Log, which adds a prefix.")
 
@@ -265,7 +283,7 @@ def _rust(root: Path) -> tuple[str, list[Step], str]:
               'echo "export RUSTUP_TOOLCHAIN=$chosen" >> "$HOME/.prove-env"; . "$HOME/.prove-env"; }\n')
     return (image, [Step("downloading Rust crates", usable + "cargo fetch --locked || cargo fetch"),
                     Step("compiling Rust crates", "cargo test --no-run --offline --workspace || cargo test --no-run --offline",
-                         network=False)],
+                         network=False, compiles=True)],
             "Crates are downloaded; add --offline to every cargo command. A new file tests/proof.rs of the crate can use its "
             "public items: `cargo test --offline -p <crate> --test proof -- --nocapture --test-threads=1`. Private items need "
             "a test module inside the file itself, which a proof may not change; reach them through public ones. Start "
@@ -376,7 +394,7 @@ def detect(top: Path, changed: list[str]) -> tuple[list[Stack], list[str]]:
                 where = str(root.relative_to(top))
                 inside = "" if where == "." else f"cd {shlex.quote(where)} || exit 1\n"
                 found[key] = Stack(kind.language, where, image,
-                                   [Step(s.title, inside + s.script, s.network, s.minutes) for s in steps], how, kind.suffixes)
+                                   [replace(step, script=inside + step.script) for step in steps], how, kind.suffixes)
             found[key].files += name.endswith(kind.suffixes)
     stacks = sorted(found.values(), key=lambda stack: -stack.files)
     if any(stack.files for stack in stacks):

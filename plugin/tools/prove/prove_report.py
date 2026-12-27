@@ -38,7 +38,7 @@ def _diff(claim: Claim, view: Path) -> str:
 
 def _finding(claim: Claim, target: Target, view: Path) -> dict:
     shown = claim.result in SHOWN
-    outcome, proof = (claim.outcome, claim.proof) if shown else (None, None)
+    outcome, proof = (claim.outcome, claim.proof) if shown or claim.result == "unseen" else (None, None)
     found = {"id": digest(target.name, claim.file, claim.title)[:8], "title": claim.title, "severity": claim.severity,
              "file": claim.file, "line": claim.line, "end_line": claim.end_line, "why": claim.why,
              "proof": {"files": proof.files if proof else {}, "command": proof.command if proof else [],
@@ -93,7 +93,8 @@ def _length(seconds: float) -> str:
 def _tally(report: dict) -> str:
     counts, total = report["counts"], sum(report["counts"].values())
     names = {"proven": "proven", "new-code": "shown in new code", "refuted": "found wrong or intended", "both": "in the old version too",
-             "duplicate": "the same as another", "not-tried": "not tried"}
+             "duplicate": "the same as another", "not-comparable": "in a project that could not be installed or built for one version",
+             "not-tried": "not tried"}
     parts = [f"{counts[name]} {text}" for name, text in names.items() if counts.get(name)]
     rest = sum(number for name, number in counts.items() if name not in names)
     parts += [f"{rest} could not be shown"] if rest else []

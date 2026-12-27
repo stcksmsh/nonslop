@@ -44,7 +44,7 @@ class Claim:
     why: str
     how: str = ""
     angles: list[str] = field(default_factory=list)
-    # proven, new-code, both, flaky, not-shown, unusable, refuted, cannot, not-tried
+    # proven, new-code, unseen, both, flaky, not-shown, not-comparable, unusable, refuted, cannot, not-tried
     result: str = "not-tried"
     reason: str = ""
     listed: bool = False  # strong enough to name although nothing shows it
@@ -81,6 +81,10 @@ class Review:
         self.say, self.depth, self.jobs = say, DEPTHS[depth], jobs
         self.claims: list[Claim] = []
         self.notes: list[str] = []
+        if skipped := [file.path for file in files if file.generated]:
+            more = f" and {len(skipped) - 20} more" if len(skipped) > 20 else ""
+            self.notes.append("Not read line by line, because their names say they are generated or they are binary: "
+                              f"{', '.join(skipped[:20])}{more}")
         self.readers = 1
         self.about = self._about()
 
@@ -275,6 +279,10 @@ class Review:
         # With its number, as two parts of one name would close each other.
         part = f"the proof of possible bug {self.claims.index(claim) + 1}, \"{claim.title}\" ({claim.where})"
         stack = prove_stack.for_file(self.bench.stacks["head"], claim.file)
+        if why := self.bench.one_sided(stack):
+            claim.result, claim.reason = "not-comparable", why
+            self.meter.leave_open(f"the {stack.label if stack else ''} code", f"{why} The same command installs again")
+            return
         self.say(f"trying to show: {claim.title}")
         task = (f"{self.about}\n\nYour task: {ask.PROVE}\n\n{self._surroundings(stack)}\n\n<claim>\n{claim.text()}\n</claim>")
         history: list[str] = []
@@ -293,13 +301,21 @@ class Review:
                 claim.reason = clean(str(reply.get("reason") or ""))
                 break
             self._correct(claim, reply.get("corrected"))
-            proof, wrong = read_proof(reply, self.bench.trees)
+            proof, wrong = read_proof(reply, [*self.bench.trees, *self.bench.installed])
             if proof is None:
                 claim.result, claim.reason = "unusable", f"The proof could not be run: {wrong}."
                 history.append(f"Your proof was not run: {wrong}.")
                 continue
             outcome = self.bench.check(proof, stack, reply.get("fix") or [])
             claim.result, claim.reason, claim.proof, claim.outcome = outcome.result, outcome.why, proof, outcome
+            if outcome.result in ("proven", "new-code"):
+                weaker, why = self.bench.evidence(proof, stack, claim.file, claim.line, self._changed_lines(claim.file))
+                if weaker:
+                    claim.result = outcome.result = weaker
+                    claim.reason = outcome.why = why
+            if outcome.result == "not-comparable":
+                self.meter.leave_open(part, outcome.why)
+                break
             if outcome.result in ("proven", "new-code"):
                 wrong = self._judge(claim, part)
                 if not wrong:
@@ -312,6 +328,19 @@ class Review:
                 history.append(self._feedback(proof, outcome))
             self.say(f"  attempt {turn} of {self.depth.rounds} did not show it: {claim.title}")
         self.say(f"{claim.result}: {claim.title}")
+
+    def _changed_lines(self, name: str) -> set[int]:
+        """The lines of the new version that the change added, and those next to where it took some away."""
+        lines, last = set(), 0
+        for row in next((file.text for file in self.files if file.path == name), "").split("\n"):
+            if start := re.match(r"@@ -\d+(?:,\d+)? \+(\d+)", row):
+                last = int(start[1]) - 1
+            elif row[7:8] == "-":
+                lines |= {last, last + 1}
+            elif row[7:8] in ("+", " ") and row[:6].strip().isdigit():
+                last = int(row[:6])
+                lines |= {last} if row[7:8] == "+" else set()
+        return lines
 
     def _next_try(self, part: str, task: str, history: list[str], news: str, session: str | None) -> model.Answer:
         options = {"cwd": self.view, "schema": ask.PROOF, "tools": READ}
@@ -395,7 +424,7 @@ class Review:
     def shortlist(self, most: int = 5) -> None:
         """Marks the few claims worth naming although no proof shows them."""
         open_ones = [claim for claim in self.claims if claim.severity != "low"
-                     and claim.result in ("cannot", "not-shown", "flaky", "unusable", "not-tried")]
+                     and claim.result in ("cannot", "not-shown", "unseen", "flaky", "not-comparable", "unusable", "not-tried")]
         if len(open_ones) > MOST_NAMED:
             self.notes.append(f"The last check of what could not be shown looked at the {MOST_NAMED} most serious of "
                               f"{len(open_ones)} possible bugs.")

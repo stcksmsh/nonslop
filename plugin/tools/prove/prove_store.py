@@ -151,10 +151,10 @@ class Meter:
             return self.stopping
         parts = [f"{part} ({why})" for part, why in self.unfinished.items()]
         more = f"; and {len(parts) - 6} more" if len(parts) > 6 else ""
-        open_parts = f"the model did not finish {'; '.join(parts[:6])}{more}" if parts else ""
+        open_parts = f"these parts have no full result: {'; '.join(parts[:6])}{more}" if parts else ""
         return "; ".join(filter(None, (self.used_up, open_parts)))
 
-    def _leave_open(self, part: str, why: str) -> None:
+    def leave_open(self, part: str, why: str) -> None:
         with self._change:
             self.unfinished[part] = why.strip().rstrip(".")
 
@@ -266,7 +266,7 @@ class Meter:
             self.finish(part)
             return model.Answer(**before["answer"])
         options = {"cwd": cwd, "tools": list(tools), "schema": schema, "max_turns": max_turns, "resume": resume}
-        self._leave_open(part, "it was cut off")
+        self.leave_open(part, "it was cut off")
         try:
             found = None
             if before and before["answer"]["session_id"]:
@@ -278,12 +278,12 @@ class Meter:
                 with suppress(model.ModelError):
                     answer, why = self._tried(stage, f"{wrong(answer)}\n{AGAIN}", most, options | {"resume": answer.session_id})
         except (model.ModelError, Stopped) as e:
-            self._leave_open(part, str(e))
+            self.leave_open(part, str(e))
             raise
         why = why or wrong(answer)
         write_json(kept, {"answer": asdict(answer), "unfinished": why})
         if why:
-            self._leave_open(part, why)
+            self.leave_open(part, why)
         else:
             self.finish(part)
         return answer

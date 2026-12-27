@@ -140,9 +140,10 @@ def flaky(work: Path) -> None:
         said = {"bug": (1, "NONSLOP-BUG"), "ok": (0, "NONSLOP-OK"), "broken": (1, "ImportError")}
         queue = {side: list(turns) for side, turns in script.items()}
 
-        def play(_cmd: list[str], workdir: Path, **_options):
+        def play(cmd: list[str], workdir: Path, **_options):
             code, out = said[queue[workdir.name].pop(0)]
-            return SimpleNamespace(code=code, out=out, err="", timed_out=False, refused_hosts=[])
+            end = next(line for line in cmd[2].split("\n") if line.endswith(" end'")).removeprefix("echo ").strip("'")
+            return SimpleNamespace(code=code, out=f"{out}\n{end}\n", err="", timed_out=False, refused_hosts=[], notes=())
 
         folder = work / name
         write(folder / "view", **{"head/a.py": "x\n", "base/a.py": "x\n"})
@@ -181,7 +182,7 @@ def targets(work: Path) -> None:
     check("the current branch against the default one", target.label == "work against main" and target.title == "Rework"
           and "Why it was done" in target.body, target)
     check("no links lead out here", prove_target.export(target, target.head, work / "head") == [])
-    files = {file.path: file for file in prove_target.changes(target, work / "head")}
+    files = {file.path: file for file in prove_target.changes(target)}
     check("every kind of change is seen", {name: file.status for name, file in files.items()} == {
         "a.py": "M", "gone.py": "D", "turns.txt": "T", "neu é.py": "R", "package-lock.json": "M", "pic.bin": "M", "z.py": "A"},
         {name: file.status for name, file in files.items()})

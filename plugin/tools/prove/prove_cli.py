@@ -120,7 +120,7 @@ def _view(target: prove_target.Target, folder: Path) -> Path:
 def review(args: argparse.Namespace, target: prove_target.Target, folder: Path, say: Callable[[str], None]) -> dict:
     backend, began = _check_tools(), time.monotonic()
     view = _view(target, folder)
-    files = prove_target.changes(target, view / "head")
+    files = prove_target.changes(target)
     if not files:
         raise Fatal("The two versions are the same, so there is nothing to review.")
     stacks = {}

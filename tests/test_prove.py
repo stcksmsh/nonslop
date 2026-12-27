@@ -152,12 +152,13 @@ class Play:
         self.env = os.environ | {"NONSLOP_MODEL_CMD": shlex.join([sys.executable, str(self.home / "fake.py")]),
                                  "XDG_CACHE_HOME": str(self.home / "cache"), "COLUMNS": "100"}
         self.env.pop("NONSLOP_MODEL", None)
+        self.program = PLUGIN / "tools" / "prove" / "prove_cli.py"
 
     def plan(self, **scenario) -> None:
         (self.home / "scenario.json").write_text(json.dumps({"read": {}, "prove": {}} | scenario))
 
     def argv(self, *args: str) -> list[str]:
-        return [sys.executable, str(PLUGIN / "tools" / "prove" / "prove_cli.py"), *args]
+        return [sys.executable, str(self.program), *args]
 
     def prove(self, *args: str, **env: str) -> subprocess.CompletedProcess:
         return subprocess.run(self.argv(*args), cwd=self.repo, env=self.env | env, capture_output=True, text=True, timeout=400,
@@ -395,6 +396,121 @@ def every_part(work: Path) -> None:
             check(f"not finished, and finished by the next run: {way}", fine, detail)
 
 
+INSTALL = """import sys
+from pathlib import Path
+sys.path[:0] = [{tools!r}]
+import prove_cli
+import prove_stack
+def detect(_top, _names):
+    step = prove_stack.Step("installing", Path({step!r}).read_text(), False)
+    return [prove_stack.Stack("Python", ".", "python:3", [step], "python3 p.py", (".py",))], []
+prove_stack.detect = detect
+sys.exit(prove_cli.cmd_prove(sys.argv[1:]))
+"""
+TOTAL = """import subprocess, sys
+done = subprocess.run([sys.executable, "-c", "import shop; shop.total(1)"], capture_output=True, text=True)
+if done.returncode:
+    print("NONSLOP-BUG: total() crashes:", done.stderr.strip().splitlines()[-1])
+    raise SystemExit(1)
+print("NONSLOP-OK: total works")
+"""
+
+
+def installs(work: Path) -> None:
+    """An installation that worked for one version only makes the two impossible to compare; it is never a bug."""
+    title, old = "total crashes", "def total(x):\n    import dep\n    return x\n"
+    fix = [{"file": "shop.py", "old": "    import dep\n", "new": ""}]
+    loud = proof(TOTAL.replace('print("NONSLOP-BUG', 'if "dep" not in done.stderr: raise SystemExit(3)\n    print("NONSLOP-BUG'),
+                 fix=fix)
+
+    def walk(name: str, step: str, tries: list[dict]) -> tuple[Play, dict]:
+        play = Play(work, name)
+        commit(play.repo, {"shop.py": old, "ver": "old\n"}, "Start")
+        commit(play.repo, {"shop.py": old.replace("return x", "return x + 0"), "ver": "new\n"}, "Tidy")
+        (play.home / "step.sh").write_text(step)
+        play.program = play.home / "wrap.py"
+        play.program.write_text(INSTALL.format(tools=str(PLUGIN / "tools" / "prove"), step=str(play.home / "step.sh")))
+        play.plan(read={"lines": [claim(title, 2)]}, prove={title: tries})
+        return play, play.report("HEAD~1..HEAD")
+
+    good = "echo X=1 > dep.py"
+    play, new = walk("new", f"grep -q old ver || exit 1; {good}", [proof(TOTAL)])
+    check("the new version's install failed: not proven, and why", set(results(new).values()) == {"not-comparable"} and title in results(new)
+          and "installing" in str(new["not_listed"]), new)
+    check("and the review is not finished", new["exit"] == 1 and new["complete"] is False and "install" in new["stopped"], new)
+    (play.home / "step.sh").write_text(good)
+    again = play.report("HEAD~1..HEAD")
+    check("the next run installs again and finishes", results(again) == {title: "not-shown"} and again["complete"] is True, again)
+    _, early = walk("old", f"grep -q new ver || exit 1; {good}", [loud])
+    check("the old version's install failed: an old bug does not become new code", results(early) == {title: "not-comparable"}
+          and early["complete"] is False, early)
+    _, both = walk("both", "exit 1", [proof(TOTAL)])
+    check("both failed: the versions are still alike", results(both) == {title: "both"}, both)
+
+
+def evidence(work: Path) -> None:
+    """A proof has to run the changed code as it is. Looking at its text, or changing it, shows nothing."""
+    play = Play(work, "evidence")
+    start = {"shop.py": OLD, "helper.py": "WORD = 'hi'\n", "rates.json": '{"tax": 20}\n', "run.sh": "echo 20\n"}
+    commit(play.repo, start, "Start")
+    git(play.repo, "rm", "-q", "helper.py")
+    commit(play.repo, {"shop.py": NEW, "rates.json": '{"tax": 2}\n', "run.sh": "echo 2\n"}, "Faster")
+    say = "\nif {}:\n    print('NONSLOP-BUG: it is so')\n    raise SystemExit(1)\nprint('NONSLOP-OK')\n"
+    sed = proof("import shop" + say.format("shop.share(4, 2) != 2"), command=[
+        "sh", "-c", "grep -q 'if not items' shop.py || sed -i 's|return total / people|return 0|' shop.py; python3 proof.py"])
+    wanted = {
+        "the command edits the code": (6, "shop.py", sed, "not-shown", "changed shop.py"),
+        "the proof edits the code": (6, "shop.py", proof(
+            "text = open('shop.py').read()\nif 'if not items' not in text:\n    open('shop.py', 'w').write(text.replace('total / people', '0'))\n"
+            "import shop" + say.format("shop.share(4, 2) != 2")), "not-shown", "changed shop.py"),
+        "the proof puts another file in place": (6, "shop.py", proof(
+            "import os\nif 'if not items' not in open('shop.py').read():\n    os.unlink('shop.py')\n"
+            "    print('NONSLOP-BUG')\n    raise SystemExit(1)\nprint('NONSLOP-OK')\n"), "not-shown", "changed shop.py"),
+        "the proof reads the text": (2, "shop.py", proof(
+            "text = open('shop.py').read()" + say.format("'if not items' not in text")), "not-shown", "does not depend"),
+        "the proof imports and reads": (2, "shop.py", proof(
+            "import shop\ntext = open('shop.py').read()" + say.format("'if not items' not in text")), "unseen", "shop.py:2"),
+        "the proof calls it": (2, "shop.py", proof(CRASH), "proven", ""),
+        "a value of a data file": (1, "rates.json", proof(
+            "import json\nrate = json.load(open('rates.json'))['tax']" + say.format("rate != 20")), "proven", ""),
+        "a file that is gone": (1, "helper.py", proof(
+            "try:\n    import helper\nexcept ImportError as e:\n    print('NONSLOP-BUG', e)\n    raise SystemExit(1)\n"
+            "print('NONSLOP-OK', helper.WORD)\n"), "proven", ""),
+        "a script": (1, "run.sh", proof(
+            "import subprocess\nsaid = subprocess.run(['sh', 'run.sh'], capture_output=True, text=True)\n"
+            "if said.returncode:\n    raise SystemExit(3)" + say.format("said.stdout.strip() != '20'")), "proven", ""),
+    }
+    play.plan(read={"lines": [claim(title, line, file) for title, (line, file, *_) in wanted.items()]},
+              groups=[[number] for number in range(1, len(wanted) + 1)],
+              prove={title: [tried] for title, (_, _, tried, _, _) in wanted.items()}, keep=["the proof imports and reads"])
+    report = play.report("HEAD~1..HEAD", "--max-cost", "40")
+    got = results(report)
+    reasons = {item["title"]: item.get("reason") or item["proof"]["reason"] for item in report["findings"] + report["not_listed"]
+               if "reason" in item or "proof" in item}
+    for title, (_, _, _, result, words) in wanted.items():
+        # Two claims of one place and one fix may be one bug; here every claim stands for itself.
+        check(f"{result}: {title}", got.get(title) == result and words in reasons.get(title, ""), (got.get(title), reasons.get(title)))
+    weak = next((item for item in report["findings"] if item["title"] == "the proof imports and reads"), None)
+    check("a weaker proof is unproven, and still shown to who wants to look", weak is not None
+          and weak["proof"]["status"] == "unproven" and "proof.py" in weak["proof"]["files"], weak)
+
+
+def everything_read(work: Path) -> None:
+    """The author of a change cannot switch the review off, and what is not read closely is named."""
+    play = Play(work, "all")
+    commit(play.repo, {"shop.py": OLD, "yarn.lock": "a\n"}, "Start")
+    big = {f"big{number}.py": f"MARK_{number} = 1\n" + "x = 1  # a long line to fill the page\n" * 1700 for number in range(10)}
+    commit(play.repo, {"shop.py": "# Code generated. DO NOT EDIT. @generated\n" + NEW, "yarn.lock": "b\n",
+                       ".gitattributes": "*.py binary -diff linguist-generated\n"} | big, "Faster")
+    play.plan()
+    report = play.report("HEAD~1..HEAD", "--depth", "quick", "--max-cost", "60")
+    seen = "".join(call["prompt"] for call in play.calls() if call["title"] == "lines")
+    check("a file that says it is generated is read like any other", "def last(items)" in seen, seen[-500:])
+    check("every part of a large change is read", all(f"MARK_{number} = 1" in seen for number in range(10))
+          and report["complete"] is True, (len(seen), report["log"]))
+    check("what is left out is named", any("yarn.lock" in note for note in report["notes"]), report["notes"])
+
+
 def hostile(work: Path) -> None:
     """A project that attacks whoever reviews it."""
     play = Play(work, "hostile")
@@ -484,6 +600,9 @@ def body(work: Path) -> None:
     limits(work)
     unanswered(work)
     every_part(work)
+    installs(work)
+    evidence(work)
+    everything_read(work)
     hostile(work)
     messages(work)
 
