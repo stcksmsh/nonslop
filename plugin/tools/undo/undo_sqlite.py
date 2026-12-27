@@ -10,6 +10,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 HEADER = b"SQLite format 3\0"
@@ -89,8 +90,15 @@ def write_live(path: str, data_path: str) -> None:
     connected applications see on their next read."""
     source = sqlite3.connect(uri(data_path, "ro") + "&immutable=1", uri=True)
     target = sqlite3.connect(uri(path, "rw"), uri=True, timeout=BUSY, isolation_level=None)
+    deadline = time.monotonic() + BUSY
+
+    def give_up(status: int, _remaining: int, _total: int) -> None:
+        # Python repeats the copy for as long as somebody holds the database, whatever the timeout says
+        if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) and time.monotonic() > deadline:
+            raise Locked("database is locked")
+
     try:
-        source.backup(target)
+        source.backup(target, progress=give_up)
         target.execute("SELECT count(*) FROM sqlite_master").fetchone()
     except sqlite3.OperationalError as error:
         raise Locked(str(error)) from error

@@ -85,7 +85,7 @@ def test_kill_in_restore(work: Path) -> None:
                       f"against before:\n{differences(new, now)}\nagainst after:\n{differences(old, now)}")
                 return
         check(f"kill -9 at {KILLS} moments of a restore: whole each time", cut_off + landed == KILLS)
-        check("and at least one was really cut off", cut_off > 0, (cut_off, landed))
+        check(f"and some were really cut off ({cut_off})", cut_off > 0, (cut_off, landed))
         left = [path for path in new if "nonslop-undo-stage" in path]
         check("nothing is left lying around", not left and not list(p.root.glob(".nonslop-undo-stage*")), left)
         p.undo("last")
@@ -111,7 +111,10 @@ def test_kill_in_checkpoint(work: Path) -> None:
         p.hook("stop", {"hook_event_name": "Stop"})
         check("the project was not touched", p.picture() == after, differences(after, p.picture()))
         p.undo(first)
-        check("an earlier step can still be undone", p.picture() == old, differences(old, p.picture()))
+        now = p.picture()
+        # The test wrote `noise` as a person would, and deleted it while a call was open: so the undo brings it back.
+        now.pop("noise", None)
+        check("an earlier step can still be undone", now == old, differences(old, now))
 
 
 def test_busy_edges(work: Path) -> None:
@@ -184,11 +187,26 @@ def inside_small_disks(work: Path) -> None:
         filler.write_bytes(bytes(8_500_000))
         before = p.picture()
         found = p.ask("undo", to=step)
-        check("disk full in a restore: it is said", "error" in found and "space" in found["error"], found)
+        check("disk full in a restore: it is said", "error" in found and "disk is too full" in found["error"], found)
         check("disk full in a restore: nothing changed", p.picture() == before, differences(before, p.picture()))
         filler.unlink()
         p.undo(step)
         check("disk full in a restore: works once there is room", len(list(p.root.glob("f?"))) == 6)
+    # one path that cannot be moved, found out only half way: a file with another one mounted over it
+    with Project(work, "stuck") as p:
+        for number in range(40):
+            p.write(f"f{number}", "old\n")
+        step = p.step("for f in f*; do echo new > $f; done; mkdir extra")
+        pinned = p.root / "f20"
+        subprocess.run(["mount", "--bind", str(pinned), str(pinned)], check=True)
+        before = p.picture()
+        found = p.ask("undo", to=step)
+        check("a path that cannot be replaced: it is said which", "f20" in found.get("error", ""), found)
+        check("a path that cannot be replaced: nothing changed", p.picture() == before,
+              differences(before, p.picture()))
+        subprocess.run(["umount", str(pinned)], check=True)
+        p.undo(step)
+        check("a path that cannot be replaced: works afterwards", p.read("f20") == "old\n")
     # the disk of the store fills up in a checkpoint
     with Project(work, "roomy") as p:
         p.home = small / "home"
