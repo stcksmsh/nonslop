@@ -50,7 +50,8 @@ def unfit(check: dict, runs: list[dict]) -> tuple[str, list[str]]:
                 return f"`{name}` crashes", ["+ " + last_line(seen.get("err") or seen.get("raises") or seen.get("reply", ""))]
             stated = step.get("shown", {})
             if not stated and seen.get("exit"):
-                return f"`{name}` ends with exit code {seen['exit']}", ["+ " + last_line(seen["err"] or seen["out"])]
+                return (f"`{name}` ends with exit code {seen['exit']}; if that is right, add it with "
+                        f"--expect-exit {seen['exit']}"), ["+ " + last_line(seen["err"] or seen["out"])]
         found = judge(check, run) if any("shown" in step for step in check["step"]) else []
         if found:
             return "the program gives something else", [line for one in found for line in one["lines"]]
