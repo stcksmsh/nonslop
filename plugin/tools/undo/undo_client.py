@@ -167,7 +167,7 @@ def spawn(root: str, store: str) -> None:
     if os.name == "nt":
         # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
         flags = {"creationflags": 0x00000008 | 0x00000200 | 0x08000000}
-    with open(os.path.join(store, "keeper.log"), "ab") as log:
+    with os.fdopen(os.open(os.path.join(store, "keeper.log"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "ab") as log:
         subprocess.Popen([sys.executable, os.path.join(HERE, "undo_keeper.py"), root, store], cwd=store,
                          stdin=subprocess.DEVNULL, stdout=log, stderr=log, close_fds=True, **flags)
 

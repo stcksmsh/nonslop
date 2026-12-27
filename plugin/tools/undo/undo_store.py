@@ -405,12 +405,12 @@ class Store:
         with self.lock:
             live = dict(self.db.execute("SELECT seg,SUM(len) FROM chunks GROUP BY seg").fetchall())
             sizes = self.segments()
-            waste = {n: size - live.get(n, 0) for n, size in sizes.items() if size and n != self.segment}
+            waste = {n: size - live.get(n, 0) for n, size in sizes.items() if size}
             number = max(waste, key=lambda n: waste[n] / sizes[n], default=None)
             if number is None or waste[number] < share * sizes[number]:
                 return False
             rows = self.db.execute("SELECT id FROM chunks WHERE seg=? ORDER BY off", (number,)).fetchall()
-            if self.writer < 0 or self.offset + live.get(number, 0) > SEGMENT:
+            if self.writer < 0 or number == self.segment or self.offset + live.get(number, 0) > SEGMENT:
                 self.next_segment()  # so that the one fsync below covers every piece moved
             self.begin()
             for (chunk_id,) in rows:

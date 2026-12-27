@@ -18,6 +18,7 @@ from undo_tree import Tree
 
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 READ_SECONDS = 4.0      # how long a hook may wait for contents to be copied; the rest is copied afterwards
+FOREGROUND_ENDS = 3600
 OWNERSHIP_ENDS = 6 * 3600
 SUMMARY = 2000
 DEFAULTS = {"enabled": True, "store_gb": 5.0, "max_file_mb": 256, "max_files": 300_000, "keep_days": 30,
@@ -85,6 +86,9 @@ class Recorder:
     # whose change it is
 
     def who(self, path: str, _old: Entry | None, new: Entry | None) -> str:
+        # A call without an end after this long belongs to a session that died: a person's edits must not become its own.
+        for run in self.running.values():
+            run.background = run.background or time.time() - run.started > FOREGROUND_ENDS
         owners = [run for run in self.running.values() if not run.background]
         editors = [run for run in owners if run.targets and any(
             path == target or (new is not None and new.kind == "d" and target.startswith(path + os.sep))

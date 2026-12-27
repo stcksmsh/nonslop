@@ -146,6 +146,10 @@ def name_of(path: str, root: str) -> str:
     return clear(os.path.relpath(path, root) if undo_client.under(path, root) else path)
 
 
+def in_git(path: str) -> bool:
+    return f"{os.sep}.git{os.sep}" in path
+
+
 def headline(step: dict) -> str:
     if step["tool"] in ("undo", "redo"):
         return f"{step['tool']} of step {step['target']}"
@@ -206,14 +210,18 @@ def print_show(answer: dict) -> None:
         print(clear(step["note"]))
     if not answer["files"] and not answer["git_objects"]:
         print("It changed nothing.")
+    inside = [item["path"] for item in answer["files"] if in_git(item["path"])]
     for item in answer["files"]:
-        shared = f"  (or step {', '.join(map(str, item['with']))}, which ran at the same time)" if item["with"] else ""
-        size = f"  {amount(item['size'])}" if item["kind"] in "f" + UNITS else ""
+        if in_git(item["path"]):
+            continue
+        shared =f"  (or step {', '.join(map(str, item['with']))}, which ran at the same time)" if item["with"] else ""
+        size = f"  {amount(item['size'])}" if item["kind"] in "f" + UNITS and item["what"] != "permissions" else ""
         print(f"  {item['what']:<11} {name_of(item['path'], answer['root'])}{size}{shared}")
         if item.get("diff"):
             print("\n".join("      " + clear(line) for line in item["diff"].splitlines()))
-    if answer["git_objects"]:
-        print(f"  and {plural(answer['git_objects'], 'git object')}")
+    if inside or answer["git_objects"]:
+        objects = plural(answer["git_objects"], "new object") if answer["git_objects"] else ""
+        print("  git: " + ", ".join(filter(None, (git_words(inside) if inside else "", objects))))
 
 
 FLAWS = {"big": "larger than max_file_mb", "limit": "over the limit of the store", "unreadable": "cannot be read",
@@ -317,12 +325,11 @@ def print_preview(found: dict) -> None:
         print(f"Back to before step {step['id']} ({moment(step['started'])}, {cut_to(headline(step), 70)}){more}")
     groups: dict[str, list[dict]] = {}
     for action in found["actions"]:
-        inside = f"{os.sep}.git{os.sep}" in action["path"]
-        groups.setdefault("git" if inside else action["what"], []).append(action)
+        groups.setdefault("git" if in_git(action["path"]) else action["what"], []).append(action)
     for what in ("bring back", "remove", "change back", "permissions"):
         rows = groups.get(what, [])
         for row in rows[:ROWS]:
-            size = f"  {amount(row['size'])}" if row["kind"] in "f" + UNITS and what != "remove" else ""
+            size = f"  {amount(row['size'])}" if row["kind"] in "f" + UNITS and what[0] in "bc" else ""
             print(f"  {SIGNS[what]} {what:<11}  {name_of(row['path'], root)}{size}")
         if len(rows) > ROWS:
             print(f"    and {plural(len(rows) - ROWS, 'more path')} to {what}"

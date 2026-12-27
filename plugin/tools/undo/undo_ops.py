@@ -8,6 +8,7 @@ import re
 import shutil
 import sqlite3
 import time
+from collections.abc import Iterator
 from fnmatch import fnmatch
 
 import undo_git
@@ -275,7 +276,8 @@ class Operations:
             self.settle(number, moves, servers)
         except FAILURES as error:
             raise Refused(self.fall_back(error, number, restore, change)) from error
-        self.leftovers = restore
+        self.store.commit_to_disk()     # until the ledger surely has the undo, a power cut needs what was set aside
+        restore.sweep()
         return {"saved": saved, "number": number, "notes": restore.notes + change.notes + self.check_refs(plan)}
 
     def settle(self, number: int, moves: list[Move], servers: list[Move]) -> None:
@@ -339,15 +341,6 @@ class Operations:
                         handle.writelines(self.store.pieces(copy.entry.content))
             saved.append({"path": copy.path, "copy": target, "label": copy.label})
         return saved
-
-    leftovers: Restore | None = None
-
-    def sweep_leftovers(self) -> None:
-        """Deletes what the undo set aside. Done after the answer went out."""
-        if self.leftovers:
-            self.store.commit_to_disk()     # until the ledger surely has the undo, a power cut needs the leftovers
-            self.leftovers.sweep()
-            self.leftovers = None
 
     def stage_for(self, path: str, remade: set[str]) -> str:
         top = max((top for top in self.tree.roots if path == top or path.startswith(top + os.sep)), key=len,
@@ -414,6 +407,9 @@ class Operations:
                 "left": len(self.store.steps())}
 
     def forget(self, point: int) -> int:
+        """Steps that still run keep their beginning."""
+        running = [run.id for run in self.recorder.running.values()]
+        point = min([point, *(step.before for step in self.store.steps() if step.id in running)])
         self.store.begin()
         dropped = self.store.forget_until(point)
         self.store.commit()
@@ -434,23 +430,27 @@ class Operations:
             pass
         self.store.shrink()
 
-    def keep_within_limits(self) -> None:
-        """Drops the oldest steps until age and size are within the limits."""
+    def keep_within_limits(self) -> Iterator[None]:
+        """Drops the oldest steps until age and size are within the limits. It pauses after every piece of work, so
+        that a hook does not wait for the whole of it."""
         steps = self.store.steps()
         old = time.time() - self.limits["keep_days"] * 86400
         if steps and steps[0].started < old:
             fresh = next((step for step in steps if step.started >= old), None)
             self.forget(fresh.before if fresh else self.store.last_point())
-        if self.store.size() <= self.tree.limit:
-            return
-        self.sweep()
-        while self.store.compact_one(0.2):
-            pass
+            yield
+        if self.store.size() > self.tree.limit:
+            self.sweep()
+            yield
+            while self.store.compact_one(0.2):
+                yield
         while self.store.size() > 0.9 * self.tree.limit:
             steps = self.store.steps("state<>'open'")
             if len(steps) < 2:
                 break
             self.forget(steps[max(1, len(steps) // 4)].before)
+            yield
             while self.store.compact_one(0.2):
-                pass
+                yield
+        self.tree.stored = sum(self.store.segments().values())
         self.store.shrink()

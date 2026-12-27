@@ -14,6 +14,7 @@ import selectors
 import socket
 import sys
 import time
+from collections.abc import Iterator
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -32,6 +33,7 @@ IDLE_EXIT = 2 * 3600
 QUIET = 0.15            # changes are read this long after the last notice, before anybody asks
 EAGER_READ = 0.25       # and at most this long at a time, so that a hook never waits for it
 CLEAN_EVERY = 600
+SQUEEZE_EVERY = 5       # when the store is over its limit
 AUDIT_EVERY = 900       # a look at every file, for writes that give no notice (memory maps)
 MESSAGE_MAX = 256 << 20
 
@@ -121,6 +123,8 @@ class Keeper:
             self.begin_history()
         self.last_message = self.last_audit = self.last_clean = time.monotonic()
         self.quiet_from: float | None = None
+        self.cleaning: Iterator[None] | None = None
+        self.stuck = False      # cleaning did not get the store under its limit
         self.leave = False
 
     def recover(self) -> str:
@@ -252,7 +256,6 @@ class Keeper:
         """Work nobody waits for. Each round is short, so a hook that arrives is answered at once."""
         now = time.monotonic()
         try:
-            self.operations.sweep_leftovers()
             if self.quiet_from is not None and now >= self.quiet_from:
                 self.quiet_from = None
                 self.tree.sync(EAGER_READ)
@@ -260,9 +263,10 @@ class Keeper:
             elif self.tree.waiting:
                 self.tree.sync(EAGER_READ)
                 self.tree.save()
-            elif now - self.last_clean > CLEAN_EVERY and not self.databases.busy() and not self.recorder.running:
-                self.last_clean = now
-                self.operations.keep_within_limits()
+            elif self.cleaning is not None:
+                self.clean()
+            elif now - self.last_clean > self.clean_wait() and not self.databases.busy():
+                self.cleaning = self.operations.keep_within_limits()
             elif now - self.last_audit > AUDIT_EVERY:
                 self.last_audit = now
                 self.tree.sync(EAGER_READ, full=True)
@@ -270,13 +274,24 @@ class Keeper:
         except Exception:
             LOG.exception("work between messages failed")
             self.start_over()
+            self.cleaning = None
             self.last_audit = self.last_clean = now
 
+    def clean_wait(self) -> float:
+        return SQUEEZE_EVERY if self.tree.stored > self.tree.limit and not self.stuck else CLEAN_EVERY
+
+    def clean(self) -> None:
+        """One piece of the cleanup."""
+        if next(self.cleaning, self) is self:
+            self.cleaning = None
+            self.last_clean = time.monotonic()
+            self.stuck = self.tree.stored > self.tree.limit     # what is there now is larger than the limit by itself
+
     def next_wait(self) -> float:
-        if self.tree.waiting:
+        if self.tree.waiting or self.cleaning is not None:
             return 0.0
         now = time.monotonic()
-        times = [self.last_clean + CLEAN_EVERY, self.last_audit + AUDIT_EVERY, self.last_message + IDLE_EXIT]
+        times = [self.last_clean + self.clean_wait(), self.last_audit + AUDIT_EVERY, self.last_message + IDLE_EXIT]
         if self.quiet_from is not None:
             times.append(self.quiet_from)
         return max(0.0, min(times) - now)
