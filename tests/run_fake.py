@@ -16,8 +16,17 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-RUN = ROOT / "plugin" / "tools" / "run" / "run_cli.py"
+RUN = ROOT / "plugin" / "tools" / "run"
 ROLES = (("You plan one request", "planner"), ("You make one change", "builder"))
+
+# The command without the wait for a quiet machine, which the other test files would keep it in.
+PROGRAM = f"""import sys
+sys.path[:0] = [{str(RUN)!r}, {str(RUN.parents[1] / "scripts")!r}]
+import gate
+gate.evaluate = lambda path: 0
+import run_cli
+sys.exit(run_cli.cmd_run(sys.argv[1:]))
+"""
 
 # What `run` needs of plugin/tools/prove/model.py, for a copy that does not have it yet.
 STAND_IN = '''import json, os, shlex, signal, subprocess
@@ -150,6 +159,8 @@ class Case:
         self.model = work / "model"
         self.model.mkdir(parents=True)
         self.script(script)
+        self.program = work / "program.py"
+        self.program.write_text(PROGRAM)
         self.env = {key: value for key, value in os.environ.items() if not key.startswith(("CLAUDE", "GIT_", "NONSLOP"))}
         self.env |= {"NONSLOP_MODEL_CMD": f"{sys.executable} {Path(__file__).resolve()}", "FAKE_MODEL": str(self.model),
                      "PYTHONDONTWRITEBYTECODE": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
@@ -162,8 +173,8 @@ class Case:
         (self.model / "script.json").write_text(json.dumps(entries))
         (self.model / "used.json").unlink(missing_ok=True)
 
-    def run(self, *args: str, program: Path = RUN, stdin: str = "") -> subprocess.CompletedProcess:
-        return subprocess.run([sys.executable, str(program), *args], cwd=self.repo, env=self.env, input=stdin,
+    def run(self, *args: str, stdin: str = "") -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, str(self.program), *args], cwd=self.repo, env=self.env, input=stdin,
                               capture_output=True, text=True, timeout=240, check=False)
 
     def calls(self, role: str = "") -> list[dict]:
