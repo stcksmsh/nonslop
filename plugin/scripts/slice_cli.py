@@ -337,6 +337,17 @@ def has_config(root: Path, ref: str) -> bool:
     return git_out(["cat-file", "-e", f"{ref}:.nonslop.toml"], root)[0] == 0
 
 
+def committed_config(root: Path, ref: str) -> dict | None:
+    """The config committed at `ref`, as it stands in the file; None when there is none."""
+    code, text = git_out(["show", f"{ref}:.nonslop.toml"], root)
+    if code != 0:
+        return None
+    try:
+        return tomllib.loads(text)
+    except tomllib.TOMLDecodeError as error:
+        raise ConfigError(f"{ref}:.nonslop.toml: {error}") from None
+
+
 def cmd_verify(args: list[str]) -> int:
     if len(args) != 1:
         usage_error("usage: nonslop slice verify <branch>")
@@ -362,14 +373,13 @@ def cmd_verify(args: list[str]) -> int:
                  "`nonslop slice new <brief> --force`, then verify")
     unwired: list[str] = []
     # The default branch's config judges the branch: the branch's own could switch off what checks it.
-    code, text = git_out(["show", f"origin/{default}:.nonslop.toml"], main)
-    if code == 0:
-        try:
-            default_config: dict | None = apply_profile(tomllib.loads(text))
-        except tomllib.TOMLDecodeError as error:
-            sys.exit(f"nonslop: origin/{default}:.nonslop.toml: {error}")
+    try:
+        default_config = committed_config(main, f"origin/{default}")
+    except ConfigError as error:
+        sys.exit(f"nonslop: {error}")
+    if default_config is not None:
+        default_config = apply_profile(default_config)
     else:
-        default_config = None
         unwired.append(f"origin/{default} has no .nonslop.toml: verified with the branch's own config")
     failures, notes, caveats = judge(config, main, record, head, f"origin/{against}", f"origin/{default}", default_config)
     notes = unwired + notes

@@ -179,6 +179,7 @@ def diff_text(main: Path, span: str, paths: list[str], limit: int = DIFF_MAX) ->
 
 
 def environment() -> None:
-    """A run started from a git hook would otherwise aim every git command at that hook's repository."""
-    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX"):
+    """A run started from a git hook would otherwise aim every git command at that hook's repository, and GH_REPO
+    every pull request at another one."""
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX", "GH_REPO"):
         os.environ.pop(name, None)

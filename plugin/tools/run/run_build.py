@@ -122,7 +122,7 @@ def in_the_way(job: Job, item: dict) -> str:
     if clashes := slices.overlapping(item, others, run_plan.all_files(job)):
         return " ".join(f"`{branch}`, which is not merged yet, changes the same files ({', '.join(shared[:4])})."
                         for branch, shared in clashes.items())
-    most = slice_cli.max_in_flight(project.config)
+    most = slice_cli.max_in_flight(project.judged_by)
     running = [record["branch"] for record in others if record["status"] == "open"]
     if project.wired and len(running) >= most:
         return f"{len(running)} other slice(s) are open ({', '.join(running[:4])}) and this project's limit is {most}."

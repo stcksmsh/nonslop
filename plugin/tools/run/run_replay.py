@@ -324,8 +324,7 @@ def try_tasks(args: argparse.Namespace, folder: Path, data: dict) -> int:
     if not all(run_tree.commit_of(source, task["start"]) for task in tasks):
         raise Stop(f"the repository the tasks were made from is not at {source} any more, or has lost their commits")
     for setup, unfit, why in (("workflow", lambda config: config is None, "the project had no .nonslop.toml yet"),
-                              ("run", lambda config: owner_merges(config or {}),
-                               "the project leaves merging to its owner, whom a replay cannot ask")):
+                              ("run", owner_merges, "the project leaves merging to its owner, whom a replay cannot ask")):
         out = [pair for pair in wanted if pair[1] == setup and unfit(config_at(source, pair[0]["start"]))]
         wanted = [pair for pair in wanted if pair not in out]
         if out:

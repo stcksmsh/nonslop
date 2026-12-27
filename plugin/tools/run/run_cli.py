@@ -37,7 +37,7 @@ from done_check import non_github_origin
 from gates import ending_signals
 from nonslop_config import ConfigError, load_config, main_root, read_json
 from run_model import Caller, Job, OverBudget, contract, end_leftovers, models, program_missing
-from run_project import Project, Stop, open_project
+from run_project import Project, Stop, open_project, read_rules, settings
 from run_publish import merge_refusal
 
 BUDGET = 10.0
@@ -173,7 +173,7 @@ def known_runs() -> list[run_state.Run]:
         found = load_config(Path.cwd())
     except ConfigError as error:
         raise Stop(str(error)) from None
-    return run_state.load_all(found[0] if found else {}, main)
+    return run_state.load_all(found[0] if found else settings(read_rules(main, fetch=False)), main)
 
 
 def chosen(args: argparse.Namespace) -> run_state.Run:

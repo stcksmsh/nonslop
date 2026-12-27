@@ -20,7 +20,7 @@ import slices
 from nonslop_config import attribution_lines, git_out
 from run_build import by_slug, failed, record_of
 from run_model import Job
-from run_project import NeedsPerson, Project
+from run_project import NeedsPerson, Project, committed
 from run_words import plain
 
 CI_FAILURES = 2  # after so many the owner is asked: what passes here and not there is seldom the change's fault
@@ -39,15 +39,29 @@ def wanted(job: Job, item: dict) -> bool:
     return bool(options.get("pr") or options.get("merge")) and item.get("published") != item["head"]
 
 
-def owner_merges(config: dict) -> bool:
+def merge_settings(config: dict | None, key: str) -> list[object]:
+    """What the file says for `[merge] key`, then what each of its profiles does. Which profile counts is only an
+    environment variable, so the strictest of them holds."""
+    config = config or {}
+    profiles = config.get("profile")
+    tables = [config, *(profiles.values() if isinstance(profiles, dict) else [])]
+    merges = [table.get("merge", {}) for table in tables if isinstance(table, dict)]
+    return [merge.get(key) if isinstance(merge, dict) else merge for merge in merges]
+
+
+def owner_merges(config: dict | None) -> bool:
     """Whether merging waits for the owner. As at session start, a policy that is not known is taken for the strict one."""
-    return config.get("merge", {}).get("coordinator", "auto") != "auto"
+    return any(policy not in (None, "auto") for policy in merge_settings(config, "coordinator"))
 
 
 def merge_refusal(project: Project) -> str:
     """Why this program may not merge here, or "". An origin's pull request, CI and rules are never gone around by
     merging on this machine, and whoever starts an agent has not thereby said yes to a merge."""
-    if any(map(owner_merges, (project.config, project.judged_by))) and (os.environ.get("CLAUDECODE") or not sys.stdin.isatty()):
+    if project.ruled_by.problem:
+        return f"{project.ruled_by.problem}, so whether the owner allows this merge is not known. Try again, or leave --merge out"
+    # The default branch decides. What is checked out, and the base where it is another branch, can only be stricter.
+    configs = [project.ruled_by.config, project.config, *(committed(project.main, ref) for ref in (project.base_ref, "HEAD"))]
+    if any(map(owner_merges, configs)) and (os.environ.get("CLAUDECODE") or not sys.stdin.isatty()):
         return ('this project leaves merging to its owner ([merge] coordinator is not "auto"). Leave --merge out (--pr opens a '
                 "pull request), or have the owner run this in their own terminal")
     if project.base_ref.startswith("origin/"):
@@ -175,7 +189,8 @@ def after_ci(job: Job, item: dict, code: int) -> None:
         return merged(job, item)
     if code == 1:
         return ci_failed(job, item)
-    allowed = job.project.judged_by.get("merge", {}).get("allow_no_ci") is True or not (job.project.wired or has_ci(job))
+    on_file, *by_profile = merge_settings(job.project.ruled_by.config, "allow_no_ci")
+    allowed = on_file is True and all(word in (None, True) for word in by_profile) or not (job.project.wired or has_ci(job))
     if job.run.data["options"].get("merge") and (code == 0 or (code == 3 and allowed)):
         return merge_there(job, item)
     return leave(item, {0: "", 2: f"CI on #{number} has not finished yet", 3: f"no CI check passed on #{number}: none ran",

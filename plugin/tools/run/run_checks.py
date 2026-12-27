@@ -83,7 +83,7 @@ def verify(job: Job, record: dict, head: str) -> tuple[list[str], list[str]]:
     project = job.project
     try:
         failures, notes, caveats = slice_cli.judge(project.config, project.main, record, head, project.base_ref,
-                                                   project.rules_ref, project.trusted)
+                                                   project.ruled_by.ref, project.trusted)
     except SystemExit as error:
         if isinstance(error.code, str):
             raise Stop(error.code) from None

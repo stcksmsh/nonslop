@@ -330,14 +330,102 @@ def test_wired(work: Path) -> None:
           and bool(records[0].get("reviews") and records[0].get("verify")), records)
 
 
+CONFIG = f"[commands]\ntest = '{sys.executable} -m unittest discover'\n[verify]\nrun = ['test']\n"
+ASK = CONFIG + "[merge]\ncoordinator = 'ask'\n"
+
+
+def with_config(config: str) -> dict:
+    return {**BASE, **WORKFLOW, ".nonslop.toml": config, ".gitignore": ".claude/\n__pycache__/\n"}
+
+
+def as_committed(case: Case) -> None:
+    """Nothing is changed."""
+
+
+def without_file(case: Case) -> None:
+    (case.repo / ".nonslop.toml").unlink()
+
+
+def old_branch(case: Case) -> None:
+    git(case.repo, "checkout", "-qb", "old")
+    git(case.repo, "rm", "-q", ".nonslop.toml")
+    git(case.repo, "commit", "-qm", "From before the config")
+
+
+def looser_file(case: Case) -> None:
+    (case.repo / ".nonslop.toml").write_text(CONFIG + "[merge]\ncoordinator = 'auto'\nallow_no_ci = true\n")
+
+
+def other_default(case: Case) -> None:
+    """What this clone takes for origin's default branch is a setting of its own."""
+    old_branch(case)
+    git(case.repo, "push", "-q", "origin", "old")
+    git(case.repo, "remote", "set-head", "origin", "old")
+
+
+def named_trunk(case: Case) -> None:
+    old_branch(case)
+    git(case.repo, "push", "-q", "origin", "main:trunk", "+old:main")
+    git(case.repo.parent / "origin.git", "symbolic-ref", "HEAD", "refs/heads/trunk")
+    git(case.repo, "remote", "set-head", "origin", "main")
+
+
 def test_owner_merges(work: Path) -> None:
-    files = {**BASE, **WORKFLOW, ".nonslop.toml": f"[commands]\ntest = '{sys.executable} -m unittest discover'\n"
-             "[verify]\nrun = ['test']\n[merge]\ncoordinator = 'ask'\n", ".gitignore": ".claude/\n"}
-    case = Hub(work, good(), files=files)
-    case.env["CLAUDECODE"] = "1"
+    """The committed config of the default branch decides, whatever the checkout has or lacks."""
+    for change_it in (as_committed, without_file, old_branch, looser_file, other_default, named_trunk):
+        name = change_it.__name__
+        case = Hub(work / name, good(), files=with_config(ASK))
+        change_it(case)
+        case.env["CLAUDECODE"] = "1"
+        out = case.run("--merge", "add a shout function")
+        check(f"where merging is the owner's, a session cannot start a run that merges ({name})", out.returncode == 1
+              and "owner" in out.stderr and not case.calls() and not case.pulls(), out.stdout + out.stderr)
+        if change_it in (without_file, old_branch):
+            here = Case(work / f"{name}-local", good(), files=with_config(ASK))
+            change_it(here)
+            before = git(here.repo, "rev-parse", "main")
+            out = here.run("--merge", "add a shout function")
+            check(f"... the same without an origin ({name})", out.returncode == 1 and "owner" in out.stderr
+                  and not here.calls() and git(here.repo, "rev-parse", "main") == before, out.stdout + out.stderr)
+    case = Hub(work / "side", good(), files=with_config(ASK + "[profile.cloud.merge]\ncoordinator = 'auto'\n"))
+    case.env |= {"NONSLOP_SIDE": "cloud"}
     out = case.run("--merge", "add a shout function")
-    check("where merging is the owner's, a session cannot start a run that merges", out.returncode == 1
-          and "owner" in out.stderr and not case.calls(), out.stdout + out.stderr)
+    check("... nor by naming a side whose profile is looser", out.returncode == 1 and "owner" in out.stderr, out.stdout + out.stderr)
+
+
+def test_rules_unread(work: Path) -> None:
+    """Without the owner's present rules nothing is merged."""
+    case = Hub(work / "away", good(), files=with_config(CONFIG))
+    case.origin.rename(work / "gone.git")
+    out = case.run("--merge", "add a shout function")
+    check("an origin that cannot be read is not merged into, and the reason is said", out.returncode == 1
+          and "could not be read" in out.stderr and not case.calls(), out.stdout + out.stderr)
+    out = case.run("add a shout function")
+    check("... while a branch can still be built", out.returncode == 0 and "could not be read" in out.stdout, out.stdout + out.stderr)
+    case = Hub(work / "broken", good(), files=with_config("[merge\ncoordinator = 'ask'\n"))
+    without_file(case)
+    out = case.run("--merge", "add a shout function")
+    check("a broken config on the default branch stops the run and is named", out.returncode == 1 and not case.calls()
+          and "origin/main:.nonslop.toml" in out.stderr, out.stdout + out.stderr)
+
+
+def test_rules_followed(work: Path) -> None:
+    """What the checkout lacks still holds: the gates, the word on missing CI, where runs are kept."""
+    config = CONFIG + "[env]\nscratch = '.claude/else'\n"
+    case = Hub(work / "gates", good(), files=with_config(config), ci=())
+    without_file(case)
+    out = case.run("--merge", "--check", "true", "add a shout function")
+    check("--check adds to the committed gates, also where the checkout has no config", out.returncode == 1
+          and f"checks: {sys.executable} -m unittest discover; true" in out.stdout, out.stdout + out.stderr)
+    check("... and the project's word on missing CI is asked", case.pulls()[0]["state"] == "open" and "none ran" in out.stdout,
+          out.stdout + out.stderr)
+    out = case.run("--status")
+    check("... and the run is found again", "shout" in out.stdout and (case.repo / ".claude/else").is_dir(), out.stdout + out.stderr)
+    case = Hub(work / "ci", good(), files=with_config(CONFIG), ci=())
+    looser_file(case)
+    out = case.run("--merge", "add a shout function")
+    check("a checkout cannot allow a merge without CI", out.returncode == 1 and case.pulls()[0]["state"] == "open",
+          out.stdout + out.stderr)
 
 
 if __name__ == "__main__":

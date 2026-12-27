@@ -33,7 +33,7 @@ KEPT = ("title", "branch", "scope_in", "scope_out", "done", "gate_files")  # wha
 def slop_config(job: Job) -> dict:
     """What the slop checks count as a gate file here: read from the branch that sets the rules."""
     project = job.project
-    return (slop.load_config(project.main, project.rules_ref) if slice_cli.has_config(project.main, project.rules_ref)
+    return (slop.load_config(project.main, project.ruled_by.ref) if slice_cli.has_config(project.main, project.ruled_by.ref)
             else dict(slop.DEFAULTS))
 
 
