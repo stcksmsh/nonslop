@@ -33,32 +33,44 @@ def state_home() -> str:
     return os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "nonslop", "undo")
 
 
-def common_dir(git_file: str) -> str | None:
-    """The shared git directory a linked worktree's `.git` file leads to; None for a submodule or a broken link."""
+def read_text(path: str) -> str:
     try:
-        with open(git_file, encoding="utf-8", errors="surrogateescape") as handle:
-            text = handle.read().strip()
-        if not text.startswith("gitdir:"):
-            return None
-        own = os.path.join(os.path.dirname(git_file), text[len("gitdir:"):].strip())
-        with open(os.path.join(own, "commondir"), encoding="utf-8", errors="surrogateescape") as handle:
-            return os.path.realpath(os.path.join(own, handle.read().strip()))
+        with open(path, encoding="utf-8", errors="surrogateescape") as handle:
+            return handle.read().strip()
     except OSError:
+        return ""
+
+
+def main_folder(directory: str, git_file: str) -> str | None:
+    """The main folder of the repository whose `.git` file lies in `directory`; None for a submodule, which belongs
+    to the project around it. Where git's own folder is not a `.git` in a checkout, the checkout stands alone."""
+    text = read_text(git_file)
+    own = os.path.realpath(os.path.join(directory, text[7:].strip())) if text.startswith("gitdir:") else ""
+    common = own and read_text(os.path.join(own, "commondir"))
+    if common:
+        common = os.path.realpath(os.path.join(own, common))
+        # core.worktree: the checkout of this git folder is somewhere else, and what is around it is not ours
+        if os.path.basename(common) == ".git" and "worktree =" not in read_text(os.path.join(common, "config")):
+            return os.path.dirname(common)
+    elif f"{os.sep}.git{os.sep}modules{os.sep}" in own:
         return None
+    return directory
 
 
 def checkout_of(cwd: str) -> tuple[str, str] | None:
     """(the checkout `cwd` is in, the main folder of its repository). All worktrees of a repository share one store,
-    because they share refs and stashes. A submodule belongs to the project around it."""
+    because they share refs and stashes. A folder with a .nonslop.toml of its own is a project, whatever is around
+    it: an undo must never reach above the project."""
     directory = cwd
     while True:
         git = os.path.join(directory, ".git")
         if os.path.isdir(git):
             return directory, directory
-        if os.path.isfile(git):
-            common = common_dir(git)
-            if common is not None:
-                return directory, os.path.dirname(common) if os.path.basename(common) == ".git" else common
+        main = main_folder(directory, git) if os.path.isfile(git) else None
+        if main:
+            return directory, main
+        if os.path.isfile(os.path.join(directory, ".nonslop.toml")):
+            return directory, directory
         parent = os.path.dirname(directory)
         if parent == directory:
             return None
@@ -70,7 +82,8 @@ def under(path: str, top: str) -> bool:
 
 
 def find_root(cwd: str) -> str:
-    """The folder whose store covers `cwd`: the session's project when `cwd` is in it, else the repository."""
+    """The folder whose store covers `cwd`: the session's project, or the project `cwd` is in when that is another
+    one. A command that only went to some folder outside does not make a project of it."""
     cwd = os.path.realpath(cwd)
     found = checkout_of(cwd)
     project = os.environ.get("CLAUDE_PROJECT_DIR")
@@ -78,41 +91,32 @@ def find_root(cwd: str) -> str:
         project = os.path.realpath(project)
         owner = checkout_of(project)
         top = owner[1] if owner else project
-        if under(cwd, top) or (found and found[1] == top):
+        if under(cwd, top) or not is_wired(cwd) or (found and under(top, found[1])):
             return top
     return found[1] if found else cwd
 
 
-def find_store_root(cwd: str) -> str:
-    """As find_root, for a person's shell: a folder above that already has a store comes first."""
-    cwd = os.path.realpath(cwd)
-    directory = cwd
-    while True:
-        if os.path.exists(os.path.join(store_dir(directory), "ledger.db")):
-            return directory
+def store_above(root: str) -> str:
+    """The nearest folder above that has a store, to name it to a person: it is never used without being asked for."""
+    directory = os.path.dirname(root)
+    while not os.path.exists(os.path.join(store_dir(directory), "ledger.db")):
         parent = os.path.dirname(directory)
         if parent == directory:
-            return find_root(cwd)
+            return ""
         directory = parent
+    return directory
 
 
 def too_broad(root: str) -> bool:
-    """A whole home folder, disk or temp folder is never watched."""
-    if os.path.dirname(root) == root:
-        return True
+    """A whole home folder, disk or temp folder is never watched, nor anything around one."""
     broad = [os.path.expanduser("~"), "/tmp", "/var/tmp", "/home", "/Users", "/root", os.environ.get("TEMP") or "/tmp"]
-    return any(root == os.path.realpath(path) for path in broad)
+    return any(under(os.path.realpath(path), root) for path in broad)
 
 
 def is_wired(cwd: str) -> bool:
     """Whether a .nonslop.toml applies here: without one the hooks do nothing."""
-    directory = os.path.realpath(cwd)
-    while True:
-        if os.path.isfile(os.path.join(directory, ".nonslop.toml")):
-            return True
-        if os.path.exists(os.path.join(directory, ".git")) or os.path.dirname(directory) == directory:
-            return False
-        directory = os.path.dirname(directory)
+    found = checkout_of(os.path.realpath(cwd))
+    return found is not None and any(os.path.isfile(os.path.join(folder, ".nonslop.toml")) for folder in found)
 
 
 def store_dir(root: str) -> str:

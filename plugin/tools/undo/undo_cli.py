@@ -105,10 +105,14 @@ def cmd_undo(argv: list[str]) -> int:
 # talking to the undo process
 
 def call(name: str, **request: object) -> dict:
-    root = undo_client.find_store_root(os.getcwd())
+    root = undo_client.find_root(os.getcwd())
+    if undo_client.too_broad(root):
+        raise Failed(f"nothing is recorded for {root}: it is a whole home, disk or temp folder. Put a .nonslop.toml"
+                     " into the folder of the project itself.")
     if not os.path.exists(os.path.join(undo_client.store_dir(root), "ledger.db")):
-        wired = undo_client.is_wired(os.getcwd())
+        wired, above = undo_client.is_wired(os.getcwd()), undo_client.store_above(root)
         raise Failed(f"nothing is recorded for {root} yet. " + (
+            f"There are steps of {above}, which this folder is in: run the command there to see them." if above else
             "Steps are recorded while a Claude Code session with the nonslop plugin works here." if wired else
             "Recording needs the nonslop plugin and a .nonslop.toml in the project; `nonslop init` makes one."))
     body = json.dumps({"do": name, **request}).encode()
@@ -439,7 +443,7 @@ def gateway(args: argparse.Namespace) -> int:
         except (Failed, undo_client.NoKeeper) as error:
             raise OSError(f"a request was not sent, because it could not be held: {error}") from error
 
-    return undo_gateway.run(command, ask, undo_client.store_dir(undo_client.find_store_root(os.getcwd())))
+    return undo_gateway.run(command, ask, undo_client.store_dir(undo_client.find_root(os.getcwd())))
 
 
 def decide(args: argparse.Namespace) -> int:

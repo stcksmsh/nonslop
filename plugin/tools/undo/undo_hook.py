@@ -72,9 +72,14 @@ def main(event: str) -> int:
     if not undo_client.is_wired(cwd) and not undo_client.is_wired(os.environ.get("CLAUDE_PROJECT_DIR") or cwd):
         return 0
     root = undo_client.find_root(cwd)
-    if undo_client.too_broad(root):
-        return 0
     store = undo_client.store_dir(root)
+    if undo_client.too_broad(root):
+        if event == "pre":
+            undo_client.private_dir(undo_client.state_home())
+            undo_client.private_dir(store)
+            fail(body, store, f"{root} is a whole home, disk or temp folder, which is too much to record; put a"
+                              " .nonslop.toml into the folder of the project itself")
+        return 0
     tired = os.path.join(store, "tired")
     wait = START_WAIT if event == "start" else PRE_WAIT
     try:

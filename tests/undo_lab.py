@@ -17,10 +17,24 @@ import undo_client
 PY = sys.executable
 
 
+def stay_home(folder: Path) -> None:
+    """An undo that a test starts must never reach a checkout other than the one the test itself is in."""
+    own = Path(__file__).resolve().parents[1]
+    for top in (folder.resolve(), *folder.resolve().parents):
+        if (top / ".git").exists():
+            if top != own and (top / "plugin" / ".claude-plugin").exists():
+                raise SystemExit(f"these tests do not run in {top}, another checkout than their own ({own})")
+            return
+
+
+stay_home(Path.cwd())
+
+
 class Project:
     gone = undo_client.NoKeeper
 
     def __init__(self, work: Path, name: str, config: str = "", git: bool = True) -> None:
+        stay_home(work)
         self.root = work / name
         self.root.mkdir(parents=True)
         self.home = work / f"{name}-home"
