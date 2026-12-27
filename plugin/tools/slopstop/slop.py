@@ -240,6 +240,7 @@ class Finding:
     tool: str = "slop"
     hint: str = ""
     text: str = field(default="", repr=False)
+    also: list[int] = field(default_factory=list)  # other lines of the file with the same advisory
 
     def fp(self) -> str:
         return hashlib.sha1(f"{self.rule}|{self.file}|{self.text.strip()}".encode()).hexdigest()[:12]
@@ -2172,20 +2173,44 @@ def a_astgrep(root, files, cfg):
             out.append(f)
     return out
 
-RUFF_SELECT = "F,E722,B,BLE,S110,S112,ERA,T10,T20,ARG,PIE,C901,RET504,SIM"
+# A project's own ruff settings add to these. Left out on purpose, see eval/precision/README.md: print, unused
+# arguments, complexity and style codes, which people left as they were.
+RUFF_SELECT = "F,E722,B0,BLE,S110,S112,ERA,T10"
+RUFF_BUGS = "PLE,PLR0124,PLW0127,PLW0129,RUF006,S113,ASYNC210,ASYNC251"  # an older ruff may not know all of them
+RUFF_ONCE = "B,T20,ARG,PIE,C901,RET504,SIM"  # selected before; a project that blocks on one keeps it
 RUFF_BLOCK = re.compile(r"^(F8\d\d|F4\d\d|E722|BLE001|S110|S112|T100|B006|B008)$")
+
+RUFF_HINT = {
+    "ARG001": "use it, or drop it and the value callers pass", "ARG002": "use it, or drop it and the value callers pass",
+    "B006": "default to None and create it inside the function", "B008": "call it inside the function",
+    "B017": "name the exception the code should raise", "B904": "add `from err`, so the first cause stays visible",
+    "BLE001": "catch the exceptions this code can raise, or log and re-raise",
+    "C901": "give one part its own function", "E722": "name the exceptions this code can raise",
+    "ERA001": "delete it; git keeps the old code",
+    "F821": "define or import it", "F841": "use the value, or drop the name",
+    "RUF006": "keep the task in a variable, or it can disappear before it is done",
+    "S110": "log it, or catch only what may be ignored", "S112": "log it, or catch only what may be ignored",
+    "S113": "pass `timeout=`; without it a dead server hangs this for ever",
+}
 
 def a_ruff(root, files, cfg):
     py = [f for f in files if lang_of(f, root) == "python"]
     if not py or not have("ruff"):
         return []
-    r = sh(["ruff", "check", "--no-fix", "--output-format", "json", "--extend-select", RUFF_SELECT,
-            "--exit-zero", "--no-cache", *py], root, timeout=60)  # no .ruff_cache/ left in the project
+    select = ",".join([RUFF_SELECT, *([RUFF_ONCE] if any(b.startswith(("ruff:", "*", "ruff*")) for b in cfg["block"]) else [])])
+    for codes in (f"{select},{RUFF_BUGS}", select):
+        r = sh(["ruff", "check", "--no-fix", "--output-format", "json", "--extend-select", codes,
+                "--exit-zero", "--no-cache", *py], root, timeout=60)  # no .ruff_cache/ left in the project
+        if r.stdout.strip():
+            break
     out = []
     for it in json.loads(r.stdout or "[]"):
-        code = it.get("code") or "syntax"
-        out.append(Finding(f"ruff:{code}", rel(root, it["filename"]), it["location"]["row"], it["message"],
-                           sev="block" if RUFF_BLOCK.match(code) or code == "syntax" else "warn", tool="ruff"))
+        code, fix = it.get("code") or "syntax", it.get("fix") or {}
+        f = Finding(f"ruff:{code}", rel(root, it["filename"]), it["location"]["row"], it["message"],
+                    sev="block" if RUFF_BLOCK.match(code) or code == "syntax" else "warn", tool="ruff",
+                    hint=RUFF_HINT.get(code) or (fix.get("message") or "").replace("\n", " "))
+        vars(f).update(fix=fix.get("applicability") == "safe")  # read by advice.joined; not a field, not in --json
+        out.append(f)
     return out
 
 def a_pyright(root, files, cfg):
@@ -2549,6 +2574,62 @@ def semantic_findings(root: Path, diffs: dict[str, FileDiff], live: list[str], c
     return out
 
 
+def defect_findings(root: Path, diffs: dict[str, FileDiff], live: list[str], fast: bool) -> list[Finding]:
+    """Advice about code that is likely wrong and files that do not belong. See defects.py."""
+    import defects
+    out: list[Finding] = []
+    memo: dict[str, int] = {}
+
+    def uses(name: str) -> int:
+        if name not in memo:
+            r = sh(["git", "grep", "--untracked", "-w", "-F", "-h", "-c", "-e", name], root, timeout=20)
+            memo[name] = sum(map(int, r.stdout.split()))
+        return memo[name]
+
+    for p in live:
+        if diffs[p].new_file:
+            try:
+                beside = {e.name for e in os.scandir((root / p).parent)} - {Path(p).name}
+            except OSError:
+                beside = set()
+            if stray := defects.stray_file(p, beside):
+                out.append(Finding("stray-file", p, min(diffs[p].added), stray[0], sev="warn", hint=stray[1], text=p))
+        lang = lang_of(p, root)
+        if not lang:
+            continue
+        try:
+            lines = (root / p).read_text(errors="replace").splitlines()
+            for rule, n, msg, hint in defects.defect_checks(p, lang, diffs[p].added, lines, is_test_path(p),
+                                                            None if fast else uses):
+                out.append(Finding(rule, p, n, msg, sev="warn", hint=hint, text=lines[n - 1] if n <= len(lines) else ""))
+        except Exception as e:  # a bug in a heuristic must never wedge the agent
+            print(f"slop: defect checks failed on {p}: {e}", file=sys.stderr)
+    return out
+
+def judged_advice(fs: list[Finding], diffs: dict[str, FileDiff], root: Path, cfg: dict) -> list[Finding]:
+    """`fs` without the advisories people leave alone and with repeats joined; blocking findings pass as they are."""
+    import advice
+    places: dict[str, advice.Place] = {}
+    blocked: dict[str, set[int]] = {}
+    for f in fs:
+        if f.sev == "block":
+            blocked.setdefault(f.file, set()).add(f.line)
+    kept = []
+    for f in fs:
+        d = diffs.get(f.file)
+        if f.sev != "block" and d and f.rule in advice.LEAVE_ALONE:
+            if f.file not in places:
+                try:
+                    lines = (root / f.file).read_text(errors="replace").splitlines()
+                except OSError:
+                    lines = []
+                places[f.file] = advice.Place(f.file, lang_of(f.file, root), lines, d.added, len(d.removed),
+                                              is_test_path(f.file), cfg["large_file_lines"])
+            if not advice.worth_saying(f.rule, f.line, places[f.file], blocked.get(f.file, set())):
+                continue
+        kept.append(f)
+    return advice.joined(kept)
+
 def run_checks(root: Path, diffs: dict[str, FileDiff], cfg: dict, fast: bool) -> list[Finding]:
     everything, diffs = diffs, {p: d for p, d in diffs.items() if not excluded(p, cfg)}
     diffs = settle_moved_tests(diffs, root, cfg)
@@ -2558,6 +2639,7 @@ def run_checks(root: Path, diffs: dict[str, FileDiff], cfg: dict, fast: bool) ->
     judge_names(findings, root, diffs)
     live = [p for p, d in diffs.items() if not d.deleted and d.added and (root / p).is_file()]
     findings += semantic_findings(root, diffs, live, cfg, fast)
+    findings += defect_findings(root, diffs, live, fast)
     if not fast:  # a diff of one edited file cannot tell a moved function from a new one
         findings += growth_findings(root, everything, cfg)
     for adapter in FAST + ([] if fast else SLOW):
@@ -2583,7 +2665,7 @@ def run_checks(root: Path, diffs: dict[str, FileDiff], cfg: dict, fast: bool) ->
             if not f.text:
                 f.text = d.added.get(f.line, "")
             kept.append(f)
-    return apply_policy(kept, cfg)
+    return judged_advice(apply_policy(kept, cfg), diffs, root, cfg)
 
 def fmt(fs: list[Finding], cfg: dict, header: str) -> str:
     lim = cfg["max_findings"]
@@ -3249,7 +3331,8 @@ def post_findings(inp: dict, root: Path, cfg: dict) -> list[Finding]:
     # blocking first, so the cut at max_findings never hides what Stop will block on
     blocking = [f for f in fs if f.sev == "block"]
     lim = cfg["max_findings"]
-    due = blocking + new_advisories(root, inp.get("session_id"), p, fs, max(0, lim - len(blocking)))
+    import advice
+    due = blocking + new_advisories(root, inp.get("session_id"), p, advice.first_things_first(fs), max(0, lim - len(blocking)))
     shown = due[:lim]
     if due:
         listed = shown or due  # a max_findings of 0 lists nothing, and Stop still blocks
@@ -3283,9 +3366,10 @@ def new_advisories(root: Path, session: str | None, path: str, fs: list[Finding]
             # the size warning's line and count move with every edit, so the file alone identifies it
             # and a match of several lines is the same finding after an edit inside it
             first = replace(f, text=f.text.strip().partition("\n")[0])
-            key = f.rule if f.rule == "file-too-large" else first.fp()
+            key = f.rule if f.rule == "file-too-large" or f.also else first.fp()
             met[key] += 1  # a second copy of a line already warned about is a new advisory
-            if met[key] > seen.get(key, 0):
+            told = f.tool == "ruff" and f.rule in seen  # as one of many: fixing some must not bring up the rest
+            if met[key] > seen.get(key, 0) and not told:
                 new.append(f)
                 if len(new) <= room:
                     seen[key] = met[key]

@@ -1,0 +1,231 @@
+"""Which advisories are worth a developer's time. Standard library, no model.
+
+Only advisories come here, never a blocking finding. `worth_saying` drops the matches of a rule that
+eval/precision/ showed people leave alone (a smoke test without an assertion, `|| true` after grep);
+`joined` turns many repeats of one lint code in a file into one line; `first_things_first` puts the
+rules people act on ahead of the others, so a cut at `max_findings` loses the least.
+"""
+from __future__ import annotations
+
+import ast
+import re
+import warnings
+from collections.abc import Callable
+from dataclasses import dataclass
+from functools import cached_property
+
+import defects
+
+FUNCS = defects.FUNCS
+
+
+@dataclass
+class Place:
+    """The changed file a finding points into."""
+    path: str
+    lang: str | None
+    lines: list[str]
+    added: dict[int, str]
+    removed: int           # number of lines the change took out
+    test: bool
+    limit: int             # `large_file_lines`
+
+    @cached_property
+    def tree(self) -> list[ast.AST]:
+        try:
+            with warnings.catch_warnings():  # an odd escape in the file is not this tool's message
+                warnings.simplefilter("ignore")
+                return list(ast.walk(ast.parse("\n".join(self.lines))))
+        except (SyntaxError, ValueError, RecursionError):
+            return []
+
+    def line(self, n: int) -> str:
+        return self.lines[n - 1] if 0 < n <= len(self.lines) else ""
+
+    def around(self, n: int, kinds: tuple) -> ast.AST | None:
+        """The innermost node of `kinds` that holds line n."""
+        held = [x for x in self.tree if isinstance(x, kinds) and x.lineno <= n <= (x.end_lineno or x.lineno)]
+        return max(held, key=lambda x: x.lineno, default=None)
+
+    def comment(self, n: int) -> str:
+        return defects.split_comment(self.line(n), defects.COMMENT.get(self.lang or "", "//"))[1].strip()
+
+    def explained(self, n: int) -> bool:
+        """A comment of three words or more on the line, or alone on the one above."""
+        above = self.comment(n - 1) if n > 1 and self.line(n - 1).strip().startswith(("#", "//", "--")) else ""
+        return len(self.comment(n).split()) > 2 or len(above.split()) > 2
+
+
+# --------------------------------------------------------------------------- one question per rule: is this match one people leave alone?
+
+UNFINISHED = re.compile(r"not\s+(?:yet\s+)?(?:been\s+)?implemented|\byet\b|\blater\b|\bsoon\b|todo|placeholder|unfinished", re.I)
+
+
+def stub_is_a_refusal(p: Place, n: int) -> bool:
+    """`raise NotImplementedError` that asks a subclass for the method or refuses an input, not unfinished work."""
+    if "NotImplementedError" not in p.line(n):
+        return False
+    raised = p.around(n, (ast.Raise,))
+    said = " ".join(c.value for c in ast.walk(raised) if isinstance(c, ast.Constant) and isinstance(c.value, str)) if raised else ""
+    if said:
+        return not UNFINISHED.search(said)
+    return p.around(n, (ast.ClassDef,)) is not None
+
+
+SMOKE = re.compile(r"import|smoke|(?:does|should|must|will)[ _]?(?:not|n'?t)[ _](?:raise|crash|throw|fail|error|panic)|"
+                   r"no[ _](?:error|crash|exception)|without[ _](?:error|crash|raising|exception)|doesnt|noop|no_op|runs|benchmark|perf", re.I)
+
+
+def test_means_no_crash(p: Place, n: int) -> bool:
+    """A test that says it only has to run, or a function that no runner collects."""
+    fn = p.around(n, FUNCS)
+    if not p.test:
+        return True
+    if fn is None:
+        return False
+    end = fn.end_lineno or fn.lineno
+    said = " ".join([fn.name, ast.get_docstring(fn) or "", *(p.comment(k) for k in range(fn.lineno, end + 1))])
+    return bool(SMOKE.search(said))
+
+
+def swallow_is_cleanup(p: Place, n: int) -> bool:
+    """An `except` around no assertion cannot hide a failed one."""
+    if p.lang != "python":
+        return False
+    handler = p.around(n, (ast.ExceptHandler,))
+    held = [t for t in p.tree if isinstance(t, ast.Try) and handler in t.handlers]
+    return bool(held) and not any(map(defects.asserted, held[0].body)) and not any(isinstance(s, ast.Assert) for s in held[0].body)
+
+
+def fallback_is_the_answer(p: Place, n: int) -> bool:
+    """A named exception, or a yes-or-no question answered with no."""
+    end = next((k for k in range(n, min(n + 8, len(p.lines)) + 1) if re.search(r"\breturn\b", p.line(k))), n)
+    if re.search(r"\breturn\s+false\b", p.line(end), re.I):
+        return True
+    handler = p.around(n, (ast.ExceptHandler,)) if p.lang == "python" else None
+    if handler is None or handler.type is None:
+        return False
+    caught = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
+    return not any(defects.dotted(c) in ("Exception", "BaseException") for c in caught)
+
+
+def words_are_about_the_product(p: Place, n: int) -> bool:
+    """`placeholder` as the text or box of a user interface, and `should work` as what a test expects."""
+    said = p.comment(n) or p.line(n)
+    hedges = re.findall(r"for now|for simplicity|should work|placeholder|\bversion\b|rest of|remaining|\byou\b", said, re.I)
+    if any(h.lower() not in ("should work", "placeholder") for h in hedges):
+        return False
+    if re.search("should work", said, re.I) and not p.test:
+        return False
+    return not re.search(r"\b(?:just|only|is|as|return(?:s|ing)?)\s+(?:an?\s+)?placeholder\b"
+                         r"|\bplaceholder\s+(?:implementation|logic|function|code|until|for\s+(?:future|actual|real))", said, re.I)
+
+
+def emoji_is_in_a_string(p: Place, n: int) -> bool:
+    return p.comment(n).isascii() and not p.line(n).lstrip().startswith(("*", "/*", "{/*", "<!--", "//", "#"))
+
+
+SENDS = re.compile(r"\.(?:send|try_send|send_\w+|focus|\w*write\w*|flush|kill|start_kill|notify\w*|set_\w+|abort|try_init|init|execute|emit|close)\s*\(")
+
+
+def discard_is_usual(p: Place, n: int) -> bool:
+    """A best-effort call whose failure has nobody to tell, or one a comment explains."""
+    return p.test or p.explained(n) or bool(SENDS.search(p.line(n))) and p.lang == "rust" \
+        or bool(re.search(r"=\s*(?:fmt\.Fprint|\w+(?:\.\w+)*\.(?:Close|Flush|Sync|Write\w*)\()", p.line(n))) and p.lang == "go"
+
+
+# These answer "found nothing" or "was not running" with a failure.
+NO_MATCH = re.compile(r"\b(?:grep|egrep|rg|diff|cmp|read|expr|kill|pkill|killall|umount|unset|deactivate|command\s+-v|which|type"
+                      r"|git\s+(?:worktree|branch\s+-D|remote\s+remove)|docker\s+(?:rm|stop|kill|logs|compose\s+down|network\s+rm))\b")
+
+
+def shell_failure_is_usual(p: Place, n: int) -> bool:
+    return p.explained(n) or bool(NO_MATCH.search(p.line(n)))
+
+
+def file_was_already_large(p: Place, n: int) -> bool:
+    """A small edit of a large file: it did not make the file large and cannot be asked to split it."""
+    total, grown = len(p.lines), len(p.added) - p.removed
+    return not (total - grown <= p.limit or grown >= 200 or grown >= total * 0.1)
+
+
+def dependency_is_not_a_choice(p: Place, n: int) -> bool:
+    """Types of a package that is there, a package of this repository, or one that came with another."""
+    return bool(re.search(r"//\s*indirect|[\"']@types/|[\"'](?:file|link|workspace|portal):", p.line(n)))
+
+
+LEAVE_ALONE: dict[str, Callable[[Place, int], bool]] = {
+    "stub-added": stub_is_a_refusal,
+    "py-stub-body": lambda p, n: p.path.endswith(".pyi"),
+    "py-test-no-assert": test_means_no_crash,
+    "assert-swallowed": swallow_is_cleanup,
+    "py-except-fallback": fallback_is_the_answer,
+    "js-catch-fallback-typescript": fallback_is_the_answer,
+    "js-catch-fallback-tsx": fallback_is_the_answer,
+    "js-catch-fallback-javascript": fallback_is_the_answer,
+    "hedge-comment": words_are_about_the_product,
+    "emoji-comment": emoji_is_in_a_string,
+    "ts-as-any": lambda p, n: p.test,
+    "ruff:B018": lambda p, n: p.test,
+    "rs-let-underscore-call": discard_is_usual,
+    "go-blank-call": discard_is_usual,
+    "sh-or-true": shell_failure_is_usual,
+    "sh-swallow-stderr": shell_failure_is_usual,
+    "file-too-large": file_was_already_large,
+    "dependency-added": dependency_is_not_a_choice,
+}
+FALLBACKS = re.compile(r"^(?:py-except-fallback|js-catch-fallback)")
+
+
+def worth_saying(rule: str, n: int, place: Place, blocked: set[int]) -> bool:
+    """`blocked`: the lines of this file with a blocking finding, which already says a fallback hides an error."""
+    if FALLBACKS.match(rule) and blocked & set(range(n, n + 4)):
+        return False
+    check = LEAVE_ALONE.get(rule)
+    return check is None or not check(place, n)
+
+
+# --------------------------------------------------------------------------- many repeats, one line
+
+REPEATS = 3
+
+
+def joined(findings: list) -> list:
+    """`findings` with the same advisory lint code three times or more in one file as one finding: it is
+    one decision and, where the tool can do it, one command. `also` keeps the other lines."""
+    groups: dict[tuple[str, str], list] = {}
+    for f in findings:
+        if f.tool == "ruff" and f.sev == "warn":
+            groups.setdefault((f.rule, f.file), []).append(f)
+    out = []
+    for f in findings:
+        same = groups.get((f.rule, f.file), [])
+        if f.sev != "warn" or len(same) < REPEATS:
+            out.append(f)
+        elif f is same[0]:
+            f.also = [x.line for x in same[1:]]
+            f.msg = f"{f.msg} (and {len(f.also)} more in this file)"
+            if getattr(f, "fix", False):
+                f.hint = f"run `ruff check --select {f.rule.removeprefix('ruff:')} --fix {f.file}`"
+            out.append(f)
+    return out
+
+
+# --------------------------------------------------------------------------- what to read first
+
+# How often people changed the flagged line, on the open repositories (eval/precision/README.md), in three
+# steps. Where there were too few matches to count, the step is a judgement: 2 means the code does not do
+# what it says, 0 means a matter of style.
+WORTH = {
+    "comment-mismatch": 2, "doc-mismatch": 2, "effect-no-cleanup": 2, "missing-await": 2, "missing-interpolation": 2,
+    "mocked-subject": 2, "same-branches": 2, "stray-file": 2, "unclosed-body": 2, "unknown-attribute": 2,
+    "unreachable-code": 2, "unused-function": 2, "weak-test": 2, "assert-swallowed": 2, "py-test-no-assert": 2,
+    "ruff:F841": 2, "ruff:F821": 2, "ruff:ERA001": 2, "ruff:T100": 2, "ruff:RUF006": 2, "ruff:S113": 2,
+    "file-too-large": 0, "function-growth": 0, "thin-wrapper": 0, "single-impl-trait": 0,
+}
+STYLE = re.compile(r"^ruff:(?:I|UP|LOG|PLR(?!0124)|B9|RET|SIM|ARG|C901|T20|PIE|FA|Q|E|W|D|N|COM|ANN|PT|PTH|TRY|EM)\d*")
+
+
+def first_things_first(findings: list) -> list:
+    """`findings` with the advisories people act on ahead of matters of style; otherwise in the order given."""
+    return sorted(findings, key=lambda f: (f.sev != "block", -WORTH.get(f.rule, 0 if STYLE.match(f.rule) else 1)))
