@@ -496,9 +496,10 @@ def must_fix_rounds(record: dict) -> int:
     return len({review.get("sha") for review in record.get("reviews") or [] if review.get("verdict") == "must-fix"})
 
 
-def review_holds(repo: Path | None, record: dict, head: str, timeout: float = 20) -> bool:
+def review_holds(repo: Path | None, record: dict, head: str, timeout: float = 20, against: str = "") -> bool:
     """Whether the last review still stands at `head`: it is the reviewed commit, or that commit plus clean
-    merges of the slice's base and nothing else. Whatever git cannot show reads as "review again"."""
+    merges of the slice's base and nothing else. Whatever git cannot show reads as "review again". `against`: the
+    ref the base is read from when that is not origin's copy (a repository without a remote)."""
     reviewed = last_review(record).get("sha")
     if reviewed == head:
         return True
@@ -506,7 +507,7 @@ def review_holds(repo: Path | None, record: dict, head: str, timeout: float = 20
         return False
     if git_out(["merge-base", "--is-ancestor", reviewed, head], repo, timeout)[0] != 0:
         return False
-    code, merged_in = git_out(["merge-base", head, f"origin/{base_of(record, repo)}"], repo, timeout)
+    code, merged_in = git_out(["merge-base", head, against or f"origin/{base_of(record, repo)}"], repo, timeout)
     if code != 0:
         return False
     # The tree a merge of the two makes by itself; a conflict or a git older than 2.38 exits non-zero.
@@ -514,8 +515,8 @@ def review_holds(repo: Path | None, record: dict, head: str, timeout: float = 20
     return code == 0 and git_out(["rev-parse", "--verify", "-q", f"{head}^{{tree}}"], repo, timeout) == (0, tree)
 
 
-def merge_blockers(record: dict, head: str, need: list[str]) -> list[str]:
-    """Why this slice is not proven ready at commit `head`. Empty means ready."""
+def merge_blockers(record: dict, head: str, need: list[str], against: str = "") -> list[str]:
+    """Why this slice is not proven ready at commit `head`. Empty means ready. `against`: see review_holds."""
     problems = []
     verify = record.get("verify") or {}
     if "verify" in need:
@@ -529,7 +530,7 @@ def merge_blockers(record: dict, head: str, need: list[str]) -> list[str]:
     if "review" in need:
         if not review:
             problems.append("no review recorded: review it, then `nonslop slice review <branch> <verdict>`")
-        elif not review_holds(getattr(record, "repo", None), record, head):
+        elif not review_holds(getattr(record, "repo", None), record, head, against=against):
             problems.append(f"reviewed at {str(review.get('sha'))[:9]}, but the head is now {head[:9]}: review again")
         elif review.get("verdict") == "must-fix":
             problems.append("the last review verdict is must-fix")

@@ -7,7 +7,8 @@ with the lines its functions and classes stand on, so a worker opens the right p
 import ast
 import math
 import re
-from collections import Counter
+from collections import Counter, defaultdict
+from collections.abc import Callable
 from pathlib import Path
 
 from guard import is_secret
@@ -23,7 +24,7 @@ these they this to true false use used user using value want was we when where w
 your""".split())
 SKIPPED_DIRS = {"node_modules", "vendor", "dist", "build", "target", ".venv", "venv", "generated", "__pycache__"}
 SKIPPED_NAMES = re.compile(r"(\.min\.(js|css)|\.lock|-lock\.(json|yaml)|\.(png|jpe?g|gif|ico|svg|pdf|zip|gz|woff2?|ttf|"
-                           r"mp[34]|wasm|so|dll|jar|bin|snap|map|csv))$", re.I)
+                           r"mp[34]|wasm|so|dll|jar|bin|snap|map|csv))$", re.IGNORECASE)
 TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|spec|specs)/|(^|/)(test_[^/]*|[^/]*(_test|\.test|\.spec|_spec|Test|Tests|IT))"
                        r"\.\w+$")
 # One line that opens a definition, in the languages a parser is not at hand for.
@@ -32,7 +33,7 @@ DEFINITION = re.compile(
     r"unsafe|extern|const|sealed|data|virtual|inline)\s+)*"
     r"(?:(?:function\*?|class|interface|struct|enum|trait|impl|fn|func|fun|def|module|namespace|protocol|type|object)\b\s*[\w(<*&]"
     r"|(?:const|let|var)\s+\w+\s*=\s*(?:async\s*)?(?:\([^)]*\)|\w+)\s*=>"
-    r"|[\w<>\[\],.?*&: ]+\s+[*&]?\w+\s*\([^;]*\)\s*(?:const\s*)?(?:throws\s+[\w, ]+)?\{\s*$)")
+    r"|[\w<>\[\],.?*&: ]+\s+[*&]?\w+\s*\([^;]*\)\s*(?:const\s*)?(?:throws\s+[\w, ]+)?(?::\s*[^{;=]+)?\{\s*$)")
 NOT_DEFINITION = re.compile(r"^\s*(?:if|for|while|switch|return|else|catch|do|try|throw|new|await)\b")
 
 
@@ -60,7 +61,8 @@ def terms(text: str) -> list[str]:
 
 def rank(tree: Path, text: str, files: list[str]) -> list[str]:
     """The files the text is about, best first. A path the text names outranks every search hit."""
-    known, score = set(files), Counter()
+    known = set(files)
+    score: dict[str, float] = defaultdict(float)
     names = {path.rsplit("/", 1)[-1].lower(): path for path in files}
     for said in re.findall(r"[\w./-]+\.\w+|[\w-]+/[\w./-]+", text):
         said = said.strip("./") if said not in known else said
@@ -81,7 +83,7 @@ def rank(tree: Path, text: str, files: list[str]) -> list[str]:
             score[path] += rare * (1 + math.log(count))
         for path in in_path:
             score[path] += 3 * rare
-    return [path for path, _ in score.most_common()]
+    return sorted(score, key=lambda path: -score[path])
 
 
 def read(tree: Path, path: str) -> str:
@@ -187,7 +189,8 @@ def overview(tree: Path, request: str, limit: int = 14000) -> str:
             + ("\n\n## Tests near them\n" + "\n".join(tests[:12]) if tests else ""))
 
 
-def for_builder(tree: Path, task: str, scope: list[str], in_scope: object, notes: list[str], full: bool = False) -> str:
+def for_builder(tree: Path, task: str, scope: list[str], in_scope: Callable[[str, list[str]], bool], notes: list[str],
+                full: bool = False) -> str:
     """The pack a builder starts with. `full`, used after small packs have failed, adds the whole text of the files in
     scope and of their tests, and looks further afield."""
     files = tracked(tree)
