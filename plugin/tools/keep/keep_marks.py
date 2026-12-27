@@ -256,8 +256,8 @@ def loosely(shown: str, *streams: str) -> bool:
 def _shown_differs(step: dict, seen: dict) -> list[str]:
     """What a step's `shown`, the output a request states, finds wrong with `seen`."""
     shown = step["shown"]
+    found: list[str] = []
     if "reply" in seen:
-        found = []
         if "status" in shown and shown["status"] != seen["status"]:
             found += [f"- status {shown['status']}", f"+ status {seen['status']}"]
         want = shown.get("reply")
@@ -267,10 +267,16 @@ def _shown_differs(step: dict, seen: dict) -> list[str]:
     if "raises" in shown:
         want, got = shown["raises"], seen.get("raises", "")
         return [] if loosely(want, got) else [f"- raises {want}", f"+ {'raises ' + got if got else 'raises nothing'}"]
+    if "exit" in shown and shown["exit"] != seen["exit"]:
+        found += [f"- exit code {shown['exit']}", f"+ exit code {seen['exit']}"]
+    if "out" not in shown:
+        return found
     streams = (seen["out"], seen.get("raises", "")) if "raises" in seen else (
         seen["out"], seen.get("err", ""), seen["out"] + seen.get("err", ""), seen.get("err", "") + seen["out"])
-    return [] if loosely(shown["out"], *streams) else difference(shown["out"].rstrip("\n"), next(
-        (text for text in (*streams, "") if text), "").rstrip("\n"))
+    if not loosely(shown["out"], *streams):
+        got = next((text for text in streams if text), "")
+        found += difference(shown["out"].rstrip("\n"), got.rstrip("\n"))
+    return found
 
 
 def _field(expected: str, actual: str, any_order: bool, days: int) -> list[str]:

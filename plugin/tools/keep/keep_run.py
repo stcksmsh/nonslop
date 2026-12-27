@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -21,7 +22,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import keep_replay  # noqa: E402
-from keep_marks import settle  # noqa: E402
+from keep_marks import line_matches, settle  # noqa: E402
 from keep_store import KEEP, KeepError, Store  # noqa: E402
 
 LINKED = (".venv", "venv", "node_modules", "vendor")
@@ -29,21 +30,31 @@ TIMES = 5  # runs of a new check: enough to see most of what changes, still unde
 SHIPPED = ("keep_replay.py", "keep_marks.py", "keep_python.py")
 
 
-def listed_files(root: Path) -> list[str]:
-    """The project's files: what git tracks or would track, or everything when git does not know the folder."""
-    done = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=root,
-                          capture_output=True, check=False)
+def listed_files(root: Path, *which: str) -> set[str]:
+    """The files git tracks (`--cached`) or would track (`--others`), or all when git does not know the folder."""
+    done = subprocess.run(["git", "ls-files", "-z", *which, "--exclude-standard"], cwd=root, capture_output=True,
+                          check=False)
     if done.returncode == 0:
         names = [os.fsdecode(name) for name in done.stdout.split(b"\0") if name]
     else:
         names = [name for name, mark in keep_replay.snapshot(root, LINKED).items() if mark is not None]
-    return sorted({name for name in names if not name.startswith((KEEP + "/", ".claude/tmp/"))})
+    return {name for name in names if not name.startswith((KEEP + "/", ".claude/tmp/"))}
 
 
-def copy_project(root: Path, target: Path) -> None:
+def data_files(root: Path, written: set[str]) -> set[str]:
+    """Files the program keeps its data in: written by a check and not under version control. What the user has in
+    them today is no part of the program, so checks start without them."""
+    loose = listed_files(root, "--others")
+    masks = [name for name in written if "<<" in name]
+    return {name for name in loose if name in written or any(line_matches(mask, name) for mask in masks)}
+
+
+def copy_project(root: Path, target: Path, leave_out: set[str], deadline: float) -> None:
     target.mkdir(parents=True)
     made = {target}
-    for name in listed_files(root):
+    for name in sorted(listed_files(root, "--cached", "--others") - leave_out):
+        if time.monotonic() > deadline:
+            raise keep_replay.OutOfTime
         source, copy = root / name, target / name
         if copy.parent not in made:
             copy.parent.mkdir(parents=True, exist_ok=True)
@@ -126,12 +137,16 @@ def run_boxed(store: Store, top: Path, job: dict) -> list[dict] | str:
 
 
 def run_checks(store: Store, checks: list[dict], *, times: int = 0, budget: float | None = None,
-               revision: str = "") -> dict:
+               revision: str = "", written: set[str] | None = None) -> dict:
     """Runs the checks: `results` by check id, `build` with the end of a failed build's output, and `skipped`
-    with the reason for every check that was not allowed to run. A check in none of them was not reached in time."""
-    job = {"settings": job_settings(store), "times": times, **({"budget": budget} if budget else {})}
+    with the reason for every check that was not allowed to run. A check in none of them was not reached in time.
+    `written` names more files that the program is known to write."""
+    deadline = time.monotonic() + (budget or 1e6)
+    job = {"settings": job_settings(store), "times": times}
     done: dict = {"results": {}, "build": "", "skipped": {}}
     strangers = store.strangers(checks)
+    known = {name for check in store.active().values() for name in check.get("wrote", {})} | (written or set())
+    data = data_files(store.root, known) if known else set()
     where = os.environ.get("NONSLOP_KEEP_WHERE") or store.settings.get("where", "auto")
     if where not in ("auto", "sandbox", "local"):
         raise KeepError(f"`where` is {where!r}; it is auto, sandbox or local")
@@ -142,11 +157,15 @@ def run_checks(store: Store, checks: list[dict], *, times: int = 0, budget: floa
         if not chosen:
             continue
         with workshop() as top:
-            if revision:
-                copy_revision(store.root, revision, top / "base")
-            else:
-                copy_project(store.root, top / "base")
-            results = (run_boxed if boxed else run_here)(store, top, {**job, "checks": chosen})
+            try:
+                if revision:
+                    copy_revision(store.root, revision, top / "base")
+                else:
+                    copy_project(store.root, top / "base", data, deadline)
+            except keep_replay.OutOfTime:
+                break
+            left = {"budget": max(0.1, deadline - time.monotonic())} if budget else {}
+            results = (run_boxed if boxed else run_here)(store, top, {**job, **left, "checks": chosen})
         if isinstance(results, str):
             done["skipped"] |= {check["id"]: results for check in chosen}
             continue
@@ -162,6 +181,9 @@ def record(store: Store, checks: list[dict], times: int = TIMES) -> dict[str, di
     """Runs each check `times` times. By id: `step` and `wrote` as they settle, `runs`, and `why` when it cannot be
     recorded. Raises KeepError when nothing could run."""
     done = run_checks(store, checks, times=times)
+    written = {name for result in done["results"].values() for run in result.get("runs", ()) for name in run["wrote"]}
+    if written and data_files(store.root, written):  # they started from the user's own data
+        done = run_checks(store, checks, times=times, written=written)
     if done["build"]:
         raise KeepError(f"the project does not build, so nothing was recorded: {done['build']}")
     found = {}

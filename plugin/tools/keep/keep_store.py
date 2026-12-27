@@ -121,8 +121,11 @@ def title(check: dict) -> str:
 
 def check_id(check: dict) -> str:
     last = title(check).split("  (after")[0]
+    call = call_of(check)
+    if any(step.get("quiet") for step in check["step"]):
+        call.append([step.get("quiet", False) for step in check["step"]])
     name = slug(re.sub(r"\bpython3?\b|\bnode\b|\S*/|\.(?:py|js|rb|sh|ts)\b", " ", last)) or slug(last)
-    return f"{name or 'check'}-{digest(call_of(check))[:6]}"
+    return f"{name or 'check'}-{digest(call)[:6]}"
 
 
 def git(args: list[str], cwd: Path) -> str | None:
@@ -211,6 +214,10 @@ class Store:
         self._write(self.folder / "checks" / f"{check['id']}.toml",
                     {name: check[name] for name in ORDER if check.get(name)})
         self.trust([digest(call_of(check))])
+
+    def remove_check(self, name: str) -> None:
+        del self.checks[name]
+        (self.folder / "checks" / f"{name}.toml").unlink()
 
     def save_request(self, request: dict) -> None:
         self.requests[request["name"]] = request

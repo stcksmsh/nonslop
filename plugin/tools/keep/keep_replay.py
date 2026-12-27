@@ -8,6 +8,7 @@ import hashlib
 import http.client
 import json
 import os
+import shlex
 import shutil
 import signal
 import socket
@@ -15,6 +16,7 @@ import subprocess
 import sys
 import threading
 import time
+import tomllib
 from collections.abc import Callable
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -57,6 +59,29 @@ def file_text(path: Path) -> str:
         return data.decode()
     except UnicodeDecodeError:
         return digest_mark(data)
+
+
+def entry_points(project: Path) -> dict[str, list[str]]:
+    """The commands an installed copy of the project would provide, and what runs each from these files."""
+    found: dict[str, list[str]] = {}
+    try:
+        about = tomllib.loads((project / "pyproject.toml").read_text(encoding="utf-8"))
+        for name, target in about.get("project", {}).get("scripts", {}).items():
+            module, _, function = target.partition(":")
+            code = (f"import sys; sys.argv[0] = {name!r}; from {module} import {function.split('.')[0]}; "
+                    f"sys.exit({function}())")
+            found[name] = ["python3", "-c", code]
+    except (OSError, ValueError, AttributeError):
+        pass
+    try:
+        package = json.loads((project / "package.json").read_text(encoding="utf-8"))
+        programs = package.get("bin", {})
+        if isinstance(programs, str):
+            programs = {package["name"].rsplit("/", 1)[-1]: programs}
+        found |= {name: ["node", str(project / target)] for name, target in programs.items()}
+    except (OSError, ValueError, AttributeError, KeyError, TypeError):
+        pass
+    return {name: command for name, command in found.items() if "/" not in name}
 
 
 def snapshot(top: Path, noise: tuple[str, ...]) -> dict[str, tuple | None]:
@@ -116,6 +141,13 @@ class Stage:
         self.pristine = snapshot(self.project, self.noise)
         self.started: list[subprocess.Popen] = []
         self.port = 0
+        self.programs = top / "programs"  # before the installed copy, which is the code of some earlier day
+        self.programs.mkdir(parents=True, exist_ok=True)
+        for name, command in entry_points(self.project).items():
+            program = self.programs / name
+            path = f'PYTHONPATH="${{PYTHONPATH:+$PYTHONPATH:}}"{shlex.quote(str(self.project))}'
+            program.write_text(f'#!/bin/sh\n{path} exec {shlex.join(command)} "$@"\n', encoding="utf-8")
+            program.chmod(0o755)
         self.env = self.environment(0)
 
     def fresh(self) -> None:
@@ -127,11 +159,14 @@ class Stage:
         real = Path(self.settings["home"])
         tools = [str(self.project / name) for name in (".venv/bin", "venv/bin", "node_modules/.bin")
                  if (self.project / name).is_dir()]
-        env = {"PATH": os.pathsep.join([*tools, self.settings["path"]]), "HOME": str(self.home),
+        env = {"PATH": os.pathsep.join([str(self.programs), *tools, self.settings["path"]]), "HOME": str(self.home),
                "TMPDIR": str(self.tmp), "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "TZ": "UTC", "USER": "user",
                "LOGNAME": "user", "TERM": "dumb", "NO_COLOR": "1", "COLUMNS": "80", "LINES": "24",
                "PYTHONHASHSEED": str(seed), "PYTHONIOENCODING": "utf-8", "GOTELEMETRY": "off",
+               "PYTHONDONTWRITEBYTECODE": "1",
                **{name: str(real / place) for name, place in CACHES.items() if (real / place).is_dir()}}
+        if (self.project / "src").is_dir() and (self.project / "pyproject.toml").is_file():
+            env["PYTHONPATH"] = str(self.project / "src")
         return {**env, **self.settings.get("env", {})}
 
     def run_check(self, check: dict, seed: int, patience: float = 1) -> dict:
