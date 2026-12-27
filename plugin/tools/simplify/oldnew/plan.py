@@ -154,7 +154,10 @@ class Planner:
             signature = list(inspect.signature(function).parameters.values())
         except (ValueError, TypeError):
             return None
-        hints = self.hints(inspect.unwrap(function) if callable(function) else function)
+        annotations: Any = function  # those of a class are about its attributes, not about what it is made with
+        if isinstance(function, type):
+            annotations = function.__init__ if "__new__" not in vars(function) else function.__new__
+        hints = self.hints(inspect.unwrap(annotations))
         clues = self.clues.get(path, {})
         found = []
         for parameter in signature[1:] if bound else signature:

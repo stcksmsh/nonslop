@@ -43,6 +43,8 @@ STANDARD = {
     "Pattern": ("re:compile", (("a+",), ("",), (r"(\w)(\d)?",), (r"\s+",), ("[a-c]",))),
 }
 
+ODD_DIGITS = "\u0663\uff15\u00b2"  # digits to str.isdigit(), but not to [0-9], and not all of them to int()
+
 
 class Generator:
     def __init__(self, plan: Plan, literals: dict[type, list], seeds: list[tuple], seed: int,
@@ -61,6 +63,8 @@ class Generator:
         strings = [s for s in literals.get(str, []) if isinstance(s, str)]
         self.words = strings or list(WORDS[:4])
         self.letters = "".join(sorted({c for s in strings if len(s) < 8 for c in s})) or "ab"
+        self.marks = [s for s in strings if 0 < len(s) < 4 and not s.isalnum() and s.strip()]
+        self.pairs = [pair for pair in ("[]", "()", "{}", "<>") if all(c in self.letters for c in pair)]
         self.scale = 1
         self.named: dict[str, list[tuple]] = {}  # what each parameter name got in this case, for calls that must agree
         self.meeting = 0.5 if plan.stateful else 0.25
@@ -143,6 +147,8 @@ class Generator:
 
     def text(self) -> str:
         roll, rng = self.random.random(), self.random
+        if self.marks and rng.random() < 0.3:
+            return self.lines()
         if roll < 0.06:
             return ""
         if roll < 0.2:
@@ -163,9 +169,8 @@ class Generator:
         rng = self.random
         if roll < 0.62:
             return "".join(rng.choice((rng.choice(ODD), "a", " ", "B")) for _ in range(rng.randint(1, 5)))
-        if roll < 0.7:  # lines made of the marks the code looks for: [a], a = b, # a
-            marks = [s for s in self.words if 0 < len(s) < 4 and not s.isalnum()] or list(self.letters)
-            return "\n".join(self.marked(marks) for _ in range(rng.randint(1, 5))) + rng.choice(("", "", "\n"))
+        if roll < 0.7:
+            return self.lines()
         if roll < 0.77:
             lines = [" " * rng.choice((0, 0, 1, 2, 4)) + rng.choice(WORDS) for _ in range(rng.randint(1, 6))]
             return rng.choice(("\n", "\n", "\n\n", "\r\n")).join(lines) + rng.choice(("", "\n"))
@@ -179,10 +184,21 @@ class Generator:
         return "".join(str(rng.randint(0, 12) if rng.random() < 0.85 else rng.choice(numbers) + rng.randint(0, 2))
                        + rng.choice(marks) for _ in range(rng.randint(1, 5)))[:None if rng.random() < 0.2 else -1]
 
+    def lines(self) -> str:
+        """Lines made of the marks the code looks for: [a], a = b, # a."""
+        rng = self.random
+        marks = self.marks or list(self.letters)
+        if rng.random() < 0.5:
+            marks = rng.sample(marks, min(len(marks), 3))
+        return "\n".join(self.marked(marks) for _ in range(rng.randint(1, 5))) + rng.choice(("", "", "\n"))
+
     def marked(self, marks: list[str]) -> str:
         rng = self.random
-        parts = [rng.choice(("", "", "", " ", "  ")), rng.choice(marks) if rng.random() < 0.4 else ""]
-        for _ in range(rng.choice((0, 1, 1, 2))):
+        before, word = rng.choice(("", "", "", "", " ", "  ")), rng.choice(WORDS[:12])
+        if self.pairs and rng.random() < 0.3:
+            return word.join(rng.choice(self.pairs)).join((before, rng.choice(("", "", "", " "))))
+        parts = [before, rng.choice(marks) if rng.random() < 0.25 else ""]
+        for _ in range(rng.choice((0, 1, 1, 2, 2))):
             space = rng.choice(("", "", " "))
             parts += [space, rng.choice(self.words if rng.random() < 0.3 else WORDS[:12]), space,
                       rng.choice(marks) if rng.random() < 0.7 else ""]
@@ -261,9 +277,10 @@ class Generator:
             if str(kind) == "LITERAL":
                 options.append(chr(what))
             elif str(kind) == "RANGE":
-                options.append(chr(rng.randint(what[0], min(what[1], what[0] + 5000))))
+                odd = what == (48, 57) and rng.random() < 0.05
+                options.append(rng.choice(ODD_DIGITS) if odd else chr(rng.randint(what[0], min(what[1], what[0] + 5000))))
             elif str(kind) == "CATEGORY":
-                options.append(rng.choice({"CATEGORY_DIGIT": "0123456789", "CATEGORY_SPACE": " \t\n",
+                options.append(rng.choice({"CATEGORY_DIGIT": "0123456789" if rng.random() < 0.95 else ODD_DIGITS, "CATEGORY_SPACE": " \t\n",
                                            "CATEGORY_WORD": "abcXYZ019_", "CATEGORY_NOT_DIGIT": "ab -",
                                            "CATEGORY_NOT_SPACE": "ab1-", "CATEGORY_NOT_WORD": " -.!"}[str(what)]))
         if parts and str(parts[0][0]) == "NEGATE":
@@ -480,12 +497,17 @@ class Generator:
         picked: Operation = plan.operations[self.weighted(f"ops {plan.name}", [
             3.0 if f"{plan.name}.{op.name}" in self.wanted else 1.0 if not op.name.startswith("set ")
             else 1.0 if f"{plan.name}.{op.name[4:]}" in self.wanted else 0.3 for op in plan.operations])]
+        return self.applied(plan, picked, owner)
+
+    def applied(self, plan: ClassPlan, picked: Operation, owner: int) -> tuple:
         args, kwargs = self.arguments(picked.params, f"{plan.name}.{picked.name}")
         return ("op", owner, picked.name, args, kwargs)
 
     def class_case(self, plan: ClassPlan) -> tuple:
         rng = self.random
         steps = [self.constructed(plan)]
+        if rng.random() < 0.2:
+            return (*steps, *self.filled(plan), *self.questions(plan))
         owners = [0]
         if rng.random() < 0.15:
             steps.append(self.constructed(plan))
@@ -495,7 +517,45 @@ class Generator:
             if rng.random() < (0.1 if self.crowd else 0.03):
                 steps.append(self.world_step())
             steps.append(self.feed(self.operation(plan, rng.choice(owners)), len(steps)))
+        if rng.random() < 0.5:
+            steps += self.questions(plan)
         return tuple(steps)
+
+    def filled(self, plan: ClassPlan) -> list[tuple]:
+        """Fills the object with a few different things, touches some of them, then adds more: what a full cache drops
+        or what stands first in a queue depends on all three."""
+        rng = self.random
+        taking = [op for op in plan.operations if any(param.required for param in op.params)]
+        if not taking:
+            return [self.operation(plan, 0) for _ in range(4)] if plan.operations else []
+        step = self.applied(plan, rng.choice(taking), 0)  # what fills is seldom the operation that was rewritten
+        inputs = step_inputs(step)
+        count = rng.randint(1, 5)
+        fill = [with_inputs(step, [numbered(recipe, n) for recipe in inputs]) for n in range(count + 2)]
+        between = []
+        for _ in range(rng.choice((1, 1, 2, 3))):
+            other = self.operation(plan, 0)
+            given = step_inputs(other)
+            if given and rng.random() < 0.8:
+                given[0] = step_inputs(rng.choice(fill[:count]))[0]
+                other = with_inputs(other, given)
+            between.append(other)
+        return [*fill[:count], *between, *fill[count:count + rng.randint(1, 2)], *self.asked(plan, fill[:count])]
+
+    def asked(self, plan: ClassPlan, fill: list[tuple]) -> list[tuple]:
+        """The same question about each thing that was put in."""
+        able = [op for op in plan.operations if sum(param.required for param in op.params) == 1
+                and not op.name.startswith("set ")]
+        if not able or self.random.random() < 0.3:
+            return []
+        question = self.applied(plan, self.random.choice(able), 0)
+        rest = step_inputs(question)[1:]
+        return [with_inputs(question, [step_inputs(step)[0], *rest]) for step in fill]
+
+    def questions(self, plan: ClassPlan) -> list[tuple]:
+        """Operations that need no input, such as keys() or len(): they show what the steps before have left behind."""
+        free = [op for op in plan.operations if not any(param.required for param in op.params)]
+        return [("op", 0, op.name, (), ()) for op in self.random.sample(free, min(3, len(free)))]
 
     def world_step(self) -> tuple:
         if self.plan.settings and self.random.random() < 0.7:
@@ -657,7 +717,8 @@ class Generator:
         if roll < 0.3:
             return text[:place] + text[end:]
         if roll < 0.55:
-            return text[:place] + rng.choice(self.letters + "ab \n") + text[place:]
+            there = "".join(c for c in text if not c.isalnum())  # a second = or ] shows which one the code goes by
+            return text[:place] + rng.choice(there if there and rng.random() < 0.4 else self.letters + "ab \n") + text[place:]
         if roll < 0.7:
             return text[:place] + rng.choice(self.words if rng.random() < 0.7 else ODD) + text[place:]
         if roll < 0.8:

@@ -1,6 +1,7 @@
 """The simplify command: ranks code by how much it could shrink, rewrites it, and compares old with new."""
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -62,7 +63,7 @@ def parser() -> argparse.ArgumentParser:
     rewriting.add_argument("--model", metavar="NAME", help="model to ask")
     comparing = found.add_argument_group("comparing")
     comparing.add_argument("--seconds", type=positive, default=60.0, metavar="S",
-                           help="time for the comparison of one file (default 60)")
+                           help="time to aim for when one file is compared; slow code takes longer (default 60)")
     comparing.add_argument("--min-caught", type=share, default=0.8, metavar="SHARE",
                            help="planted faults that have to be noticed before 'no difference' counts (default 0.8)")
     comparing.add_argument("--max-slowdown", type=positive, default=2.0, metavar="X",
@@ -159,7 +160,12 @@ def cmd_simplify(argv: list[str]) -> int:
         print(f"nonslop simplify: {wrong}. See nonslop simplify --help", file=sys.stderr)
         return 2
     try:
-        return rank(args) if args.rank else check(args) if args.check_only else rewrite(args)
+        code = rank(args) if args.rank else check(args) if args.check_only else rewrite(args)
+        sys.stdout.flush()
+        return code
+    except BrokenPipeError:  # the reader, such as `head`, has seen enough; without this Python complains at exit
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 1
     except CannotRun as error:
         print(f"nonslop simplify: {error}", file=sys.stderr)
         return 2

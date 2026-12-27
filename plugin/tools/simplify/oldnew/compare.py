@@ -6,7 +6,7 @@ import random
 import tempfile
 import time
 
-from . import controls, harvest, judge, sources, speed, strength
+from . import controls, edges, harvest, judge, sources, speed, strength
 from .generate import Generator
 from .meant import UNUSUAL, Meant
 from .plan import Plan
@@ -146,9 +146,17 @@ class Comparison:
         for case, old in zip(self.seeds, olds, strict=True):
             if "l" not in old[1]:
                 self.generator.keep(case)
-        self.search.explore(self.generator, self.at(0.35), ENOUGH_DIFFERENCES)
+        self.search.explore(self.generator, self.at(0.28), ENOUGH_DIFFERENCES)
+        self.go_to_the_edges()
         if self.both:
             self.search.compare(self.generator.corpus[-1500:], look_often=True)
+
+    def go_to_the_edges(self) -> None:
+        """In both versions: a comparison may be only in one of them."""
+        for version, share in ((self.old_version, 0.36), (self.new_version, 0.42))[:1 + self.both]:
+            copy = edges.reporting(version, self.focus) if len(self.search.found) < ENOUGH_DIFFERENCES else None
+            if copy:
+                edges.Edges(self.worker(copy), self.search, self.generator, self.until(share, 0.04)).lead(ENOUGH_DIFFERENCES)
 
     def measure_strength(self) -> None:
         fresh = [self.generator.case()[0] for _ in range(POOL_RANDOM)]
@@ -181,8 +189,9 @@ class Comparison:
         """Without this, a mistake that needs a slow input would never show and the result would not say so."""
         cases = list(self.search.out_of_time)
         random.Random(self.settings.seed).shuffle(cases)
-        self.search.try_again(sorted(cases, key=lambda case: self.meant is not None and self.meant.grade(case) == UNUSUAL),
-                              self.until(0.95, 0.05))
+        self.search.try_again(sorted(cases, key=lambda case: (
+            self.meant is not None and self.meant.grade(case) == UNUSUAL, case not in self.search.at_edges)),
+            self.until(0.95, 0.05))
 
     def measure_speed(self) -> None:
         """Large inputs show slower growth and recursion that runs out of stack; the slowest small ones are timed too."""

@@ -192,6 +192,24 @@ def files(work: Path) -> None:
         check(f"usage error for {argv[1]}", code == 2 and why in err, [code, err])
 
 
+def edges_and_queues(work: Path) -> None:
+    """Faults that random inputs almost never show: one exact distance, and the order of use in a full cache."""
+    span = ("def span(low: int, high: int) -> str:\n    if high - low > 73519:\n        return 'long'\n"
+            "    return 'short'\n")
+    cache = ("class Cache:\n    def __init__(self, size: int) -> None:\n        self._size = max(size, 1)\n"
+             "        self._kept: dict[str, int] = {}\n\n    def read(self, key: str) -> int | None:\n"
+             "        if key not in self._kept:\n            return None\n        found = self._kept.pop(key)\n"
+             "        self._kept[key] = found\n        return found\n\n    def write(self, key: str, number: int) -> None:\n"
+             "        self._kept.pop(key, None)\n        self._kept[key] = number\n"
+             "        if len(self._kept) > self._size:\n            del self._kept[next(iter(self._kept))]\n")
+    write(work, {"span.py": span, "span2.py": span.replace(" > 73519", " >= 73519"), "cache.py": cache,
+                 "cache2.py": cache.replace("        found = self._kept.pop(key)\n        self._kept[key] = found\n"
+                                            "        return found\n", "        return self._kept[key]\n")})
+    for name, why in (("span", "one exact distance"), ("cache", "which entry a full cache drops")):
+        code, data = compared(work, f"{name}.py", f"{name}2.py", "--seconds", "15")
+        check(f"found: {why}", (code, data["results"][0]["verdict"]) == (1, "different"), data["results"][0])
+
+
 def refusals(work: Path) -> None:
     here = write(work / "refusals", {
         "old.py": "import time\n\n\ndef pick(items: list[int]) -> list:\n"
@@ -271,7 +289,7 @@ def scripts(work: Path) -> None:
 
 
 def body(work: Path) -> None:
-    for part in (relative_folders, files, refusals, trees, sandboxed, environments, scripts):
+    for part in (relative_folders, files, edges_and_queues, refusals, trees, sandboxed, environments, scripts):
         part(work)
 
 

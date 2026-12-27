@@ -75,6 +75,7 @@ class Search:
         self.unstable_what: collections.Counter = collections.Counter()
         self.slow: list[tuple] = []
         self.out_of_time: dict[tuple, None] = {}  # the old version did not finish these
+        self.at_edges: set[tuple] = set()  # cases made to land on the edge of a comparison
         self.size = 60
         self.seen: set[int] = set()
 

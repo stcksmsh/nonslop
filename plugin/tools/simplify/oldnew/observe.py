@@ -4,12 +4,15 @@ Left out on purpose: private attributes, memory addresses, the wording of errors
 of sets. Kept: types, order, exceptions the code raises itself with their text, changes to the arguments, whether a
 result is one of the arguments or a copy, and the state other code can see.
 """
+import builtins
 import collections
 import contextlib
 import enum
 import functools
 import io
 import itertools
+import math
+import operator
 import re
 import types
 import zlib
@@ -25,6 +28,7 @@ VIEWS = (type({}.keys()), type({}.values()), type({}.items()))
 LIMITS = (RecursionError, MemoryError)
 WITH_TEXT = (KeyError, StopIteration, SystemExit, recipes.CallbackError, controls.BlockedEffect)
 CRASHES = (TypeError, AttributeError)
+REPORT = "__oldnew_gap__"
 
 
 class CaseTimeout(BaseException):
@@ -275,3 +279,28 @@ def probes(function: Any, encoder: Encoder) -> str:
         if caught.error:
             found.append(encoder.project.error_text(caught.error, encoder))
     return " which returns " + "; ".join(found)
+
+
+class Gaps:
+    """The nearest gap at each comparison during one case; the changed code calls `report`."""
+
+    def __init__(self) -> None:
+        self.seen: dict[int, float] = {}
+
+    def note(self, place: int, left: Any, right: Any) -> None:
+        if type(left) in (int, float) and type(right) in (int, float):
+            gap = left - right
+            if math.isfinite(gap) and abs(gap) < abs(self.seen.get(place, math.inf)):
+                self.seen[place] = gap
+
+    def report(self, place: int, names: str, *values: Any) -> Any:
+        result: Any = True
+        for name, left, right in zip(names.split(), values, values[1:], strict=False):
+            self.note(place, left, right)
+            result = getattr(operator, name)(left, right)
+            if not result:
+                break
+        return result
+
+    def install(self) -> None:
+        setattr(builtins, REPORT, self.report)

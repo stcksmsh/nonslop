@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from . import controls, judge, plan
-from .observe import CaseTimeout, Caught
+from .observe import CaseTimeout, Caught, Gaps
 from .project import Project
 from .recipes import children, from_value, step_inputs, walk, with_children, with_inputs
 from .run import FAILED, Runner
@@ -49,6 +49,7 @@ class Version:
     digits: int | None = None
     ignore: tuple[str, ...] = ()
     watch: bool = True
+    reports: bool = False  # the code tells how near its comparisons were to going the other way
 
     def source(self) -> str:
         text = self.overlay.get(self.path)
@@ -97,6 +98,9 @@ class Service:
         self.project = Project(version.root, version.module, version.overlay, watch=version.watch,
                                every_word=version.every_word, error_text="error text" not in self.ignore)
         self.project.coverage.board = progress
+        self.near = Gaps()
+        if version.reports:
+            self.near.install()
         self.project.load()
         self.runner = Runner(self.project, world, version.digits, version.limit)
         self.count = 0
@@ -184,6 +188,16 @@ class Service:
             self.runner.run(case, False)
             coverage.end()
             found.append(coverage.recorded())
+        return found
+
+    def gaps(self, cases: list[tuple]) -> list[dict[int, float]]:
+        """For each case, how near each reported comparison came to its edge."""
+        found = []
+        for index, case in enumerate(cases):
+            self.progress[:8] = struct.pack("!Q", index)
+            self.near.seen = {}
+            self.runner.run(case, False)
+            found.append(self.near.seen)
         return found
 
     def possible(self) -> set[int]:

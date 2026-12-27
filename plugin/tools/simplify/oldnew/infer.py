@@ -391,6 +391,9 @@ class Usage(ast.NodeVisitor):
         elif last in NUMBER_CALLS or name.startswith("math."):
             for argument in node.args:
                 self.note(argument, "int" if last == "range" else "number", 2)
+        elif last in ("min", "max") and len(node.args) > 1:
+            for argument in node.args:
+                self.note(argument, "number")
         elif last in LOOPING_CALLS and not (isinstance(node.func, ast.Attribute) and self.clue(node.func.value)):
             for argument in node.args:
                 self.note(argument, "looped")
