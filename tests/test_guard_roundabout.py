@@ -166,6 +166,15 @@ def body(work: Path) -> None:
           "this command runs: F=--force ; git push --force" in judged(project.linked, "")("F=--force; git push $F"),
           judged(project.linked, "")("F=--force; git push $F"))
     guard = python_hook("guard")
+    (project.linked / "pub").mkdir()
+    (project.linked / "pub" / "ca.pem").write_text("-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n")
+    says = judged(project.linked, "")
+    for command in ("for f in pub/ca.pem; do test -f $f && cat $f; done", "for f in a.txt pub/ca.pem; do wc -l $f; cat $f; done"):
+        check(f"a certificate may be read: {command}", not says(command), says(command))
+    says("for f in pub/ca.*; do test -f $f && cat a.txt; done; F=a.txt; test -f $F")
+    check("the second look leaves the first one's setting", guard.PUBLIC_OK is False, guard.PUBLIC_OK)
+    for command in ("F=pub/ca.pem; cp other.pem $F; cat $F", "F=other.pem; test -f $F && cat $F"):
+        check(f"a key is still refused: {command}", bool(says(command)))
     for folder in ("fast", "adapters"):
         check(f"the plugin's {folder}/ is protected like its scripts/", folder in guard.PLUGIN_GATE_DIRS, sorted(guard.PLUGIN_GATE_DIRS))
     why = judged(project.linked, "a1")(f"cp a.txt {PLUGIN / 'adapters' / 'ask.js'}")

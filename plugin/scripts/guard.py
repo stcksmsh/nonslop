@@ -3053,6 +3053,9 @@ class Guard:
         self.plain_tee = bool(PLAIN_TEE.fullmatch(command))
         simples, docs, scripts = SH.commands(command, self.deadline)
         self.texts = [command, *scripts]
+        if self.written_out and not any(slop.write_targets(s, SH) for s in simples):
+            # nothing it writes, so a public file stays one: `test -f $f && cat $f` prints a certificate
+            PUBLIC_OK = self.one_script = True
         # a simple with no words at all is the parser's, from text around a substitution
         text_only = all(not any(s.argv) or s.prog in TEXT_ONLY and not from_xargs(s) for s in simples)
         idle = idle_mentions(command, simples, text_only, self.deadline) if self.subagent else 0
@@ -3094,11 +3097,14 @@ class Guard:
         """bash_verdict of what an allowed command runs through a variable, a pipe into a shell, `xargs`, a
         function and the like, written out plainly. Writes into a protected folder are left out: that
         rule reads each write as written."""
+        global PUBLIC_OK
+        as_written = PUBLIC_OK  # the rules after this one judge the command as it was given
         for text in plainly.plainly(
                 command, self.start, lambda name: is_secret(name, self.start), self.deadline):
             again = Guard(self.input, self.config, self.root)
             again.deadline, again.written_out = self.deadline, True
             hit = again.bash_verdict(text)
+            PUBLIC_OK = as_written
             if hit and hit[0] in WRITTEN_OUT_RULES:
                 shown = text if len(text) <= 300 else text[:300] + "..."
                 return hit[0], f"{hit[1]}\n(written out, this command runs: {shown})"
