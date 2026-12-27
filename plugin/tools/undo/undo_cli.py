@@ -399,8 +399,9 @@ def git_words(paths: list[str]) -> str:
 
 
 def print_done(done: dict) -> None:
-    print(f"\nDone in {done['seconds']:.2f} s: {plural(len(done['actions']), 'path')} put back."
-          " `nonslop undo redo` takes this back.")
+    outside = sum(not in_git(action["path"]) for action in done["actions"])
+    parts = [plural(outside, "path")] * bool(outside) + ["git"] * (outside < len(done["actions"]))
+    print(f"\nDone in {done['seconds']:.2f} s: {' and '.join(parts)} put back. `nonslop undo redo` takes this back.")
     for saved in done["saved"]:
         print(f"Saved a copy of {name_of(saved['path'], done['root'])}: {clear(saved['copy'])}")
     for note in done["notes"]:
