@@ -1,20 +1,15 @@
 """Rewriting with a scripted model on a throwaway repository: what is committed, what is rejected and what is told to the
 model. Run: python3 tests/test_simplify_rewrite.py"""
-import contextlib
-import importlib
-import io
 import json
 import subprocess
 import sys
 import types
 from pathlib import Path
 
-from harness import PLUGIN, run
+from harness import run
+from simplify_command import Checks, tool
 
-sys.path.insert(0, str(PLUGIN / "tools" / "simplify"))
-simplify_cli = importlib.import_module("simplify_cli")
-
-passed = failed = 0
+check = Checks()
 SOURCE = '''"""Little helpers."""
 
 
@@ -80,12 +75,6 @@ BIGGEST_SQUEEZED = '''def biggest(values: list[int]) -> int:
 OPTIONS = ["--no-sandbox", "--seconds", "12", "--min-caught", "0.6"]
 
 
-def check(name: str, condition: bool, detail: object = "") -> None:
-    global passed, failed
-    passed, failed = passed + bool(condition), failed + (not condition)
-    print(f"{'ok  ' if condition else 'FAIL'} {name}{'' if condition else f': {detail}'}")
-
-
 class Model:
     """Stands in for prove/model.py: gives the scripted answers for a part in order and keeps the prompts."""
 
@@ -127,10 +116,8 @@ def simplify(model: Model, *arguments: str) -> tuple[int, dict, str]:
     module = types.ModuleType("model")
     vars(module).update(ask=model.ask)
     sys.modules["model"] = module
-    out, err = io.StringIO(), io.StringIO()
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        code = simplify_cli.cmd_simplify([*arguments, "--json"])
-    return code, json.loads(out.getvalue()) if out.getvalue() else {}, err.getvalue()
+    code, out, err = tool(Path.cwd(), *arguments, "--json")
+    return code, json.loads(out) if out else {}, err
 
 
 def whole_run(work: Path) -> None:
@@ -234,4 +221,4 @@ def body(work: Path) -> None:
 
 
 if __name__ == "__main__":
-    sys.exit(run("simplify-rewrite-", body, lambda: (passed, failed)))
+    sys.exit(run("simplify-rewrite-", body, check.counts))

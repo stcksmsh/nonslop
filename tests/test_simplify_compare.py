@@ -2,7 +2,6 @@
 Run: python3 tests/test_simplify_compare.py"""
 import contextlib
 import importlib
-import io
 import json
 import os
 import shutil
@@ -13,13 +12,12 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from harness import PLUGIN, run
+from simplify_command import Checks, tool
 
 TOOL = PLUGIN / "tools" / "simplify"
-sys.path.insert(0, str(TOOL))
-simplify_cli = importlib.import_module("simplify_cli")
 simplify_compare = importlib.import_module("simplify_compare")
 
-passed = failed = 0
+check = Checks()
 OLD = '''"""Prices."""
 
 
@@ -62,24 +60,6 @@ JS_GOOD = """export function initials(name) {
   return name.split(" ").filter((word) => word).map((word) => word[0].toUpperCase()).join("");
 }
 """
-
-
-def check(name: str, condition: bool, detail: object = "") -> None:
-    global passed, failed
-    passed, failed = passed + bool(condition), failed + (not condition)
-    print(f"{'ok  ' if condition else 'FAIL'} {name}{'' if condition else f': {detail}'}")
-
-
-def tool(folder: Path, *argv: str) -> tuple[int, str, str]:
-    """Runs the command as if typed in `folder`."""
-    before, out, err = Path.cwd(), io.StringIO(), io.StringIO()
-    os.chdir(folder)
-    try:
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = simplify_cli.cmd_simplify(list(argv))
-    finally:
-        os.chdir(before)
-    return code, out.getvalue(), err.getvalue()
 
 
 def compared(folder: Path, *argv: str) -> tuple[int, dict]:
@@ -294,4 +274,4 @@ def body(work: Path) -> None:
 
 
 if __name__ == "__main__":
-    sys.exit(run("simplify-compare", body, lambda: (passed, failed)))
+    sys.exit(run("simplify-compare", body, check.counts))
