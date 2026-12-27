@@ -73,6 +73,7 @@ from log_event import append  # noqa: E402
 
 # slopstop lives outside this directory and stays self-contained; load its two modules by name.
 SH = importlib.import_module("shellcmd")
+plainly = importlib.import_module("plainly")
 polling = importlib.import_module("polling")  # reads SH, so it loads after the path and Python check
 slop = importlib.import_module("slop")
 INTERNAL_ERRORS = slop.INTERNAL_ERRORS
@@ -1363,6 +1364,9 @@ def target_dirs(simple) -> list[str]:
     return out
 
 
+# the rules that also judge what a command runs in a roundabout way (Guard.roundabout_verdict)
+WRITTEN_OUT_RULES = {"destructive-git", "github-write", "merge-guard", "secret-read", "guard-timeout"}
+
 HOME_VARIABLE = re.compile(r"\$(?:HOME\b|\{HOME\})")
 
 
@@ -1545,7 +1549,8 @@ def remote_key(url: str, base: Path) -> str:
 
 PLUGIN_WALK_MAX = 5000  # files; the plugin holds a few hundred
 # the installed plugin's directories whose files run as hooks or instruct agents (not tests/, docs/)
-PLUGIN_GATE_DIRS = {".claude-plugin", "agents", "cli", "hooks", "rules", "scripts", "skills", "templates", "tools"}
+PLUGIN_GATE_DIRS = {".claude-plugin", "adapters", "agents", "cli", "fast", "hooks", "rules", "scripts",
+                    "skills", "templates", "tools"}
 
 
 @functools.lru_cache(maxsize=1)
@@ -1715,6 +1720,7 @@ class Guard:
         self.unknown_from: dict = {}           # each such place -> index of the part whose cd led there
         self.final = self.start                # where its last cd leads (places)
         self.subagent = bool(hook_input.get("agent_id"))
+        self.written_out = False               # the command is one that plainly.py wrote out (roundabout_verdict)
         self.alias_depth = 0                   # git aliases being expanded (alias_reason)
         self.merges: dict[tuple[str, str], dict] = {}  # merges let through, for the merge log; repo "" is the session's
         self.top = worktree_root(self.cwd) or root
@@ -2953,7 +2959,8 @@ class Guard:
             raise TypeError("command is not a string")
         background = bool(tool_input.get("run_in_background"))
         try:
-            return (self.bash_verdict(command) or self.attribution_verdict(command) or self.heavy_verdict(command)
+            return (self.bash_verdict(command) or self.roundabout_verdict(command)
+                    or self.attribution_verdict(command) or self.heavy_verdict(command)
                     or self.polling_verdict(command, background) or self.stdin_verdict(command, background))
         except SH.OutOfTime:
             return self.timeout_verdict()
@@ -3082,6 +3089,20 @@ class Guard:
         if not GIT_ELSEWHERE.search(command):
             self.walk(command, Place(self.start), ran)
         return self.judge_all(simples, places, chained, ran)
+
+    def roundabout_verdict(self, command: str) -> tuple[str, str] | None:
+        """bash_verdict of what an allowed command runs through a variable, a pipe into a shell, `xargs`, a
+        function and the like, written out plainly. Writes into a protected folder are left out: that
+        rule reads each write as written."""
+        for text in plainly.plainly(
+                command, self.start, lambda name: is_secret(name, self.start), self.deadline):
+            again = Guard(self.input, self.config, self.root)
+            again.deadline, again.written_out = self.deadline, True
+            hit = again.bash_verdict(text)
+            if hit and hit[0] in WRITTEN_OUT_RULES:
+                shown = text if len(text) <= 300 else text[:300] + "..."
+                return hit[0], f"{hit[1]}\n(written out, this command runs: {shown})"
+        return None
 
     def git_config_env(self, texts: list[str], everything: list) -> bool:
         """A command that may set GIT_CONFIG_* and runs a git call those variables could turn into a push to
@@ -3313,13 +3334,14 @@ class Guard:
                 return "destructive-git", reason
         if reason := self.hidden_removal_reason(simple):
             return "destructive-git", reason
-        if reason := self.records_removal_reason(simple):
-            return "path-guard", reason
-        if reason := self.symlink_reason(simple):
-            return "symlink-guard", reason
-        for target in slop.write_targets(simple, SH) + target_dirs(simple):
-            if reason := self.path_reason(target):
+        if not self.written_out:
+            if reason := self.records_removal_reason(simple):
                 return "path-guard", reason
+            if reason := self.symlink_reason(simple):
+                return "symlink-guard", reason
+            for target in slop.write_targets(simple, SH) + target_dirs(simple):
+                if reason := self.path_reason(target):
+                    return "path-guard", reason
         if secrets and (reason := self.secret_reason(simple, call)):
             return "secret-read", reason
         return None

@@ -299,6 +299,11 @@ func (g *guard) simple(c *simple, loops bool) {
 		}
 	}
 	if len(c.argv) == 0 {
+		for _, w := range c.writes { // `exec > file` keeps it open for the commands after it
+			if w.opaque || namesSecret(w.s) {
+				giveUp("opens a computed name")
+			}
+		}
 		return
 	}
 	if !literal(c.argv[0]) {
@@ -362,8 +367,11 @@ func (g *guard) simple(c *simple, loops bool) {
 			giveUp("find that acts")
 		}
 	case "rm", "rmdir", "unlink", "mv":
+		ended := false // after `--` a word that starts with a dash is a file
 		for i, w := range c.argv[1:] {
-			if strings.HasPrefix(w.s, "-") {
+			if w.s == "--" && !ended {
+				ended = true
+			} else if strings.HasPrefix(w.s, "-") && !ended {
 				if prog == "mv" && !slices.Contains([]string{"-f", "-n", "-v", "-i"}, w.s) {
 					giveUp("mv option")
 				}

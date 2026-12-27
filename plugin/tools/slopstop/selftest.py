@@ -1202,7 +1202,16 @@ def reach_checks(check, slop) -> None:
                                  ("cat > n.sh <<'E'\ngit push --no-verify\nE\nbash *.sh", True),
                                  ("f=ruff.toml; if false; then f=/tmp/x; fi; sed -i s/a/b/ $f", True),
                                  ("cd .github; if false; then cd /tmp; fi; cd workflows; rm ci.yml", True),
-                                 ("f=/tmp/x; sed -i s/a/b/ $f", False)):
+                                 ("f=/tmp/x; sed -i s/a/b/ $f", False),
+                                 ("N=--no-verify; git commit $N -m x", True),
+                                 ("echo 'git push --no-verify' | sh", True),
+                                 ("echo --no-verify | xargs git push", True),
+                                 ('g() { git "$@"; }; g push --no-verify', True),
+                                 ("python3 -c \"import os; os.system('git push --no-verify')\"", True),
+                                 ("ls -A | grep ruff | xargs rm", True), ("ls -A | grep app | xargs ls", False),
+                                 ("K=core.hooksPath; git config $K /dev/null", True),
+                                 ("echo 'never git push --no-verify' | cat", False),
+                                 ("N=--no-verify; echo $N", False)):
             hit = slop.bash_verdict(command, root, cfg)
             check(f"{'refuses' if refused else 'passes'} `{command}`", bool(hit) == refused, hit)
         began = time.process_time()

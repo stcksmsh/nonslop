@@ -3075,9 +3075,19 @@ READ_BUDGET = 30  # seconds; the hook has 60
 
 def bash_verdict(cmd: str, root: Path, cfg: dict, cwd: Path | None = None,
                  subagent: bool = False) -> tuple[str, str, str] | None:
+    import plainly
     import shellcmd as SH
+    deadline = time.monotonic() + READ_BUDGET
     try:
-        return command_verdict(cmd, root, cfg, cwd, subagent, SH, time.monotonic() + READ_BUDGET)
+        if hit := command_verdict(cmd, root, cfg, cwd, subagent, SH, deadline):
+            return hit
+        # and what it runs through a variable, a pipe into a shell, `xargs`, a function and the like
+        here = cwd or root
+        for text in plainly.plainly(cmd, here, lambda name: gate_path(name, root, cfg, [here], deadline) is not None, deadline):
+            if hit := command_verdict(text, root, cfg, cwd, subagent, SH, deadline):
+                shown = text if len(text) <= 300 else text[:300] + "..."
+                return hit[0], hit[1], f"{hit[2]} (written out, this command runs: {shown})"
+        return None
     except (SH.OutOfTime, TimeoutError):
         return "gate-bypass", "", ("this command took too long to read, or nests too deeply, so it was not checked; "
                                    "split it into smaller calls")

@@ -585,3 +585,17 @@ multi-line match does not repeat it.
 
 `README.md`: the hook table. The cases are in nonslop's `tests/test_quiet_warnings.py`; `selftest.py` is
 unchanged, as no rule changed.
+
+## 2026-12-27: a second look at what a command runs in a roundabout way
+
+`plainly.py` (new): writes out what a shell command runs through a variable, a pipe into a shell, `eval`,
+`xargs`, `find -exec`, a loop, a function's or script's arguments, a script file the same command writes,
+a carrier such as `flock`, or a one-line program that starts a process. It follows the command's own text
+and a listing of the directory, and runs nothing except the read-only `git ls-files`.
+
+`slop.py`: `bash_verdict` judges a command it would allow once more in each spelling `plainly` gives.
+Newly refused are `N=--no-verify; git commit $N`, `echo 'git push --no-verify' | sh`, a function that
+passes on `--no-verify`, `K=core.hooksPath; git config $K ...` and `ls -A | grep ruff | xargs rm`.
+Nothing is newly allowed: the second look only runs when the first found nothing.
+
+`selftest.py`: `reach_checks` has a refused case for each and the ordinary forms beside them.
