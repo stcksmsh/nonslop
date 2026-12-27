@@ -3,11 +3,14 @@ the code as it is now (passes.py). Everything else runs, and so does everything 
 
 A test that fails although nothing it uses had changed is a disagreement: it is reported, kept, and that test
 always runs from then on.
+
+The test gate (`gate`) is stricter, because the project's own test command decides there: see `Runner.lacking`.
 """
 
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import shlex
 import shutil
@@ -30,6 +33,9 @@ tests = ["tests/test_*.py"]     # one entry per test file or pattern
 run = "python3 {test}"          # how one of them is run
 """
 TAIL_LINES = 40
+WHOLE = "the whole test command"  # the unit that stands for [commands].tests
+# Settings that say when and in what order tests run. All others change what a pass means, so they are part of it.
+ONLY_WHEN = {"tests", "gate", "select", "reuse", "full_every_h", "max_age_h", "timeout_s", "jobs", "branch_prefix"}
 
 
 class ConfigError(Exception):
@@ -150,26 +156,39 @@ def cpus() -> int:
 
 
 class Runner:
-    """`no_key` is why the store has no key (passes.open_store), for the report."""
+    """`no_key` is why the store has no key (passes.open_store), for the report. `whole` is the project's own test
+    command and its time limit, for the gate."""
 
-    def __init__(self, root: Path, settings: Settings, store: passes.Store, scratch: str = "", no_key: str = "") -> None:
+    def __init__(self, root: Path, settings: Settings, store: passes.Store, scratch: str = "", no_key: str = "",
+                 whole: tuple[str, float] = ("", 0)) -> None:
         self.root = Path(os.path.realpath(root))
         self.settings, self.store, self.scratch, self.no_key = settings, store, scratch.strip("/"), no_key
+        self.whole, self.whole_s = whole
         self.backend = depwatch.backend() if store.key else "none"
-        self.tree = passes.Tree(self.root, self.scratch)
-        self.machine = passes.system(self.tree)
+        self.look()
+        meaning = {name: value for name, value in vars(settings).items() if name not in ONLY_WHEN}
+        self.meaning = store.keyed(json.dumps(meaning, sort_keys=True))[:24] if store.key else ""
+        self.machine = {**passes.system(self.tree), "[queue] setting": self.meaning, "way of watching": self.backend}
         self.template = passes.child_env(settings.env, {**settings.set_env, "TMPDIR": "{tmp}"})
         self.digests = passes.env_digests(store, self.template, set()) if store.key else {}
         self.lock = threading.Lock()
         self.live: set[subprocess.Popen] = set()
         self.ending = False
 
+    def look(self) -> None:
+        self.tree = passes.Tree(self.root, self.scratch)
+
     def units(self) -> list[str]:
         return sorted({str(path.relative_to(self.root)) for pattern in self.settings.tests
                        for path in self.root.glob(pattern) if path.is_file()})
 
     def argv(self, unit: str) -> list[str]:
+        if unit == WHOLE:
+            return shlex.split(self.whole)
         return [word.replace("{test}", unit) for word in shlex.split(self.settings.run)]
+
+    def limit(self, unit: str) -> float:
+        return self.whole_s if unit == WHOLE else self.settings.timeout_s
 
     def command(self, unit: str) -> str:
         """What a record names as its command, with the program it leads to: PATH can lead elsewhere later."""
@@ -182,41 +201,52 @@ class Runner:
         if not records:
             return passes.Verdict("run", "no recorded pass")
         found = [passes.judge(record, self.tree, self.command(unit), self.digests, self.machine,
-                              self.settings.max_age_h * 3600, self.settings.timeout_s) for record in records]
+                              self.settings.max_age_h * 3600, self.limit(unit)) for record in records]
         if records[0]["doubts"]:
             return found[0]
         usable = [verdict for verdict in found if verdict.kind != "run"]
         return min(usable, key=lambda verdict: verdict.kind != "same", default=found[0])
 
-    def plan(self, full: bool) -> tuple[list[tuple[Result, float]], str]:
-        """(what to do with each test, with its last duration; why everything runs, or "")."""
-        always, last = self.store.note("always") or {}, self.store.note("full")
-        due = not isinstance(last, (int, float)) or not 0 <= time.time() - last < self.settings.full_every_h * 3600
-        why_full = ("everything was asked for" if full else "the scheduled run of everything"
-                    if due and self.settings.select == "only" and self.store.key else "")
+    def fresh(self, when: object) -> bool:
+        """Whether a full run at that time is recent enough to leave tests out."""
+        return isinstance(when, (int, float)) and 0 <= time.time() - when < self.settings.full_every_h * 3600
+
+    def scope(self) -> str:
+        """What a full run was a full run of: with other test files or settings, the next one is due."""
+        return self.store.keyed(json.dumps([self.settings.tests, self.settings.run, self.meaning]))[:24]
+
+    def plan(self, full: bool, units: list[str] | None = None) -> tuple[list[tuple[Result, float]], str]:
+        """(what to do with each test, with its last duration; why everything runs, or ""). With `units` the caller
+        has seen to the full runs."""
+        always = self.store.note("always") or {}
+        due = units is None and self.settings.on() and self.store.key and not self.fresh(
+            (self.store.note("full") or {}).get(self.scope()))
+        why_full = "everything was asked for" if full else "the scheduled run of everything" if due else ""
         out = []
-        for unit in self.units():
+        for unit in self.units() if units is None else units:
             records = self.store.load(unit)
             verdict = self.verdict(unit, records, always)
             one = Result(unit, why=verdict.why, predicted=verdict.kind != "run")
             if one.predicted:
                 when = ago(verdict.record["when"])
-                if verdict.kind == "same" and self.settings.reuse and not full:
+                if why_full:
+                    one.why = why_full
+                elif verdict.kind == "same" and self.settings.reuse:
                     one.result, one.why = "skip", f"passed on exactly this code {when}"
-                elif self.settings.select == "only" and not why_full:
+                elif self.settings.select == "only":
                     one.result, one.why = "skip", f"nothing it uses changed since it passed {when}"
                 else:
-                    one.why = why_full or "nothing it uses changed, but this run leaves no such test out"
+                    one.why = "nothing it uses changed, but this run leaves no such test out"
             out.append((one, records[0]["seconds"] if records else 0.0))
         return out, why_full
 
     def run(self, full: bool = False, log_dir: Path | None = None, say: Callable[[Result], None] = lambda _: None,
-            deadline: float | None = None) -> Report:
+            deadline: float | None = None, units: list[str] | None = None) -> Report:
         parent = self.root / self.scratch if self.scratch else None
         if parent:  # before the first look, or the folder itself would count as a change made by the tests
             parent.mkdir(parents=True, exist_ok=True)
         started, ignored = time.monotonic(), self.tree.ignored()
-        plan, why_full = self.plan(full)
+        plan, why_full = self.plan(full, units)
         report = Report([one for one, _ in plan], why_full)
         for one in report.results:
             if one.result:
@@ -232,10 +262,16 @@ class Runner:
                 self._end()
                 raise
         report.seconds = time.monotonic() - started
-        if self.store.key:
-            self._record(report, seen, ignored)
-        else:
+        if not self.store.key:
             report.unrecorded = self.no_key
+        elif reachable := passes.exposed(self.store):
+            report.unrecorded = f"no pass was recorded, because {reachable}"
+        else:
+            self._record(report, seen, ignored)
+            if units is None and report.ok and not report.count("skip"):
+                stamps = self.store.note("full") or {}
+                self.store.note("full", dict(sorted({**stamps, self.scope(): time.time()}.items(),
+                                                    key=lambda item: item[1])[-8:]))
         return report
 
     def _end(self) -> None:
@@ -253,18 +289,15 @@ class Runner:
              deadline: float | None) -> None:
         start = time.time_ns()
         code, output, one.seconds, found = self._execute(one.unit, self.backend, deadline)
-        if code != 0 and self.backend != "none":
-            # Watching slows a test down and can get in its way: only a failure without it counts.
-            code, output, one.seconds, _ = self._execute(one.unit, "none", deadline)
-            if code == 0:
-                one.notes.append("not recorded: it failed while watched and passed without")
         one.result = "fail" if code else "pass"
         if code:
+            if self.backend != "none" and not one.predicted:
+                one.notes.append("if it fails only while it is watched, NONSLOP_WATCH_BACKEND=none runs every test unwatched")
             text = output.decode(errors="replace")
             one.log = "\n".join(text.splitlines()[-TAIL_LINES:])
             if log_dir:
                 log_dir.mkdir(parents=True, exist_ok=True)
-                path = log_dir / f"queue-{one.unit.replace('/', '_')}.log"
+                path = log_dir / f"queue-{one.unit.replace('/', '_').replace(' ', '-')}.log"
                 path.write_text(text, encoding="utf-8")
                 one.notes.append(f"full output: {path}")
         with self.lock:
@@ -278,11 +311,13 @@ class Runner:
         folders = {"{tmp}": os.path.realpath(tempfile.mkdtemp(prefix="nonslop-test-")),
                    "{scratch}": os.path.realpath(tempfile.mkdtemp(prefix="test-run-", dir=parent))}
         env = dict(self.template)
+        if unit == WHOLE:  # as without [queue]: with everything this process was given, but for the key
+            env = {**{name: value for name, value in os.environ.items() if name != passes.KEY_NAME}, **env}
         for name in (*self.settings.set_env, "TMPDIR"):
             for mark, folder in folders.items():
                 env[name] = env[name].replace(mark, folder)
         watch = depwatch.Watch(self.root, kind, tuple(self.settings.trust), folders.values())
-        limit = self.settings.timeout_s
+        limit = self.limit(unit)
         if deadline is not None:
             limit = min(limit, max(0.0, deadline - time.monotonic()))
         start = time.monotonic()
@@ -333,8 +368,6 @@ class Runner:
             records += [record] if record else []
         self.store.add(records)
         report.trusted = sorted(trusted)
-        if report.ok and all(one.result == "pass" or one.why.startswith("passed on exactly") for one in report.results):
-            self.store.note("full", time.time())
 
     def _make(self, one: Result, found: depwatch.Seen, start: int, after: passes.Tree) -> tuple[dict | None, str]:
         """(the signed record, or None; what to tell about it)."""
@@ -347,9 +380,68 @@ class Runner:
             facts |= {f"g:{pattern}": after.value(f"g:{pattern}") for pattern in self.settings.depends}
         record = {"version": passes.VERSION, "unit": one.unit, "command": self.command(one.unit), "when": time.time(),
                   "seconds": round(one.seconds, 2), "tree": after.id, "head": after.head, "doubts": doubts,
-                  "facts": {} if doubts else facts, "git": after.git_state() if uses_git else "", "env": self.digests,
+                  "facts": facts, "git": after.git_state() if uses_git else "", "env": self.digests,
                   "system": self.machine, "watched": self.backend}
+        if one.unit == WHOLE:
+            record["names"] = {folder: _entries(self.root / folder) for folder in map(after.name, found.listed | found.deep)
+                               if not os.path.isabs(folder)}
         return self.store.sign(record), f"will run every time: {next(iter(doubts.values()))}" if doubts else ""
+
+    # ------------------------------------------------------------ instead of the whole test command
+
+    def lacking(self) -> str | None:
+        """Why the test files run one by one cannot stand in for the project's own test command, "" when they can,
+        or None when that is not known before those without a record have run.
+
+        The command is run whole at least every `full_every_h`, and watched. In between, the test files stand in for
+        it only while every file of this repository that it used is one that some of them, run alone, use too, or
+        one that `[queue].trust` names (the script that starts the tests). A test file the pattern misses is a file
+        that only the whole command uses. So is one that is new: it is a new name in a folder the command listed."""
+        records = self.store.load(WHOLE)
+        if not records:
+            return "it has no recorded pass here"
+        record = records[0]
+        if not self.fresh(record["when"]):
+            return f"its last whole run is older than {self.settings.full_every_h:g} h"
+        if "blind" in record["doubts"]:
+            return f"what it uses is not known: {record['doubts']['blind']}"
+        if (record["command"], record["env"], record["system"]) != (self.command(WHOLE), self.digests, self.machine):
+            return "its command, its environment or this machine changed"
+        units = self.units()
+        trusted = depwatch.Seen(trust=tuple(self.settings.trust))
+        for folder, names in record["names"].items():
+            for name in sorted(set(_entries(self.root / folder)) - set(names)):
+                if (path := os.path.normpath(os.path.join(folder, name))) not in units:
+                    return f"{path} is new in a folder it looks into, and is no test file that [queue].tests names"
+        used = {fact[2:]: value for fact, value in record["facts"].items() if fact[0] == "f" and not os.path.isabs(fact[2:])
+                and fact.split("/")[0] != "f:.git" and not value.startswith("dir ")}
+        unknown, covered = [], set(units)
+        for unit in units:
+            newest = self.store.load(unit)[:1]
+            unknown += [] if newest else [unit]
+            covered |= {fact[2:] for one in newest for fact in one["facts"] if fact[0] == "f"}
+        for path in sorted(used):
+            now = self.tree.value("f:" + path)
+            if used[path] == "-":
+                if now != "-" and path not in units:
+                    return f"{path} is new, and it looked for it"
+            elif trusted.answered(path):
+                if now != used[path]:
+                    return f"{path} changed"
+            elif path not in covered and not unknown:
+                return (f"it uses {path}, which none of the test files uses when run alone. If that file only starts the "
+                        "tests, name it in [queue].trust; if it is a test, add it to [queue].tests")
+        if unknown:
+            return None
+        if not any(one.result == "skip" for one, _ in self.plan(False, units)[0]):
+            return "no test file can be left out"
+        return ""
+
+
+def _entries(folder: Path) -> list[str]:
+    with contextlib.suppress(OSError):
+        return sorted(name for name in os.listdir(folder) if name != "__pycache__" and not name.endswith(".pyc"))
+    return []
 
 
 def wait(process: subprocess.Popen, limit: float) -> tuple[int, bytes]:
@@ -383,10 +475,27 @@ def scratch_of(config: dict) -> str:
 
 
 def gate(settings: Settings, config: dict, root: Path, log_dir: Path, deadline: float,
-         store: passes.Store) -> str | None:
-    """Stands in for the test gate (gates.py): the failure to report, or None when it passed. What it tells goes
-    to stderr, because a hook that runs the gates answers on stdout."""
-    report = Runner(root, settings, store, scratch_of(config)).run(log_dir=log_dir, deadline=deadline)
+         store: passes.Store, command: str, timeout: float) -> str | None:
+    """Stands in for the test gate (gates.py), whose `command` is run whole unless `Runner.lacking` shows that the
+    test files can stand in for it. Returns the failure to report, or None when it passed."""
+    runner = Runner(root, settings, store, scratch_of(config), whole=(command, timeout))
+    lacks = runner.lacking()
+    if not lacks:
+        failure = _tell(settings, runner.run(log_dir=log_dir, deadline=deadline, units=runner.units()))
+        runner.look()
+        if failure or lacks == "":
+            return failure
+        lacks = runner.lacking()
+        if lacks in ("", "no test file can be left out"):  # all have just run and passed
+            return None
+        lacks = lacks or "a test file has no recorded pass"
+    print(f"nonslop: {settings.gate}: runs whole: {lacks}", file=sys.stderr)
+    return _tell(settings, runner.run(log_dir=log_dir, deadline=deadline, full=True, units=[WHOLE]))
+
+
+def _tell(settings: Settings, report: Report) -> str | None:
+    """Says what was run and left out, on stderr, because a hook that runs the gates answers on stdout. Returns the
+    failure, or None."""
     lines = [f"nonslop: {settings.gate}: {report.summary()}"]
     lines += [f"  skipped {one.unit}: {one.why}" for one in report.results if one.result == "skip"]
     lines += [f"  {one.unit}: {note}" for one in report.results if one.result == "pass" for note in one.notes]
@@ -399,4 +508,6 @@ def gate(settings: Settings, config: dict, root: Path, log_dir: Path, deadline: 
     if not failed:
         return f"gate '{settings.gate}' failed: {report.summary()}"
     shown = "\n".join(f"      {one.unit}: {'; '.join(one.notes)}\n{one.log}" for one in failed[:3])
+    if failed[0].unit == WHOLE:
+        return f"gate '{settings.gate}' failed\n{shown}"
     return f"gate '{settings.gate}' failed: {len(failed)} of {len(report.results)} test files\n{shown}"

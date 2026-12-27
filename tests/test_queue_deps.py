@@ -5,10 +5,13 @@ Run: python3 tests/test_queue_deps.py
 import os
 import shutil
 import socket
+import subprocess
 import sys
+import tempfile
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from multiprocessing import shared_memory
 from pathlib import Path
 
 from harness import run
@@ -37,7 +40,7 @@ class Case:
 class Lab:
     repo: Path
     home: Path
-    port: int = 0
+    made: list[Path] = field(default_factory=list)
 
 
 def setting(value: str) -> Callable[[Lab], None]:
@@ -58,6 +61,14 @@ def outside(value: str) -> Callable[[Lab], None]:
 
 def executable(mode: int) -> Callable[[Lab], None]:
     return lambda lab: (lab.repo / "tool.sh").chmod(mode)
+
+
+def in_git(name: str, text: str) -> Callable[[Lab], None]:
+    """Makes a file in .git; restore() takes away what was made this way."""
+    def do(lab: Lab) -> None:
+        write(lab.repo, {f".git/{name}": text})
+        lab.made.append(lab.repo / ".git" / name)
+    return do
 
 
 CASES = {
@@ -89,10 +100,20 @@ CASES = {
     "git_alias": Case("a file read by a program that a git setting starts",
                       SAY.format("['git', '-c', 'alias.peek=!cat data/a.txt', 'peek']"), {"data/a.txt": "2"}, blind=True),
     "git_env": Case("a file read by a program that a variable makes git start",
-                    SAY.format("['git', 'diff', '--ext-diff', 'HEAD~1'], env={**os.environ, 'GIT_EXTERNAL_DIFF': './peek.sh'}"),
+                    SAY.format("['git', '-c', 'diff.autoRefreshIndex=false', 'diff', '--ext-diff', 'HEAD~1'], env={**os.environ, 'GIT_EXTERNAL_DIFF': './peek.sh'}"),
                     {"data/a.txt": "2"}, blind=True),
     "git_tag": Case("a git tag", SAY.format("['git', 'tag', '--list']"), do=lambda lab: git(lab.repo, "tag", "t1") and None,
                     undo=lambda lab: git(lab.repo, "tag", "-d", "t1") and None),
+    "git_merge": Case("a merge under way", "assert not os.path.exists('.git/MERGE_HEAD')\n", do=in_git("MERGE_HEAD", "0" * 40)),
+    "git_fetch": Case("what git fetched last", "assert not glob.glob('.git/FETCH_*')\n", do=in_git("FETCH_HEAD", "x")),
+    "git_rebase": Case("a rebase under way", "assert 'REBASE_HEAD' not in os.listdir('.git')\n", do=in_git("REBASE_HEAD", "x")),
+    "git_hook": Case("a hook", "assert not os.path.isfile('.git/hooks/pre-push')\n", do=in_git("hooks/pre-push", "x")),
+    "git_index": Case("the index as a file", "open('.git/index', 'rb').read()\n",
+                      do=lambda lab: git(lab.repo, "update-index", "--assume-unchanged", "other.txt") and None,
+                      undo=lambda lab: git(lab.repo, "update-index", "--no-assume-unchanged", "other.txt") and None),
+    "git_flag": Case("a mark in the index", SAY.format("['git', 'ls-files', '-v']"),
+                     do=lambda lab: git(lab.repo, "update-index", "--assume-unchanged", "other.txt") and None,
+                     undo=lambda lab: git(lab.repo, "update-index", "--no-assume-unchanged", "other.txt") and None),
     "environment": Case("an environment variable", "assert os.environ['NONSLOPLAB_PLANTED']\n", do=variable("2"),
                         undo=variable("1"), others=False),
     "environment_new": Case("a variable that was not set", "assert 'NONSLOPLAB_LATER' not in os.environ\n",
@@ -104,9 +125,50 @@ CASES = {
     "mode": Case("whether a file can be executed", "assert os.access('tool.sh', os.X_OK)\n", do=executable(0o644),
                  undo=executable(0o755)),
 }
+PORT, SOCKET, PID, MEMORY = (f"os.environ['NONSLOPLAB_{name}']" for name in ("PORT", "SOCKET", "PID", "MEMORY"))
+UDP = "one = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\n"
+UNIX = "one = socket.socket(socket.AF_UNIX)\n"
+# What no record can answer for: something outside that can change with nothing here changing
+ALWAYS = {
+    "tcp": ("connects to a server", f"socket.create_connection(('127.0.0.1', int({PORT}))).close()\n"),
+    "udp_sendto": ("sends without connecting", UDP + f"one.sendto(b'x', ('127.0.0.1', int({PORT})))\n"),
+    "udp_sendmsg": ("sends a message without connecting", UDP + f"one.sendmsg([b'x'], [], 0, ('127.0.0.1', int({PORT})))\n"),
+    "udp_connect": ("connects a datagram socket", UDP + f"one.connect(('127.0.0.1', int({PORT})))\n"),
+    "udp_child": ("sends from a Python process it starts",
+                  ("subprocess.run([sys.executable, '-c', \"import os, socket; "
+                  f"socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b'x', ('127.0.0.1', int({PORT})))\"], check=True)\n")),
+    "unix": ("connects to a program over a socket file", UNIX + f"one.connect({SOCKET})\n"),
+    "unix_absent": ("looks for a program at an abstract address",
+                    UNIX + "try:\n    one.connect('\\0nonsloplab-nobody')\nexcept OSError:\n    pass\n"),
+    "signal": ("asks whether another process lives", f"os.kill(int({PID}), 0)\n"),
+    "memory": ("reads memory that another program shares",
+               f"import _posixshmem\n_posixshmem.shm_open('/' + {MEMORY}, os.O_RDWR, mode=0o600)\n"),
+    "proc_net": ("reads the machine's connections", "open('/proc/net/tcp').read()\n"),
+    "uptime": ("reads how long the machine is up", "open('/proc/uptime').read()\n"),
+    "load": ("asks how busy the machine is", "os.getloadavg()\n"),
+    "another": ("reads about another process", f"open('/proc/' + {PID} + '/cmdline').read()\n"),
+}
+# What stays inside the test, so it is no reason to run it again. The value: whether the Python hooks can follow it.
+INSIDE = {
+    "own_tcp": ("a server of its own", True, ("server = socket.create_server(('127.0.0.1', 0))\n"
+                "one = socket.create_connection(server.getsockname())\nserver.accept()[0].close()\n")),
+    "own_udp": ("a datagram to itself", True, "server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)\n"
+                "server.bind(('127.0.0.1', 0))\n" + UDP + "one.sendto(b'x', server.getsockname())\nserver.recv(1)\n"),
+    "own_unix": ("a socket file of its own", True, "path = os.environ['TMPDIR'] + '/s'\nserver = socket.socket(socket.AF_UNIX)\n"
+                 "server.bind(path)\nserver.listen()\n" + UNIX + "one.connect(path)\n"),
+    "own_pair": ("a pair of sockets", True, "a, b = socket.socketpair()\na.sendall(b'x')\nb.recv(1)\n"),
+    "own_child": ("a signal to its own child", True,
+                  ("child = subprocess.Popen([sys.executable, '-c', 'import time; print(1, flush=True); "
+                  "time.sleep(60)'], stdout=subprocess.PIPE)\nchild.stdout.readline()\n"
+                  "os.kill(child.pid, 15)\nchild.wait()\n")),
+    "own_memory": ("shared memory of its own", False, ("from multiprocessing import shared_memory\n"
+                   "one = shared_memory.SharedMemory(create=True, size=8)\none.close()\none.unlink()\n")),
+    "host": ("the name of this machine", True, "socket.gethostname()\n"),
+}
 FILES = {"peek.sh": "#!/bin/sh\ncat data/a.txt\n", "data/a.txt": "1", "data/b.txt": "1", "data/deep/c.txt": "1",
          "helper.py": "X = 1\n", "tool.sh": "#!/bin/sh\ntrue\n", "other.txt": "1", "t/test_control.py": GO + "open('other.txt').read()\n",
-         "t/test_network.py": GO + "socket.create_connection(('127.0.0.1', int(os.environ['NONSLOPLAB_PORT']))).close()\n",
+         **{f"t/test_{name}.py": GO + body for name, (_, body) in ALWAYS.items()},
+         **{f"t/test_{name}.py": GO + body for name, (*_, body) in INSIDE.items()},
          **{f"t/test_{name}.py": GO + case.body for name, case in CASES.items()}}
 
 
@@ -123,6 +185,8 @@ def apply(lab: Lab, case: Case) -> None:
 def restore(lab: Lab, case: Case) -> None:
     if case.undo:
         case.undo(lab)
+    while lab.made:
+        lab.made.pop().unlink()
     for name in case.change:
         if name in FILES:
             write(lab.repo, {name: FILES[name]})
@@ -150,8 +214,11 @@ def planted(lab: Lab, kind: str, folder: Path) -> None:
     known = {name for name, case in CASES.items() if not (case.blind and kind == "python")}
     check(f"{kind}: with nothing changed the watched tests are left out", all(before[name].predicted for name in known),
           [(name, before[name].why) for name in known if not before[name].predicted])
-    check(f"{kind}: a test that uses the network always runs", not before["network"].predicted
-          and "connected to" in before["network"].why, before["network"])
+    for name, (what, _) in ALWAYS.items():
+        check(f"{kind}: a test that {what} always runs ({before[name].why})", not before[name].predicted, before[name])
+    for name, (what, followed, _) in INSIDE.items():
+        if followed or kind == "strace":
+            check(f"{kind}: {what} is no reason to run it", before[name].predicted, before[name])
     for name, case in CASES.items():
         apply(lab, case)
         now = plan()
@@ -177,18 +244,33 @@ def body(work: Path) -> None:
     lab = Lab(repo, home)
     setting("1")(lab)
     personal("1")(lab)
+    # Undoing these leaves an empty `packed-refs` and another index behind: that has to be so from the start.
+    for name in ("git_tag", "git_flag"):
+        CASES[name].do(lab)
+        CASES[name].undo(lab)
     # A git setting of this machine that starts programs would make every test that calls git run.
     for name in [name for name in os.environ if name.startswith("GIT_")]:
         del os.environ[name]
     os.environ.update(HOME=str(home), NONSLOPLAB_PLANTED="1", GIT_CONFIG_NOSYSTEM="1")
-    with socket.create_server(("127.0.0.1", 0)) as server:
-        os.environ["NONSLOPLAB_PORT"] = str(server.getsockname()[1])
-        threading.Thread(target=accept, args=(server,), daemon=True).start()
-        planted(lab, "python", work / "python")
-        if shutil.which("strace") and backend_works():
-            planted(lab, "strace", work / "strace")
-        else:
-            print("note: strace does not work here, so only the Python hooks were tested")
+    address = tempfile.mkdtemp(prefix="nonsloplab-", dir="/tmp") + "/s"  # a socket's path has to be short
+    memory = shared_memory.SharedMemory(create=True, size=8)
+    other = subprocess.Popen(["sleep", "600"])
+    try:
+        with socket.create_server(("127.0.0.1", 0)) as server, socket.create_server(address, family=socket.AF_UNIX):
+            os.environ.update(NONSLOPLAB_PORT=str(server.getsockname()[1]), NONSLOPLAB_SOCKET=address,
+                              NONSLOPLAB_MEMORY=memory.name, NONSLOPLAB_PID=str(other.pid))
+            threading.Thread(target=accept, args=(server,), daemon=True).start()
+            planted(lab, "python", work / "python")
+            if shutil.which("strace") and backend_works():
+                planted(lab, "strace", work / "strace")
+            else:
+                print("note: strace does not work here, so only the Python hooks were tested")
+    finally:
+        other.kill()
+        other.wait()
+        memory.close()
+        memory.unlink()
+        shutil.rmtree(os.path.dirname(address))
 
 
 def backend_works() -> bool:

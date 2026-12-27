@@ -35,7 +35,7 @@ class Project:
     """Where a command runs: the checkout, its settings, and the records, opened first of all because that takes
     the signing key out of the environment."""
 
-    def __init__(self) -> None:
+    def __init__(self, runs_tests: bool) -> None:
         cwd = Path.cwd()
         top = worktree_root(cwd)
         if top is None:
@@ -43,7 +43,7 @@ class Project:
         self.config, self.root = load_config(cwd) or ({}, top)
         self.settings = testpick.Settings.of(self.config)
         self.folder = testpick.store_folder(self.config, cwd)
-        self.store, self.no_key = passes.open_store(self.folder)
+        self.store, self.no_key = passes.open_store(self.folder, runs_tests)
 
     def runner(self, settings: testpick.Settings) -> testpick.Runner:
         return testpick.Runner(self.root, settings, self.store, testpick.scratch_of(self.config), self.no_key)
@@ -468,7 +468,7 @@ def cmd_queue(argv: list[str]) -> int:
         parser.error("--ci and --cmd are two ways to test: choose one")
     try:
         with gates.ending_signals():
-            return args.call(Project(), args)
+            return args.call(Project(args.command != "passes"), args)
     except testpick.ConfigError as error:
         print(f"nonslop queue: {error}", file=sys.stderr)
         return 2

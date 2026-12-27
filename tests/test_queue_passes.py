@@ -5,6 +5,7 @@ import copy
 import gzip
 import json
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -52,7 +53,9 @@ class Bench:
         self.work, self.repo = work, make_repo(work / "records", FILES)
         (work / "spied").mkdir()
         os.environ["SPIED"] = str(work / "spied")
-        self.mine = store(work / "store")
+        os.environ[KEY_NAME] = KEY
+        self.mine, why = passes.open_store(work / "store")
+        assert not why, why
         self.settings = testpick.Settings(tests=["t/test_*.py"], run=f"{PY} {{test}}", select="only", reuse=True)
         self.report = testpick.Runner(self.repo, self.settings, self.mine, ".claude/tmp").run()
         self.good = self.mine.load(UNIT)[0]
@@ -99,7 +102,7 @@ def forged(bench: Bench) -> None:
     genuine = mine.sign({"version": passes.VERSION, "note": "other", "value": time.time()})
     (mine.folder / "full.json").write_text(json.dumps(genuine))
     check("a genuine note under another name counts for nothing", mine.note("full") is None)
-    mine.note("full", time.time())
+    mine.note("full", {})
     bench.path.write_bytes(bench.kept)
 
 
@@ -151,8 +154,7 @@ def shared(bench: Bench) -> None:
 
 
 def the_key(work: Path) -> None:
-    fails_watched = SPY + "import sys\nsys.exit('NONSLOP_WATCH_LOG' in os.environ)\n"
-    repo = make_repo(work / "key", {**FILES, "t/test_c.py": fails_watched, "spy.py": SPY})
+    repo = make_repo(work / "key", {**FILES, "spy.py": SPY})
     spied = work / "key-spied"
     spied.mkdir()
     commit(repo, {"b.txt": "b"})
@@ -168,13 +170,10 @@ def the_key(work: Path) -> None:
         counts.append(len(list(spied.iterdir())))
     grew = [after - before for before, after in zip([0, *counts], counts, strict=False)]
     everything = "\n".join(said)
-    # The tests: test_a once, test_c watched and then unwatched. The queue's own check: twice.
-    check("tests, unwatched second tries, the queue's own checks and the replay started commands",
-          grew[0] == grew[1] == 3 and grew[4] == 2 and grew[6] >= 3, (grew, everything))
+    check("tests, the queue's own checks and the replay started commands",
+          grew[0] == grew[1] == 1 and grew[4] == 2 and grew[6] >= 1, (grew, everything))
     check("and none of them could see the key", {path.read_text() for path in spied.iterdir()} == {"0 "})
     check("the merge queue's check passed", "ready: two" in everything, everything)
-    check("a test that fails only while watched passes, unrecorded", "failed while watched and passed without" in everything,
-          everything)
     check("the key is in no output", KEY not in everything, everything)
     written = [path for path in [*repo.rglob("*"), work / "out.gz"] if path.is_file() and not path.is_symlink()]
     holds = [str(path) for path in written if KEY.encode() in
@@ -185,12 +184,76 @@ def the_key(work: Path) -> None:
         told = done.stdout + done.stderr
         lines = [line for line in told.splitlines() if KEY_NAME in line]
         check(f"key {word}: everything runs, and one line says so and how to set it", done.returncode == 0 and len(lines) == 1
-              and word in lines[0] and "everything runs" in lines[0] and "shell profile" in lines[0] and "skip " not in told, told)
+              and word in lines[0] and "everything runs" in lines[0] and "To set it" in lines[0] and "skip " not in told, told)
         check(f"key {word}: its value is not repeated", not (key or "").strip() or key not in told, told)
     done = cli(repo, "passes", key=None)
-    check("without a key, listing passes gives the same help", done.returncode == 1 and "shell profile" in done.stderr, done.stderr)
+    check("without a key, listing passes gives the same help", done.returncode == 1 and "To set it" in done.stderr, done.stderr)
     done = cli(repo, "passes", "import", "nowhere.gz")
     check("a file that is not there is named plainly", done.returncode == 1 and "there is no nowhere.gz" in done.stderr, done.stderr)
+
+
+# Looks for the key where a test should not find it: in the programs that lead to it, by every way /proc offers.
+READER = """import os, sys
+key = b'-'.join([b'test', b'key', b'for', b'throwaway'])
+pid, found = os.getppid(), []
+for pid in filter(str.isdigit, os.listdir('/proc')):
+    for name in ('environ', 'cmdline'):
+        try:
+            found += [(pid, name)] if key in open(f'/proc/{pid}/{name}', 'rb').read() else []
+        except OSError:
+            pass
+try:
+    open(f'/proc/{os.getppid()}/mem', 'rb')
+    found.append('mem')
+except OSError:
+    pass
+sys.exit(str(found) if found else 0)
+"""
+
+
+def out_of_reach(work: Path) -> None:
+    repo = make_repo(work / "reach", {"t/test_reader.py": READER, "t/test_plain.py": "print(1)\n"})
+    for kind in ("strace", "python"):
+        done = cli(repo, "test", *TESTS, "--full", NONSLOP_WATCH_BACKEND=kind)
+        check(f"{kind}: a test finds the key in no process and not in this one's memory", done.returncode == 0
+              and "2 passed" in done.stdout, done.stdout + done.stderr)
+    check("and the passes made that way are recorded", "test_plain.py" in cli(repo, "passes").stdout)
+    folder = work / "holder"
+    folder.mkdir()
+    # The shell that starts it holds the key too, as with an `export` in a profile
+    held = subprocess.run(["sh", "-c", f"{PY} {CLI} test {' '.join(map(shlex.quote, TESTS))}; true"], cwd=repo, text=True,
+                          capture_output=True, check=False, env={**CLEAN, KEY_NAME: KEY})
+    told = held.stdout + held.stderr
+    check("with the key in the shell that started it, nothing is counted and that shell is named",
+          "is not used, because a test could read it from process" in told and "(sh)" in told and "skip " not in told, told)
+    for name, value in (("GITHUB_EVENT_NAME", "pull_request"), ("GITHUB_EVENT_NAME", "pull_request_target"),
+                        ("CI_MERGE_REQUEST_IID", "7"), ("TRAVIS_PULL_REQUEST", "7")):
+        done = cli(repo, "test", *TESTS, **{name: value})
+        check(f"in the CI run of a pull request ({name}) no pass counts and none is made", "tests a pull request" in done.stderr
+              + done.stdout and "2 passed, 0 failed" in done.stdout, done.stdout + done.stderr)
+    done = cli(repo, "test", *TESTS, "--select", "only", GITHUB_EVENT_NAME="push", TRAVIS_PULL_REQUEST="false")
+    check("in the CI run of a push they do", "tests a pull request" not in done.stdout + done.stderr, done.stdout + done.stderr)
+
+
+def failures(work: Path) -> None:
+    once = "import os\nif not os.path.exists('state/marker'):\n    os.makedirs('state')\n    open('state/marker', 'x')\n    raise SystemExit('first')\n"
+    repo = make_repo(work / "once", {".gitignore": ".claude/\nstate/\n", "t/test_once.py": once, "t/test_b.py": "print(1)\n"})
+    done = cli(repo, "test", *TESTS)
+    check("a test that fails once is a failure, and is not tried again", done.returncode == 1 and "1 failed" in done.stdout,
+          done.stdout + done.stderr)
+    check("and is not recorded", "test_once" not in cli(repo, "passes").stdout)
+
+
+def whole_runs(work: Path) -> None:
+    repo = make_repo(work / "full", {"t/test_a.py": "print(1)\n", "t/test_b.py": "print(1)\n",
+                                    ".nonslop.toml": '[queue]\nselect = "only"\nreuse = true\n'})
+    first, again = (cli(repo, "test", *TESTS) for _ in "ab")
+    check("after a full run the same code runs nothing", "2 passed" in first.stdout and "0 passed" in again.stdout,
+          first.stdout + again.stdout)
+    write(repo, {".nonslop.toml": '[queue]\nselect = "only"\nreuse = true\nfull_every_h = 0\n'})
+    due = [cli(repo, "test", *TESTS).stdout for _ in "ab"]
+    check("a scheduled full run leaves out no test, not even one that passed on this very code",
+          all("2 passed" in text and "scheduled" in text for text in due), due)
 
 
 LONG = """import os, subprocess, time
@@ -238,7 +301,10 @@ def body(work: Path) -> None:
     stale(bench)
     shared(bench)
     the_key(work)
+    failures(work)
+    whole_runs(work)
     if sys.platform.startswith("linux"):
+        out_of_reach(work)
         interrupted(work)
 
 

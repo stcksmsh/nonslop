@@ -8,12 +8,14 @@ never made when the run left a doubt (depwatch.py) or a file it used changed whi
 
 Records are signed (HMAC-SHA256) with the key in NONSLOP_PASS_KEY. Without that key none is made and none counts;
 one that was edited, invented or signed with another key never counts. Whoever holds the key can forge a pass, so
-open_store() takes it out of the environment, and no command started from here inherits it.
+open_store() takes it out of the environment and out of reach of the commands started from here, and does not use
+it at all where that fails or where the code comes from a pull request.
 """
 
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import gzip
 import hashlib
 import hmac
@@ -21,9 +23,11 @@ import json
 import os
 import platform
 import re
+import resource
 import secrets
 import stat
 import subprocess
+import sys
 import time
 import zlib
 from dataclasses import dataclass, field
@@ -32,15 +36,21 @@ from typing import Any
 
 from depwatch import Seen
 
-VERSION = 1
+HERE = Path(__file__).resolve().parent
+# What a pass means depends on the code that watched and judged it, so another version of that code starts afresh.
+VERSION = hashlib.sha256(b"\0".join((HERE / name).read_bytes() for name in (
+    "depwatch.py", "passes.py", "testpick.py", "pywatch/sitecustomize.py"))).hexdigest()[:16]
 KEEP = 6  # records kept per unit: enough for a few branches at a time
 SHARED = 2  # of those, how many go to other machines
 REF = "refs/nonslop/passes"
 BIG = 400_000_000  # an unpacked record file above this is not read
 KEY_NAME = "NONSLOP_PASS_KEY"
 KEY_LENGTH = 32
-KEY_HELP = (f"To set it, make a key once with `openssl rand -hex 32` and put `export {KEY_NAME}=<that key>` in your "
-            "shell profile; in CI, store it as a secret.")
+KEY_HELP = (f"To set it, make a key once with `openssl rand -hex 32`, keep it in a password manager, and give it to this "
+            f"one command: `{KEY_NAME}=$(<print the key>) nonslop queue test`; in CI, store it as a secret.")
+# Set in the CI run of a pull request, whose code must not be able to vouch for itself
+PULL_REQUEST = ("GITHUB_HEAD_REF", "CI_MERGE_REQUEST_IID", "CHANGE_ID", "CIRCLE_PULL_REQUEST", "TRAVIS_PULL_REQUEST",
+                "BUILDKITE_PULL_REQUEST", "BITBUCKET_PR_ID", "SYSTEM_PULLREQUEST_PULLREQUESTID")
 CLOCK_NS = 20_000_000  # file times are this much coarser than the clock at worst
 # Named per session, shell or CI run and withheld from the tests, so they cannot matter and need not match.
 WITHHELD = re.compile(
@@ -55,6 +65,7 @@ def digest(data: bytes) -> str:
 
 
 def git(args: list[str], cwd: Path, data: bytes | None = None, env: dict | None = None) -> tuple[int, bytes]:
+    env = {**(os.environ if env is None else env), "GIT_OPTIONAL_LOCKS": "0"}  # looking must not rewrite the index
     result = subprocess.run(["git", *args], cwd=cwd, input=data, capture_output=True, check=False, env=env)
     return result.returncode, result.stdout
 
@@ -73,6 +84,8 @@ class Tree:
         folders = os.fsdecode(out).splitlines() if code == 0 else []
         self.git_dirs = tuple(dict.fromkeys([str(self.root / ".git"), *folders]))
         self.linked = len(set(folders)) == 2
+        # How a record names the repository's own folders, so that each worktree compares its own files in them
+        self.git_names = {".git/commondir": folders[1], ".git": folders[0]} if self.linked else {}
         self.id, self.head = self._identity()
 
     def _identity(self) -> tuple[str, str]:
@@ -82,7 +95,7 @@ class Tree:
         if code != 0:
             return "", ""
         head, tree = out.decode().split()
-        _, changed = git(["diff", "HEAD", "--binary", "--no-ext-diff", "--no-textconv"], self.root)
+        _, changed = git(["-c", "diff.autoRefreshIndex=false", "diff", "HEAD", "--binary", "--no-ext-diff", "--no-textconv"], self.root)
         _, new = git(["ls-files", "--others", "--exclude-standard", "-z"], self.root)
         names = [os.fsdecode(name) for name in new.split(b"\0") if name and b"__pycache__" not in name]
         self.new = frozenset(names)
@@ -100,28 +113,42 @@ class Tree:
         """Digest of what git commands can say about this repository: commit, references, settings, hooks, index."""
         if "git" not in self.known:
             parts = [self.head.encode(), self.id.encode()]
-            for args in (["symbolic-ref", "-q", "HEAD"], ["for-each-ref", "--format=%(refname) %(objectname)"],
-                         ["config", "--local", "--list", "-z"], ["ls-files", "--stage", "-z"],
+            for args in (["symbolic-ref", "-q", "HEAD"], ["for-each-ref", "--format=%(refname) %(objectname) %(symref)"],
+                         ["config", "--local", "--list", "-z"], ["ls-files", "-v", "--stage", "-z"],
                          ["worktree", "list", "--porcelain"]):
                 lines = git(args, self.root)[1].split(b"\n")
                 parts.append(b"\n".join(line for line in lines if not line.startswith(REF.encode())))
-            for folder in self.git_dirs[1:]:
-                parts += [self.value(f"f:{folder}/{name}").encode()
-                          for name in ("shallow", "info/exclude", "info/attributes", "config.worktree")]
-                with contextlib.suppress(OSError):
-                    parts += [f"{name} {self.value(f'f:{folder}/hooks/{name}')}".encode()
-                              for name in sorted(os.listdir(f"{folder}/hooks")) if not name.endswith(".sample")]
+            # The rest of what the folder says: a merge or rebase under way, what was fetched, hooks, exclusions.
+            # Read as they are, but for the index and the references (asked above) and the checkout's own address.
+            for folder in [folder for folder in self.git_dirs if os.path.isdir(folder)]:
+                for place in ("", "info/", "hooks/"):
+                    with contextlib.suppress(OSError):
+                        for name in sorted(os.listdir(f"{folder}/{place}")):
+                            if not name.endswith((".sample", ".lock")) and (
+                                    place or name not in ("index", "gitdir", "packed-refs")):
+                                parts.append(f"{place}{name} {_file(f'{folder}/{place}{name}')}".encode(errors="surrogateescape"))
             self.known["git"] = digest(b"\0".join(parts))
         return self.known["git"]
 
     def name(self, path: str) -> str:
         """The path as a record names it: from the root when inside it, so another checkout can compare."""
+        for shown, folder in reversed(self.git_names.items()):  # a worktree's own folder is inside the common one
+            if path == folder or path.startswith(folder + "/"):
+                return shown + path[len(folder):]
         root = str(self.root)
         return "." if path == root else path[len(root) + 1:] if path.startswith(root + "/") else path
 
+    def where(self, name: str) -> str:
+        """The path behind a name from name()."""
+        for shown, folder in self.git_names.items():
+            if name == shown or name.startswith(shown + "/"):
+                return folder + name[len(shown):]
+        return os.path.join(self.root, name)
+
     def value(self, fact: str) -> str:
-        """What is true now of `f:PATH` (a file), `l:PATH` or `d:PATH` (a folder's names, and sizes), `u:NAME` (NAME
-        in each folder above the root) or `g:GLOB` (every file a declared pattern matches)."""
+        """What is true now of `f:PATH` (a file), `e:PATH` (a file named after its content: whether it is there),
+        `l:PATH` or `d:PATH` (a folder's names, and sizes), `u:NAME` (NAME in each folder above the root), `h:` (the
+        name of this machine) or `g:GLOB` (every file a declared pattern matches)."""
         if fact not in self.known:
             kind, name = fact[0], fact[2:]
             if kind == "u":
@@ -132,8 +159,12 @@ class Tree:
                 names = [self.name(str(path)) for path in files]
                 pairs = [f"{name} {self.value('f:' + name)}" for name in names]
                 self.known[fact] = digest("\n".join(pairs).encode(errors="surrogateescape"))
+            elif kind == "h":
+                self.known[fact] = digest(f"{platform.node()} {platform.version()}".encode())
+            elif kind == "e":
+                self.known[fact] = "there" if os.path.lexists(self.where(name)) else "-"
             else:
-                path = os.path.join(self.root, name)
+                path = self.where(name)
                 self.known[fact] = _file(path) if kind == "f" else _names(path, kind == "d")
         return self.known[fact]
 
@@ -141,12 +172,15 @@ class Tree:
         """Whether the file or folder behind a fact changed after `start_ns`. For a folder inside the root the
         runner compares git's view before and after, since compiled Python touches every folder it is written in."""
         name = fact[2:]
+        if fact[0] == "e":
+            return False
         try:
-            info, link = (look(os.path.join(self.root, name)) for look in (os.stat, os.lstat))
+            info, link = (look(self.where(name)) for look in (os.stat, os.lstat))
         except OSError:
             return False
         if stat.S_ISDIR(info.st_mode):
-            return fact[0] in "ld" and os.path.isabs(name) and info.st_mtime_ns >= start_ns - CLOCK_NS
+            unseen = os.path.isabs(name) or ".git" in name.split("/")
+            return fact[0] in "ld" and unseen and info.st_mtime_ns >= start_ns - CLOCK_NS
         return max(info.st_ctime_ns, link.st_ctime_ns) >= start_ns - CLOCK_NS
 
 
@@ -156,13 +190,13 @@ def _file(path: str) -> str:
         if stat.S_ISLNK(info.st_mode):
             real = os.path.realpath(path)
             return f"link {os.readlink(path)} " + ("loop" if os.path.islink(real) else _file(real))
+        rights = f"{stat.S_IMODE(info.st_mode):o}" + (f" {info.st_uid}" if info.st_uid != os.geteuid() else "")
         if stat.S_ISDIR(info.st_mode):
-            return "dir"
+            return f"dir {rights}"
         if not stat.S_ISREG(info.st_mode):
-            return "special"
+            return "unreadable: neither a file nor a folder"
         with open(path, "rb") as handle:
-            found = hashlib.file_digest(handle, "sha256").hexdigest()[:32]
-        return found + ("x" if info.st_mode & 0o111 else "")
+            return f"{hashlib.file_digest(handle, 'sha256').hexdigest()[:32]} {rights}"
     except (FileNotFoundError, NotADirectoryError):
         return "-"
     except OSError as error:
@@ -200,8 +234,14 @@ def system(tree: Tree) -> dict[str, str]:
     cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
     mask = os.umask(0o022)
     os.umask(mask)
+    limits = {name: resource.getrlimit(getattr(resource, f"RLIMIT_{name}"))
+              for name in ("AS", "CORE", "CPU", "DATA", "FSIZE", "NOFILE", "STACK")}
+    powers = ""
+    with contextlib.suppress(OSError):
+        powers = " ".join(re.findall(r"^Cap(?:Eff|Bnd):\s*(\w+)", Path("/proc/self/status").read_text(), re.MULTILINE))
     return {"system": f"{platform.system()} {platform.machine()}", "kernel": platform.release(), "cpus": str(cpus),
-            "user": str(os.getuid()) if hasattr(os, "getuid") else "", "umask": oct(mask),
+            "user": str(os.getuid()), "groups": " ".join(map(str, sorted(os.getgroups()))), "powers": powers,
+            "umask": oct(mask), "limits": " ".join(f"{name}={low}/{high}" for name, (low, high) in limits.items()),
             "checkout": "linked worktree" if tree.linked else "main checkout"}
 
 
@@ -218,7 +258,7 @@ class Store:
 
     def __init__(self, folder: Path) -> None:
         self.folder = folder
-        self.key = os.environ.get("NONSLOP_PASS_KEY", "").encode()
+        self.key = os.environ.get(KEY_NAME, "").strip().encode()
 
     def keyed(self, text: str) -> str:
         """A digest nobody without the key can test guesses against: values of variables can be secrets."""
@@ -226,7 +266,7 @@ class Store:
 
     def sign(self, record: dict) -> dict:
         if not self.key:
-            raise ValueError("NONSLOP_PASS_KEY is not set")
+            raise ValueError(f"{KEY_NAME} is not set")
         body = {name: value for name, value in record.items() if name != "sig"}
         return {**body, "sig": self.keyed("record\0" + json.dumps(body, sort_keys=True))}
 
@@ -302,20 +342,105 @@ class Store:
 _opened: dict[Path, tuple[Store, str]] = {}
 
 
-def open_store(folder: Path) -> tuple[Store, str]:
-    """The records in `folder`, and why there is no usable key, or "". Takes the key out of the environment."""
+def open_store(folder: Path, runs_tests: bool = True) -> tuple[Store, str]:
+    """The records in `folder`, and why there is no usable key, or "". Takes the key out of the environment. A
+    caller that starts no test may use the key where a test could reach it."""
     if folder not in _opened:
         value, why = os.environ.get(KEY_NAME), ""
         if value is None:
-            why = "not set"
+            why = f"{KEY_NAME} is not set"
+        elif not value.strip():
+            why = f"{KEY_NAME} is empty"
         elif len(value.strip()) < KEY_LENGTH:
-            why = f"shorter than {KEY_LENGTH} characters, so it is not used" if value.strip() else "empty"
-            del os.environ[KEY_NAME]
+            why = f"{KEY_NAME} is shorter than {KEY_LENGTH} characters, so it is not used"
+        why = why and f"{why}: {NOTHING_COUNTS}. {KEY_HELP}"
+        store = Store(folder)
+        _forget_key()
+        # Also where the key is not going to be used: it stays in this process's memory all the same
+        unsealed = _seal() if value and runs_tests else ""
+        if not why and runs_tests:
+            reachable = _pull_request() or unsealed or exposed(store)
+            why = reachable and f"{KEY_NAME} is not used, because {reachable}: {NOTHING_COUNTS}."
         if why:
-            why = f"{KEY_NAME} is {why}: no pass is recorded or counted, and everything runs. {KEY_HELP}"
-        _opened[folder] = Store(folder), why
-        os.environ.pop(KEY_NAME, None)
+            store.key = b""
+        _opened[folder] = store, why
     return _opened[folder]
+
+
+NOTHING_COUNTS = "no pass is recorded or counted, and everything runs"
+
+
+def _pull_request() -> str:
+    """Whether CI says that this is the code of a pull request. A push to a branch has none of these."""
+    if os.environ.get("GITHUB_EVENT_NAME", "").startswith("pull_request") or any(
+            os.environ.get(name, "false") not in ("", "false") for name in PULL_REQUEST):
+        return "this CI run tests a pull request, whose code could vouch for itself"
+    return ""
+
+
+def _forget_key() -> None:
+    """Out of the environment that children inherit, and out of the copy of it that /proc shows of this process."""
+    if KEY_NAME in os.environ:
+        with contextlib.suppress(OSError, AttributeError, TypeError):  # not everywhere; exposed() looks at the result
+            libc = ctypes.CDLL(None)
+            libc.getenv.restype = ctypes.c_void_p
+            if place := libc.getenv(KEY_NAME.encode()):
+                ctypes.memset(place, 0, len(os.environb[KEY_NAME.encode()]))
+        del os.environ[KEY_NAME]
+
+
+def _seal() -> str:
+    """Closes this process's memory to the programs it starts. Returns why that is not possible here, or ""."""
+    if not sys.platform.startswith("linux") or not os.path.isdir("/proc/self"):
+        return "this system lets a test read it from the program that started it"
+    libc = ctypes.CDLL(None, use_errno=True)
+    # From root, a child could read everything by a power that it can only lose here, before it is started.
+    libc.prctl(24, 19, 0, 0, 0)  # PR_CAPBSET_DROP, CAP_SYS_PTRACE; refused without root, where it is not needed
+    if libc.prctl(4, 0, 0, 0, 0):  # PR_SET_DUMPABLE
+        return "this process could not be closed to the tests it starts"
+    return ""
+
+
+# Run as a test would be, with what a test may do: looks for the key wherever a test could find it. It is given a
+# digest, so that it does not carry the key about itself.
+PROBE = """
+import hashlib, os, sys
+wanted, parent = sys.argv[1], sys.argv[2]
+try:
+    open(f"/proc/{parent}/mem", "rb").close()
+    sys.exit(print(parent))
+except OSError:
+    pass
+for pid in filter(str.isdigit, os.listdir("/proc")):
+    for name in ("environ", "cmdline"):
+        try:
+            words = open(f"/proc/{pid}/{name}", "rb").read().split(b"\\0")
+        except OSError:
+            continue
+        for word in words:
+            for text in (word, word.partition(b"=")[2]):
+                if hashlib.sha256(text.strip()).hexdigest() == wanted:
+                    sys.exit(print(pid))
+print("no")
+"""
+
+
+def exposed(store: Store) -> str:
+    """Why a test started from here could read the key, or ""."""
+    try:
+        found = subprocess.run([sys.executable, "-I", "-S", "-c", PROBE, hashlib.sha256(store.key).hexdigest(),
+                                str(os.getpid())], capture_output=True, text=True, timeout=60, check=False).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        found = ""
+    if found == "no":
+        return ""
+    if not found:
+        return "it could not be shown that a test cannot read it"
+    name = "?"
+    with contextlib.suppress(OSError):
+        name = Path(f"/proc/{found}/comm").read_text(errors="replace").strip()
+    return (f"a test could read it from process {found} ({name}), which has it in its environment. Give it to this one "
+            "command only, not to the shell or program that starts it")
 
 
 def pack(records: list[dict]) -> bytes:
@@ -334,15 +459,16 @@ def facts_of(seen: Seen, tree: Tree, start_ns: int) -> tuple[dict[str, str], boo
     facts: dict[str, str] = {}
     uses_git = bool(seen.whole)
     scratch = str(tree.root / tree.scratch) if tree.scratch else ""
-    wanted = [("f", path, True) for path in seen.files] + [("f", path, False) for path in seen.absent]
+    wanted: list[tuple[str, str, bool | None]] = [("f", path, True) for path in seen.files]
+    wanted += [("f", path, False) for path in seen.absent]
     wanted += [("l", path, None) for path in seen.listed] + [("d", path, None) for path in seen.deep]
-    for path in seen.git:
-        if path in tree.git_dirs or path.startswith(tuple(folder + "/" for folder in tree.git_dirs)):
-            uses_git = True
-        else:
-            wanted.append(("f", path, None))
+    for kind, path in seen.git:
+        uses_git = uses_git or path.startswith(tuple(folder + "/" for folder in tree.git_dirs)) or path in tree.git_dirs
+        # Objects are named after their content and never change, and there can be very many
+        short = "e" if kind in ("files", "absent") and "/.git/objects/" in path else {"listed": "l", "deep": "d"}.get(kind, "f")
+        wanted.append((short, path, {"files": True, "absent": False}.get(kind)))
     for kind, path, there in wanted:
-        if path in tree.git_dirs:
+        if path in tree.git_dirs and kind == "f":
             continue
         # The folders above the root exist wherever it is checked out, and the runner makes the scratch folder.
         if kind == "f" and there and (path == str(tree.root) or path in tree.above or path == scratch
@@ -362,6 +488,8 @@ def facts_of(seen: Seen, tree: Tree, start_ns: int) -> tuple[dict[str, str], boo
             # A tool that looks upward from the root meets other folders in another checkout.
             if parent != "/" or "/" not in rest or rest.startswith((".", "node_modules/")):
                 facts["u:" + rest] = tree.value("u:" + rest)
+    if seen.host:
+        facts["h:"] = tree.value("h:")
     return facts, uses_git, ""
 
 
@@ -386,7 +514,8 @@ def judge(record: dict, tree: Tree, command: str, env: dict[str, str], machine: 
     before = record["system"]
     for name in sorted({*machine, *before}):
         if machine.get(name) != before.get(name):
-            return Verdict("run", f"it last passed with another {name}: {before.get(name)}, now {machine.get(name)}")
+            shown = "" if name == "[queue] setting" else f": {before.get(name)}, now {machine.get(name)}"
+            return Verdict("run", f"it last passed with another {name}{shown}")
     changed = sorted(name for name in {*env, *record["env"]} if env.get(name) != record["env"].get(name))
     if changed:
         return Verdict("run", f"environment variable {changed[0]} is different" + _more(changed))
@@ -411,6 +540,8 @@ def _difference(fact: str, before: str, tree: Tree) -> str:
         return f"{name} above the checkout is different"
     if kind == "g":
         return f"a file matching {name} changed"
+    if kind == "h":
+        return "it asks for the name of this machine, which is different"
     return f"{name} was added" if before == "-" else f"{name} was deleted" if tree.value(fact) == "-" else f"{name} changed"
 
 

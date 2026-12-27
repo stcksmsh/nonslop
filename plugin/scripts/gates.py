@@ -287,8 +287,9 @@ def config_error(config: dict, syntax: bool = True) -> str | None:
     return None
 
 
-def run_chosen(name: str, config: dict, cwd: Path, log_dir: Path, deadline: float) -> tuple[bool, str | None]:
-    """(whether [queue] had this gate's test files run one by one, the failure if there was one)."""
+def run_chosen(name: str, command: str, config: dict, cwd: Path, log_dir: Path, timeout: float,
+               deadline: float) -> tuple[bool, str | None]:
+    """(whether [queue] served this gate, the failure if there was one)."""
     table = config.get("queue", {})
     if table == {} or isinstance(table, dict) and table.get("select", "off") == "off" and not table.get("reuse"):
         return False, None
@@ -303,7 +304,11 @@ def run_chosen(name: str, config: dict, cwd: Path, log_dir: Path, deadline: floa
     if name != settings.gate or not settings.on():
         return False, None
     # The whole gate is what [done.expect] judges, and what `heavy` holds memory for.
-    if name in config.get("done", {}).get("expect", {}) or wraps(shlex.split(settings.run)):
+    try:
+        heavy = wraps(shlex.split(command)) or wraps(shlex.split(settings.run))
+    except ValueError:
+        return False, None  # run_gate says what is wrong with the command
+    if name in config.get("done", {}).get("expect", {}) or heavy:
         print(f"nonslop: '{name}' runs whole: [queue] does not serve a gate with [done.expect] or a heavy build",
               file=sys.stderr)
         return False, None
@@ -312,7 +317,7 @@ def run_chosen(name: str, config: dict, cwd: Path, log_dir: Path, deadline: floa
         print(f"nonslop: {no_key}", file=sys.stderr)
         return False, None
     with ending_signals():
-        return True, testpick.gate(settings, config, cwd, log_dir, deadline, store)
+        return True, testpick.gate(settings, config, cwd, log_dir, deadline, store, command, timeout)
 
 
 def run_gates(config: dict, cwd: Path, log_dir: Path, names: list[str] | None = None, run: str = "",
@@ -333,7 +338,9 @@ def run_gates(config: dict, cwd: Path, log_dir: Path, names: list[str] | None = 
         command = commands.get(name)
         if not command:
             return [f"{kind} '{name}' is listed in {listed} but [commands].{name} is empty"]
-        chosen, failure = run_chosen(name, config, cwd, log_dir, deadline) if kind == "gate" else (False, None)
+        chosen, failure = False, None
+        if kind == "gate":
+            chosen, failure = run_chosen(name, command, config, cwd, log_dir, timeout, deadline)
         if not chosen:
             failure = run_gate(name, command, cwd, log_dir, timeout, expect.get(name), deadline, run,
                                cached=kind == "gate")

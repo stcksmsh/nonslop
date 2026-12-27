@@ -30,6 +30,20 @@ run = ["tests"]
 [verify]
 setup = ["prepare"]
 """
+# The project's own test command: starts every test file it finds, also those that [queue].tests does not name
+ALL = """import glob, os, subprocess, sys, time
+open(f'.claude/ran/{time.time_ns()}', 'x').write('whole ')
+open(f'.claude/keys/{time.time_ns()}', 'x').write(os.environ.get('NONSLOP_PASS_KEY', '-'))
+for one in sorted(glob.glob('t/*.py')):
+    if subprocess.run([sys.executable, one]).returncode:
+        sys.exit(f'{one} failed')
+"""
+WHOLE = f"""
+[commands]
+tests = "{PY} all.py"
+[done]
+run = ["tests"]
+"""
 QUEUE = f"""
 [queue]
 tests = ["t/test_*.py"]
@@ -45,7 +59,7 @@ TWO = RAN % "two" + "print(open('b.txt').read())\n"
 class Project:
     def __init__(self, folder: Path, toml: str) -> None:
         self.repo = make_repo(folder, {".nonslop.toml": toml, "a.txt": "a", "b.txt": "b", "t/test_one.py": ONE,
-                                       "t/test_two.py": TWO})
+                                       "t/test_two.py": TWO, "all.py": ALL})
         self.logs = self.repo / ".claude" / "logs"
         for made in (self.logs, self.repo / ".claude" / "ran", self.repo / ".claude" / "keys"):
             made.mkdir(parents=True)
@@ -92,21 +106,47 @@ def as_today(work: Path) -> None:
 
 
 def chosen(work: Path) -> None:
-    project = Project(work / "only", TOML + QUEUE + 'select = "only"\n')
+    trusting = WHOLE + QUEUE + 'trust = ["all.py"]\n'
+    project = Project(work / "only", trusting + 'select = "only"\n')
+    both = "whole one two"
+
+    def ran() -> str:
+        return " ".join(sorted(project.told("ran").split(), key=lambda name: (name != "whole", name)))
+
     found = project.gates()
-    check("only: the first time nothing is known, so every test runs", sorted(project.told("ran").split()) == ["one", "two"]
+    check("only: the first time nothing is known, so the project's own command runs", ran() == both
           and found["failures"] == [], found)
-    check("only: a test started by the gate does not see the key", project.told("keys") == "-")
-    check("only: the whole-gate command is not run besides", project.told("seen") == "|")
+    check("only: nothing that the gate starts sees the key", set(project.told("keys")) == {"-"})
     found = project.gates()
-    check("only: the same code again runs nothing", project.told("ran") == "" and found["failures"] == [], found)
+    check("only: then every test file is run by itself once", ran() == "one two" and found["failures"] == [], found)
+    found = project.gates()
+    check("only: the same code again runs nothing", ran() == "" and found["failures"] == [], found)
     check("only: what was skipped is told, with the reason", found["err"].count("  skipped t/test_") == 2, found["err"])
     commit(project.repo, {"a.txt": "changed"})
     found = project.gates()
-    check("only: a change runs the test that reads it, and no other", project.told("ran") == "one ", found)
+    check("only: a change runs the test that reads it, and no other", ran() == "one", found)
     commit(project.repo, {"t/test_new.py": RAN % "new"})
     project.gates()
-    check("only: a test nobody has seen runs", "new" in project.told("ran"))
+    check("only: a new test file that the pattern names runs", ran() == "new")
+    commit(project.repo, {"t/second_test.py": RAN % "second"})
+    found = project.gates()
+    check("only: with a new test file that the pattern does not name, the project's own command runs",
+          ran() == "whole new one second two" and "t/second_test.py is new" in found["err"], found)
+    found = project.gates()
+    check("only: and goes on running, because only it uses that file", ran() == "whole new one second two"
+          and "it uses t/second_test.py, which none of the test files uses" in found["err"], found)
+    commit(project.repo, {"t/second_test.py": "raise SystemExit('second is broken')\n"})
+    found = project.gates()
+    check("only: so a failure in it fails the gate", len(found["failures"]) == 1 and "second is broken" in found["failures"][0],
+          found)
+    git(project.repo, "rm", "-q", "t/second_test.py")
+    git(project.repo, "commit", "-q", "-m", "gone")
+    project.gates()
+    project.told("ran")
+    commit(project.repo, {"all.py": ALL + "print('new version')\n"})
+    found = project.gates()
+    check("only: a change to a trusted script that starts the tests runs the project's own command",
+          "whole" in ran() and "all.py changed" in found["err"], found)
     (project.repo / "a.txt").unlink()
     found = project.gates()
     check("only: a deleted file fails the test that needs it", len(found["failures"]) == 1
@@ -114,28 +154,42 @@ def chosen(work: Path) -> None:
     git(project.repo, "checkout", "-q", "a.txt")
     project.told("ran")
 
+    plain = Project(work / "untrusted", WHOLE + QUEUE + 'select = "only"\n')
+    for _ in "abc":
+        plain.told("ran")
+        found = plain.gates()
+    check("only: a script that starts the tests and is not in `trust` keeps the project's own command running, and is named",
+          "whole" in plain.told("ran") and "it uses all.py" in found["err"] and "[queue].trust" in found["err"], found)
+
+    old = Project(work / "old", trusting + 'select = "only"\nfull_every_h = 0\n')
+    for _ in "abc":
+        old.told("ran")
+        old.gates()
+    check("only: when a full run is due, the project's own command runs whole, although nothing changed",
+          sorted(old.told("ran").split()) == ["one", "two", "whole"])
+
     for key, word in ((None, "not set"), ("", "empty"), ("short", "shorter than 32")):
+        (project.logs / "gate-passes.json").unlink(missing_ok=True)  # the gate's own memory, as without [queue]
         found = project.gates(key)
         told = [line for line in found["err"].splitlines() if KEY_NAME in line]
         check(f"no usable key ({word}): one line says so and how to set it", len(told) == 1 and word in told[0]
               and "openssl rand" in told[0] and (not key or key + " " not in told[0].replace("shorter", "")), found["err"])
-        check(f"no usable key ({word}): the whole gate runs", found["failures"] == [] and project.told("ran") == "", found)
+        check(f"no usable key ({word}): the whole gate runs", found["failures"] == [] and "whole" in project.told("ran")
+              and "skipped" not in found["err"], found)
 
-    first = Project(work / "first", TOML + QUEUE + 'select = "first"\njobs = 1\n')
+    first = Project(work / "first", trusting + 'select = "first"\n')
+    reuse = Project(work / "reuse", trusting + "reuse = true\n")
+    for one in (first, reuse):
+        one.gates()
+        one.gates()
+        one.told("ran")
     first.gates()
-    first.told("ran")
-    commit(first.repo, {"b.txt": "changed"})
-    first.gates()
-    check("first: every test runs, the affected one first", first.told("ran") == "two one ")
-
-    reuse = Project(work / "reuse", TOML + QUEUE + "reuse = true\n")
-    reuse.gates()
-    reuse.told("ran")
+    check("first: nothing may be left out, so the project's own command runs", "whole" in first.told("ran"))
     reuse.gates()
     check("reuse: exactly the same code is not run again", reuse.told("ran") == "")
     commit(reuse.repo, {"c.txt": "read by no test"})
     reuse.gates()
-    check("reuse alone: any other code runs everything", sorted(reuse.told("ran").split()) == ["one", "two"])
+    check("reuse alone: any other code runs everything", sorted(reuse.told("ran").split()) == ["one", "two", "whole"])
 
 
 def refused(work: Path) -> None:
@@ -150,9 +204,12 @@ def refused(work: Path) -> None:
         found = project.gates()
         check(f"{name}: fails the gate and names it", len(found["failures"]) == 1 and word in found["failures"][0], found)
 
-    project = Project(work / "nothing", TOML + QUEUE.replace("t/test_", "nowhere/") + 'select = "only"\n')
-    found = project.gates()
-    check("no test file at all is not a pass", len(found["failures"]) == 1 and "nothing ran" in found["failures"][0], found)
+    project = Project(work / "nothing", WHOLE + QUEUE.replace("t/test_", "nowhere/") + 'select = "only"\n')
+    for _ in "ab":
+        project.told("ran")
+        found = project.gates()
+    check("a pattern that names no test file leaves the project's own command running", found["failures"] == []
+          and "whole" in project.told("ran"), found)
 
     project = Project(work / "expect", TOML + QUEUE + 'select = "only"\n[done.expect]\ntests = "whole gate ran"\n')
     found = project.gates()
@@ -163,7 +220,8 @@ def refused(work: Path) -> None:
     found = project.gates()
     check("a gate [queue] does not name runs whole", found["failures"] == [] and project.told("ran") == "", found)
 
-    project = Project(work / "slow", TOML + QUEUE + 'select = "only"\ntimeout_s = 1\n')
+    project = Project(work / "slow", WHOLE + QUEUE + 'trust = ["all.py"]\nselect = "only"\ntimeout_s = 1\n')
+    project.gates()
     write(project.repo, {"t/test_one.py": "import time\ntime.sleep(60)\n"})
     found = project.gates()
     check("a test over its time limit fails the gate", len(found["failures"]) == 1 and "time limit" in found["failures"][0],

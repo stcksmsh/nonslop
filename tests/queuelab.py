@@ -8,8 +8,10 @@ from harness import PLUGIN
 
 sys.path[:0] = [str(PLUGIN / "scripts"), str(PLUGIN / "tools" / "queue")]
 KEY_NAME = "NONSLOP_PASS_KEY"
-KEY = "test-key-for-throwaway-repositories-only"
-CLEAN = {name: value for name, value in os.environ.items() if not name.startswith(("NONSLOP_", "GIT_")) and name != "CI"}
+KEY = f"test-key-for-throwaway-repositories-only-{os.getpid()}"  # another run of these tests must not have the same
+for name in [name for name in os.environ if name.startswith(("NONSLOP_", "GIT_", "GITHUB_")) or name == "CI"]:
+    del os.environ[name]
+CLEAN = dict(os.environ)
 counts = [0, 0]
 
 

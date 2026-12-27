@@ -9,7 +9,8 @@ Two ways to watch, picked by `backend()`:
 
 Both give a `Seen`. What could not be seen, or can change without any file changing, is a doubt, and a command
 with a doubt is never skipped: `blind` (something ran unwatched), `network`, `live` (the machine's state at that
-moment). The clock is not seen: a pass has a maximum age and full runs stay scheduled for that (passes.py).
+moment). Reading the clock makes no kernel call and is not seen: a pass has a maximum age and full runs stay
+scheduled for that (passes.py).
 """
 
 from __future__ import annotations
@@ -28,21 +29,34 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 HOOKS = Path(__file__).resolve().parent / "pywatch"
-SYSCALLS = ("execve execveat open openat openat2 open_by_handle_at creat stat lstat newfstatat statx access faccessat "
-            "faccessat2 readlink readlinkat getdents getdents64 chdir fchdir fork vfork clone clone3 connect bind "
-            "getsockname rename renameat renameat2 mkdir mkdirat link linkat symlink symlinkat statfs unlink unlinkat "
-            "rmdir io_uring_setup").split()
+# Calls that carry an address: who is asked, or who answered
+TALKS = {"connect", "bind", "getsockname", "sendto", "sendmsg", "sendmmsg", "recvfrom", "recvmsg", "recvmmsg", "accept",
+         "accept4"}
+# Calls after which the trace no longer tells what the command read
+BLINDING = {"io_uring_setup", "open_by_handle_at", "name_to_handle_at", "pidfd_getfd", "process_vm_readv", "ptrace",
+            "chroot", "pivot_root", "mount", "umount2", "unshare", "setns", "open_tree", "fsopen", "move_mount", "bpf",
+            "socketcall"}
+# Calls that ask the machine, not a file, and the name with which `[queue].trust` can answer for them
+ASKS = {"sysinfo": "free-memory", "perf_event_open": "", "add_key": "", "request_key": "", "keyctl": "", "shmget": "",
+        "semget": "", "msgget": "", "mq_open": "", "ipc": ""}
+XATTRS = {"getxattr", "lgetxattr", "listxattr", "llistxattr"}
+CHANGES = {"chmod", "fchmodat", "fchmodat2", "chown", "lchown", "fchownat", "truncate", "utime", "utimes", "utimensat",
+           "futimesat"}
+SYSCALLS = [*["execve", "execveat", "open", "openat", "openat2", "creat", "stat", "lstat", "newfstatat", "statx", "access", "faccessat", "faccessat2", "readlink", "readlinkat", "getdents", "getdents64", "chdir", "fchdir", "fork", "vfork", "clone", "clone3", "rename", "renameat", "renameat2", "mkdir", "mkdirat", "mknod", "mknodat", "link", "linkat", "symlink", "symlinkat", "statfs", "unlink", "unlinkat", "rmdir", "socket", "ioctl", "uname", "kill", "pidfd_open", "inotify_add_watch"],
+            *sorted(TALKS | BLINDING | ASKS.keys() | XATTRS | CHANGES)]
 GRACE_S = 5.0  # how long a process the command left behind may still run before the record is given up
 # Reads that say nothing about the outcome: the process's own entries, devices without content, and the cpu and
 # memory limits a runtime sizes its pools by (the ones that matter are in passes.system()).
-QUIET = re.compile(r"/proc/(?:self|thread-self)(?:/|$)|/proc/(?:filesystems|version(?:_signature)?|mounts)$|"
+QUIET = re.compile(r"/proc/(?:self|thread-self)(?:$|/(?!(?:task/\d+/)?(?:net(?:/|$)|(?:cwd|root|fd/\d+)/)))|"
+                   r"/proc/(?:filesystems|version(?:_signature)?|mounts)$|"
                    r"/proc/sys/(?:kernel/(?:osrelease|ngroups_max|cap_last_cap|random/(?:boot_id|uuid))|"
                    r"vm/overcommit_memory|crypto/fips_enabled|net/core/somaxconn)$|"
-                   r"/dev/(?:null|zero|full|u?random|tty|ptmx|pts|fd|shm|stdin|stdout|stderr)(?:/|$)|/dev/?$|"
+                   r"/dev/(?:null|zero|full|u?random|tty|ptmx|pts|fd|stdin|stdout|stderr)(?:/|$)|/dev/(?:shm/?)?$|"
                    r"/sys/fs/cgroup(?:/.*)?/(?:cpu\.(?:cfs_\w+|max|weight|shares)|memory\.(?:max|high|\w*limit_in_bytes)"
                    r"|cgroup\.controllers)$|/sys/fs/cgroup(?:/[^.]*)?/?$|/sys/kernel/mm/transparent_hugepage/|"
                    r"/sys/devices/system/(?:cpu|node)(?:/|$)|/sys/fs/selinux(?:/|$)|/sys/?$")
 LIVE = re.compile(r"/proc(?:/|$)|/sys(?:/|$)|/dev(?:/|$)")
+SHARED_NAME = re.compile(r"/dev/shm/(?:sem\.mp-|psm_)")  # random names Python makes: looked for, then created
 # git questions whose answer is where the repository is, not what it holds
 WHERE_ONLY = {"--show-toplevel", "--git-dir", "--absolute-git-dir", "--git-common-dir", "--show-cdup", "--show-prefix",
               "--is-inside-work-tree", "--is-inside-git-dir", "--is-bare-repository", "--path-format=absolute"}
@@ -59,7 +73,8 @@ class Seen:
     deep: set[str] = field(default_factory=set)    # listed by a call that also gives its files' sizes
     made: set[str] = field(default_factory=set)    # created by the command before it read them
     links: dict[str, str] = field(default_factory=dict)  # symbolic links the command made
-    git: set[str] = field(default_factory=set)     # files inside a repository's own folder
+    git: set[tuple[str, str]] = field(default_factory=set)  # (kind, path) inside a repository's own folder
+    host: bool = False                             # asked for the name of the machine
     whole: bool = False                            # a git call read the working tree: which files is not known
     doubts: dict[str, str] = field(default_factory=dict)
     trust: tuple[str, ...] = ()                    # `[queue].trust`: addresses and live files the owner answers for
@@ -68,11 +83,15 @@ class Seen:
 
     def doubt(self, kind: str, why: str, what: str = "") -> None:
         """`what` is the address or file `why` is about, when the owner can answer for it."""
+        if not self.answered(what):
+            self.doubts.setdefault(kind, why)
+
+    def answered(self, what: str) -> bool:
         for name in self.trust:
             if what and (what == name or what.startswith((name.rstrip("/") + "/", name + ":"))):
                 self.trusted.add(name)
-                return
-        self.doubts.setdefault(kind, why)
+                return True
+        return False
 
     def ours(self, path: str) -> bool:
         """Whether the command made `path`, or a folder it is in."""
@@ -103,7 +122,7 @@ class Seen:
                 self.files.add(f"{cached[1]}{cached[2]}.py")
             return
         if "/.git/" in path or path.endswith("/.git") and kind in ("listed", "deep"):
-            self.git.add(path)
+            self.git.add((kind, path))
         else:
             getattr(self, kind).add(path)
 
@@ -112,8 +131,10 @@ class Seen:
         for paths in (self.files, self.listed, self.deep, self.absent):
             for path in sorted(path for path in paths if LIVE.match(path)):
                 paths.discard(path)
-                pid = re.match(r"/proc/(\d+)(?:/|$)", path)
-                if not (QUIET.match(path) or pid and int(pid[1]) in self.pids) and (path != "/proc" or paths is self.listed):
+                own = re.sub(r"^/proc/(\d+)(?=/|$)", lambda m: "/proc/self" if int(m[1]) in self.pids else m[0], path)
+                if QUIET.match(own) or path == "/proc" and paths is not self.listed:
+                    continue
+                if not (paths is self.absent and SHARED_NAME.match(path) and self.ours(path)):
                     self.doubt("live", f"read the machine's live state in {path}", path)
         return self
 
@@ -146,9 +167,12 @@ PLAIN = {b"n": b"\n", b"t": b"\t", b"r": b"\r", b"v": b"\v", b"f": b"\f"}
 RESULT = re.compile(r"\)\s*=\s*(-?\d+|\?)(?:<((?:[^>\\]|\\.)*)>)?(?:\s+(E\w+))?")
 FORKS = {"fork", "vfork", "clone", "clone3"}
 MISSING = {"ENOENT", "ENOTDIR"}
-RELATIVE = {"openat", "openat2", "newfstatat", "statx", "faccessat", "faccessat2", "readlinkat", "mkdirat", "execveat",
-            "unlinkat"}
+RELATIVE = {"openat", "openat2", "newfstatat", "statx", "faccessat", "faccessat2", "readlinkat", "mkdirat", "mknodat",
+            "execveat", "unlinkat", "fchmodat", "fchmodat2", "fchownat", "utimensat", "futimesat"}
 UNFINISHED = "<unfinished ...>"
+# What a program sends can look like an address, so every string but an address's own is emptied first
+PAYLOAD = re.compile(r'((?:inet_addr\(|inet_pton\(AF_INET6, |sun_path=@?)"(?:[^"\\]|\\.)*")|"(?:[^"\\]|\\.)*"(?:\.\.\.)?')
+SOCKET = re.compile(r"\d+<[^>]*\[(\d+)\]")
 
 
 def unescape(text: str) -> str:
@@ -170,7 +194,8 @@ class Strace:
         self.half: dict[int, str] = {}
         self.alive = {main}
         self.ended: set[int] = set()
-        self.ports: set[str] = set()
+        self.kinds: dict[str, str] = {}  # STREAM or DGRAM, by the socket's number
+        self.own: set[str] = set()       # the ports and abstract names the command itself listens on
         self.forking: list[int] = []
 
     def where(self, pid: int) -> str:
@@ -222,14 +247,28 @@ class Strace:
     def call(self, pid: int, name: str, args: str, result: re.Match) -> None:
         seen, ok, error = self.seen, result[1].isdigit(), result[3]
         if name in FORKS:
+            if "CLONE_UNTRACED" in args or "CLONE_NEW" in args:
+                seen.doubt("blind", "a program started another in a place of its own, which cannot be followed")
             if ok and int(result[1]):
                 self.forked(pid, int(result[1]), "CLONE_FS" in args)
-        elif name in ("connect", "bind", "getsockname"):
-            if ok or error == "EINPROGRESS":
-                self.socket(name, args)
-        elif name in ("io_uring_setup", "open_by_handle_at"):
+        elif name in TALKS:
+            self.talk(pid, name, args, ok, error)
+        elif name == "socket":
+            self.opened_socket(args, result)
+        elif name in BLINDING:
             if ok:
-                seen.doubt("blind", f"a program used {name}, whose file reads cannot be watched")
+                seen.doubt("blind", f"a program used {name}, after which its reads cannot be watched")
+        elif name in ASKS:
+            seen.doubt("live", f"asked the machine with {name}", ASKS[name])
+        elif name == "uname":
+            seen.host = seen.host or not seen.answered("host-name")
+        elif name == "ioctl":
+            if "SIOC" in args:
+                seen.doubt("live", "asked for the network interfaces", "network-interfaces")
+        elif name in ("kill", "pidfd_open"):
+            target = re.match(r"\s*-?(\d+)", args)
+            if target and int(target[1]) and int(target[1]) not in seen.pids:
+                seen.doubt("live", "asked about a process it did not start")
         elif name in ("getdents", "getdents64", "fchdir"):
             place = PLACE.match(args)
             if ok and place and place[2]:
@@ -241,6 +280,8 @@ class Strace:
         elif strings := STRING.findall(args):
             if any(cut for _, cut in strings[:2]) and not name.startswith("exec"):
                 seen.doubt("blind", "a path was too long for the trace")
+            if name in XATTRS and ok and int(result[1]):
+                seen.doubt("live", "read extended attributes of a file, which are not compared")
             if name.startswith(("rename", "link", "symlink")):
                 self.moved(pid, name, args, strings, ok)
                 return
@@ -255,7 +296,7 @@ class Strace:
                 seen.add("absent", path)
         elif not ok and error is None:
             return  # cut off by the end of the process
-        elif name.startswith("mkdir") and ok:
+        elif name.startswith(("mkdir", "mknod")) and ok:
             seen.made.add(path)
         elif name in ("open", "openat", "openat2", "creat"):
             fresh = name == "creat" or "O_TRUNC" in args or "O_EXCL" in args or path in seen.absent
@@ -270,8 +311,8 @@ class Strace:
         elif name == "statfs":
             if not LIVE.match(path):
                 seen.doubt("live", "asked how much disk space is free", "free-space")
-        else:  # stat, access, readlink, chdir, exec: it is there, also when this process may not use it
-            seen.add("files", path)
+        else:  # stat, access, readlink, chdir, exec, chmod: it is there, also when this process may not use it
+            seen.add("listed" if name == "inotify_add_watch" and os.path.isdir(path) else "files", path)
             if ok and name == "chdir":
                 self.cwd.setdefault(pid, [path])[0] = path
             elif ok and name.startswith("exec"):
@@ -310,32 +351,61 @@ class Strace:
         if ok:
             self.seen.made.add(to)
 
-    def socket(self, name: str, args: str) -> None:
-        family = re.search(r"sa_family=AF_(\w+)", args)
-        found = re.search(r"sin6?_port=htons\((\d+)\)", args)
-        port = found[1] if found else "?"
-        if not family:
-            return
-        if name != "connect":
-            self.ports.add(port)
-        elif family[1] in ("INET", "INET6"):
-            host = re.search(r'"([0-9a-fA-F.:]+)"', args)
-            local = host and re.match(r"127\.|::1$|::ffff:127\.", host[1])
-            if port != "0" and not (local and port in self.ports):
-                to = f"{host[1] if host else 'another machine'}:{port}"
+    def opened_socket(self, args: str, result: re.Match) -> None:
+        family = re.match(r"\s*(?:AF|PF)_(\w+), SOCK_(\w+)", args)
+        if family and family[1] == "NETLINK":
+            self.seen.doubt("live", "asked for the network interfaces", "network-interfaces")
+        elif not family or family[1] not in ("INET", "INET6", "UNIX", "LOCAL") or family[2] == "RAW":
+            self.seen.doubt("network", "used a kind of socket that cannot be watched")
+        elif number := re.search(r"\[(\d+)\]", result[2] or ""):
+            self.kinds[number[1]] = family[2]
+
+    def talk(self, pid: int, name: str, args: str, ok: bool, error: str | None) -> None:
+        """One call with an address. A refused one counts too: the refusal is an answer from outside."""
+        args = PAYLOAD.sub(lambda found: found[1] or '""', args)
+        number = SOCKET.match(args.strip())
+        kind = self.kinds.get(number[1], "?") if number else "?"
+        for address in re.findall(r"\{sa_family=[^{}]*\}", args):
+            if re.match(r"\{sa_family=AF_(?:UNIX|LOCAL)\b", address):
+                self.talk_unix(pid, name, address, ok, error)
+                continue
+            port, host = (re.search(pattern, address) for pattern in (
+                r"sin6?_port=htons\((\d+)\)", r'(?:inet_addr\(|inet_pton\(AF_INET6, )"([0-9a-fA-F.:]+)"'))
+            if not port or not host:  # AF_UNSPEC ends a connection; AF_NETLINK was a doubt when it was opened
+                continue
+            to, local = f"{host[1]}:{port[1]}", re.match(r"127\.|::1$|::ffff:127\.", host[1])
+            if name in ("bind", "getsockname") and ok:
+                self.own.add(f"{kind}:{port[1]}")
+            elif name == "bind":
+                self.seen.doubt("network", f"could not listen on {to}", to)
+            elif name.startswith(("accept", "recv")):
+                if not local:
+                    self.seen.doubt("network", f"was reached from {to}", to)
+            elif name != "getsockname" and not (local and f"{kind}:{port[1]}" in self.own):
                 self.seen.doubt("network", f"connected to {to}", to)
-        elif family[1] in ("UNIX", "LOCAL"):
-            to = re.search(r'sun_path=(@?)"([^"]*)"', args)
-            if not to or to[1] or not self.seen.ours(to[2]):
-                name = to[2] if to else "a socket"
-                self.seen.doubt("network", f"talked to another program through {name}", name)
+
+    def talk_unix(self, pid: int, name: str, address: str, ok: bool, error: str | None) -> None:
+        found = re.search(r'sun_path=(@?)"((?:[^"\\]|\\.)*)"', address)
+        if not found or name.startswith(("accept", "recv", "getsockname")):
+            return
+        path = "@" + found[2] if found[1] else self.place(pid, unescape(found[2]))
+        if name == "bind":
+            self.own.add(path)
+            if ok and not found[1]:
+                self.seen.made.add(path)
+        elif error in MISSING:
+            self.seen.add("absent", path)
+        elif path not in self.own:
+            self.seen.doubt("network", f"talked to another program through {path}", path)
 
 
 # ---------------------------------------------------------------- python hooks
 
-SAFE_GIT = {"add", "branch", "cat-file", "check-ignore", "check-ref-format", "config", "describe", "diff", "for-each-ref",
+SAFE_GIT = {"add", "branch", "check-ignore", "check-ref-format", "config", "describe", "diff", "for-each-ref",
             "hash-object", "init", "log", "ls-files", "ls-tree", "merge-base", "remote", "rev-list", "rev-parse", "show",
             "show-ref", "status", "symbolic-ref", "tag", "update-ref", "var", "version", "--version", "write-tree"}
+# Words that lead git to what passes.Tree.git_state() does not hold: the reference logs, an object by its number
+BEYOND_STATE = re.compile(r"-g$|--walk-reflogs|--reflog|.*@\{|(?:.*[^0-9a-f])?[0-9a-f]{7,64}(?:$|[^0-9a-f])")
 READS_TREE = {"add", "diff", "status", "ls-files", "hash-object", "check-ignore"}
 # Settings with which git starts other programs
 STARTS_PROGRAMS = re.compile(rb"hookspath|fsmonitor|textconv|sshcommand|\[\s*(?:filter|alias|include|includeif)\b|external|"
@@ -392,8 +462,10 @@ def git_call(seen: Seen, argv: list[str], cwd: str, root: str, env: dict[str, st
             seen.doubt("blind", f"{config} lets git start other programs")
     if top == root or any(root in word for word in argv[1:]):
         words = {word for word in argv if word.startswith("--")}
+        if any(BEYOND_STATE.match(word) for word in argv[i + 1:]):
+            seen.doubt("blind", f"`git {sub}` asked for a reference log or an object by its number")
         if not (sub == "rev-parse" and words and words <= WHERE_ONLY):
-            seen.git.add(os.path.join(root, ".git", "HEAD"))
+            seen.git.add(("files", os.path.join(root, ".git", "HEAD")))
             seen.whole = seen.whole or sub in READS_TREE
     elif not seen.ours(top) and top != "/":
         seen.doubt("blind", f"git read another repository, {top}")
@@ -437,7 +509,10 @@ def child_call(seen: Seen, argv: list[str], cwd: str, env_ok: bool, root: str, e
 
 def from_hooks(folder: Path, root: str, seen: Seen) -> Seen:
     """Reads what the hooks of all the Python processes wrote."""
-    expected, started, listens, events = 1, 0, False, []
+    expected, started, events = 1, 0, []
+    own: set[str] = set()           # what the command itself listens on
+    talks: list[tuple] = []
+    asked: set[int] = set()
     for log in sorted(folder.glob("*.jsonl")):
         for line in log.read_text(encoding="utf-8", errors="surrogateescape").splitlines():
             try:
@@ -456,16 +531,24 @@ def from_hooks(folder: Path, root: str, seen: Seen) -> Seen:
         elif kind in ("files", "absent", "listed", "deep"):
             seen.add(kind, rest[0])
         elif kind == "listen":
-            listens = True
+            own.add(rest[0])
         elif kind == "connect":
-            to, local = rest
-            if not (local and listens or to.startswith("/") and seen.ours(to)):
-                seen.doubt("network", f"connected to {to}", to)
+            talks.append(tuple(rest))
+        elif kind == "asked":
+            asked.add(rest[0])
+        elif kind == "host":
+            seen.host = seen.host or not seen.answered("host-name")
         elif kind == "doubt":
             seen.doubt(*rest)
         elif kind == "run":
             argv, cwd, env_ok, for_git = rest
             expected += child_call(seen, argv, cwd, env_ok, root, dict(pair.split("=", 1) for pair in for_git))
+    for to, local, port in talks:
+        if not (local and port in own or to in own):
+            to = to.replace("\0", "@")  # how strace writes an address that is no file
+            seen.doubt("network", f"connected to {to}", to)
+    if asked - seen.pids - {0}:
+        seen.doubt("live", "asked about a process it did not start")
     if started < expected:
         seen.doubt("blind", f"{expected - started} Python process(es) ran without the hooks")
     return seen
