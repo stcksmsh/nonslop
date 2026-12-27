@@ -177,7 +177,7 @@ def js_facts(js: Script, added, is_test: bool) -> Iterator[Hit]:
     for m in re.finditer(r"^[ \t]*await\s+fetch\(", code, re.M):
         end = closing(code, m.end() - 1)
         method = re.search(r"\bmethod\s*:\s*['\"](?:POST|PUT|PATCH|DELETE)", js.quoted[m.start():end])
-        best_effort = re.search(r"abort|cancel|track|analytics|telemetry|ping|log", js.text[m.end():js.text.find("\n", m.end())], re.I)
+        best_effort = re.search(r"\b(?:abort|cancel|track|analytics|telemetry|ping|logs?)\b", js.text[m.end():js.text.find("\n", m.end())], re.I)
         if method and not best_effort and re.match(r"[ \t]*(?:;|\n)", code[end:]) and (n := line_at(code, m.end() - 6)) in added:
             yield unchecked(n, "`fetch` does not fail on a 404 or 500, so a refused request counts as done", "keep the response and check `.ok`")
     for m in re.finditer(r"\b([\w$]+)\.startsWith\(\s*([\w$.]+)\s*\)", code):
