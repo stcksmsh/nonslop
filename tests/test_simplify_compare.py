@@ -190,6 +190,28 @@ def edges_and_queues(work: Path) -> None:
         check(f"found: {why}", (code, data["results"][0]["verdict"]) == (1, "different"), data["results"][0])
 
 
+def no_false_alarms(work: Path) -> None:
+    """Correct rewrites that differ only on inputs the code is not made for, and code that needs a useful file."""
+    sizes = ("def sizes(rows: list[list[str]]) -> list[int]:\n    found = []\n    for row in rows:\n"
+             "        for place, cell in enumerate(row):\n            if place >= len(found):\n"
+             "                found.append(0)\n            found[place] = max(found[place], len(cell))\n    return found\n")
+    short = ("from itertools import zip_longest\n\n\ndef sizes(rows: list[list[str]]) -> list[int]:\n"
+             "    return [max(map(len, column)) for column in zip_longest(*rows, fillvalue='')]\n")
+    names = ("import json\n\n\ndef names(path: str) -> list[str]:\n    with open(path) as file:\n"
+             "        data = json.load(file)\n    found = []\n    for row in data['rows']:\n"
+             "        if row['name'] != '':\n            found.append(row['name'])\n    return found\n")
+    fewer = ("import json\n\n\ndef names(path: str) -> list[str]:\n    with open(path) as file:\n"
+             "        return [row['name'] for row in json.load(file)['rows'] if row['name'] != '']\n")
+    write(work, {"sizes.py": sizes, "sizes2.py": short, "names.py": names, "names2.py": fewer,
+                 "names3.py": fewer.replace(" if row['name'] != ''", " if row['name'].strip()")})
+    for old, new, wanted, why in (
+            ("sizes.py", "sizes2.py", "no difference found", "lists nested deeper than the annotation says do not count"),
+            ("names.py", "names2.py", "no difference found", "code that reads JSON gets files it can use"),
+            ("names.py", "names3.py", "different", "a mistake that shows only with a fitting JSON file")):
+        _, data = compared(work, old, new, "--seconds", "20")
+        check(why, data["results"][0]["verdict"] == wanted, data["results"][0])
+
+
 def refusals(work: Path) -> None:
     here = write(work / "refusals", {
         "old.py": "import time\n\n\ndef pick(items: list[int]) -> list:\n"
@@ -262,6 +284,26 @@ def scripts(work: Path) -> None:
     here = write(work / "scripts", {"old.mjs": JS_OLD, "good.mjs": JS_GOOD, "bad.mjs": bad})
     code, data = compared(here, "old.mjs", "good.mjs", "--seconds", "8")
     check("JavaScript, correct", (code, data["results"][0]["verdict"]) == (0, "no difference found"), data)
+    own = """export function unique(items) {
+  const seen = new Set();
+  for (const item of items) {
+    if (item === 0) throw new RangeError("no zero");
+    seen.add(item);
+  }
+  return [...seen];
+}
+"""
+    short = """export function unique(items) {
+  if (items?.includes(0)) throw new RangeError("no zero");
+  return [...new Set(items)];
+}
+"""
+    write(here, {"own.mjs": own, "short.mjs": short, "other.mjs": short.replace("RangeError", "TypeError")})
+    result = compared(here, "own.mjs", "short.mjs", "--seconds", "8")[1]["results"][0]
+    check("a call without its argument does not count, though the file has a RangeError of its own",
+          (result["verdict"], len(result["on_unusual_inputs"]) > 0) == ("no difference found", True), result)
+    result = compared(here, "own.mjs", "other.mjs", "--seconds", "8")[1]["results"][0]
+    check("another kind of error, raised by the code itself, counts", result["verdict"] == "different", result)
     code, data = compared(here, "old.mjs", "bad.mjs", "--seconds", "8")
     check("JavaScript, wrong", (code, data["results"][0]["verdict"]) == (1, "different"), data)
     answers = replayed(work, data["findings"][0], "old.mjs", (JS_OLD, bad))
@@ -269,7 +311,7 @@ def scripts(work: Path) -> None:
 
 
 def body(work: Path) -> None:
-    for part in (relative_folders, files, edges_and_queues, refusals, trees, sandboxed, environments, scripts):
+    for part in (relative_folders, files, edges_and_queues, no_false_alarms, refusals, trees, sandboxed, environments, scripts):
         part(work)
 
 

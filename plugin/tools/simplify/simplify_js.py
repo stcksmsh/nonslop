@@ -436,6 +436,5 @@ def job(old: str, new: str | None, path: str, focus: set[str] | None, settings: 
     return {"path": path, "called": called, "changed": sorted(name or "(module level)" for name in names),
             "types": types(old, called) if typed else {},
             "literals": literals(old), "state": keeps_state(old) or (new is not None and keeps_state(new)),
-            "own_type_errors": "new TypeError" in old or "new RangeError" in old,
             "faults": faults(old, names if "" not in names else set(known), typed, settings["mutants"], settings["seed"]),
             **settings}

@@ -156,6 +156,7 @@ class Side {
     this.data = data
     this.progress = new Int32Array(data.progress)
     this.loads = 0
+    this.lines = {}
     this.reset = controlWorld()
     this.require = createRequire(data.file)
   }
@@ -171,10 +172,18 @@ class Side {
     return this.module
   }
   failure(error) {
-    const native = error instanceof TypeError || error instanceof RangeError || error instanceof ReferenceError
+    const native = [TypeError, RangeError, ReferenceError].includes(error?.constructor)
     if (native && /call stack/.test(error.message)) return 'throws: call stack is full'
-    if (native && !this.data.ownTypeErrors) return `throws: crash`
+    if (native && !this.thrownByCode(error)) return 'throws: crash'
     return `throws ${encode(error)}`
+  }
+  /** Whether the code asked for this error itself: then its stack starts where the code makes it. */
+  thrownByCode(error) {
+    const place = String(error.stack).match(/\n\s+at (?:.*\()?(file:\/\/[^?]*|\/[^?]*?)(?:\?load=\d+)?:(\d+):(\d+)\)?(?:\n|$)/)
+    if (!place || String(error.stack).slice(0, place.index).includes('\n    at ')) return false
+    const file = place[1].startsWith('file:') ? fileURLToPath(place[1]) : place[1]
+    this.lines[file] ??= readFileSync(file, 'utf8').split('\n')
+    return /^(new\s+)?(Type|Range|Reference)Error\b/.test(this.lines[file][place[2] - 1]?.slice(place[3] - 1) ?? '')
   }
   async see(steps) {
     this.reset()
@@ -316,7 +325,7 @@ class Runner {
     const progress = new SharedArrayBuffer(4)
     this.progress = new Int32Array(progress)
     this.worker = new Worker(fileURLToPath(import.meta.url), {
-      workerData: { file: this.file, progress, state: this.job.state, ownTypeErrors: this.job.own_type_errors, common: isCommon(this.file) },
+      workerData: { file: this.file, progress, state: this.job.state, common: isCommon(this.file) },
       resourceLimits: { maxOldGenerationSizeMb: 512 }, stdout: true, stderr: true })
     this.worker.on('error', (error) => this.arrive?.(['died', String(error)]))
     this.worker.on('exit', () => this.arrive?.(['died', 'the code ended the process']))
@@ -641,7 +650,7 @@ class Comparison {
       this.byName[name] = (this.byName[name] ?? 0) + 1
       this.outcomes[{ o: 'returned', r: 'raised', c: 'wrong_type', n: 'wrong_type' }[letter]]++
       kept.push(each)
-      if (digest !== news[index][0]) await this.note(each, letter)
+      if (digest !== news[index][0]) await this.note(each)
     }
     return kept
   }
@@ -652,21 +661,21 @@ class Comparison {
     for (const [index, seen] of old.entries())
       for (const what of Object.keys(seen)) {
         const text = other[index]?.[what] ?? other[0].result
-        if (text !== seen[what]) return { step: index, what, old: seen[what], new: text }
+        if (text !== seen[what]) return { step: index, what, old: seen[what], new: text, crashed: String(seen.result).startsWith('throws: ') }
       }
     return undefined
   }
-  async note({ steps, wild }, letter) {
+  async note({ steps, wild }) {
     const first = await this.difference(steps)
     const again = first && await this.difference(steps)
     if (!first || JSON.stringify(first) !== JSON.stringify(again)) { this.unstable++; return }
-    const odd = !this.job.strict && (wild || letter === 'c')
+    const odd = !this.job.strict && (wild || first.crashed)
     const short = (text) => text.replace(/[\d"'].*/s, '').slice(0, 12)
     const key = `${steps[first.step].name} ${first.what} ${short(first.old)} ${short(first.new)}`
     const place = odd ? this.unusual : this.found
     const known = place.get(key)
     if (known) { known.count++; if (JSON.stringify(steps).length < JSON.stringify(known.steps).length) known.steps = steps }
-    else if (place.size < 20) place.set(key, { steps, count: 1, what: first.what })
+    else if (place.size < 20) place.set(key, { steps, count: 1, what: first.what, crashed: first.crashed })
   }
   async explore(until, enough) {
     while (this.left(until) > 0 && this.found.size < enough) {
@@ -763,7 +772,7 @@ class Comparison {
         for (const other of smaller(steps)) {
           if (performance.now() > until) break
           const now = await this.difference(other)
-          if (now?.what === known.what) { steps = other; moved = true; break }
+          if (now?.what === known.what && now.crashed === known.crashed) { steps = other; moved = true; break }
         }
       }
       const last = await this.difference(steps)
@@ -826,7 +835,7 @@ class Comparison {
       result.on_unusual_inputs = await this.described(this.unusual, 3, 0.1)
       if (result.differences.length || this.found.size) return { ...result, verdict: 'different' }
       if (result.speed && result.speed.worst_ratio > job.max_slowdown) return { ...result, verdict: 'slower',
-        reason: `the new version is ${result.speed.worst_ratio} times slower on some input (${job.max_slowdown} is allowed)` }
+        reason: `the new version takes ${result.speed.worst_ratio} times as long on some input (${job.max_slowdown} is allowed)` }
       if (!job.new_root) return { ...result, verdict: weak.length ? 'refused' : 'strong enough', reason: weak.join('; ') }
       return weak.length ? { ...result, verdict: 'refused', reason: `no difference found, but that says too little: ${weak.join('; ')}` }
         : { ...result, verdict: 'no difference found' }

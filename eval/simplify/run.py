@@ -66,7 +66,7 @@ def compare(case: Case, seconds: float) -> dict:
     path = f"{case.module}{case.suffix}"
     with tempfile.TemporaryDirectory() as area:
         if case.suffix != ".py":
-            return {**named, **compare_scripts(case, Path(area), seconds)}
+            return {**compare_scripts(case, Path(area), seconds), **named}
         root = Path(area, "old")
         root.mkdir()
         (root / path).write_text(case.old, encoding="utf-8")

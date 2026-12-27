@@ -375,10 +375,18 @@ class Generator:
 
     def make_path(self, shape: tuple, depth: int, key: str) -> tuple:
         roll = self.random.random()
-        return ("path", "text", self.text()) if roll < 0.85 else ("path", "missing" if roll < 0.95 else "dir", "")
+        if roll < 0.85:
+            return ("path", "text", self.content(shape, depth, key))
+        return ("path", "missing" if roll < 0.95 else "dir", "")
 
     def make_file(self, shape: tuple, depth: int, key: str) -> tuple:
-        return ("file", self.text())
+        return ("file", self.content(shape, depth, key))
+
+    def content(self, shape: tuple, depth: int, key: str) -> str:
+        if len(shape) == 1 or self.random.random() < 0.15:
+            return self.text()
+        found = self.value(shape[1], depth + 1, key)
+        return found[1] if found[0] == "v" and isinstance(found[1], str) else self.text()
 
     def make_json(self, shape: tuple, depth: int, key: str) -> tuple:
         def plain(recipe: tuple) -> Any:
@@ -387,7 +395,9 @@ class Generator:
             if recipe[0] in SEQUENCES:
                 return [plain(item) for item in recipe[1]]
             return recipe[1] if recipe[0] == "v" and isinstance(recipe[1], (int, float, str, type(None))) else None
-        text = json.dumps(plain(self.value(self.random.choice((("dict", STR, ANY), ("list", ANY))), depth + 1, key)))
+        inner = shape[1] if len(shape) > 1 and self.random.random() < 0.85 else \
+            self.random.choice((("dict", STR, ANY), ("list", ANY)))
+        text = json.dumps(plain(self.value(inner, depth + 1, key)))
         return self.tweak(("v", text)) if self.random.random() < 0.15 else ("v", text)
 
     def make_std(self, shape: tuple, depth: int, key: str) -> tuple:
@@ -396,7 +406,7 @@ class Generator:
             ref, options = STANDARD[name]
             return ("new", ref, tuple(("v", part) for part in rng.choice(options)), ())
         if name.endswith("Path"):
-            return ("new", "pathlib:Path", (self.make_path(shape, depth, key),), ())
+            return ("new", "pathlib:Path", (self.make_path(("path", *shape[2:]), depth, key),), ())
         if name == "timedelta":
             unit = rng.choice(("days", "seconds", "minutes", "hours", "microseconds"))
             return ("new", "datetime:timedelta", (), ((unit, ("v", rng.choice(INTS))),))

@@ -191,8 +191,8 @@ def differences(page: Page, result: dict) -> None:
             continue
         page.add("h3", title)
         if found is result.get("on_unusual_inputs"):
-            page.add("p", "At least one version fails with a type error here, so these do not count against the new "
-                          "version. Check the ones your callers could cause.")
+            page.add("p", "The code fails here with an error for a wrong type, or a number is too large to work with, so these "
+                          "do not count against the new version. Check the ones your callers could cause.")
         for number, each in enumerate(found[:SHOWN_DIFFERENCES], 1):
             page.add("p", f"{number}. The shortest input found that shows it:")
             page.add("code", each["input"])
@@ -234,6 +234,8 @@ def evidence(page: Page, result: dict) -> None:
         page.add("p", f"{count(speed['cases'], 'input')} timed, {speed.get('large_inputs', 0)} of them large. All together "
                       f"the old version took {speed['old_seconds']:.3f} s and the new one {speed['new_seconds']:.3f} s; "
                       f"on the input that got worst the new one took {speed['worst_ratio']:.2f} times as long.")
+        if result["verdict"] == "slower" and speed.get("worst_input"):
+            page.add("code", speed["worst_input"])
     page.add("h3", "Not covered")
     page.add("list", [*gaps(result), PROGRAM_NEVER_SEEN if result.get("as_program") else NEVER_SEEN])
 
@@ -336,7 +338,7 @@ def commit_message(attempt: dict) -> str:
     body += [line.replace("`", "") for line in gaps(result)]
     unusual = result.get("on_unusual_inputs") or []
     if unusual:
-        body.append(f"Differs on {count(len(unusual), 'kind')} of input that ended in a type error, for example "
+        body.append(f"Differs on {count(len(unusual), 'kind')} of input the code was probably not made for, for example "
                     f"{cut(unusual[0]['input'], 150)}: {cut(unusual[0]['old'], 80)} before, {cut(unusual[0]['new'], 80)} "
                     "now.")
     body.append(NOT_PROOF)
@@ -368,7 +370,7 @@ def findings(result: dict) -> list[dict]:
         found.append({
             "id": f"simplify-{hashlib.sha256(result['path'].encode()).hexdigest()[:12]}-slow",
             "title": f"{result['path']} got slower", "severity": "medium", "file": result["path"], "line": 1,
-            "why": result["reason"], "proof": {
+            "why": ": ".join(filter(None, (result["reason"], cut(result["speed"].get("worst_input", ""))))), "proof": {
                 "files": {}, "command": [], "output_head": f"{result['speed']['worst_times'][1]} s",
                 "output_base": f"{result['speed']['worst_times'][0]} s", "status": "proven"}})
     return found
@@ -381,12 +383,14 @@ def terminal(result: dict) -> str:
                   f"      {each['what']}, old: {line(each['old'])}", f"      {each['what']}, new: {line(each['new'])}"]
         if each["side"] != "unclear":
             lines.append(f"      looks wrong: {SIDES[each['side']]}; {each['why']}")
+    if result["verdict"] == "slower" and result["speed"].get("worst_input"):
+        lines += ["", f"    {cut(result['speed']['worst_input'])}"]
     more = len(result.get("differences", [])) - 5
     if more > 0:
         lines.append(f"\n    {more} more; see --report or --json")
     unusual = result.get("on_unusual_inputs") or []
     if unusual:
-        lines += ["", f"  {count(len(unusual), 'more difference')} only on inputs that end in a type error, not counted; "
+        lines += ["", f"  {count(len(unusual), 'more difference')} only on inputs the code was probably not made for, not counted; "
                       f"for example {cut(unusual[0]['input'], 120)}"]
     said = tried(result)
     lines += ["", f"  {said}"] if said else []

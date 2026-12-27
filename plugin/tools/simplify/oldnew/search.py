@@ -7,6 +7,7 @@ from collections.abc import Callable
 
 from .generate import Generator
 from .meant import UNUSUAL, Meant
+from .recipes import step_inputs, walk
 from .worker import Worker
 
 BATCH_SECONDS = 0.3
@@ -17,6 +18,8 @@ A_WHILE = 0.03  # seconds; the counters of the system move on in steps of up to 
 PATIENCE = 20  # how many times the usual limit a case gets that is tried again
 OUTCOME = re.compile(r"raises [\w.]+|limit|not run|nothing")
 NUMBER = re.compile(r"\br\d+ ")
+NO_MEMORY = "raises limit MemoryError"
+VAST = 2**28  # building text or a list of this length fills the memory a case may use
 
 
 @dataclasses.dataclass
@@ -44,6 +47,10 @@ def target_of(case: tuple, index: int) -> str:
         return step[1]
     owner = target_of(case, step[1])
     return f"{owner.split('.')[0]}.{step[2]}"
+
+
+def vast(recipe: tuple) -> bool:
+    return any(part[0] == "v" and type(part[1]) in (int, float) and abs(part[1]) >= VAST for part in walk(recipe))
 
 
 def kind_of(text: str) -> str:
@@ -123,6 +130,8 @@ class Search:
         """Later steps have no part in a difference, unless it shows only in the end."""
         if self.meant is None:
             return True
+        if texts[1] == NO_MEMORY and any(vast(recipe) for step in case for recipe in step_inputs(step)):
+            return False
         until = case if what.endswith("in the end") else case[:step + 1]
         return self.meant.counts(self.old.ask_or([until], "resolved", [until])[0], what, texts)
 

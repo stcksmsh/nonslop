@@ -3,6 +3,7 @@
 A shape is a tuple: ("int",) ("float",) ("str",) ("bytes",) ("bool",) ("none",) ("any",) ("list", s) ("set", s)
 ("fset", s) ("iter", s) ("tuple", (s, ...)) ("vtuple", s) ("dict", k, v) ("record", ((key, s), ...)) ("fn",) ("path",)
 ("file",) ("object", class name) ("std", name) ("pick", (recipe, ...)) ("or", (s, ...)) ("json",) ("match", regex)
+("path", s) ("file", s) and ("std", "Path", s) when it is known how the content is used, ("json", s) for JSON of an s
 ("chars", (character, ...)) for text made mostly of those characters, ("same", name) for a type variable.
 """
 import ast
@@ -140,11 +141,22 @@ class Clue:
         self.regexes: list[str] = []
         self.mapped = False  # looked up with keys that come from the value itself or were found to be in it
         self._inside: Clue | None = None
+        self.content: Clue | None = None  # of the file a path or a stream leads to
+        self.parsed: Clue | None = None  # what the text says when it is read as JSON
 
     @property
     def inside(self) -> "Clue":
         self._inside = self._inside or Clue()
         return self._inside
+
+    def read(self) -> "Clue":
+        self.content = self.content or Clue()
+        return self.content
+
+    def parse(self) -> "Clue":
+        self.parsed = self.parsed or Clue()
+        self.kinds["json"] += 3
+        return self.parsed
 
 
 SAME_TEXT = {"lower", "upper", "casefold", "strip", "lstrip", "rstrip"}  # what the result is compared with fits the text
@@ -204,11 +216,32 @@ class Usage(ast.NodeVisitor):
             return self.clue(node.value)
         if isinstance(node, ast.BoolOp):
             return self.clue(node.values[0])
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in SAME_TEXT:
-            return self.clue(node.func.value)
-        if isinstance(node, ast.Call) and node.args and dotted_name(node.func) in ("iter", "list", "tuple", "sorted",
-                                                                                   "reversed", "set", "deque"):
-            return self.clue(node.args[0])
+        return self.result_clue(node) if isinstance(node, ast.Call) else None
+
+    def result_clue(self, node: ast.Call) -> Clue | None:
+        """What the result of a call says about a parameter: the same value changed a little, a part of it, or the
+        content of the file it names."""
+        name = dotted_name(node.func)
+        first = node.args[0] if node.args else None
+        if first is not None and name in ("iter", "list", "tuple", "sorted", "reversed", "set", "deque", "open", "Path",
+                                          "pathlib.Path"):
+            return self.clue(first)
+        if first is not None and name in ("json.load", "json.loads"):
+            source = self.clue(first)
+            return source and (source.read() if name == "json.load" else source).parse()
+        if not isinstance(node.func, ast.Attribute):
+            return None
+        method, owner = node.func.attr, node.func.value
+        if method in SAME_TEXT or method == "open":
+            return self.clue(owner)
+        if method in ("read", "read_text"):
+            source = self.clue(owner)
+            if source and method == "read_text":
+                source.kinds["path"] += 2
+            return source and source.read()
+        if method in ("get", "pop", "setdefault") and isinstance(first, ast.Constant) and isinstance(first.value, str):
+            source = self.clue(owner)
+            return source and source.keys.setdefault(first.value, Clue())
         return None
 
     def note(self, node: ast.AST, kind: str, amount: int = 1) -> None:
@@ -216,7 +249,7 @@ class Usage(ast.NodeVisitor):
         if clue is not None:
             clue.kinds[kind] += amount
 
-    def bind(self, target: ast.AST, source: Clue | None) -> None:
+    def bind(self, target: ast.AST | None, source: Clue | None) -> None:
         """A name takes a value: from now on what is learnt about the name is learnt about the value."""
         if source is None:
             return
@@ -278,7 +311,10 @@ class Usage(ast.NodeVisitor):
 
     def visit_With(self, node: ast.With) -> None:
         for item in node.items:
-            self.note(item.context_expr, "file")
+            if isinstance(item.context_expr, ast.Call):
+                self.bind(item.optional_vars, self.clue(item.context_expr))
+            else:
+                self.note(item.context_expr, "file")
         self.generic_visit(node)
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
@@ -453,6 +489,10 @@ def guesses(kind: str, amount: float, clue: Clue, members: dict[str, set[str]], 
         found.append((amount, (kind, inside())))
     elif kind == "anything":
         found.append((amount * 0.3, ANY))
+    elif kind == "json" and clue.parsed:
+        found.append((amount, (kind, shape_of(clue.parsed, members, depth + 1))))
+    elif kind in ("path", "file") and clue.content:
+        found.append((amount, (kind, shape_of(clue.content, members, depth + 1))))
     elif kind in ("fn", "path", "file", "json"):
         found.append((amount, (kind,)))
     elif kind == "date":

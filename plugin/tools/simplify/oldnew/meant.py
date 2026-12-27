@@ -38,6 +38,8 @@ def fits(shape: tuple, recipe: tuple, exact: bool) -> bool:
             have == "ref" and recipe[1].startswith(":")
     if want == "std":
         return have in ("new", "ref") and not recipe[1].startswith(":")
+    if want == "str" and have == "path":  # the name of a file is text
+        return True
     if want == "path":
         return have in ("path", "new") or type(value) is str
     return have == want if want in ("file", "fn") else have == "v" and type(value) in (
@@ -49,7 +51,7 @@ def fits_inside(shape: tuple, recipe: tuple, exact: bool) -> bool:
     want, have = shape[0], recipe[0]
     if want in LISTS:
         good = LISTS[want] + (("tuple",) if want == "list" and not exact else ())
-        return have == "nest" or (recipe == MADE_ITERATOR and want == "iter") or (
+        return (have == "nest" and holds_lists(shape[1])) or (recipe == MADE_ITERATOR and want == "iter") or (
             have in good and all(fits(shape[1], item, exact) for item in recipe[1]))
     if want == "tuple":
         return have == "tuple" and len(recipe[1]) == len(shape[1]) and all(
@@ -60,6 +62,13 @@ def fits_inside(shape: tuple, recipe: tuple, exact: bool) -> bool:
         return all(fits(shape[1], key, exact) and fits(shape[2], item, exact) for key, item in recipe[1])
     known = dict(shape[1])
     return all(key[0] == "v" and fits(known.get(key[1], ("any",)), item, exact) for key, item in recipe[1])
+
+
+def holds_lists(shape: tuple) -> bool:
+    """Whether lists may go on inside each other, as far down as `nested(...)` takes them."""
+    if shape[0] == "or":
+        return any(holds_lists(part) for part in shape[1])
+    return shape[0] in ("any", "same") or (shape[0] in LISTS and holds_lists(shape[1]))
 
 
 def says_all(shape: tuple) -> bool:

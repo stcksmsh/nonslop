@@ -188,6 +188,10 @@ class Planner:
                     return [p for p in self.params(target, target_path, bound=False) or [] if p.kind != "rest"]
         return []
 
+    @staticmethod
+    def alternatives(shape: tuple) -> list[tuple]:
+        return list(shape[1]) if shape[0] == "or" else [shape]
+
     def shapes(self, parameter: inspect.Parameter, hint: Any,
                clue: Clue | None) -> tuple[list[tuple[float, tuple]], list, tuple | None, tuple]:
         """Weighted shapes to try, and what the annotation and the code's own use say on their own."""
@@ -199,12 +203,17 @@ class Planner:
             for part in shape[1] if shape and shape[0] == "or" else (shape,):
                 if part and part != ANY:
                     found[part] = found.get(part, 0) + weight
+        options = [] if clue is None else self.alternatives(infer.shape_of(clue, self.members))
+        places = [shape for shape in options if shape[0] == "path"]
+        if annotated and places:  # text and paths that lead to a file: most of them should lead to one
+            named = self.alternatives(annotated)
+            annotated = infer.either([(*shape, *places[0][1:]) if shape == ("std", "Path") else shape
+                                      for shape in named])
+            if infer.STR in named:
+                add(16, places[0])
         add(8, annotated)
-        if clue is not None:
-            wanted = infer.shape_of(clue, self.members)
-            options = wanted[1] if wanted[0] == "or" else (wanted,)
-            for rank, shape in enumerate(options):
-                add(3 / (rank + 1), shape)
+        for rank, shape in enumerate(options):
+            add(3 / (rank + 1), shape)
         default = parameter.default
         if default is not parameter.empty and default is not None:
             if isinstance(default, enum.Enum):

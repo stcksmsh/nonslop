@@ -324,7 +324,7 @@ class Comparison:
             return "different"
         timing = self.result["speed"]
         if timing["worst_ratio"] > self.settings.max_slowdown:
-            self.result["reason"] = (f"the new version is {timing['worst_ratio']} times slower on some input "
+            self.result["reason"] = (f"the new version takes {timing['worst_ratio']} times as long on some input "
                                      f"({self.settings.max_slowdown} is allowed)")
             return "slower"
         weak = self.weaknesses()
