@@ -9,6 +9,7 @@ import re
 import shlex
 import signal
 import subprocess
+import tempfile
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,6 +30,7 @@ class Answer:
     output_tokens: int
     turns: int
     session_id: str = ""
+    finished: bool = True  # False when a caller had to cut the work short and took what there was
 
 
 class ModelError(RuntimeError):
@@ -113,14 +115,48 @@ def _answer(reply: dict) -> Answer:
                   session_id=reply.get("session_id") or "")
 
 
+def _fits(data: object, schema: dict) -> bool:
+    """Whether the outermost level is what was asked for. Code that reads the answer relies on no more than that."""
+    if schema.get("type") != "object":
+        return data is not None
+    lists = [name for name, rule in schema.get("properties", {}).items() if rule.get("type") == "array"]
+    return (isinstance(data, dict) and all(name in data for name in schema.get("required", []))
+            and all(isinstance(data[name], list) for name in lists if name in data))
+
+
 _running: set[int] = set()
+
+
+def _parents() -> dict[int, int]:
+    """The parent of every process of this machine."""
+    if not Path("/proc/self/stat").exists():
+        table = subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True, check=False).stdout
+        return {int(pid): int(parent) for pid, parent in (line.split() for line in table.splitlines())}
+    parents = {}
+    for entry in Path("/proc").iterdir():
+        if entry.name.isdigit():
+            with suppress(OSError):  # it ended meanwhile
+                # The name in brackets may hold spaces and brackets itself.
+                parents[int(entry.name)] = int((entry / "stat").read_text(errors="replace").rsplit(")", 1)[1].split()[1])
+    return parents
+
+
+def _stop(pid: int) -> None:
+    """Ends a call's program with all it started, also what moved to a session of its own."""
+    parents, family = _parents(), [pid]
+    for member in family:
+        family += [child for child, parent in parents.items() if parent == member]
+    with suppress(ProcessLookupError):
+        os.killpg(pid, signal.SIGKILL)
+    for member in family[1:]:
+        with suppress(ProcessLookupError):
+            os.kill(member, signal.SIGKILL)
 
 
 def stop_all() -> None:
     """Ends every call other threads of this program are waiting for; their `ask` raises ModelError."""
     for pid in list(_running):
-        with suppress(ProcessLookupError):
-            os.killpg(pid, signal.SIGKILL)
+        _stop(pid)
 
 
 def ask(prompt: str, *, cwd: Path, tools: list[str], schema: dict | None = None, max_turns: int = 30,
@@ -139,22 +175,29 @@ def ask(prompt: str, *, cwd: Path, tools: list[str], schema: dict | None = None,
     argv = _command(tools, schema, max_turns, model or os.environ.get("NONSLOP_MODEL"), max_usd, effort, resume,
                     keep_session, trusted)
     env = {k: v for k, v in os.environ.items() if k not in SESSION_VARIABLES}
-    try:
-        proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
-                                start_new_session=True)
-    except FileNotFoundError:
-        raise ModelUnusable(f"{argv[0]} is not installed. Install Claude Code, then run `claude` once and log in.") from None
-    _running.add(proc.pid)
-    try:
-        out, err = proc.communicate(prompt, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        raise ModelError(f"no answer within {timeout:.0f} seconds") from None
-    finally:
-        if proc.returncode is None:  # timed out, or the user pressed Ctrl-C
-            os.killpg(proc.pid, signal.SIGKILL)
-            proc.communicate()
-        _running.discard(proc.pid)
+    # Files, not pipes: a pipe stays open, and reading it blocks, for as long as anything the program started lives.
+    with tempfile.TemporaryFile() as asked, tempfile.TemporaryFile() as printed, tempfile.TemporaryFile() as errors:
+        asked.write(prompt.encode("utf-8", "replace"))
+        asked.seek(0)
+        try:
+            proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=asked, stdout=printed, stderr=errors,
+                                    start_new_session=True)
+        except FileNotFoundError:
+            raise ModelUnusable(f"{argv[0]} is not installed. Install Claude Code, then run `claude` once and log in."
+                                ) from None
+        _running.add(proc.pid)
+        try:
+            proc.wait(timeout)
+        except subprocess.TimeoutExpired:
+            raise ModelError(f"no answer within {timeout:.0f} seconds") from None
+        finally:
+            if proc.returncode is None:  # timed out, or the user pressed Ctrl-C
+                _stop(proc.pid)
+                proc.wait()
+            _running.discard(proc.pid)
+        printed.seek(0)
+        errors.seek(0)
+        out, err = (stream.read().decode("utf-8", "replace") for stream in (printed, errors))
     reply = _parse(out)
     if not reply:
         said = (err.strip() or out.strip())[-500:] or "it printed nothing"
@@ -166,6 +209,6 @@ def ask(prompt: str, *, cwd: Path, tools: list[str], schema: dict | None = None,
     if reply.get("is_error") or subtype.startswith("error"):
         why = {"error_max_turns": f"it used all {max_turns} turns", "error_max_budget_usd": "it reached the cost cap"}
         raise _failure(why.get(subtype) or answer.text[:500] or subtype or "unknown error", answer)
-    if schema and answer.data is None:
+    if schema and not _fits(answer.data, schema):
         raise ModelError("the answer was not in the requested form", answer)
     return answer

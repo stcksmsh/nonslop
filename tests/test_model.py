@@ -5,6 +5,7 @@ import importlib
 import json
 import os
 import shlex
+import signal
 import sys
 import time
 from pathlib import Path
@@ -15,10 +16,13 @@ sys.path.insert(0, str(PLUGIN / "tools" / "prove"))
 model = importlib.import_module("model")
 
 passed = failed = 0
-FAKE = """import json, os, pathlib, sys, time
+FAKE = """import json, os, pathlib, subprocess, sys, time
 here = pathlib.Path(__file__).parent
 (here / "seen.json").write_text(json.dumps({"argv": sys.argv[1:], "prompt": sys.stdin.read(), "cwd": os.getcwd(),
                                             "env": dict(os.environ)}))
+if os.environ.get("FAKE_LEFTOVER"):  # a server of its own session that keeps this program's output open
+    left = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    (here / "left.pid").write_text(str(left.pid))
 time.sleep(float(os.environ.get("FAKE_SLEEP", "0")))
 sys.stderr.write(os.environ.get("FAKE_ERR", ""))
 print((here / "reply.txt").read_text())
@@ -52,6 +56,17 @@ def kind(**options) -> type | None:
     except model.ModelError as e:
         return type(e)
     return None
+
+
+def alive(pid: int) -> bool:
+    state = Path(f"/proc/{pid}/stat")
+    if Path("/proc/self").exists():
+        return state.exists() and state.read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
 
 
 def body(work: Path) -> None:
@@ -97,6 +112,12 @@ def body(work: Path) -> None:
     reply(GOOD)
     said, cost = failure(cwd=work, tools=[], schema=schema)
     check("text instead of JSON fails and keeps the cost", "requested form" in said and cost == 0.25, said)
+    wanted = {"type": "object", "properties": {"findings": {"type": "array"}}, "required": ["findings"]}
+    for name, value in (("without a required key", {"other": 1}), ("with text for a list", {"findings": "none"}),
+                        ("that is a list", [])):
+        reply(GOOD | {"structured_output": value})
+        said, cost = failure(cwd=work, tools=[], schema=wanted)
+        check(f"an answer {name} is not in the requested form", "requested form" in said and cost == 0.25, said)
     reply(GOOD | {"subtype": "error_max_budget_usd", "is_error": True})
     said, cost = failure(cwd=work, tools=[])
     check("reaching the cap fails and keeps the cost", "cost cap" in said and cost == 0.25, said)
@@ -114,6 +135,22 @@ def body(work: Path) -> None:
     began = time.monotonic()
     said = failure(cwd=work, tools=[], timeout=1)[0]
     check("a call that hangs is stopped", "within 1 seconds" in said and time.monotonic() - began < 10, said)
+    os.environ["FAKE_LEFTOVER"] = "1"
+    began = time.monotonic()
+    said = failure(cwd=work, tools=[], timeout=2)[0]
+    left = int((work / "left.pid").read_text())
+    check("also when a program it left behind keeps the output open", "within 2 seconds" in said
+          and time.monotonic() - began < 10, (said, time.monotonic() - began))
+    check("and that program is stopped too", not alive(left), left)
+    del os.environ["FAKE_SLEEP"], os.environ["FAKE_ERR"]
+    reply(GOOD)
+    began = time.monotonic()
+    check("a finished call does not wait for such a program", model.ask("x", cwd=work, tools=[]).text == "hi"
+          and time.monotonic() - began < 10, time.monotonic() - began)
+    left = int((work / "left.pid").read_text())
+    if alive(left):
+        os.kill(left, signal.SIGKILL)
+    del os.environ["FAKE_LEFTOVER"]
     os.environ["NONSLOP_MODEL_CMD"] = "no-such-claude"
     check("a missing program says what to install", "Install Claude Code" in failure(cwd=work, tools=[])[0])
 
