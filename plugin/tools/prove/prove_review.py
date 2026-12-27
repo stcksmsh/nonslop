@@ -17,7 +17,7 @@ from prove_target import FileChange, Target
 
 READ = ("Read", "Grep", "Glob")
 MOST_DIFF_CHARS = 60_000
-MOST_CHUNKS = 8
+MOST_NAMED = 30  # claims without a proof that the last check looks at
 RANK = {name: number for number, name in enumerate(ask.SEVERITIES)}
 
 
@@ -82,7 +82,6 @@ class Review:
         self.claims: list[Claim] = []
         self.notes: list[str] = []
         self.readers = 1
-        self.unanswered: list[str] = []  # steps the model gave no answer for, so nobody knows what they would find
         self.about = self._about()
 
     # ---- what every prompt starts with ----
@@ -120,19 +119,32 @@ class Review:
 
     # ---- finding ----
 
-    def _read(self, job: tuple[str, str]) -> list[Claim]:
-        angle, material = job
+    def _read(self, job: tuple[str, str, str]) -> list[Claim] | model.ModelError:
+        name, angle, material = job
         prompt = f"{self.about}\n\nYour task: {ask.ANGLES[angle]}\n\n{ask.REPORT}\n\n{material}"
+        cap = self.meter.cap
         try:
-            answer = self.meter.ask(f"reading ({angle})", prompt, cwd=self.view, schema=ask.CANDIDATES,
-                                    most=min(self.meter.cap * 0.6 / self.readers, 3.0), tools=READ)
+            answer = self.meter.ask(name, f"reading ({angle})", prompt, cwd=self.view, schema=ask.CANDIDATES, tools=READ,
+                                    most=min(max(cap * 0.6 / self.readers, min(0.5, cap / 4)), 3.0), wrong=self._unplaced)
         except model.ModelError as e:
-            self.unanswered.append(f"the reader for {angle}")
-            self.notes.append(f"The reader for {angle} failed: {e}")
-            return []
+            self.say(f"{name} failed: {e}")
+            return e
         found = [claim for item in self._items(answer.data, "findings") if (claim := self._claim(item, angle))]
-        self.say(f"reader for {angle}: {len(found)} possible bug{'s' if len(found) != 1 else ''}")
+        self.say(f"{name}: {len(found)} possible bug{'s' if len(found) != 1 else ''}")
         return found
+
+    def _unplaced(self, answer: model.Answer) -> str:
+        """What a reader found but nobody can look at, so that it is asked again and never dropped without a word."""
+        lost = []
+        for item in self._items(answer.data, "findings"):
+            item = item if isinstance(item, dict) else {}
+            name, title = clean(str(item.get("file", ""))).strip()[:200], clean(str(item.get("title", ""))).strip()[:200]
+            if not title:
+                lost.append(f"a finding in {name or 'no file'} has no title")
+            elif self._path(name) is None:
+                lost.append(f"\"{title}\" is in {name or 'no file'}, which is not a file of the project")
+        more = f"; and {len(lost) - 5} more" if len(lost) > 5 else ""
+        return f"some findings cannot be used: {'; '.join(lost[:5])}{more}." if lost else ""
 
     @staticmethod
     def _items(data: dict | list | None, name: str) -> list:
@@ -142,6 +154,9 @@ class Review:
     def _path(self, name: str) -> str | None:
         """A model's file name as a path of the project, new version first."""
         name = name.strip().removeprefix("./")
+        for tree in self.bench.trees:  # readers see the review's own copy, and some name files with the whole path
+            if Path(name).is_absolute() and Path(name).resolve().is_relative_to(tree.resolve()):
+                name = str(Path(name).resolve().relative_to(tree.resolve()))
         for path in (name, re.sub(r"^(head|base|a|b)/", "", name)):
             parts = Path(path).parts
             if parts and not Path(path).is_absolute() and ".." not in parts \
@@ -150,7 +165,7 @@ class Review:
         return None
 
     def _claim(self, item: dict, angle: str) -> Claim | None:
-        path = self._path(str(item.get("file", "")))
+        path = self._path(str(item.get("file", ""))) if isinstance(item, dict) else None
         if path is None or not str(item.get("title", "")).strip():
             return None
         line = item["line"] if isinstance(item.get("line"), int) else 1
@@ -165,26 +180,30 @@ class Review:
 
     def find(self) -> list[Claim]:
         chunks = self._chunks()
-        if len(chunks) > MOST_CHUNKS:
-            self.notes.append(f"This is a very large change. The reader who goes line by line saw the first {MOST_CHUNKS} of "
-                              f"{len(chunks)} parts of it.")
         whole = chunks[0] if len(chunks) == 1 else "Not shown here: read it in diff/, starting with the files that matter most.\n"
         jobs = []
         for angle in self.depth.angles:
             if angle == "lines":
-                jobs += [(angle, f"<diff>\n{chunk}</diff>") for chunk in chunks[:MOST_CHUNKS]]
+                jobs += [(f"the reader for {angle}" + (f", part {number} of {len(chunks)}" if len(chunks) > 1 else ""), angle,
+                          f"<diff>\n{chunk}</diff>") for number, chunk in enumerate(chunks, 1)]
             else:
-                jobs.append((angle, f"<diff>\n{whole}</diff>"))
+                jobs.append((f"the reader for {angle}", angle, f"<diff>\n{whole}</diff>"))
         self.readers = len(jobs) + self.depth.again
-        found = [claim for claims in in_parallel(self._read, jobs, self.jobs) for claim in claims or []]
-        if len(self.unanswered) == len(jobs):
+        answers = in_parallel(self._read, jobs, self.jobs)
+        errors = [answer for answer in answers if isinstance(answer, model.ModelError)]
+        if not self.meter.stopping and not any(isinstance(answer, list) for answer in answers):
+            why = errors[-1] if errors else self.meter.used_up
+            spent = " Calls without a bill are counted in full, so also give a higher --max-cost, or --fresh." \
+                if self.meter.used_up else ""
             self.meter.stop("no reader got an answer")  # ends the installation too
-            raise Fatal(f"Nothing was reviewed, because the model answered no reader. {self.notes[-1]}\nCheck that `claude -p hello` "
-                        "works here, then give the same command again.")
+            raise Fatal(f"Nothing was reviewed, because the model answered no reader: {why}\nCheck that `claude -p hello` "
+                        f"works here, then give the same command again.{spent}")
+        found = [claim for answer in answers if isinstance(answer, list) for claim in answer]
         if self.depth.again:
             listed = "\n\n".join(f"- {claim.text()}" for claim in found) or "Nothing was found."
-            again = in_parallel(self._read, [("gaps", f"<diff>\n{whole}</diff>\n\n<found>\n{listed}\n</found>")], 1)[0]
-            found += again or []
+            again = in_parallel(self._read, [("the reader for gaps", "gaps",
+                                              f"<diff>\n{whole}</diff>\n\n<found>\n{listed}\n</found>")], 1)[0]
+            found += again if isinstance(again, list) else []
         return found
 
     def merge(self, claims: list[Claim]) -> list[Claim]:
@@ -193,8 +212,9 @@ class Review:
         if len(claims) > 1:
             listed = "\n\n".join(f"[{number}] {claim.text()}" for number, claim in enumerate(claims, 1))
             try:
-                answer = self.meter.ask("sorting", f"{ask.MERGE}\n\n<notes>\n{listed}\n</notes>", cwd=self.view,
-                                        schema=ask.GROUPS, most=0.3, max_turns=4)
+                answer = self.meter.ask("sorting what the readers found", "sorting",
+                                        f"{ask.MERGE}\n\n<notes>\n{listed}\n</notes>", cwd=self.view, schema=ask.GROUPS,
+                                        most=0.3, max_turns=4)
                 left = dict(enumerate(claims, 1))
                 for group in self._items(answer.data, "groups"):
                     members = [left.pop(number) for number in group if number in left] if isinstance(group, list) else []
@@ -252,6 +272,8 @@ class Review:
         return text
 
     def _prove(self, claim: Claim) -> None:
+        # With its number, as two parts of one name would close each other.
+        part = f"the proof of possible bug {self.claims.index(claim) + 1}, \"{claim.title}\" ({claim.where})"
         stack = prove_stack.for_file(self.bench.stacks["head"], claim.file)
         self.say(f"trying to show: {claim.title}")
         task = (f"{self.about}\n\nYour task: {ask.PROVE}\n\n{self._surroundings(stack)}\n\n<claim>\n{claim.text()}\n</claim>")
@@ -260,10 +282,8 @@ class Review:
         for turn in range(1, self.depth.rounds + 1):
             news = history[-1] if history else ""
             try:
-                answer = self._next_try(task, history, news, session)
+                answer = self._next_try(part, task, history, news, session)
             except model.ModelError as e:
-                if claim.result == "not-tried":
-                    self.unanswered.append(f"the proof of \"{claim.title}\"")
                 claim.reason = claim.reason or f"The model gave no usable answer: {e}"
                 return
             session = answer.session_id or None
@@ -281,8 +301,10 @@ class Review:
             outcome = self.bench.check(proof, stack, reply.get("fix") or [])
             claim.result, claim.reason, claim.proof, claim.outcome = outcome.result, outcome.why, proof, outcome
             if outcome.result in ("proven", "new-code"):
-                wrong = self._judge(claim)
+                wrong = self._judge(claim, part)
                 if not wrong:
+                    if claim.result in ("proven", "new-code"):
+                        self.meter.finish(part)  # also when the answer with this proof was cut short: it did its work
                     break
                 history.append(f"Your proof ran as you wanted, but a second reader does not accept it: {wrong}\nWrite a proof "
                                "that answers this, or say refuted if the reader is right about the code.")
@@ -291,15 +313,15 @@ class Review:
             self.say(f"  attempt {turn} of {self.depth.rounds} did not show it: {claim.title}")
         self.say(f"{claim.result}: {claim.title}")
 
-    def _next_try(self, task: str, history: list[str], news: str, session: str | None) -> model.Answer:
+    def _next_try(self, part: str, task: str, history: list[str], news: str, session: str | None) -> model.Answer:
         options = {"cwd": self.view, "schema": ask.PROOF, "tools": READ}
         if session:
             try:
-                return self.meter.ask("proving", news, most=0.5, resume=session, **options)
+                return self.meter.ask(part, "proving", news, most=0.5, resume=session, **options)
             except model.ModelError:
                 pass  # the kept conversation may be gone; the whole story in a new one does as well
         earlier = "".join(f"\n\n<earlier-attempt>\n{text}\n</earlier-attempt>" for text in history)
-        return self.meter.ask("proving", task + earlier, most=0.8, **options)
+        return self.meter.ask(part, "proving", task + earlier, most=0.8, **options)
 
     @staticmethod
     def _feedback(proof: Proof, outcome: Outcome) -> str:
@@ -322,7 +344,7 @@ class Review:
             claim.title, claim.why, claim.file = named.title, named.why, named.file
             claim.line, claim.end_line, claim.severity = named.line, named.end_line, named.severity
 
-    def _judge(self, claim: Claim) -> str:
+    def _judge(self, claim: Claim, part: str) -> str:
         """Empty when the second reader accepts the proof or settles the matter; else what is wrong with the proof."""
         proof, outcome = claim.proof, claim.outcome
         if proof is None or outcome is None:
@@ -337,10 +359,9 @@ class Review:
         shown, claim.result = claim.result, "not-shown"  # until the reader agrees
         claim.reason = "A proof ran as claimed, but the second reader who has to accept it gave no answer."
         try:
-            answer = self.meter.ask("checking proofs", "\n\n".join(parts), cwd=self.view, schema=ask.JUDGEMENT, most=0.5,
-                                    tools=READ, max_turns=30)
+            answer = self.meter.ask(f"the check of {part}", "checking proofs", "\n\n".join(parts), cwd=self.view,
+                                    schema=ask.JUDGEMENT, most=0.5, tools=READ, max_turns=30)
         except model.ModelError:
-            self.unanswered.append(f"the check of \"{claim.title}\"")
             return ""
         reply = answer.data if isinstance(answer.data, dict) else {}
         reason = clean(str(reply.get("reason") or "")).strip()
@@ -374,17 +395,21 @@ class Review:
     def shortlist(self, most: int = 5) -> None:
         """Marks the few claims worth naming although no proof shows them."""
         open_ones = [claim for claim in self.claims if claim.severity != "low"
-                     and claim.result in ("cannot", "not-shown", "flaky", "unusable", "not-tried")][:30]
+                     and claim.result in ("cannot", "not-shown", "flaky", "unusable", "not-tried")]
+        if len(open_ones) > MOST_NAMED:
+            self.notes.append(f"The last check of what could not be shown looked at the {MOST_NAMED} most serious of "
+                              f"{len(open_ones)} possible bugs.")
+            open_ones = open_ones[:MOST_NAMED]
         if not open_ones:
             return
         listed = "\n\n".join(f"[{number}] {claim.text()}\nWhy it was not shown: {claim.reason or 'nobody tried'}"
                              for number, claim in enumerate(open_ones, 1))
         try:
-            answer = self.meter.ask("checking the rest", f"{self.about}\n\nYour task: {ask.SHORT.format(most=most)}\n\n"
-                                    f"<claims>\n{listed}\n</claims>", cwd=self.view, schema=ask.SHORTLIST, most=1.0, tools=READ)
-        except model.ModelError as e:
-            self.unanswered.append("the last check of the bugs that could not be shown")
-            self.notes.append(f"The bugs that could not be shown were not checked a second time, so they are not listed: {e}")
+            answer = self.meter.ask("the last check of the bugs that could not be shown", "checking the rest",
+                                    f"{self.about}\n\nYour task: {ask.SHORT.format(most=most)}\n\n<claims>\n{listed}\n</claims>",
+                                    cwd=self.view, schema=ask.SHORTLIST, most=1.0, tools=READ)
+        except model.ModelError:
+            self.notes.append("The bugs that could not be shown were not checked a second time, so they are not listed.")
             return
         for item in self._items(answer.data, "keep")[:most]:
             number = item.get("number") if isinstance(item, dict) else None
@@ -408,12 +433,14 @@ class Review:
             ready.result()
             self.claims = sorted(self._broken_builds() + self.claims, key=Claim.order)
             self.say(f"{len(self.claims)} different possible bug{'s' if len(self.claims) != 1 else ''}")
+            if len(self.claims) > self.depth.proofs:
+                self.notes.append(f"A proof was tried for the {self.depth.proofs} most serious of {len(self.claims)} possible bugs. "
+                                  "A greater --depth tries more.")
             in_parallel(self._prove, self.claims[:self.depth.proofs], self.jobs)
             self._drop_repeats()
             self.shortlist()
         except Stopped as e:
-            return str(e)
+            return self.meter.missing() or str(e)
         finally:
             self.notes += self.bench.notes
-        missing = f"the model gave no answer for {', '.join(self.unanswered)}" if self.unanswered else ""
-        return self.meter.stopping or self.meter.used_up or missing
+        return self.meter.missing()

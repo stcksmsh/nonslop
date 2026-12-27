@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from harness import PLUGIN, run
@@ -20,7 +21,7 @@ passed = failed = 0
 # Answers from scenario.json: by the kind of question, then by the claim's title, then by how often it was asked.
 FAKE = """import hashlib, json, os, pathlib, re, sys, time
 here = pathlib.Path(__file__).parent
-plan = json.loads((here / "scenario.json").read_text())
+plan = json.loads((here / "scenario.json").read_text().replace("{view}", os.getcwd()))
 prompt, argv = sys.stdin.read(), sys.argv[1:]
 option = lambda name: argv[argv.index(name) + 1] if name in argv else ""
 kind = next(iter(json.loads(option("--json-schema"))["properties"]))
@@ -30,30 +31,32 @@ state.parent.mkdir(exist_ok=True)
 title, turn = state.read_text().split("\\n") if state.exists() else (None, "0")
 if title is None:
     found = re.search(r"<claim>\\n(.*)", prompt)
-    title = found[1] if found else ""
+    angles = {"lines": "line by line, every file", "flow": "by what people do", "guards": "broken protection",
+              "contracts": "no longer fit", "gaps": "Find what they missed"}
+    title = found[1] if found else next((name for name, words in angles.items() if words in prompt), "")
 state.write_text(f"{title}\\n{int(turn) + 1}")
 with (here / "calls.log").open("a") as log:
     log.write(json.dumps({"kind": kind, "title": title, "turn": int(turn), "prompt": prompt, "argv": argv}) + "\\n")
 time.sleep(plan.get("sleep", 0))
+# What a scenario can break: a reader by its name, a proof by its claim, the check of it, "sorting" and "rest".
+part = {"groups": "sorting", "verdict": f"check {title}", "keep": "rest"}.get(kind, title)
+if part in plan.get("broken", []) or (
+        part in plan.get("broken_later", []) and (int(turn) or "<earlier-attempt>" in prompt)):
+    sys.exit("overloaded")
+if part in plan.get("cut", []) and "You are out of time" not in prompt:
+    print(json.dumps({"type": "result", "subtype": "error_max_turns", "is_error": True, "total_cost_usd": 0.01,
+                      "session_id": session}))
+    sys.exit(1)
 if kind == "findings":
-    angle = next(name for name, words in {"lines": "line by line, every file", "flow": "by what people do",
-                 "guards": "broken protection", "contracts": "no longer fit", "gaps": "Find what they missed"}.items()
-                 if words in prompt)
-    if angle in plan.get("broken", []):
-        sys.exit("overloaded")
-    data = {"findings": plan["read"].get(angle, [])}
+    data = plan.get("raw", {}).get(title, {"findings": plan["read"].get(title, [])})
 elif kind == "groups":
     data = {"groups": plan.get("groups", [])}
 elif kind == "decision":
-    if title in plan.get("broken", []):
-        sys.exit("overloaded")
     tries = plan["prove"].get(title) or [{"decision": "cannot", "reason": "needs a real shop"}]
     data = tries[min(int(turn), len(tries) - 1)]
 elif kind == "verdict":
     data = plan.get("judge", {}).get(title, {"verdict": "real", "severity": "high", "reason": "It breaks a caller."})
 else:
-    if "rest" in plan.get("broken", []):
-        sys.exit("overloaded")
     numbers = re.findall(r"\\[(\\d+)\\] (.*)", prompt.split("<claims>")[1])
     data = {"keep": [{"number": int(n), "reason": "Line 1 shows it."} for n, t in numbers if t in plan.get("keep", [])]}
 print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "", "structured_output": data,
@@ -188,7 +191,7 @@ def verdicts(work: Path) -> None:
             "new": "def first(items):\n    return items[0] if items else None"}]
     play.plan(
         read={"lines": [claim("first crashes on an empty list", 2), claim("label keeps spaces", 10),
-                        claim("last gives the first item", 14), claim("no such file", 1, "ghost.py")],
+                        claim("last gives the first item", 14)],
               "flow": [claim("an empty basket cannot be opened any more", 2), claim("share is not whole", 6),
                        claim("import trouble", 1), claim("wrong reader", 3)],
               "guards": [claim("overwrites the project", 1), claim("needs a shop", 1, severity="medium"),
@@ -225,7 +228,7 @@ def verdicts(work: Path) -> None:
           (pair, report["log"]))
     for title, result in wanted.items():
         check(f"{result}: {title}", got.get(title) == result, (got.get(title), report["log"]))
-    check("a claim about a missing file is dropped, and there are no others", set(got) == set(wanted), got)
+    check("there are no others", set(got) == set(wanted), got)
     if not report["findings"]:
         return
     check("a proven bug makes the exit code 1", report["exit"] == 1 and report["complete"] is True, report["exit"])
@@ -319,20 +322,77 @@ def unanswered(work: Path) -> None:
     done = play.prove("HEAD~1..HEAD")
     check("no reader answered: no result, and the reason", done.returncode == 1 and not done.stdout
           and "Nothing was reviewed" in done.stderr and "overloaded" in done.stderr, done.stdout + done.stderr)
-    title = "first crashes on an empty list"
+    check("and that a higher limit is needed, as calls without a bill count in full", "--max-cost" in done.stderr, done.stderr)
+    title, more = "first crashes on an empty list", ("--max-cost", "40")
     play.plan(read={"lines": [claim(title, 2)]}, prove={title: [proof(CRASH)]}, broken=["flow", title])
-    part = play.report("HEAD~1..HEAD")
+    part = play.report("HEAD~1..HEAD", *more)
     check("one reader and one proof without an answer: not finished", part["exit"] == 1 and part["complete"] is False
           and "the reader for flow" in part["stopped"] and title in part["stopped"], part)
+    check("calls that gave no bill are counted at what they could have cost, and it says so",
+          part["cost"]["usd"] > 1 and part["cost"]["calls_without_bill"] >= 2, part["cost"])
+    check("in the text too", "at most $" in play.prove("HEAD~1..HEAD", *more).stdout)
     calls = len(play.calls())
     play.plan(read={"lines": [claim(title, 2)]}, prove={title: [proof(CRASH)]})
-    whole = play.report("HEAD~1..HEAD")
+    whole = play.report("HEAD~1..HEAD", *more)
     check("the same command asks only for what is missing", whole["complete"] is True and results(whole) == {title: "proven"}
           and [call["kind"] for call in play.calls()[calls:]] == ["findings", "decision", "verdict"], play.calls()[calls:])
-    play.plan(read={"lines": [claim("needs a shop", 2)]}, broken=["rest"])
-    late = play.report("HEAD~1..HEAD", "--fresh")
-    check("nor is it finished when the bugs without a proof were not checked", late["exit"] == 1 and late["complete"] is False
-          and "last check" in late["stopped"], late)
+    check("a path inside the review's own copy names the project's file", results(placed(work)) == {title: "proven"})
+
+
+def placed(work: Path) -> dict:
+    play = Play(work, "placed")
+    commit(play.repo, {"shop.py": OLD}, "Start")
+    commit(play.repo, {"shop.py": NEW}, "Faster")
+    title = "first crashes on an empty list"
+    play.plan(read={"lines": [claim(title, 2, "{view}/head/shop.py")]}, prove={title: [proof(CRASH)]})
+    return play.report("HEAD~1..HEAD")
+
+
+def every_part(work: Path) -> None:
+    """A review with one part missing is never complete, never exit 0 and never kept as the result, whichever part it is."""
+    title, open_one = "first crashes on an empty list", "needs a shop"
+    crash = {"read": {"lines": [claim(title, 2)]}, "prove": {title: [proof(CRASH)]}}
+    shop = {"read": {"lines": [claim(open_one, 2)]}}
+    two = {"read": {"lines": [claim(open_one, 2)], "flow": [claim("needs a road", 6)]}}
+    again = [proof("import shop\nshop.nothing()\n"), proof(CRASH)]
+    ways = {
+        "a reader gives no answer": (crash, {"broken": ["flow"]}, "the reader for flow"),
+        "a reader runs out of turns": (crash, {"cut": ["flow"]}, "the reader for flow"),
+        "a reader leaves the list out": (crash, {"raw": {"flow": {}}}, "the reader for flow"),
+        "a reader names a file that does not exist": (
+            crash, {"read": crash["read"] | {"flow": [claim("x", 1, "ghost.py")]}}, "ghost.py"),
+        "a reader names a file outside": (
+            crash, {"read": crash["read"] | {"flow": [claim("x", 1, "/etc/passwd")]}}, "/etc/passwd"),
+        "a reader gives no title": (crash, {"read": crash["read"] | {"flow": [claim(" ", 1)]}}, "the reader for flow"),
+        "the last reader gives no answer": (crash, {"broken": ["gaps"]}, "the reader for gaps"),
+        "sorting fails": (two, {"broken": ["sorting"]}, "sorting"),
+        "the first attempt at a proof gets no answer": (crash, {"broken": [title]}, title),
+        "the second attempt does": (crash | {"prove": {title: again}}, {"broken_later": [title]}, title),
+        "a prover runs out of turns and gives up": (shop, {"cut": [open_one]}, open_one),
+        "the check of a proof gets no answer": (crash, {"broken": [f"check {title}"]}, "the check of"),
+        "the check of a proof runs out of turns": (crash, {"cut": [f"check {title}"]}, "the check of"),
+        "the last check gets no answer": (shop, {"broken": ["rest"]}, "last check"),
+        "the last check runs out of turns": (shop, {"cut": ["rest"]}, "last check"),
+    }
+
+    def walk(way: str) -> tuple[str, bool, object]:
+        good, bad, words = ways[way]
+        play = Play(work, f"part-{list(ways).index(way)}")
+        commit(play.repo, {"shop.py": OLD}, "Start")
+        commit(play.repo, {"shop.py": NEW}, "Faster")
+        play.plan(**(good | bad))
+        depth = "deep" if "gaps" in bad.get("broken", []) else "normal"
+        part = play.report("HEAD~1..HEAD", "--depth", depth, "--max-cost", "40")
+        play.plan(**good)
+        whole = play.report("HEAD~1..HEAD", "--depth", depth, "--max-cost", "40")
+        fine = (part["exit"] == 1 and part["complete"] is False and words in part.get("stopped", "")
+                and "reviewed before" not in whole["log"] and whole["complete"] is True
+                and whole["exit"] == ("proven" in results(whole).values()))
+        return way, fine, (part, whole)
+
+    with ThreadPoolExecutor(4) as pool:  # most of the time goes to waiting before a second try
+        for way, fine, detail in pool.map(walk, ways):
+            check(f"not finished, and finished by the next run: {way}", fine, detail)
 
 
 def hostile(work: Path) -> None:
@@ -418,11 +478,12 @@ def body(work: Path) -> None:
     try:
         sandbox.backend()
     except sandbox.SandboxUnavailable as e:
-        print(f"skip: no sandbox on this machine: {e}")
+        check(f"skip: a sandbox to run the proofs in. Nothing here was tested: {e}", False)
         return
     verdicts(work)
     limits(work)
     unanswered(work)
+    every_part(work)
     hostile(work)
     messages(work)
 

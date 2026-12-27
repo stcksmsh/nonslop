@@ -104,7 +104,10 @@ def _tally(report: dict) -> str:
 def _price(report: dict) -> str:
     cost = report["cost"]
     earlier = "" if abs(cost["usd"] - cost["this_run_usd"]) < 0.005 else f", ${cost['this_run_usd']:.2f} of it in this run"
-    return f"Cost ${cost['usd']:.2f} at API list prices{earlier}, {_length(report['seconds'])}."
+    open_calls = cost.get("calls_without_bill", 0)
+    most, why = ("at most ", f" {open_calls} model call{'s' if open_calls != 1 else ''} gave no bill and "
+                 f"{'are' if open_calls != 1 else 'is'} counted in full.") if open_calls else ("", "")
+    return f"Cost {most}${cost['usd']:.2f} at API list prices{earlier}, {_length(report['seconds'])}.{why}"
 
 
 def _said(output: str) -> str:

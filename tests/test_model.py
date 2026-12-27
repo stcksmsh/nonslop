@@ -141,6 +141,9 @@ def body(work: Path) -> None:
     left = int((work / "left.pid").read_text())
     check("also when a program it left behind keeps the output open", "within 2 seconds" in said
           and time.monotonic() - began < 10, (said, time.monotonic() - began))
+    deadline = time.monotonic() + 5  # the kernel ends a killed program a moment later
+    while alive(left) and time.monotonic() < deadline:
+        time.sleep(0.05)
     check("and that program is stopped too", not alive(left), left)
     del os.environ["FAKE_SLEEP"], os.environ["FAKE_ERR"]
     reply(GOOD)

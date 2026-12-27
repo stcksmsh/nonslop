@@ -30,7 +30,7 @@ class Answer:
     output_tokens: int
     turns: int
     session_id: str = ""
-    finished: bool = True  # False when a caller had to cut the work short and took what there was
+    billed: bool = True  # False when the reply did not say what it cost
 
 
 class ModelError(RuntimeError):
@@ -39,6 +39,14 @@ class ModelError(RuntimeError):
     def __init__(self, message: str, answer: Answer | None = None) -> None:
         super().__init__(message)
         self.answer = answer
+
+
+class RanOut(ModelError):
+    """The turns or the money given to this call were used up before it had its answer."""
+
+
+class BadForm(ModelError):
+    """An answer came, but not in the form asked for."""
 
 
 class ModelUnusable(ModelError):
@@ -112,7 +120,7 @@ def _answer(reply: dict) -> Answer:
                   input_tokens=sum(int(usage.get(k) or 0) for k in
                                    ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")),
                   output_tokens=int(usage.get("output_tokens") or 0), turns=int(reply.get("num_turns") or 0),
-                  session_id=reply.get("session_id") or "")
+                  session_id=reply.get("session_id") or "", billed="total_cost_usd" in reply)
 
 
 def _fits(data: object, schema: dict) -> bool:
@@ -208,7 +216,9 @@ def ask(prompt: str, *, cwd: Path, tools: list[str], schema: dict | None = None,
     subtype = reply.get("subtype") or ""
     if reply.get("is_error") or subtype.startswith("error"):
         why = {"error_max_turns": f"it used all {max_turns} turns", "error_max_budget_usd": "it reached the cost cap"}
-        raise _failure(why.get(subtype) or answer.text[:500] or subtype or "unknown error", answer)
+        if subtype in why:
+            raise RanOut(why[subtype], answer)
+        raise _failure(answer.text[:500] or subtype or "unknown error", answer)
     if schema and not _fits(answer.data, schema):
-        raise ModelError("the answer was not in the requested form", answer)
+        raise BadForm("the answer was not in the requested form", answer)
     return answer
