@@ -142,14 +142,14 @@ def python_says(module: types.ModuleType, args: list, call: dict) -> str:
     return out.getvalue().strip()
 
 
-def compare_hooks(binary: str, seed: int, count: int, work: Path) -> tuple[Counter, list[tuple]]:
+def compare_hooks(binary: str, r: random.Random, project: Project, count: int, reasons: Counter) -> tuple[Counter, list[tuple]]:
     """Asks Python about every generated call the fast program answered. A twentieth of the others shows
     how many of those Python passes in silence: what the fast program could still learn to answer."""
     sys.path.insert(0, str(PLUGIN / "scripts"))
     guard, slop = importlib.import_module("guard"), importlib.import_module("slop")
-    r, project, real = random.Random(seed), Project(work), recorded()
+    real = recorded()
     calls = [hook_call(r, project, real) for _ in range(count)]
-    counts, bad, reasons = Counter(), [], Counter()
+    counts, bad = Counter(), []
     for name, module, args in (("scripts/guard.py", guard, []), ("tools/slopstop/slop.py hook pre", slop, [["hook", "pre"]])):
         mine = [c for c in calls if module is guard or c["tool_name"] not in ("Read", "Grep")]
         fast = subprocess.run([binary, "hooks", str(PLUGIN), *name.split()], input="\x1e".join(json.dumps(c) for c in mine).encode(),
@@ -171,7 +171,6 @@ def compare_hooks(binary: str, seed: int, count: int, work: Path) -> tuple[Count
                 if not python_says(module, args, call):
                     counts[name, "sampled and silent"] += 1
                     reasons[why] += 1
-    print("handed over though silent:", reasons.most_common(25))
     return counts, bad
 
 
@@ -184,7 +183,8 @@ def suite(binary: str, names: list[str]) -> int:
         with tempfile.TemporaryDirectory() as folder:
             log = Path(folder, "log")
             env = {**os.environ, "PYTHONPATH": str(TESTS / "fast_compare"), "FAST_COMPARE": binary, "FAST_COMPARE_LOG": str(log)}
-            run = subprocess.run([sys.executable, str(path)], env=env, capture_output=True, text=True, check=False)
+            run = subprocess.run([sys.executable, str(path)], env=env, capture_output=True, text=True, check=False,
+                                 stdin=subprocess.DEVNULL, timeout=1200)
             here = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
         calls += here
         print(f"{path.name}: exit {run.returncode}, {len(here)} hook calls, {sum(c['code'] == ANSWERED for c in here)} answered fast",
@@ -213,7 +213,12 @@ def main() -> int:
         handed, bad = compare_reader(binary, cases)
     elif what == "hooks":
         with tempfile.TemporaryDirectory() as folder:
-            counts, bad = compare_hooks(binary, seed, count, Path(folder).resolve())
+            project, counts, bad, reasons = Project(Path(folder).resolve()), Counter(), [], Counter()
+            while count > 0:
+                more, wrong = compare_hooks(binary, r, project, min(count, 1000), reasons)
+                counts, bad, count = counts + more, bad + wrong, count - 1000
+                print(sum(counts.values()), "calls,", len(bad), "different", *(f"\n  {b}" for b in wrong), file=sys.stderr, flush=True)
+        print("handed over though silent:", reasons.most_common(40))
         for (name, kind), n in sorted(counts.items()):
             print(f"{name}, {kind}: {n}")
         cases, handed = [n for (_, kind), n in counts.items() if kind == "answered" for _ in range(n)], Counter()

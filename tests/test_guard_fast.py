@@ -1,0 +1,158 @@
+"""The fast hook program and the launcher that asks it: whatever is wrong with the program, Python answers.
+
+The launcher is tested with fake programs; the parts that need the real one are left out, loudly, where Go is not
+installed. The wide comparison is guard_fuzz.py. Run: python3 tests/test_guard_fast.py
+"""
+import json
+import os
+import random
+import re
+import shutil
+import subprocess
+import sys
+import time
+from collections import Counter
+from pathlib import Path
+
+from guard_cases import Project
+from guard_fuzz import ANSWERED, UNSURE, compare_hooks, compare_reader, shell_cases
+from harness import PLUGIN, ROOT, run
+
+GUARD, SLOP = ["scripts/guard.py"], ["tools/slopstop/slop.py", "hook", "pre"]
+passed = failed = 0
+
+
+def check(name: str, condition: bool, detail: object = "") -> None:
+    global passed, failed
+    if condition:
+        passed += 1
+        print(f"ok   {name}")
+    else:
+        failed += 1
+        print(f"FAIL {name} {str(detail)[:600]}")
+
+
+def start(command: list, text: str | bytes) -> subprocess.CompletedProcess:
+    return subprocess.run([str(c) for c in command], input=text.encode() if isinstance(text, str) else text,
+                          capture_output=True, check=False, timeout=120)
+
+
+def call(cwd: Path, command: str) -> str:
+    return json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": str(cwd), "session_id": "s",
+                       "tool_input": {"command": command}})
+
+
+def copy_plugin(work: Path, name: str) -> Path:
+    plugin = work / name
+    shutil.copytree(PLUGIN, plugin, ignore=shutil.ignore_patterns("__pycache__", "fast"))
+    return plugin
+
+
+def install(plugin: Path, data: bytes, mode: int = 0o755) -> None:
+    program = plugin / "fast" / "nonslop-hook"
+    program.parent.mkdir(exist_ok=True)
+    program.unlink(missing_ok=True)
+    program.write_bytes(data)
+    program.chmod(mode)
+
+
+def test_launcher(plugin: Path, cwd: Path, programs: dict[str, tuple[bytes, int]]) -> None:
+    """Every broken program gives the same answers as none: the text, not only the verdict."""
+    calls = {"a refused command": (GUARD, call(cwd, "git push --force")), "a gate file": (SLOP, call(cwd, "rm .nonslop.toml")),
+             "an allowed command": (GUARD, call(cwd, "ls")), "no JSON": (GUARD, "{"), "no input": (GUARD, ""),
+             "bytes that are no text": (GUARD, b"\xff\xfe{}"), "a list": (SLOP, "[1]")}
+    launcher, python = ["sh", plugin / "scripts" / "hook.sh"], [sys.executable, plugin / "scripts" / "launch.py"]
+    expected = {what: start([*python, *args], text) for what, (args, text) in calls.items()}
+    for what in ("a refused command", "a gate file"):
+        check(f"Python refuses {what}", b'"deny"' in expected[what].stdout, expected[what])
+    for name, (data, mode) in programs.items():
+        install(plugin, data, mode)
+        wrong = {}
+        for what, (args, text) in calls.items():
+            got = start([*launcher, *args], text)
+            if (got.returncode, got.stdout) != (expected[what].returncode, expected[what].stdout):
+                wrong[what] = got
+        check(f"{name}: Python answers", not wrong, wrong)
+    # without this the checks above could pass with a launcher that never asks the program
+    install(plugin, b"#!/bin/sh\ncat >/dev/null\nexit 42\n")
+    got = start([*launcher, *GUARD], calls["a refused command"][1])
+    check("the launcher does ask the program", (got.returncode, got.stdout) == (0, b""), got)
+
+
+def test_installer(plugin: Path) -> None:
+    shutil.rmtree(plugin / "fast")
+    got = start([sys.executable, plugin / "scripts" / "fast_install.py"], "")
+    check("a release without the program installs nothing and does not fail",
+          got.returncode == 0 and b"not installed, the Python hooks go on" in got.stdout and not (plugin / "fast").exists(), got)
+    text = (plugin / "scripts" / "fast_install.py").read_text(encoding="utf-8")
+    sys.path.insert(0, str(plugin / "scripts"))
+    import fast_install
+
+    version = json.loads((plugin / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"]
+    name = f"nonslop-hook-{version}-{fast_install.platform.system().lower()}-{fast_install.CHIPS[fast_install.platform.machine().lower()]}"
+    folder = plugin.parent / "downloads"
+    (folder / f"v{version}").mkdir(parents=True)
+    fast_install.RELEASES = folder.as_uri()
+    good = f"#!/bin/sh\necho {version}\n".encode()
+    for what, data, listed, works in (("the listed file", good, good, True), ("another file", good + b"#", good, False),
+                                      ("a listed file that does not run", b"\x7fELF", b"\x7fELF", False)):
+        shutil.rmtree(plugin / "fast", ignore_errors=True)
+        (folder / f"v{version}" / name).write_bytes(data)
+        (plugin / "scripts" / "fast.sums").write_text(f"{fast_install.hashlib.sha256(listed).hexdigest()}  {name}\n", encoding="utf-8")
+        fast_install.main()
+        there = [p.name for p in (plugin / "fast").iterdir()] if (plugin / "fast").exists() else []
+        check(f"{what} is {'installed' if works else 'refused, and nothing is left behind'}", there == ["nonslop-hook"] * works, there)
+    check("the download address is the project's", "https://github.com/stcksmsh/nonslop/releases/download" in text)
+
+
+def test_program(program: Path, plugin: Path, project: Project) -> None:
+    got = start([program, "hook", plugin, *GUARD], call(project.main, "ls"))
+    check("the fast program answers an ordinary command", (got.returncode, got.stdout) == (ANSWERED, b""), got)
+    got = start([program, "hook", plugin, *GUARD], call(project.main, "git push --force"))
+    check("it hands a refusal over", (got.returncode, got.stdout) == (UNSURE, b""), got)
+    began = time.monotonic()
+    with subprocess.Popen([str(program), "hook", str(plugin), *GUARD], stdin=subprocess.PIPE) as waiting:
+        code = waiting.wait(timeout=60)  # stdin stays open: the input never ends
+    check("it gives up by itself when it takes too long", code == UNSURE and time.monotonic() - began < 30, code)
+    r, reasons = random.Random(1), Counter()
+    counts, bad = compare_hooks(str(program), r, project, 400, reasons)
+    check(f"{sum(n for (_, kind), n in counts.items() if kind == 'answered')} generated calls it allows, Python allows", not bad, bad[:2])
+    cases = shell_cases(r, 1500)
+    _, bad = compare_reader(str(program), cases)
+    check(f"it reads {len(cases)} commands as shellcmd.py does", not bad, bad[:2])
+
+
+def body(work: Path) -> None:
+    work = work.resolve()
+    (work / "p").mkdir()
+    project, plugin = Project(work / "p"), copy_plugin(work, "plugin")
+    source = (ROOT / "fast" / "slop.go").read_text(encoding="utf-8")
+    listed = re.findall(r'"([^"]+)"', source.partition("var protectedDefault = []string{")[2].partition("\n}")[0])
+    sys.path.insert(0, str(PLUGIN / "tools" / "slopstop"))
+    import slop
+
+    check("both know the same gate files", listed == slop.PROTECTED_DEFAULT, set(listed) ^ set(slop.PROTECTED_DEFAULT))
+    programs = {
+        "no permission to run": (b"#!/bin/sh\nexit 42\n", 0o600), "an empty file": (b"", 0o755),
+        "bytes that are no program": (os.urandom(4096), 0o755), "a program for another machine": (b"\x7fELF\x02\x01\x01" + bytes(200), 0o755),
+        "exit 0": (b"#!/bin/sh\nexit 0\n", 0o755), "unsure": (b"#!/bin/sh\nexit 43\n", 0o755), "an error": (b"#!/bin/sh\necho no\nexit 2\n", 0o755),
+        "a crash": (b"#!/bin/sh\nkill -SEGV $$\n", 0o755), "killed": (b"#!/bin/sh\ncat >/dev/null\nkill -9 $$\n", 0o755)}
+    if shutil.which("go"):
+        sys.path.insert(0, str(ROOT / "fast"))
+        from build import build
+
+        version = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"]
+        build(work / "hook", version)
+        build(work / "old", "0.0.1")
+        test_program(work / "hook", plugin, project)
+        whole = (work / "hook").read_bytes()
+        programs |= {"another version": ((work / "old").read_bytes(), 0o755), "half a program": (whole[:len(whole) // 2], 0o755),
+                     "the real program": (whole, 0o755)}
+    else:
+        print("NOT TESTED: Go is not installed, so the fast program itself was not built or compared")
+    test_launcher(plugin, project.main, programs)
+    test_installer(plugin)
+
+
+if __name__ == "__main__":
+    sys.exit(run("guard-fast-", body, lambda: (passed, failed)))
