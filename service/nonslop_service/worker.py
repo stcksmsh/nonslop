@@ -319,9 +319,13 @@ class Worker:
         if self.due("deletions", 60):
             maintenance.delete_due(self.service, load_billing(self.service))
         if self.due("daily", 86400):
-            maintenance.refresh_plans(self.service, load_billing(self.service))
-            maintenance.purge(self.service)
-            maintenance.daily_backup(self.service)
+            try:
+                maintenance.daily_backup(self.service)
+                maintenance.refresh_plans(self.service, load_billing(self.service))
+                maintenance.purge(self.service)
+            except Exception:  # a full disk, say: again in an hour, not tomorrow
+                self.db.put("chore:daily", str(time.time() - 86400 + 3600))
+                raise
 
     def sweep(self) -> None:
         def running() -> set[str]:

@@ -116,7 +116,7 @@ def backup(config: Config) -> Path:
         raise ConfigProblem("this service runs on Postgres: back it up with pg_dump")
     folder = config.data / "backups"
     folder.mkdir(mode=0o700, exist_ok=True)
-    target = folder / f"service-{datetime.now(UTC):%Y%m%d-%H%M%S}.db"
+    target = folder / f"service-{datetime.now(UTC):%Y%m%d-%H%M%S-%f}.db"
     draft = target.with_suffix(".part")
     copy_database(config.data / "service.db", draft)
     return draft.rename(target)

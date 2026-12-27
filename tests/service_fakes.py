@@ -567,6 +567,11 @@ class Site:
                "NONSLOP_RELAY": "test-relay-1", "NONSLOP_PACKAGES": "test-packages-1",
                "NONSLOP_RELAY_ADDRESS": f"127.0.0.1:{relay}", "NONSLOP_PUSH_DELAY": "0", "NONSLOP_JOB_DISK": "64m",
                "NONSLOP_ENGINE": shlex.join([sys.executable, str(HERE / "service_engine.py"), "--json"])}
+        if server := os.environ.get("NONSLOP_TEST_POSTGRES"):  # a server's address without a database; each site makes its own
+            from service.nonslop_service.db import Database
+            name = f"site_{os.urandom(6).hex()}"
+            Database(url=f"{server}/postgres").run(f"CREATE DATABASE {name}")
+            env["NONSLOP_DATABASE_URL"] = f"{server}/{name}"
         if billing:
             env |= {"NONSLOP_BILLING": "stripe", "STRIPE_SECRET_KEY": FakeStripe.KEY,
                     "STRIPE_WEBHOOK_SECRET": FakeStripe.SECRET}

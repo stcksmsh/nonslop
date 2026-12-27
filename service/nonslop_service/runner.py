@@ -13,6 +13,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from .config import Config, ConfigProblem
 
@@ -40,7 +41,7 @@ class Stopped(Exception):
 
 @dataclass
 class Outcome:
-    findings: object
+    findings: Any
     verdicts: dict[str, str]
     seconds: float
 
