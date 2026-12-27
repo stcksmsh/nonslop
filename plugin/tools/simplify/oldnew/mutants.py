@@ -70,7 +70,8 @@ def call_changes(node: ast.Call) -> list[tuple[str, ast.expr]]:
             found.append(("call", ast.Call(ast.Name(other, ast.Load()), node.args, keywords) if other else node.args[0]))
         if node.func.id == "range" or node.func.id == "sorted":
             found.append(("loop", ast.Call(ast.Name("reversed", ast.Load()), [node], [])))
-    if isinstance(node.func, ast.Attribute) and node.func.attr in OTHER_METHOD:
+    if isinstance(node.func, ast.Attribute) and node.func.attr in OTHER_METHOD and not (
+            node.func.attr in ("split", "rsplit") and len(node.args) + len(node.keywords) < 2):  # both sides are the same
         other = OTHER_METHOD[node.func.attr]
         if other:
             func = ast.Attribute(node.func.value, other, ast.Load())
@@ -167,10 +168,34 @@ def skipped(node: ast.AST) -> set[str]:
     return {"annotation"} if isinstance(node, (ast.arg, ast.AnnAssign)) else set()
 
 
+def never_runs(node: ast.AST) -> bool:
+    """`if 0:` and `if 0 and ...` switch code off; a fault in there cannot be noticed."""
+    test = node.test if isinstance(node, (ast.If, ast.While)) else node
+    first = test.values[0] if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And) else test
+    return isinstance(node, (ast.If, ast.While)) and isinstance(first, ast.Constant) and not first.value
+
+
+def last_steps(tree: ast.AST) -> set[int]:
+    """The `continue` statements after which the loop would go round again anyway."""
+    found: set[int] = set()
+
+    def tail(body: list[ast.stmt]) -> None:
+        if body and isinstance(body[-1], ast.Continue):
+            found.add(id(body[-1]))
+        elif body and isinstance(body[-1], ast.If):
+            tail(body[-1].body)
+            tail(body[-1].orelse)
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
+            tail(node.body)
+    return found
+
+
 def candidates(tree: ast.Module, focus: set[str]) -> list[Mutant]:
     """Every fault that could be planted in the definitions named in `focus`."""
     found: list[Mutant] = []
     known = sources.definitions(tree)
+    harmless = last_steps(tree)
 
     def offer(owner: str, parent: ast.AST, field: str, index: int | None, node: ast.AST) -> None:
         changes = slice_changes(node) if isinstance(node, ast.Slice) else \
@@ -180,6 +205,8 @@ def candidates(tree: ast.Module, focus: set[str]) -> list[Mutant]:
         if isinstance(node, ast.Delete) and not isinstance(parent, ast.ClassDef) and all(
                 isinstance(target, ast.Name) for target in node.targets):
             return  # forgetting to drop a local name changes nothing
+        if id(node) in harmless:
+            changes = [c for c in changes if c[0] != "lost step"]
         if isinstance(parent, ast.MatchValue):
             changes = [c for c in changes if isinstance(c[1], ast.Constant)]
         for kind, other in changes:
@@ -194,6 +221,11 @@ def candidates(tree: ast.Module, focus: set[str]) -> list[Mutant]:
                 if not isinstance(child, ast.AST):
                     continue
                 if isinstance(child, ast.Expr) and isinstance(child.value, ast.Constant):
+                    continue
+                if isinstance(child, ast.keyword) and child.arg == "maxsize":
+                    continue  # the size of a cache shows only in speed
+                if never_runs(child):
+                    visit(owner, ast.Module(child.orelse, []))  # the same list, so its faults land in the tree
                     continue
                 name = f"{owner}.{child.name}" if isinstance(child, sources.DEFINITIONS) else ""
                 if name in known and known[name] is child:

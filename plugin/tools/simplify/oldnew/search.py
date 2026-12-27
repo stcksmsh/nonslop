@@ -5,7 +5,6 @@ import re
 import time
 
 from .generate import Generator
-from .recipes import step_inputs
 from .worker import Worker
 
 BATCH_SECONDS = 0.3
@@ -175,8 +174,3 @@ class Search:
                 shows.append(bool(close) and close.signature() == wanted)
             return shows
         return check
-
-
-def largest_input(case: tuple) -> int:
-    return max((len(recipe[1]) for step in case for recipe in step_inputs(step)
-                if len(recipe) > 1 and hasattr(recipe[1], "__len__")), default=0)

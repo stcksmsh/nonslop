@@ -66,6 +66,11 @@ def mentions(node: ast.AST) -> set[str]:
         {n.attr for n in ast.walk(node) if isinstance(n, ast.Attribute)}
 
 
+def mentioned_in(source: str, names: set[str]) -> set[str]:
+    known = definitions(ast.parse(source))
+    return set().union(*(mentions(known[name]) for name in names if name in known))
+
+
 def reaching(source: str, names: set[str]) -> set[str]:
     """Every definition whose code can end up running one of `names`: a step too many costs time, a missing one a bug."""
     known = definitions(ast.parse(source))

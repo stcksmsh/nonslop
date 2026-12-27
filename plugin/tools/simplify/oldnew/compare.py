@@ -112,8 +112,10 @@ class Comparison:
         self.seeds = [case for case in seeds
                       if {target_of(case, index).split(".")[0] for index in range(len(case))} & tops]
         known = [source for source in self.sources if source is not None]
+        attributes = {f"{top}.{name}" for source in known for top in tops & self.plan.classes.keys()
+                      for name in sources.mentioned_in(source, self.focus)}
         self.generator = Generator(self.plan, sources.literals([*known, *tests[:5]]), [], self.settings.seed,
-                                   self.wanted)
+                                   self.wanted | attributes)
         if self.versions[1]:
             self.new = self.worker(self.versions[1])
 
@@ -194,13 +196,15 @@ class Comparison:
                 "times_seen": difference.count, "target": target_of(case, step),
                 "script": reproducer(case, self.versions[0].module)}
 
-    def missed_lines(self, worker: Worker, source: str) -> list[list]:
-        """Lines of the changed definitions that no input has run."""
+    def missed_lines(self, worker: Worker, source: str, other: str = "") -> list[list]:
+        """Lines of the changed definitions that no input has run; those that `other` has too are left out."""
         known, text = sources.definitions(ast.parse(source)), source.splitlines()
         inside = {line for name in self.focus if name in known and not isinstance(known[name], ast.ClassDef)
                   for line in range(known[name].lineno, known[name].end_lineno + 1)}
-        return [[line, text[line - 1].strip()] for line in
-                sorted((worker.ask("possible") - worker.lines_run()) & inside)]
+        missed = [[line, text[line - 1].strip()] for line in
+                  sorted((worker.ask("possible") - worker.lines_run()) & inside)]
+        present = {line.strip() for line in other.splitlines()}
+        return [found for found in missed if found[1] not in present]
 
     def facts(self) -> None:
         """What was tried, whatever the verdict."""
@@ -213,7 +217,7 @@ class Comparison:
             "skipped_too_slow_in_old": search.limited, "skipped_changing_answers": search.unstable,
             "old_lines_never_run": self.missed_lines(self.old, self.sources[0])}
         if self.new:
-            self.result["new_lines_never_run"] = self.missed_lines(self.new, self.sources[1])
+            self.result["new_lines_never_run"] = self.missed_lines(self.new, self.sources[1], self.sources[0])
         found = self.strength
         if found:
             self.result["strength"] = {
