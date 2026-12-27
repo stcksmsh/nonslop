@@ -9,6 +9,7 @@ import sys
 import tempfile
 import threading
 from collections.abc import Callable
+from contextlib import suppress
 from pathlib import Path
 
 from harness import PLUGIN, run
@@ -108,6 +109,69 @@ def confinement(name: str, work: Path) -> None:
     shell("echo changed > out")
     check(f"{name}: a link out of the project does not reach the host", (work / "outside").read_text() == "host file")
     (work / "outside").unlink()
+
+
+def extra_files(name: str, work: Path) -> None:
+    project = work / f"{name}-files"
+    (project / "sub").mkdir(parents=True)
+    (project / "sub" / "old.txt").write_text("old\n")
+    (project / "link").symlink_to(work)
+    done = sandbox.run(["sh", "-c", "cat sub/old.txt sub/new/x.txt; ls sub"], project, discard=True,
+                       files={"sub/old.txt": "replaced\n", "sub/new/x.txt": "added\n"})
+    check(f"{name}: given files are there for one run", done.out == "replaced\nadded\nnew\nold.txt\n", done)
+    check(f"{name}: and not after it", (project / "sub" / "old.txt").read_text() == "old\n"
+          and not (project / "sub" / "new").exists())
+    for path in ("../out.txt", "/abs.txt", "sub/../../x"):
+        check(f"{name}: a given file cannot be at {path}",
+              "inside" in raises(ValueError, lambda path=path: sandbox.run(["true"], project, discard=True, files={path: ""})))
+    with suppress(ValueError):  # refused, or written over the link in the throwaway layer
+        sandbox.run(["true"], project, discard=True, files={"link/planted": "x"})
+    check(f"{name}: nor behind a link", not (work / "planted").exists())
+    check(f"{name}: files need a throwaway run",
+          "discard" in raises(ValueError, lambda: sandbox.run(["true"], project, files={"a": ""})))
+
+
+def in_container(work: Path) -> None:
+    """The backend for a program that is itself in a container; started by `inside_docker`, in one."""
+    os.environ["NONSLOP_SANDBOX"] = "container"
+    project = work / "p"
+    project.mkdir()
+    (project / "there.txt").write_text("there\n")
+    (work / "secret").write_text("private")
+    (work / "secret").chmod(0o600)
+    os.environ["NONSLOP_TEST_KEY"] = "leaked-value"
+    script = (f"cat there.txt; id -u; env; cat {work}/secret; cat /proc/{os.getpid()}/environ /proc/1/environ;"
+              " grep -E '^(CapEff|NoNewPrivs)' /proc/self/status; echo x > /usr/planted; echo kept > made;"
+              " touch /tmp/left; (sleep 300 &) ; exit 7")
+    done = sandbox.run(["sh", "-c", script], project)
+    check("container: runs as another user and gives the exit code", done.out.startswith("there\n61234\n")
+          and done.code == 7, done)
+    check("container: cannot read this program's variables or files", "leaked-value" not in done.out
+          and "private" not in done.out and done.err.count("Permission denied") >= 4, done)
+    check("container: no capabilities, and none to gain", "0" * 16 in done.out and "NoNewPrivs:\t1" in done.out, done)
+    left = subprocess.run(["sh", "-c", "cat /proc/[0-9]*/status | grep -c '^Uid:.61234'"], capture_output=True,
+                          text=True, check=False).stdout
+    check("container: nothing it started is left", left == "0\n" and not Path("/tmp/left").exists(), left)
+    check("container: its writes to the project stay", (project / "made").read_text() == "kept\n")
+    sandbox.run(["sh", "-c", "echo x > made"], project, discard=True)
+    check("container: unless they are thrown away", (project / "made").read_text() == "kept\n")
+    (project / "bomb.py").write_text(BOMB)
+    usual = dict(sandbox.LIMITS)
+    sandbox.LIMITS.update(processes=80)
+    done = sandbox.run(["python3", "bomb.py"], project, timeout=60)
+    sandbox.LIMITS.update(usual)
+    check("container: a process bomb hits the limit", done.out == "stopped\n", done)
+    extra_files("container", work)
+
+
+def inside_docker() -> None:
+    root = PLUGIN.parent
+    done = subprocess.run(["docker", "run", "--rm", "--network", "none", "--memory", "2g", "--pids-limit", "300",
+                           "--mount", f"type=bind,source={root},target=/repo,readonly", "--env", "NONSLOP_TEST_SCRATCH=/scratch",
+                           "--entrypoint", "", "python:3.13", "python3", "-B", "/repo/tests/test_sandbox.py", "container"],
+                          capture_output=True, text=True, check=False)
+    print("\n".join(line for line in done.stdout.splitlines() if line.startswith(("ok", "FAIL"))))
+    check("the container backend passes its tests in a container", done.returncode == 0, done.stdout[-300:] + done.stderr[-900:])
 
 
 def limits(name: str, work: Path) -> None:
@@ -226,7 +290,10 @@ def body(work: Path) -> None:
         confinement(name, work)
         limits(name, work)
         network(name, work)
+        extra_files(name, work)
+    if "docker" in working:
+        inside_docker()
 
 
 if __name__ == "__main__":
-    sys.exit(run("sandbox-", body, lambda: (passed, failed)))
+    sys.exit(run("sandbox-", in_container if sys.argv[1:] == ["container"] else body, lambda: (passed, failed)))

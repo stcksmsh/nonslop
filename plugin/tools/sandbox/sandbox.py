@@ -6,6 +6,10 @@ has no network. With `network=True` it can reach a list of package registries ov
 
 Three backends, the first that works is used: Docker, bubblewrap, plain Linux namespaces. NONSLOP_SANDBOX names one to
 use instead. When none works, SandboxUnavailable is raised; nothing ever runs unboxed.
+
+A fourth, "container", is never chosen by itself. It is for a program that already runs as root in a throwaway container
+where the other three are blocked: the command runs as another user, cannot read this one's memory, environment or
+private files, and is killed with everything it started. It shares the container's network.
 """
 import functools
 import json
@@ -38,6 +42,8 @@ GB = 1 << 30
 LIMITS = {"memory": int(os.environ.get("NONSLOP_SANDBOX_MEMORY_GB", "4")) * GB, "processes": 1024, "file": 4 * GB,
           "cpus": max(1, (os.cpu_count() or 1) - 1)}
 BACKENDS = ("docker", "bwrap", "unshare")
+BOX = Path("/nonslop-box")  # the container backend's fixed place: installed packages hold absolute paths
+BOX_UID = 61234
 
 # Read-only parts of the machine a build needs. /etc is picked apart because it also holds keys and password hashes.
 SYSTEM_PATHS = ("/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/opt", "/nix/store", "/gnu/store")
@@ -220,6 +226,24 @@ def copy_tree(source: Path, target: Path) -> None:
         raise OSError(f"cannot copy {source}: {done.stderr.strip()[-500:]}")
 
 
+def _place(files: dict[str, str], root: Path) -> None:
+    """Writes `files` below `root`, a tree a stranger may have filled with links to elsewhere."""
+    for name, text in files.items():
+        parts = Path(name).parts
+        if not parts or Path(name).is_absolute() or ".." in parts:
+            raise ValueError(f"{name!r} is not a path inside the work directory")
+        folder = root
+        for part in parts[:-1]:
+            folder /= part
+            if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+                raise ValueError(f"{name!r} goes through {part!r}, which is not a directory")
+            folder.mkdir(exist_ok=True)
+        target = folder / parts[-1]
+        if target.is_symlink():
+            target.unlink()
+        target.write_text(text, encoding="utf-8", newline="")
+
+
 def _copied(pairs: list[tuple[Path, str]], scratch: Path) -> list[tuple[Path, str]]:
     copies = []
     for number, (source, target) in enumerate(pairs):
@@ -264,9 +288,9 @@ def _cgroups() -> Iterator[list[str]]:
 
 
 def _run_unshare(cmd: list[str], pairs: list[tuple[Path, str]], env: dict[str, str], timeout: float,
-                 scratch: Path, socket_path: Path | None, discard: bool) -> tuple[int, str, str, float, bool]:
+                 scratch: Path, socket_path: Path | None, discard: bool,
+                 files: dict[str, str] | None = None) -> tuple[int, str, str, float, bool]:
     readonly = _readonly_paths()
-    files = _etc_files()
     ca_env, ca_files = _certificates(readonly)
     writable = []
     for number, (source, target) in enumerate(pairs):
@@ -276,6 +300,8 @@ def _run_unshare(cmd: list[str], pairs: list[tuple[Path, str]], env: dict[str, s
             (upper / "up").mkdir(parents=True)
             (upper / "work").mkdir()
             item["upper"] = str(upper)
+            if target == WORK:
+                _place(files or {}, upper / "up")
         writable.append(item)
     root = scratch / "root"
     root.mkdir()
@@ -285,7 +311,7 @@ def _run_unshare(cmd: list[str], pairs: list[tuple[Path, str]], env: dict[str, s
         full_env |= _proxy_env(f"127.0.0.1:{PROXY_PORT}")
         full_env["JAVA_TOOL_OPTIONS"] += f" {java}"
     spec = {"cmd": cmd, "cwd": WORK, "env": full_env | env, "root": str(root), "readonly": readonly,
-            "files": files | ca_files, "writable": writable, "tmp_size": "2g", "limits": LIMITS,
+            "files": _etc_files() | ca_files, "writable": writable, "tmp_size": "2g", "limits": LIMITS,
             "proxy_socket": str(socket_path) if socket_path else None, "proxy_port": PROXY_PORT}
     with _cgroups() as groups:
         spec["cgroups"] = groups
@@ -444,10 +470,76 @@ def _run_docker(cmd: list[str], pairs: list[tuple[Path, str]], env: dict[str, st
     return result
 
 
+# ---- inside a container already ----
+
+_box_lock = threading.Lock()
+
+
+def _own(tree: Path) -> None:
+    """Hands a tree to the box's user. One it already owns is left alone: its files came out of the box."""
+    if tree.lstat().st_uid != BOX_UID:
+        for folder, _, names in os.walk(tree):
+            for path in [folder, *(os.path.join(folder, name) for name in names)]:
+                os.lchown(path, BOX_UID, BOX_UID)
+
+
+def _sweep() -> None:
+    """Ends what the box's user still runs and removes what it left in the shared temporary directories."""
+    subprocess.run([sys.executable, "-I", "-S", str(HERE / "_enter.py"), "sweep", str(BOX_UID)], check=False)
+    for entry in Path("/proc").glob("[0-9]*"):
+        with suppress(OSError):  # gone, or another program's child
+            if entry.stat().st_uid == BOX_UID:
+                os.waitpid(int(entry.name), 0)
+    for shared in ("/tmp", "/var/tmp", "/dev/shm"):
+        for path in Path(shared).iterdir():
+            if path.lstat().st_uid != BOX_UID:
+                continue
+            if path.is_dir() and not path.is_symlink():
+                remove_tree(path)
+            else:
+                path.unlink()
+
+
+def _run_container(cmd: list[str], pairs: list[tuple[Path, str]], env: dict[str, str], timeout: float,
+                   proxy_port: int | None) -> tuple[int, str, str, float, bool]:
+    places = {WORK: BOX / "work", HOME: BOX / "home"}
+    full_env = _base_env() | {name: os.environ[name] for name in CA_VARIABLES if name in os.environ}
+    full_env |= {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "HOME": str(places[HOME]),
+                 "TMPDIR": str(BOX / "tmp")}
+    if proxy_port:
+        full_env |= _proxy_env(f"127.0.0.1:{proxy_port}")
+    _enter.adopt_orphans()
+    with _box_lock:
+        moved = []
+        try:
+            BOX.mkdir(mode=0o755, exist_ok=True)
+            (BOX / "tmp").mkdir(mode=0o700)
+            os.chown(BOX / "tmp", BOX_UID, BOX_UID)
+            for source, target in pairs:
+                shutil.move(source, places[target])
+                moved.append((source, places[target]))
+                _own(places[target])
+            result = _execute([sys.executable, "-I", "-S", str(HERE / "_enter.py"), "container", json.dumps(LIMITS),
+                               str(BOX_UID), "--", *cmd], timeout, cwd=places[WORK], env=full_env | env)
+        except OSError as e:
+            raise SandboxUnavailable(f"the container sandbox could not be set up: {e}") from None
+        finally:
+            _sweep()
+            for source, place in moved:
+                shutil.move(place, source)
+            remove_tree(BOX / "tmp")
+    if result[0] == 125 and result[2].startswith("container sandbox: "):
+        raise SandboxUnavailable(result[2].strip())
+    return result
+
+
 # ---- choosing and running ----
 
 def _probe(name: str) -> str:
     """Empty when the backend works here, else why not."""
+    if name == "container" and (os.getuid() != 0 or not (Path("/.dockerenv").exists()
+                                                         or Path("/run/.containerenv").exists())):
+        return "this program is not running as root in a container"
     if name == "docker":
         if not shutil.which("docker"):
             return "docker is not installed"
@@ -464,7 +556,7 @@ def _probe(name: str) -> str:
         return "bubblewrap is not installed"
     try:
         with tempfile.TemporaryDirectory(prefix="nonslop-probe-", ignore_cleanup_errors=True) as folder:
-            done = _dispatch(name, ["/bin/sh", "-c", "echo closed"], Path(folder), None, 30, False, {}, None, False, ())
+            done = _dispatch(name, ["/bin/sh", "-c", "echo closed"], Path(folder), None, 30, False, {}, None, False, (), {})
     except (SandboxUnavailable, OSError, KeyError) as e:
         return str(e)
     return "" if done.out == "closed\n" else f"{name} failed: {done.err.strip()[-200:]}"
@@ -474,8 +566,8 @@ def _probe(name: str) -> str:
 def backend() -> str:
     """The backend `run` uses here. Raises SandboxUnavailable, with what to install, when there is none."""
     forced = os.environ.get("NONSLOP_SANDBOX")
-    if forced and forced not in BACKENDS:
-        raise SandboxUnavailable(f"NONSLOP_SANDBOX={forced!r} is not one of {', '.join(BACKENDS)}")
+    if forced and forced not in (*BACKENDS, "container"):
+        raise SandboxUnavailable(f"NONSLOP_SANDBOX={forced!r} is not one of {', '.join(BACKENDS)}, container")
     reasons = []
     for name in [forced] if forced else BACKENDS:
         why = _probe(name)
@@ -486,8 +578,17 @@ def backend() -> str:
                              f"Linux install bubblewrap. ({'; '.join(reasons)})")
 
 
+@contextmanager
+def _served(listener: socket.socket, hosts: tuple[str, ...]) -> Iterator[proxy.Proxy]:
+    with listener:
+        gate = proxy.Proxy(listener, hosts)
+        gate.start()
+        yield gate
+
+
 def _dispatch(name: str, cmd: list[str], workdir: Path, image: str | None, timeout: float, network: bool,
-              env: dict[str, str], home: Path | None, discard: bool, hosts: tuple[str, ...]) -> Result:
+              env: dict[str, str], home: Path | None, discard: bool, hosts: tuple[str, ...],
+              files: dict[str, str]) -> Result:
     refused: set[str] = set()
     with tempfile.TemporaryDirectory(prefix="nonslop-box-", ignore_cleanup_errors=True) as folder:
         scratch = Path(folder)
@@ -496,8 +597,11 @@ def _dispatch(name: str, cmd: list[str], workdir: Path, image: str | None, timeo
             home.mkdir()
         pairs = [(workdir, WORK), (home, HOME)]
         try:
+            overlay = discard and name == "unshare" and _overlay_works()
+            if discard and not overlay:
+                pairs = _copied(pairs, scratch)
+                _place(files, pairs[0][0])
             if name == "docker":
-                pairs = _copied(pairs, scratch) if discard else pairs
                 chosen = image or image_for(workdir)
                 if network:
                     with _docker_network(hosts) as (net, net_env, asked):
@@ -505,18 +609,22 @@ def _dispatch(name: str, cmd: list[str], workdir: Path, image: str | None, timeo
                         refused = asked()
                 else:
                     done = _run_docker(cmd, pairs, env, timeout, scratch, chosen, None, {})
-            else:
-                if discard and not (name == "unshare" and _overlay_works()):
-                    pairs, discard = _copied(pairs, scratch), False
-                runner = functools.partial(_run_unshare, discard=discard) if name == "unshare" else _run_bwrap
+            elif name == "container":
                 if network:
-                    socket_path = scratch / "proxy.sock"
-                    with socket.socket(socket.AF_UNIX) as listener:
-                        listener.bind(str(socket_path))
-                        listener.listen(128)
-                        gate = proxy.Proxy(listener, hosts)
-                        gate.start()
-                        done = runner(cmd, pairs, env, timeout, scratch, socket_path)
+                    with _served(socket.create_server(("127.0.0.1", 0)), hosts) as gate:
+                        done = _run_container(cmd, pairs, env, timeout, gate.listener.getsockname()[1])
+                    refused = gate.refused
+                else:
+                    done = _run_container(cmd, pairs, env, timeout, None)
+            else:
+                runner = (functools.partial(_run_unshare, discard=overlay, files=files) if name == "unshare"
+                          else _run_bwrap)
+                if network:
+                    listener = socket.socket(socket.AF_UNIX)
+                    listener.bind(str(scratch / "proxy.sock"))
+                    listener.listen(128)
+                    with _served(listener, hosts) as gate:
+                        done = runner(cmd, pairs, env, timeout, scratch, scratch / "proxy.sock")
                     refused = gate.refused
                 else:
                     done = runner(cmd, pairs, env, timeout, scratch, None)
@@ -545,7 +653,7 @@ def _overlay_works() -> bool:
 
 def run(cmd: list[str], workdir: Path, *, image: str | None = None, timeout: float = 300, network: bool = False,
         env: dict[str, str] | None = None, home: Path | None = None, discard: bool = False,
-        allow_hosts: tuple[str, ...] = ()) -> Result:
+        allow_hosts: tuple[str, ...] = (), files: dict[str, str] | None = None) -> Result:
     """Runs `cmd` with `workdir` as /work, its current directory. Raises SandboxUnavailable rather than run unboxed.
 
     image       container image (Docker only); default by the project's marker file, or NONSLOP_SANDBOX_IMAGE
@@ -553,6 +661,7 @@ def run(cmd: list[str], workdir: Path, *, image: str | None = None, timeout: flo
     env         added to a clean environment; the caller's own variables are never passed on
     home        a directory kept as the home directory between runs, for caches; default an empty throwaway one
     discard     throw away every change the command makes to `workdir` and `home`
+    files       {relative path: text} to add to or replace in the work directory; only with `discard`
 
     A command that is not found gives code 127, as in a shell; one stopped at `timeout` gives 124 and timed_out.
     """
@@ -561,5 +670,7 @@ def run(cmd: list[str], workdir: Path, *, image: str | None = None, timeout: flo
         raise ValueError("cmd must be a list of strings without NUL characters")
     if workdir == Path("/") or Path.home().resolve().is_relative_to(workdir):
         raise ValueError(f"{workdir} holds the home directory; give the project's own directory")
+    if files and not discard:
+        raise ValueError("files would stay in the work directory; give discard=True")
     return _dispatch(backend(), list(cmd), workdir, image, timeout, network, dict(env or {}),
-                     Path(home).resolve(strict=True) if home else None, discard, proxy.REGISTRIES + tuple(allow_hosts))
+                     Path(home).resolve(strict=True) if home else None, discard, proxy.REGISTRIES + tuple(allow_hosts), files or {})

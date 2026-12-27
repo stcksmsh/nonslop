@@ -4,7 +4,7 @@ Uses the standard library and raw system calls, so it needs no helper program an
 fd once the box is closed, or the reason it could not close it; the command never starts in the second case.
 
 Also runs inside bubblewrap as `_enter.py inside <limits> <port or -> -- <cmd...>` to set the limits there and to reach
-the download proxy.
+the download proxy, and in a container that allows no namespaces as `_enter.py container <limits> <uid> -- <cmd...>`.
 """
 import ctypes
 import json
@@ -26,6 +26,7 @@ MS_NOSUID, MS_NODEV, MS_NOEXEC, MS_BIND, MS_REC, MS_PRIVATE = 2, 4, 8, 4096, 163
 MNT_DETACH = 2
 RDONLY, NOSUID, NODEV = 1, 2, 4
 PR_SET_PDEATHSIG, PR_CAPBSET_DROP, PR_SET_NO_NEW_PRIVS, PR_SET_SECCOMP = 1, 24, 38, 22
+PR_SET_CHILD_SUBREAPER = 36
 PIVOT_ROOT = {"x86_64": 155, "aarch64": 41}
 MOUNT_SETATTR = 442  # same number on every architecture
 
@@ -291,7 +292,38 @@ def first_process(spec: dict, status_fd: int) -> None:
             os._exit(exit_code(status))
 
 
+def adopt_orphans() -> None:
+    """Processes whose parent died become this one's, to be reaped. Many containers have no init that does it."""
+    LIBC.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0)
+
+
+def become(uid: int) -> None:
+    os.setgroups([])
+    os.setresgid(uid, uid, uid)
+    os.setresuid(uid, uid, uid)
+
+
+def in_container(limits: dict[str, int], uid: int, cmd: list[str]) -> None:
+    try:
+        for cap in range(64):
+            LIBC.prctl(PR_CAPBSET_DROP, cap, 0, 0, 0)
+        become(uid)
+        set_limits(limits)
+        drop_rights(seccomp_filter(os.uname().machine))
+    except (OSError, KeyError) as e:
+        os.write(2, f"container sandbox: could not be closed: {e}".encode())
+        os._exit(125)
+    execute(cmd, os.getcwd(), dict(os.environ))
+
+
 def main() -> None:
+    if sys.argv[1] == "container":
+        in_container(json.loads(sys.argv[2]), int(sys.argv[3]), sys.argv[5:])
+    if sys.argv[1] == "sweep":
+        become(int(sys.argv[2]))
+        with suppress(ProcessLookupError):  # nothing was left running
+            os.kill(-1, signal.SIGKILL)  # everything this user may signal, in one step a fork bomb cannot outrun
+        os._exit(0)
     if sys.argv[1] == "inside":
         write("/proc/self/oom_score_adj", "1000")
         set_limits(json.loads(sys.argv[2]))
