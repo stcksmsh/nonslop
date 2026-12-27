@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """The marked copies of source files that show whether a proof really ran the changed code, with the real toolchains."""
+import importlib
 import shutil
 import subprocess
 import sys
@@ -8,7 +9,8 @@ from pathlib import Path
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parent.parent / "plugin/tools/prove")]
 
 import harness
-import prove_trace
+
+prove_trace = importlib.import_module("prove_trace")
 
 SIGN = "prove0testsign"
 passed = failed = 0

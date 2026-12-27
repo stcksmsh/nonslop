@@ -157,7 +157,8 @@ def _execute(argv: list[str], timeout: float, on_timeout: Callable[[], None] | N
     # An ended pipe, not /dev/null: that would hand the box an open file of the machine's own device.
     proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             start_new_session=True, **popen)
-    proc.stdin.close()
+    if proc.stdin:
+        proc.stdin.close()
     _running[proc.pid] = on_timeout
     out, err = _Capture(proc.stdout), _Capture(proc.stderr)
     timed_out = False
@@ -376,17 +377,17 @@ def _strip_setid(tree: Path) -> None:
             os.chmod(name, there.st_mode & 0o1777)
 
 
-def _disarm(path: Path) -> None:
+def _rename_git(path: Path) -> None:
     """Gives a .git a name that git does not look for. Renamed, not deleted: it may hold somebody's work."""
     path.rename(path.with_name(f"{path.name}.made-in-sandbox-{uuid.uuid4().hex[:6]}"))
 
 
-def _disarm_new(tree: Path, known: Callable[[Path, os.stat_result], bool]) -> list[str]:
-    """Disarms every .git in `tree` that is not known. Returns their paths."""
+def _rename_new_git(tree: Path, known: Callable[[Path, os.stat_result], bool]) -> list[str]:
+    """Renames every .git in `tree` that is not known. Returns their paths."""
     new = [Path(name) for name, there in _everything(tree)
            if os.path.basename(name).lower() == ".git" and not known(Path(name), there)]
     for path in reversed(new):  # one inside another first
-        _disarm(path)
+        _rename_git(path)
     return [os.path.relpath(path, tree) for path in new]
 
 
@@ -568,7 +569,8 @@ def _docker_name() -> Iterator[str]:
     try:
         yield name
     finally:
-        remover.stdin.close()
+        if remover.stdin:
+            remover.stdin.close()
         with suppress(subprocess.TimeoutExpired):  # it goes on by itself
             remover.wait(60)
 
@@ -764,7 +766,7 @@ def _run_container(job: _Job, proxy_port: int | None) -> tuple[int, str, str, fl
                 _sweep()
                 if ran and job.guard_git:
                     replaced = {places[WORK] / path.relative_to(work) for path, _ in aside}
-                    job.disarmed += _disarm_new(places[WORK], lambda path, _: path in replaced or path.is_symlink())
+                    job.disarmed += _rename_new_git(places[WORK], lambda path, _: path in replaced or path.is_symlink())
                 for source, place, owners in moved:
                     _give_back(place, owners, ran)
                     shutil.move(place, source)
@@ -891,10 +893,10 @@ def _dispatch(name: str, cmd: list[str], workdir: Path, image: str | None, timeo
                     _strip_setid(kept_home)
             if guard_git:
                 if name != "container":  # there the real ones were never in the box
-                    job.disarmed += _disarm_new(workdir, lambda _, there: (there.st_dev, there.st_ino) in known_git)
+                    job.disarmed += _rename_new_git(workdir, lambda _, there: (there.st_dev, there.st_ino) in known_git)
                 for path, target in links.items():
                     if os.path.lexists(path) and not (path.is_symlink() and os.readlink(path) == target):
-                        _disarm(path)
+                        _rename_git(path)
                     if not os.path.lexists(path) and path.parent.resolve() == path.parent and path.parent.is_dir():
                         path.symlink_to(target)
                 if job.disarmed:

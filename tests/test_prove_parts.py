@@ -9,6 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest import mock
 
 from harness import PLUGIN, run
@@ -296,7 +297,7 @@ def pulls(work: Path) -> None:
         os.environ.update(kept)
 
 
-def stopping(target: prove_target.Target, comments: Path) -> None:
+def stopping(target: Any, comments: Path) -> None:
     """The whole command with --post, its review played, on a pull request without a comment of ours."""
     for name, why, code, posted in (("a review stopped with Ctrl-C is not posted", "it was stopped", 130, 0),
                                     ("one that ran into a limit is, when nothing better is there", "the spending limit", 1, 1),
@@ -342,7 +343,7 @@ def stacks(work: Path) -> None:
     check("a project without a manifest installs nothing", found == [], found)
 
 
-def finding(number: int, text: str) -> dict:
+def finding(number: int, text: str) -> dict[str, Any]:
     return {"id": f"{number}", "title": f"Bug {number}", "severity": "high", "file": "a.py", "line": 1, "why": "Because.",
             "proof": {"files": {"p.py": text}, "command": ["python3", "p.py"], "output_head": "NONSLOP-BUG: x",
                       "output_base": "NONSLOP-OK: y", "status": "proven", "result": "proven", "reason": ""}}
@@ -362,9 +363,11 @@ def live(page: str) -> str:
 def names(work: Path) -> None:
     """Every text of a report that a project or a model can choose, with everything in it that GitHub acts on."""
     bad = "a\n\n@octocat `<img src=x> #1 ```\n</details> [y](http://z.example) .py\n@octocat"
-    one = finding(1, "x") | {"file": bad, "title": bad, "why": bad, "fix": bad}
+    one = finding(1, "x")
+    one.update(file=bad, title=bad, why=bad, fix=bad)
     one["proof"] |= {"files": {bad: bad, "`": "x"}, "command": ["sh", bad], "output_head": f"NONSLOP-BUG {bad}", "reason": bad}
-    weak = finding(2, "x") | {"file": bad}
+    weak = finding(2, "x")
+    weak["file"] = bad
     weak["proof"] |= {"result": "unproven", "reason": bad}
     whole = report([one, weak]) | {"complete": False, "stopped": bad, "notes": [bad], "sandbox": bad}
     whole["target"] |= {"label": bad, "pull": {"host": "github.com", "owner": "o", "repo": "r", "head": "b" * 40}}

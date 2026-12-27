@@ -114,8 +114,9 @@ def _parse(stdout: str) -> dict:
 
 
 def _price(value: object) -> float | None:
-    known = isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
-    return float(value) if known else None
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or value < 0:
+        return None
+    return float(value)
 
 
 def _answer(reply: dict) -> Answer:

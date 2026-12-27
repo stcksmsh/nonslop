@@ -13,6 +13,7 @@ import time
 from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
+from unittest import mock
 
 from harness import PLUGIN, run
 
@@ -177,10 +178,8 @@ def host_is_safe(name: str, work: Path) -> None:
     (private / "program").write_text("shown")
     if name != "docker":  # which shows none of the machine's own directories
         work.chmod(0o711)  # the "container" backend has no view of its own, so its user must get past this one
-        usual = sandbox.SYSTEM_PATHS
-        sandbox.SYSTEM_PATHS = (*usual, str(private))
-        done = shell(f"cat {private}/program {private}/token; ls -A {private}/keys; echo x > {private}/token")
-        sandbox.SYSTEM_PATHS = usual
+        with mock.patch.object(sandbox, "SYSTEM_PATHS", (*sandbox.SYSTEM_PATHS, str(private))):
+            done = shell(f"cat {private}/program {private}/token; ls -A {private}/keys; echo x > {private}/token")
         check(f"{name}: a toolchain's private files are hidden", done.out == "shown" and done.code != 0, done)
 
 
@@ -215,10 +214,8 @@ def watched_limits(name: str, work: Path) -> None:
     project.mkdir()
     (project / "hog.py").write_text(HOG)
     (project / "bomb.py").write_text(BOMB)
-    usual, groups = dict(sandbox.LIMITS), sandbox.CGROUPS
-    sandbox.CGROUPS = work / "no-groups"
-    sandbox.LIMITS.update(processes=80, memory=300 << 20)
-    try:
+    with (mock.patch.object(sandbox, "CGROUPS", work / "no-groups"),
+          mock.patch.dict(sandbox.LIMITS, processes=80, memory=300 << 20)):
         done = sandbox.run(["true"], project)
         check(f"{name}: without control groups, the result says which limits are only watched",
               done.code == 0 and "memory and processes" in done.notes[0] and "CPU" in done.notes[1], done)
@@ -233,9 +230,6 @@ def watched_limits(name: str, work: Path) -> None:
         check(f"{name}: there a process bomb is stopped", "UNLIMITED" not in done.out, done)
         done = sandbox.run(["sh", "-c", "kill -9 1; kill -STOP 1; cat /proc/1/environ && echo READ; echo alive"], project)
         check(f"{name}: and the watching process is out of reach", done.out == "alive\n", done)
-    finally:
-        sandbox.LIMITS.update(usual)
-        sandbox.CGROUPS = groups
 
 
 def docker_leaves_nothing(work: Path) -> None:
