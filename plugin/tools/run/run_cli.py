@@ -38,6 +38,7 @@ from gates import ending_signals
 from nonslop_config import ConfigError, load_config, main_root, read_json
 from run_model import Caller, Job, OverBudget, contract, end_leftovers, models, program_missing
 from run_project import Project, Stop, open_project
+from run_publish import merge_refusal
 
 BUDGET = 10.0
 USAGE = (__doc__ or "").split("\n\n")[1]
@@ -200,12 +201,13 @@ def again(args: argparse.Namespace) -> tuple[run_state.Run, Callable[[], Job]]:
 
     def ready() -> Job:
         run.data = read_json(run.folder / "state.json")  # another process may have worked on it until just now
-        options = run.data["options"]
+        options = dict(run.data["options"])  # what is refused below is not remembered either
         options |= {key: value for key, value in (("budget", args.budget), ("pr", args.pr), ("merge", args.merge)) if value}
         options["models"] = [*options["models"], *args.model]
         project = open_project(Path.cwd(), run.data["base"], options["checks"])
         os.chdir(project.main)
         allowed(project, options)
+        run.data["options"] = options
         job = Job(project, run, Caller(run, models(options["models"]), options["budget"], say), say)
         say(f"Going on with {run.id}: {run.data['title']}")
         if stopped := end_leftovers(run.mark):
@@ -238,6 +240,8 @@ def allowed(project: Project, options: dict) -> None:
     """Whether --pr and --merge can and may be done here; said before the money is spent."""
     if not (options["pr"] or options["merge"]):
         return
+    if options["merge"] and (why := merge_refusal(project)):
+        raise Stop(why)
     if not project.base_ref.startswith("origin/"):
         if options["pr"]:
             raise Stop(f"--pr needs `{project.base}` on origin as it is here: push it first, or leave --pr out")
@@ -246,9 +250,6 @@ def allowed(project: Project, options: dict) -> None:
         raise Stop(f"--pr and --merge work with GitHub, and origin is {elsewhere}. Leave them out and push the branch yourself")
     if shutil.which("gh") is None:
         raise Stop("--pr and --merge take GitHub's `gh` program, which is not installed")
-    policy = project.judged_by.get("merge", {}).get("coordinator", "auto")
-    if options["merge"] and policy == "ask" and os.environ.get("CLAUDECODE"):
-        raise Stop('this project leaves merging to its owner ([merge] coordinator = "ask"): use --pr')
 
 
 # ---------------------------------------------------------------- the run itself

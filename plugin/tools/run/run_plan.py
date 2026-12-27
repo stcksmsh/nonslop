@@ -18,6 +18,7 @@ from guard import is_secret
 from nonslop_config import git_out
 from run_model import Job
 from run_project import NeedsPerson, Stop
+from run_words import plain
 from run_state import slug
 
 sys.path.insert(1, str(slices.SLOP.parent))
@@ -45,8 +46,9 @@ def plan(job: Job, index: int) -> None:
     """Add the slices of request `index` to the run. NeedsPerson when the owner has to say something first."""
     request = job.run.data["requests"][index]
     if request.get("outside") and not request.get("outside_ok"):
-        raise NeedsPerson("outside", f"{request['source']} was written by {request['outside']}, who does not belong to this "
-                          "repository. Its text would go to a model that edits files here. Work on it?", ["yes", "no"])
+        who = "who does not belong to this repository" if request.get("issue") else "in another repository than this one"
+        raise NeedsPerson("outside", f"{request['source']} was written by {request['outside']}, {who}. Its text would "
+                                     "go to a model that edits files here. Work on it?", ["yes", "no"])
     if is_brief(request["text"]):
         fields = [from_brief(job, request["text"])]
     else:
@@ -197,7 +199,7 @@ def checked(job: Job, changes: list[dict], files: list[str]) -> tuple[list[dict]
 
 
 def one_checked(job: Job, raw: dict, files: list[str]) -> tuple[dict, list[str]]:
-    title = tidy_subject(raw["title"])
+    title = tidy_subject(plain(raw["title"]))
     wrong = [f"title: {why}"] if (why := slices.commit_problem(title, "", "", subject_max(job), False)) else []
     scope = []
     for given in [*raw["files"], *raw.get("gate_files", [])]:

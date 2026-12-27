@@ -5,7 +5,8 @@
 The script is {role: [entry, ...]}; a call takes the first entry of its role that was not used yet and whose `for`, if
 it has one, is in the prompt. An entry may hold: `answer` (the structured output), `files` {path: text} written to the
 working directory, `cost`, `turns`, `stop` (an error subtype), `fail` (text on standard error, no answer), `sleep`,
-`kill` (ends the asking process as `kill -9` does), `repeat` (is never used up).
+`kill` (ends the asking process as `kill -9` does), `push` (a clone whose main branch is pushed meanwhile), `repeat`
+(is never used up). A `cost` of None is an answer that does not say what it cost.
 """
 import json
 import os
@@ -17,7 +18,7 @@ from pathlib import Path
 
 import harness
 
-ROOT =Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent
 RUN = ROOT / "plugin" / "tools" / "run"
 ROLES = (("You plan one request", "planner"), ("You make one change", "builder"), ("Make the change below", "plain"),
          ("/nonslop:coordinator", "workflow"))
@@ -54,7 +55,7 @@ def ask(prompt, *, cwd, tools, schema=None, max_turns=30, model=None, max_usd=No
     if not out:
         raise ModelError(f"the model program failed with code {done.returncode}: {err}")
     reply = json.loads(out)
-    answer = SimpleNamespace(data=reply.get("structured_output"), cost_usd=reply["total_cost_usd"], input_tokens=1,
+    answer = SimpleNamespace(data=reply.get("structured_output"), cost_usd=reply["total_cost_usd"] or 0.0, input_tokens=1,
                              output_tokens=1, turns=reply["num_turns"])
     if reply["is_error"]:
         raise ModelError({"error_max_turns": f"it used all {max_turns} turns",
@@ -84,6 +85,8 @@ def main() -> int:
     for path, text in entry.get("files", {}).items():
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         Path(path).write_text(text)
+    if "push" in entry:
+        subprocess.run(["git", "push", "-q", "origin", "main"], cwd=entry["push"], check=True)
     time.sleep(entry.get("sleep", 0))
     if entry.get("kill"):
         os.kill(os.getppid(), signal.SIGKILL)

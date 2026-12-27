@@ -15,10 +15,10 @@ import slice_cli
 import slices
 from run_build import SMALL_TRIES, failed, fresh_tree, land, leave_tree, log_messages, merge_message, record_of
 from run_model import Job
+from run_pack import only_text
 from run_project import NeedsPerson, Stop
 
 REVIEW_TURNS = 30
-PROSE = (".md", ".rst", ".txt")
 
 
 class Gone(Exception):
@@ -176,7 +176,7 @@ def review_prompt(job: Job, item: dict, head: str, last: str) -> tuple[str, bool
     return run_roles.review_prompt(
         brief=brief, head=head, base=project.base_ref, checks=checks, message=run_pack.cut(log_messages(job, head), 6000),
         diff=diff, left_out=left_out, extra=item.get("extra", []), earlier=item.get("findings", []), last=last,
-        rules=project.rules()), all(Path(path).suffix.lower() in PROSE for path in paths)
+        rules=project.rules()), only_text(paths)
 
 
 def again_with(item: dict, said: str) -> None:

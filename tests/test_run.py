@@ -4,13 +4,21 @@ builder and when it gets a fuller context, the questions a run asks, its budget 
 Run: python3 tests/test_run.py
 """
 import json
+import re
 import shutil
 import sys
 from pathlib import Path
 
-from run_fake import BAD, BASE, GOOD, Case, builds, change, check, finding, git, plans, repo, reviews, run_tests
+from run_fake import BAD, BASE, GOOD, ROOT, Case, builds, change, check, finding, git, plans, repo, reviews, run_tests
+
+sys.path[:0] = [str(ROOT / "plugin" / "tools" / "run"), str(ROOT / "plugin" / "scripts")]
+import run_judge  # noqa: E402
+from run_publish import plain  # noqa: E402
 
 BRANCH = "nonslop/add-a-shout-function"
+# What GitHub may take for "close this issue", read as widely as it can be.
+CLOSING = re.compile(r"\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\b(\W|<!--.*?-->|\[\w+\]\()*(#\d|&#35;|GH-\d|[\w.-]+/[\w.-]+#\d|http|\w*\.?github)",
+                     re.IGNORECASE)
 
 
 def seen(case: Case) -> list[str]:
@@ -326,6 +334,86 @@ def test_merge_here(work: Path) -> None:
     check("... and never writes over what the owner has not committed", out.returncode == 1
           and (case.repo / "greet.py").read_text() == "# my own edit\n" and "could not be merged" in out.stdout,
           out.stdout + out.stderr)
+
+
+def test_checks_add_up(work: Path) -> None:
+    """A config that happens to use the branch prefix of projects without one is a config all the same."""
+    for prefix in ("nonslop/", "claude/"):
+        config = (f"[done]\nbranch_prefix = '{prefix}'\n[commands]\ntest = 'python3 -m unittest discover'\ncheck1 = 'git --version'\n"
+                  "[verify]\nrun = ['test', 'check1']\n[docs]\ncheck = false\n")
+        case = Case(work / prefix.strip("/"), {"planner": [plans()], "builder": [builds()], "reviewer": [reviews()]},
+                    files={**BASE, ".nonslop.toml": config})
+        out = case.run("--check", "git status", "add a shout function")
+        check(f"--check comes on top of the gates of a project whose branches start with {prefix}", out.returncode == 0 and
+              "checks: python3 -m unittest discover; git --version; git status" in out.stdout, out.stdout + out.stderr)
+
+
+def test_merge_is_the_owners(work: Path) -> None:
+    config = ("[commands]\ntest = 'python3 -m unittest discover'\n[verify]\nrun = ['test']\n[merge]\ncoordinator = 'ask'\n"
+              "[docs]\ncheck = false\n")
+    case = Case(work, {"planner": [plans()], "builder": [builds()], "reviewer": [reviews()]}, files={**BASE, ".nonslop.toml": config})
+    first = git(case.repo, "rev-parse", "main")
+    for who, more in (("a session", {"CLAUDECODE": "1"}), ("a script", {})):
+        case.env |= more
+        out = case.run("--merge", "add a shout function")
+        check(f"where merging is the owner's, {who} cannot merge on this machine either", out.returncode == 1
+              and "owner" in out.stderr and not case.calls(), out.stdout + out.stderr)
+        case.env.pop("CLAUDECODE", None)
+    out = case.run("add a shout function")
+    refused = case.run("--resume", "--merge")
+    check("... nor later on a resume", refused.returncode == 1 and "owner" in refused.stdout + refused.stderr
+          and git(case.repo, "rev-parse", "main") == first, refused.stdout + refused.stderr)
+    out = case.run("--resume")
+    check("... and a refused --merge is not remembered", out.returncode == 0 and git(case.repo, "rev-parse", "main") == first,
+          out.stdout + out.stderr)
+
+
+def test_other_remote(work: Path) -> None:
+    case = Case(work, {"planner": [plans()], "builder": [builds()], "reviewer": [reviews()]})
+    git(case.repo, "remote", "add", "upstream", "https://github.com/me/it.git")
+    out = case.run("--merge", "add a shout function")
+    check("--merge with a remote of another name stops instead of merging here", out.returncode == 1 and "upstream" in out.stderr
+          and git(case.repo, "rev-list", "--count", "main") == "1" and not case.calls(), out.stdout + out.stderr)
+
+
+def test_references(_work: Path) -> None:
+    kept = ("mail me@example.com about it", "prefix #5", "the colour #333", "see #12", "a fixed width of 3", "`@` alone")
+    for text in kept:
+        check(f"left as it is: {text}", plain(text) == text, plain(text))
+    for number, text in enumerate((
+            "Closes #99", "closes #99.", "FIXES: #99", "Fixed #99", "fix #99", "close #99", "closed: #99", "resolve #99", "Resolves #99",
+            "resolved   #99", "Fixes GH-99", "fixes gh-99", "Fixes me/it#99", "Closes: Me/It.js#99", "Fixes\n#99", "**Fixes** #99", "Fixes `#99`",
+            "Fixes [#99](https://github.com/me/it/issues/99)", "Resolves https://github.com/me/it/issues/99",
+            "Resolves <https://github.com/me/it/issues/99>", "closes http://www.github.com/me/it/issues/99#issuecomment-1",
+            "Closes github.com/me/it/pull/99", "Fixes [it](https://github.com/me/it/issues/99)", "Fixes &#35;99", "Fixes <!-- x --> #99",
+            "It fixes (#99)", "Fixes\u00a0#99", "Fixes \u200b#99", "Closes #1, closes #99")):
+        out = plain(text)
+        check(f"closes nothing, number {number}: {text!r}", not CLOSING.search(out) and "99" in out, out)
+    for text in ("ask @someone", "(@someone)", "@someone: look", "cc @org/team", "&#64;someone", "@@someone", "`@someone`", "a/@someone"):
+        out = plain(text)
+        check(f"calls nobody: {text!r}", "@" not in out and "&#64;" not in out and ("someone" in out or "org/team" in out), out)
+
+
+def test_stop_keeps_the_work(work: Path) -> None:
+    case = Case(work, {"planner": [plans()], "builder": [builds({"greet.py": f"# try {n}\n"}, stop="error_max_turns") for n in range(4)]})
+    out = case.run("add a shout function")
+    trees = [path for path in case.repo.glob(".claude/worktrees/run-*")]
+    check("the question says where the edits of the last try are", out.returncode == 1 and len(trees) == 1
+          and str(trees[0]) in out.stdout, out.stdout + out.stderr)
+    out = case.run("--answer", "stop")
+    check("stop keeps edits that no commit holds, and says where", len(trees) == 1 and trees[0].is_dir()
+          and (trees[0] / "greet.py").read_text() == "# try 3\n" and str(trees[0]) in out.stdout, out.stdout + out.stderr)
+    case.run("--resume")
+    check("... and a later resume leaves them alone", trees[0].is_dir())
+
+
+def test_prose(_work: Path) -> None:
+    for path, text in (("README.md", True), ("docs/a.rst", True), ("LICENSE.txt", True), ("requirements.txt", False),
+                       ("CMakeLists.txt", False), ("src/CMakeLists.txt", False), ("requirements-dev.txt", False),
+                       ("constraints.txt", False), ("data/words.txt", False), ("robots.txt", False), ("greet.py", False)):
+        check(f"{path} is {'only text' if text else 'more than text'}", run_judge.only_text([path]) is text)
+    check("a change of nothing is not a change of text", not run_judge.only_text([]))
+    check("one file of code makes it a change of code", not run_judge.only_text(["README.md", "greet.py"]))
 
 
 def test_no_program(work: Path) -> None:

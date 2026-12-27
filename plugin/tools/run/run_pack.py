@@ -14,6 +14,9 @@ from pathlib import Path
 from guard import is_secret
 from nonslop_config import git_out
 
+# A .txt is as often read by a program (requirements.txt, CMakeLists.txt, word lists) as by a person.
+TEXTS = re.compile(r"(^|/)([^/]+\.(md|rst)|(readme|changelog|changes|license|licence|copying|notice|authors|contributors|news"
+                   r"|history|todo)\.txt)$", re.IGNORECASE)
 CONVENTION_FILES = ("CLAUDE.md", "AGENTS.md", "CONTRIBUTING.md", ".github/CONTRIBUTING.md")
 MAX_FILE_BYTES = 400_000
 MAX_TERMS = 24
@@ -35,6 +38,11 @@ DEFINITION = re.compile(
     r"|(?:const|let|var)\s+\w+\s*=\s*(?:async\s*)?(?:\([^)]*\)|\w+)\s*=>"
     r"|[\w<>\[\],.?*&: ]+\s+[*&]?\w+\s*\([^;]*\)\s*(?:const\s*)?(?:throws\s+[\w, ]+)?(?::\s*[^{;=]+)?\{\s*$)")
 NOT_DEFINITION = re.compile(r"^\s*(?:if|for|while|switch|return|else|catch|do|try|throw|new|await)\b")
+
+
+def only_text(paths: list[str]) -> bool:
+    """Whether only people read what was changed."""
+    return bool(paths) and all(TEXTS.search(path) for path in paths)
 
 
 def is_test(path: str) -> bool:

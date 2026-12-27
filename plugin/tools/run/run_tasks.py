@@ -16,12 +16,12 @@ import run_input
 import run_tree
 from done_check import non_github_origin
 from nonslop_config import git_out
-from run_pack import is_test
+from run_pack import is_test, only_text
 from run_project import Stop, other_tool
 
 BOOKKEEPING = re.compile(r"^\W*(chore|bump|release|prepare release|changelog)\b|\b(state file|handover)\b|^v?\d+\.\d+\.\d+\b",
                          re.IGNORECASE)
-NOT_CODE = re.compile(r"\.(md|rst|txt|adoc|png|jpe?g|gif|svg)$|(^|/)(LICENSE|NOTICE|CODEOWNERS|\.gitignore)$", re.IGNORECASE)
+NOT_CODE = re.compile(r"\.(adoc|png|jpe?g|gif|svg)$|(^|/)(LICENSE|NOTICE|CODEOWNERS|\.gitignore)$", re.IGNORECASE)
 RUNNABLE = re.compile(r"(^|/)(test_[^/]*|[^/]*(_test|\.test|\.spec|_spec|Test|Tests|IT))\.\w+$")
 CLOSES = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+#(\d+)\b", re.IGNORECASE)
 # Written after the work, about the work: no owner's request holds them.
@@ -107,7 +107,7 @@ def unusable(main: Path, ref: str, change: dict) -> str:
     paths = run_tree.changed_paths(main, f"{commit}^1", commit)
     if not any(is_test(path) for path in paths):
         return "it changed no test"
-    if all(is_test(path) or NOT_CODE.search(path) for path in paths):
+    if all(is_test(path) or only_text([path]) or NOT_CODE.search(path) for path in paths):
         return "it changed no code"
     return ""
 

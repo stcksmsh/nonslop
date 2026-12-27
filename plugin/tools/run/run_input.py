@@ -58,21 +58,34 @@ def ask_github(main: Path, path: str) -> dict | list:
 
 def issue(main: Path, repo: str, number: int) -> dict:
     """An issue with what the project's own people said under it. Anyone can write one, so who did is kept: a
-    stranger's text is only worked on after the owner agreed."""
+    stranger's text is only worked on after the owner agreed. Who belongs to another repository (`repo`) says nothing
+    about this one, and an issue there is not this change's to close."""
+    if repo and is_here(main, repo):
+        repo = ""
     where = f"repos/{repo or '{owner}/{repo}'}/issues/{number}"
     found = ask_github(main, where)
     if not isinstance(found, dict) or "title" not in found:
         raise Stop(f"GitHub has no issue {number}")
     if found.get("pull_request"):
         raise Stop(f"#{number} is a pull request, not an issue")
-    said = ask_github(main, f"{where}/comments?per_page={COMMENTS}") if found.get("comments") else []
+    said = ask_github(main, f"{where}/comments?per_page={COMMENTS}") if found.get("comments") and not repo else []
     inside = [f"Comment by {entry['user']['login']}:\n{entry['body']}" for entry in said
               if isinstance(entry, dict) and entry.get("author_association") in INSIDERS]
     name = f"{repo}#{number}" if repo else f"#{number}"
-    out = {"text": "\n\n".join([found["title"], found.get("body") or "", *inside]).strip(), "source": f"issue {name}",
-           "issue": name}
-    if found.get("author_association") not in INSIDERS:
+    out = {"text": "\n\n".join([found["title"], found.get("body") or "", *inside]).strip(), "source": f"issue {name}"}
+    if not repo:
+        out["issue"] = name
+    if repo or found.get("author_association") not in INSIDERS:
         out["outside"] = (found.get("user") or {}).get("login", "someone")
     if found.get("state") == "closed":
         out["note"] = f"issue {name} is closed already"
     return out
+
+
+def is_here(main: Path, repo: str) -> bool:
+    """Whether `repo` is the one worked on, by the name GitHub has for it now. Not when that cannot be told."""
+    try:
+        here = ask_github(main, "repos/{owner}/{repo}")
+    except Stop:
+        return False
+    return isinstance(here, dict) and str(here.get("full_name", "")).lower() == repo.lower()

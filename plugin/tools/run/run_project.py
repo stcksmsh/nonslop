@@ -5,6 +5,7 @@ same checks with a config made here: the test commands its own files name.
 """
 
 import importlib
+import itertools
 import json
 import re
 import shutil
@@ -127,7 +128,7 @@ def open_project(cwd: Path, base: str | None = None, checks: list[str] | None = 
         rules_ref = base_ref
     trusted, optional = judge_config(main, config, loaded is not None, rules_ref, base_ref)
     if checks:
-        trusted = with_checks(config if trusted is None else trusted, checks)
+        trusted = with_checks(config if trusted is None else trusted, checks, guessed=loaded is None)
     if trusted is not None and (error := config_error(trusted)):
         raise Stop(f".nonslop.toml: {error}" if loaded else error)
     project = Project(main, config, trusted, loaded is not None, remote, base, base_ref, rules_ref,
@@ -205,13 +206,15 @@ def judge_config(main: Path, config: dict, wired: bool, rules_ref: str, base_ref
         raise Stop(f"{rules_ref}:.nonslop.toml: {error}") from None
 
 
-def with_checks(config: dict, checks: list[str]) -> dict:
-    """`--check` adds gates; it never replaces the ones a project has set. In a project without config the owner's
-    command stands in for the ones that were guessed."""
-    named = {f"check{number}": command for number, command in enumerate(checks, 1)}
+def with_checks(config: dict, checks: list[str], guessed: bool = False) -> dict:
+    """`--check` adds gates; it never replaces the ones a project has set. Only where the gates were `guessed`, in a
+    project without config, does the owner's command stand in for them."""
+    commands = {} if guessed else config.get("commands", {})
+    free = (name for number in itertools.count(1) if (name := f"check{number}") not in commands)
+    named = dict(zip(free, checks, strict=False))
     verify = config.get("verify", {})
     before = verify.get("run") or config.get("done", {}).get("run", [])
-    if config.get("done", {}).get("branch_prefix") == PLAIN_PREFIX and "commands" in config:
+    if guessed:
         before = []
     return {**config, "commands": {**config.get("commands", {}), **named}, "verify": {**verify, "run": [*before, *named]}}
 

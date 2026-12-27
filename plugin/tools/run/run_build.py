@@ -21,6 +21,7 @@ from guard import is_secret
 from nonslop_config import attribution_lines, git_out
 from run_model import Job
 from run_project import NeedsPerson, Stop
+from run_words import plain
 
 EDIT = ["Read", "Edit", "Write", "Grep", "Glob"]
 SMALL_TRIES, FULL_TRIES = 2, 2     # failures with a small context, then with a full one and the better model
@@ -69,10 +70,25 @@ def fresh_tree(job: Job, item: dict, at: str) -> Path:
 def kept_tree(job: Job, item: dict, at: str) -> Path:
     """The slice's worktree with the edits of its last try, or a new one when it cannot be trusted."""
     path = Path(item.get("tree") or "/nowhere")
-    if item.get("unsafe") or not path.is_dir() or run_tree.commit_of(path, "HEAD") != at:
+    if item.get("unsafe") or not path.is_dir():
+        return fresh_tree(job, item, at)
+    if run_tree.commit_of(path, "HEAD") != at:
+        if holds_work(job, item):
+            job.say(f"  the branch has moved, so this starts from it; the edits made before are kept in {path}")
+            item["tree"] = ""
         return fresh_tree(job, item, at)
     run_tree.unlock(path)
     return path
+
+
+def holds_work(job: Job, item: dict) -> bool:
+    """Whether the slice's worktree has edits or a commit that no branch has."""
+    tree, main = Path(item.get("tree") or "/nowhere"), job.project.main
+    if not tree.is_dir():
+        return False
+    head = run_tree.commit_of(tree, "HEAD")
+    known = (run_tree.tip(main, item["branch"]), job.project.base_ref)
+    return bool(run_tree.changes(tree)) or not any(ref and run_tree.contains(main, ref, head) for ref in known)
 
 
 def leave_tree(job: Job, item: dict) -> None:
@@ -174,7 +190,10 @@ def stuck(job: Job, item: dict) -> NeedsPerson:
     gate = item.get("gate", "")
     if gate and run_checks.run_on_base(job, [gate])[gate]:
         text += f" The check `{gate}` also fails on {job.project.base_ref} without this change."
-    where = f" What there is so far is on `{item['branch']}`." if run_tree.tip(job.project.main, item["branch"]) else ""
+    places = [f"on `{item['branch']}`"] if run_tree.tip(job.project.main, item["branch"]) else []
+    if holds_work(job, item):
+        places.append(f"in {item['tree']}, not committed")
+    where = f" What there is so far is {' and '.join(places)}." if places else ""
     return NeedsPerson("stuck", f"{text}{where} Say what to do differently, or stop.")
 
 
@@ -334,21 +353,21 @@ def docs_trailers(said: list[str]) -> list[str]:
     for entry in said:
         doc, _, reason = " ".join(entry.split()).strip("`").partition(":")
         if run_plan.clean_path(doc) and len(reason.split()) >= 3:
-            out.append(f"Docs-unchanged: {run_plan.clean_path(doc)}: {reason.strip()}")
+            out.append(f"Docs-unchanged: {run_plan.clean_path(doc)}: {plain(reason.strip())}")
     return out
 
 
 def message(job: Job, item: dict, answer: dict, trailers: list[str]) -> str:
     """A commit message the project's own rules accept: what is only a slip in form is put right here, for free."""
     _, most, need_body = slices.commit_settings(job.project.judged_by)
-    subject = run_plan.tidy_subject(answer.get("subject", ""))
+    subject = run_plan.tidy_subject(plain(answer.get("subject", "")))
     if attribution_lines(subject) or slices.commit_problem(subject, "", "", most, False):
         subject = item["title"]
-    body = answer.get("body", "")
+    body = plain(answer.get("body", ""))
     credits = set(attribution_lines(body))
     body = "\n".join(line for line in body.splitlines() if line.strip() not in credits).strip()
     if need_body and not body:
-        body = slices.sections(item["brief"])["task"].split("\n\n")[0]
+        body = plain(slices.sections(item["brief"])["task"].split("\n\n")[0])
     paragraphs = [part if re.search(r"^\s*([-*#]|\d+[.)]|```|    )", part, re.MULTILINE) else textwrap.fill(part, 80)
                   for part in re.split(r"\n\s*\n", body) if part.strip()]
     return "\n\n".join([subject, *paragraphs, *(["\n".join(trailers)] if trailers else [])]) + "\n"

@@ -111,6 +111,9 @@ STEPS: dict[str, Step] = {"open": run_build.start, "build": run_build.build, "co
 
 
 def drop(job: Job, item: dict, why: str) -> None:
+    if run_build.holds_work(job, item):
+        why = f"{why}; its edits that are not committed are kept in {item['tree']}"
+        item["tree"] = ""
     run_build.leave_tree(job, item)
     item |= {"stage": "dropped", "why": why, "question": None}
     if run_build.record_of(job, item):

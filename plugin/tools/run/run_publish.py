@@ -4,8 +4,10 @@ merge. Only `--pr` and `--merge` lead here. Everything can be done twice: a resu
 
 import contextlib
 import json
+import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import ci_wait
@@ -15,10 +17,11 @@ import run_roles
 import run_tree
 import slice_cli
 import slices
-from nonslop_config import attribution_lines
+from nonslop_config import attribution_lines, git_out
 from run_build import by_slug, failed, record_of
 from run_model import Job
-from run_project import NeedsPerson
+from run_project import NeedsPerson, Project
+from run_words import plain
 
 CI_FAILURES = 2  # after so many the owner is asked: what passes here and not there is seldom the change's fault
 CI_FILES = re.compile(r"^(\.github/workflows/.+\.ya?ml|\.circleci/config\.yml|\.travis\.yml|azure-pipelines\.yml|Jenkinsfile"
@@ -34,6 +37,24 @@ def wanted(job: Job, item: dict) -> bool:
     """Whether --pr or --merge still has something to do for this commit."""
     options = job.run.data["options"]
     return bool(options.get("pr") or options.get("merge")) and item.get("published") != item["head"]
+
+
+def merge_refusal(project: Project) -> str:
+    """Why this program may not merge here, or "". An origin's pull request, CI and rules are never gone around by
+    merging on this machine, and whoever starts an agent has not thereby said yes to a merge."""
+    asks = any(config.get("merge", {}).get("coordinator") == "ask" for config in (project.config, project.judged_by))
+    if asks and (os.environ.get("CLAUDECODE") or not sys.stdin.isatty()):
+        return ('this project leaves merging to its owner ([merge] coordinator = "ask"). Leave --merge out (--pr opens a '
+                "pull request), or have the owner run this in their own terminal")
+    if project.base_ref.startswith("origin/"):
+        return ""
+    remotes = git_out(["remote"], project.main)[1].split()
+    if "origin" in remotes:
+        return f"--merge needs `{project.base}` on origin as it is here: push it first, or leave --merge out"
+    if remotes:
+        return (f"--merge merges through a remote named origin, or on this machine when there is no remote at all; here "
+                f"there is {', '.join(remotes)}. Leave --merge out and push the branch yourself")
+    return ""
 
 
 def leave(item: dict, note: str) -> None:
@@ -91,7 +112,7 @@ def open_pull(job: Job, item: dict) -> bool:
     if known and known["state"] == "OPEN":
         item["pr"] = known["number"]
         return True
-    answer, error = gh(job, "POST", PULLS, {"title": item["title"], "head": item["branch"], "base": job.project.base,
+    answer, error = gh(job, "POST", PULLS, {"title": plain(item["title"]), "head": item["branch"], "base": job.project.base,
                                             "body": pull_body(job, item)})
     if error or not answer.get("number"):
         leave(item, f"it was pushed, but the pull request could not be opened: {error or 'GitHub gave no number'}")
@@ -117,6 +138,7 @@ def pull_body(job: Job, item: dict) -> str:
                            ("Follows:", [by_slug(job, slug)["title"] for slug in item["after"]])):
         if entries:
             lines += ["", title, run_roles.bullets(entries)]
+    lines = plain("\n".join(lines)).splitlines()  # before the one reference that is meant
     if request.get("issue"):
         lines += ["", f"{'Closes' if len(siblings) == 1 else 'Part of'} {request['issue']}"]
     lines += ["", "Outside the slice: none"]
@@ -201,11 +223,13 @@ def merge_there(job: Job, item: dict) -> None:
     if why := blockers(job, item, head):
         return leave(item, f"#{number} was not merged: {'; '.join(why)}")
     job.project.refresh()
+    if why := merge_refusal(job.project):
+        return leave(item, f"#{number} was not merged: {why}")
     if not run_tree.contains(main, head, job.project.base_ref):
         item["stage"] = "verify"
         return None
     _, error = gh(job, "PUT", f"{PULLS}/{number}/merge", {"merge_method": "squash", "sha": head,
-                                                          "commit_title": f"{item['title']} (#{number})"})
+                                                          "commit_title": f"{plain(item['title'])} (#{number})"})
     if error:
         return leave(item, f"GitHub did not merge #{number}: {error}")
     return merged(job, item)
@@ -214,8 +238,8 @@ def merge_there(job: Job, item: dict) -> None:
 def merge_here(job: Job, item: dict, head: str) -> None:
     """Move the local base branch on to the checked commit. It contains the base, so nothing else can get in."""
     project = job.project
-    if why := blockers(job, item, head):
-        return leave(item, f"it was not merged: {'; '.join(why)}")
+    if why := merge_refusal(project) or "; ".join(blockers(job, item, head)):
+        return leave(item, f"it was not merged: {why}")
     before = project.base_sha
     at = next((entry["path"] for entry in slice_cli.worktree_entries(project.main) if entry["branch"] == project.base), None)
     if at:
