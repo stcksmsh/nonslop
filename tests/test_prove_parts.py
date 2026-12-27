@@ -8,6 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from harness import PLUGIN, run
 
@@ -115,12 +116,12 @@ def judging(work: Path) -> None:
     def proof(name: str = "p.py", command: tuple[str, ...] = ("python3", "p.py"), content: str = "x"):
         return prove_run.read_proof({"files": [{"path": name, "content": content}], "command": list(command)}, [tree])
 
-    for name, args, words in (
-            ("a path upwards", ("../p.py",), "not inside"), ("an absolute path", ("/etc/p",), "not inside"),
-            ("git's own directory", (".git/hooks/x",), "not inside"), ("an existing file", ("a.py",), "only add new files"),
-            ("no command", ("p.py", ()), "no command"), ("a huge file", ("p.py", ("x",), "y" * 300_000), "too large"),
-            ("a broken shell line", ("p.py", ("sh -c 'x",)), "cannot be read")):
-        found, why = proof(*args)
+    for name, (found, why), words in (
+            ("a path upwards", proof("../p.py"), "not inside"), ("an absolute path", proof("/etc/p"), "not inside"),
+            ("git's own directory", proof(".git/hooks/x"), "not inside"),
+            ("an existing file", proof("a.py"), "only add new files"), ("no command", proof(command=()), "no command"),
+            ("a huge file", proof(content="y" * 300_000), "too large"),
+            ("a broken shell line", proof(command=("sh -c 'x",)), "cannot be read")):
         check(f"a proof with {name} is refused", found is None and words in why, why)
     check("a command in one string is split", proof(command=("python3 p.py",))[0].command == ["python3", "p.py"])
 
@@ -147,11 +148,8 @@ def flaky(work: Path) -> None:
         write(folder / "view", **{"head/a.py": "x\n", "base/a.py": "x\n"})
         meter = prove_store.Meter(folder, 1, None, None)
         bench = prove_run.Bench(folder, folder / "view", {"head": [], "base": []}, meter, lambda _text: None, ())
-        real, prove_run.sandbox = prove_run.sandbox, SimpleNamespace(run=play, backend=lambda: "fake")
-        try:
+        with mock.patch.object(prove_run, "sandbox", SimpleNamespace(run=play, backend=lambda: "fake")):
             return bench.check(prove_run.Proof({"p.py": "x"}, ["python3", "p.py"]), None, []).result
-        finally:
-            prove_run.sandbox = real
 
     for name, head, base, wanted in (
             ("fails on new, passes on old, twice", ["bug", "bug"], ["ok", "ok"], "proven"),

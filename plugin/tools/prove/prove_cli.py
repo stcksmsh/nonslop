@@ -49,7 +49,7 @@ def _positive(text: str) -> float:
 _positive.__name__ = "amount"  # argparse says "invalid amount value"
 
 
-def _arguments(argv: list[str]) -> argparse.Namespace:
+def arguments(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="nonslop prove", description=__doc__.partition(": ")[2] if __doc__ else "",
                                      epilog=EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("what", nargs="?", help="a range, a branch, or a pull request's number or address")
@@ -117,7 +117,7 @@ def _view(target: prove_target.Target, folder: Path) -> Path:
     return view
 
 
-def _review(args: argparse.Namespace, target: prove_target.Target, folder: Path, say: Callable[[str], None]) -> dict:
+def review(args: argparse.Namespace, target: prove_target.Target, folder: Path, say: Callable[[str], None]) -> dict:
     backend, began = _check_tools(), time.monotonic()
     view = _view(target, folder)
     files = prove_target.changes(target, view / "head")
@@ -135,17 +135,17 @@ def _review(args: argparse.Namespace, target: prove_target.Target, folder: Path,
     if meter.spent:
         say(f"going on with an earlier review, which cost ${meter.spent:.2f} so far")
     bench = Bench(folder, view, stacks, meter, say, tuple(args.allow_host))
-    review = Review(target, files, view, bench, meter, say, args.depth, args.jobs)
+    run = Review(target, files, view, bench, meter, say, args.depth, args.jobs)
     before = {number: signal.getsignal(number) for number in (signal.SIGINT, signal.SIGTERM)}
     _on_signal(meter, say)
     try:
-        stopped = review.run()
+        stopped = run.run()
     except sandbox.SandboxUnavailable as e:
         raise Fatal(f"The sandbox stopped working: {e}") from None
     finally:
         for number, handler in before.items():
             signal.signal(number, handler)
-    report = prove_report.build(review, stopped, time.monotonic() - began, backend, args.depth)
+    report = prove_report.build(run, stopped, time.monotonic() - began, backend, args.depth)
     if not stopped:
         bench.clear()  # it can be gigabytes, and a finished review does not need it again
     return report
@@ -161,7 +161,7 @@ def _show(args: argparse.Namespace, report: dict, proofs: Path) -> None:
 
 
 def cmd_prove(argv: list[str]) -> int:
-    args = _arguments(argv)
+    args = arguments(argv)
     began = time.monotonic()
 
     def say(text: str) -> None:
@@ -182,7 +182,7 @@ def cmd_prove(argv: list[str]) -> int:
                 report = kept["report"]
                 say("this change was reviewed before and here is the result; use --fresh to review it again")
             else:
-                report = _review(args, target, folder, say)
+                report = review(args, target, folder, say)
                 write_json(folder / "report.json", {"options": wanted, "report": report})
             prove_report.save_proofs(report, folder / "proofs")
             _show(args, report, folder / "proofs")
