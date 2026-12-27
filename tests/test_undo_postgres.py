@@ -206,7 +206,7 @@ def test_later_writes(server: Server, p: Project) -> None:
     seen = p.ask("preview", to=step)
     done = p.undo(step)
     text = str(done)
-    copies = [copy["copy"] for copy in done.get("saved", [])]
+    copies = [copy["copy"] for copy in done.get("saved", []) if copy["label"] == "now"]
     check("later rows are kept in a copy", any("a person came later" in Path(copy).read_text(encoding="utf-8")
                                                for copy in copies), (seen, text[:800]))
     check("the rows of the step are back", server.sql("SELECT count(*) FROM orders") == "2000")
@@ -215,7 +215,8 @@ def test_later_writes(server: Server, p: Project) -> None:
         loaded = subprocess.run([*server.psql("other"), "-v", "ON_ERROR_STOP=1", "-f", copies[0]], env=server.env,
                                 capture_output=True, text=True, check=False)
         check("and psql can load that copy", loaded.returncode == 0 and server.sql(
-            "SELECT count(*) FROM people WHERE name='a person came later'", "other") == "1", loaded.stderr[:500])
+            "SELECT count(*) FROM people WHERE name='a person came later'", "other") == "1",
+            (loaded.stderr[:500], done["saved"]))
         server.sql("DROP DATABASE other", "postgres")
 
 
