@@ -37,7 +37,7 @@ class Worker:
         self.service, self.config, self.db = service, service.config, service.db
         self.queue, self.github = service.queue, service.github
         self.runner = runner or Runner(service.config)
-        self.stopping = threading.Event()
+        self.stopping, self.ready = threading.Event(), threading.Event()
 
     # The loop
 
@@ -62,6 +62,9 @@ class Worker:
             self.queue.retry(job, f"{type(error).__name__}: {error}", reason="The review could not run.")
 
     def loop(self, kinds: tuple[str, ...]) -> None:
+        if kinds == ("review",):  # a host that cannot run reviews must not use up their attempts
+            while not self.ready.wait(1) and not self.stopping.is_set():
+                pass
         while not self.stopping.is_set():
             try:
                 if job := self.queue.claim(kinds):
@@ -287,7 +290,8 @@ class Worker:
             try:
                 if time.monotonic() - swept > SWEEP_SECONDS:  # each worker looks after its own Docker host
                     self.sweep()
-                    swept = time.monotonic()
+                    self.look()
+                    swept = time.monotonic() - (0 if self.ready.is_set() else SWEEP_SECONDS - 30)
                 self.do_chores()
             except Exception:
                 log.exception("a chore failed and is tried again")
@@ -296,7 +300,17 @@ class Worker:
             self.stopping.wait(5)
         self.db.close()
 
+    def look(self) -> None:
+        """Checks the Docker host, and leaves what is wrong where the operator's page shows it."""
+        found = self.runner.problems()
+        for problem in found:
+            log.error("reviews wait, because %s", problem)
+        self.db.put("problems", json.dumps(found))
+        if not found:
+            self.ready.set()
+
     def do_chores(self) -> None:
+        self.db.put("chore:heartbeat", str(time.time()))
         if self.github.app() and self.due("poll", POLL_SECONDS if self.config.webhook_mode == "poll" else MISSED_SECONDS):
             try:
                 webhooks.poll(self.service)

@@ -6,6 +6,7 @@ import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 # Text ids are made here and times are seconds since 1970, so neither database needs its own types.
 SCHEMA = """
@@ -146,7 +147,7 @@ class Database:
     def all(self, sql: str, *args) -> list:
         return self.run(sql, *args).fetchall()
 
-    def value(self, sql: str, *args):
+    def value(self, sql: str, *args) -> Any:
         """The column `v` of the first row, or None."""
         row = self.one(sql, *args)
         return row["v"] if row else None

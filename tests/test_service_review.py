@@ -2,25 +2,14 @@
 
 Run: python3 tests/test_service_review.py
 """
-import importlib.util
 import json
 import sys
 import threading
 import time
 from pathlib import Path
 
-import harness
-
-passed = failed = 0
-
-
-def check(name: str, ok: object, detail: object = "") -> None:
-    global passed, failed
-    if ok:
-        passed += 1
-    else:
-        failed += 1
-        print(f"FAIL {name}{f': {detail}' if detail != '' else ''}")
+from service_checks import check, main
+from service_fakes import BROKEN, FINDING, GOOD, Site
 
 
 def bodies(posted: list[dict]) -> str:
@@ -430,21 +419,5 @@ def test_limits(work: Path) -> None:
     site.close()
 
 
-TESTS = [value for name, value in globals().copy().items() if name.startswith("test_")]
-
-
-def body(work: Path) -> None:
-    for test in TESTS:
-        if len(sys.argv) > 1 and sys.argv[1] not in test.__name__:
-            continue
-        folder = work / test.__name__
-        folder.mkdir()
-        test(folder)
-
-
 if __name__ == "__main__":
-    if importlib.util.find_spec("cryptography") is None:
-        print("SKIPPED: the service needs the `cryptography` package (service/requirements.txt)")
-        sys.exit(0)
-    from service_fakes import BROKEN, FINDING, GOOD, Site
-    sys.exit(harness.run("service-review-", body, lambda: (passed, failed)))
+    sys.exit(main("service-review-", globals()))

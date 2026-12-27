@@ -19,7 +19,7 @@ import time
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, parse_qsl, urlsplit
+from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit
 
 from harness import ROOT
 
@@ -422,6 +422,10 @@ class FakeClaude(Fake):
         self.seen: list[tuple[dict, dict]] = []
 
     def raw(self, request, parts, body: bytes) -> bool:
+        if parts.path == "/v1/models":  # how the settings page asks whether a customer's key works
+            good = request.headers.get("x-api-key", "").startswith("sk-ant-api")
+            self.answer(request, 200 if good else 401, {"data": []})
+            return True
         asked = json.loads(body)
         self.seen.append((dict(request.headers), asked))
         said = self.say(asked) if callable(self.say) else self.say
@@ -543,6 +547,8 @@ class Site:
     def __init__(self, work: Path, billing: bool = False, **changes) -> None:
         from service.nonslop_service import config, gateway, github
         from service.nonslop_service.core import Service
+        from service.nonslop_service.dashboard import open_site
+        from service.nonslop_service.web import Web
         from service.nonslop_service.worker import Worker
         self.work = work
         self.github, self.claude, self.stripe = FakeGitHub(work), FakeClaude(), FakeStripe()
@@ -575,7 +581,9 @@ class Site:
                                                 FakeGitHub.WEBHOOK_SECRET, self.github.pem))
         self.db.put(github.OPERATOR_ROW, str(self.github.users["olga"]["id"]))
         self.gateway = gateway.Server(("127.0.0.1", relay), self.service)  # the relay only copies bytes to it
-        threading.Thread(target=self.gateway.serve_forever, daemon=True).start()
+        self.web = Web(("127.0.0.1", self.port), open_site(self.service))
+        for server in (self.gateway, self.web):
+            threading.Thread(target=server.serve_forever, daemon=True).start()
         self.worker = Worker(self.service)
 
     def deliver(self, event: str, payload: object, delivery: str = "") -> str:
@@ -616,7 +624,14 @@ class Site:
         """A project with a pull request in which the engine finds the bug."""
         self.claude.say = {"findings": [FINDING]}
         repo = self.project(**more)
+        if not self.config.self_hosted:  # the free plan has no model key of its own
+            self.give_key(repo["owner"]["login"])
         return repo, self.pull(repo)
+
+    def give_key(self, login: str, key: str = "sk-ant-api-customer-key") -> None:
+        account = self.account(login)["id"]
+        self.db.run("UPDATE accounts SET model_key = ?, model_key_hint = '...-key' WHERE id = ?",
+                    self.service.vault.seal(key, f"model_key:{account}"), account)
 
     def push(self, repo: dict, pull: dict, files: dict) -> None:
         pull["head"]["sha"] = self.github.commit(repo, files, pull["head"]["sha"])
@@ -636,8 +651,9 @@ class Site:
         return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
 
     def close(self) -> None:
-        self.gateway.shutdown()
-        self.gateway.server_close()
+        for server in (self.gateway, self.web):
+            server.shutdown()
+            server.server_close()
         for fake in (self.github, self.claude, self.stripe):
             fake.close()
         self.db.close()
@@ -653,3 +669,61 @@ def ask(url: str, method: str = "GET", body: bytes = b"", headers: dict | None =
         return answer.status, {key.lower(): value for key, value in answer.getheaders()}, answer.read()
     finally:
         conn.close()
+
+
+class Browser:
+    """One person's browser: it keeps cookies, follows redirects inside the service, and sends forms as a browser does."""
+
+    def __init__(self, site: Site, login: str = "") -> None:
+        self.site, self.base = site, site.config.url
+        self.cookies: dict[str, str] = {}
+        self.status, self.path, self.text = 0, "", ""
+        self.headers: dict[str, str] = {}
+        self.set: list[str] = []
+        if login:
+            self.sign_in(login)
+
+    def send(self, method: str, path: str, body: bytes = b"", **headers: str) -> int:
+        """One request, and the answer to it even when that is a redirect."""
+        sent = {"Cookie": "; ".join(f"{name}={value}" for name, value in self.cookies.items())} if self.cookies else {}
+        if method == "POST":
+            sent |= {"Origin": self.base, "Content-Type": "application/x-www-form-urlencoded"}
+        sent |= {name.replace("_", "-"): value for name, value in headers.items()}
+        conn = http.client.HTTPConnection("127.0.0.1", self.site.port, timeout=30)
+        try:
+            conn.request(method, path, body or None, {name: value for name, value in sent.items() if value})
+            answer = conn.getresponse()
+            self.status, self.path, self.text = answer.status, path, answer.read().decode()
+            self.headers = {key.lower(): value for key, value in answer.getheaders()}
+            self.set += answer.headers.get_all("Set-Cookie") or []
+            for line in answer.headers.get_all("Set-Cookie") or ():
+                name, _, value = line.partition(";")[0].partition("=")
+                self.cookies[name] = value
+                if "Max-Age=0" in line:
+                    del self.cookies[name]
+        finally:
+            conn.close()
+        return self.status
+
+    def get(self, path: str) -> int:
+        self.send("GET", path)
+        while self.status in (302, 303) and (to := self.headers["location"].removeprefix(self.base)).startswith("/"):
+            self.send("GET", to)
+        return self.status
+
+    def csrf(self) -> str:
+        found = re.search(r'name="csrf" value="([^"]+)"', self.text)
+        return found[1] if found else ""
+
+    def post(self, path: str, csrf: str | None = None, **fields: object) -> int:
+        """Sends a form of the page that is open, then goes where the answer leads."""
+        token = self.csrf() if csrf is None else csrf
+        self.send("POST", path, urlencode({"csrf": token, **fields}).encode())
+        if self.status == 303 and self.headers["location"].removeprefix(self.base).startswith("/"):
+            self.get(self.headers["location"].removeprefix(self.base))
+        return self.status
+
+    def sign_in(self, login: str) -> int:
+        self.send("GET", "/login")
+        back = self.site.github.authorize(self.headers["location"], login)
+        return self.get(back.removeprefix(self.base))

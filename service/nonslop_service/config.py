@@ -82,7 +82,6 @@ class Config:
     workers: int = 1
     push_delay: int = 45
     backup_keep: int = 14
-    trust_proxy: bool = False
     plans: Mapping[str, Plan] = field(default_factory=dict)
     prices: Mapping[str, Price] = field(default_factory=dict)
     models: tuple[str, ...] = ()
@@ -184,7 +183,6 @@ def load(env: Mapping[str, str] | None = None) -> Config:
     values["data"] = Path(env.get("NONSLOP_DATA") or "/data")
     local = urlsplit(values.get("url", Config.url)).hostname in LOOPBACK
     values.setdefault("webhook_mode", "poll" if local else "push")  # GitHub cannot reach a machine at home
-    values["trust_proxy"] = env.get("NONSLOP_TRUST_PROXY") == "1"
     values.update(load_plans(Path(env.get("NONSLOP_PLANS") or DEFAULT_PLANS)))
     values |= {key: check_address(TEXT[key], values[key]) for key in ADDRESSES if key in values}
     config = Config(**values)

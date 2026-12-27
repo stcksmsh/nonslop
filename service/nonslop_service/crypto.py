@@ -47,13 +47,13 @@ class Vault:
         return f"v1.{self.current}.{b64(nonce + sealed)}"
 
     def open(self, sealed: str, place: str) -> str:
-        _, name, body = sealed.split(".")
+        _, name, body = f"{sealed}..".split(".")[:3]
         if name not in self.keys:
-            raise ConfigProblem(f"a stored secret was sealed with master key {name}, which is not configured")
-        raw = unb64(body)
+            raise ConfigProblem(f"the secret for {place} was sealed with master key {name!r}, which is not configured")
         try:
+            raw = unb64(body)
             return AESGCM(self.keys[name]).decrypt(raw[:12], raw[12:], place.encode()).decode()
-        except InvalidTag as error:
+        except (InvalidTag, ValueError) as error:
             raise ConfigProblem(f"the stored secret for {place} was changed or belongs elsewhere") from error
 
 
