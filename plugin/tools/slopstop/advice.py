@@ -2,7 +2,7 @@
 
 Only advisories come here, never a blocking finding. `worth_saying` drops the matches of a rule that
 eval/precision/ showed people leave alone (a smoke test without an assertion, `|| true` after grep);
-`joined` turns many repeats of one lint code in a file into one line; `first_things_first` puts the
+`joined` turns many repeats of lint advice in a file into one line; `first_things_first` puts the
 rules people act on ahead of the others, so a cut at `max_findings` loses the least.
 """
 from __future__ import annotations
@@ -200,24 +200,35 @@ REPEATS = 3
 
 
 def joined(findings: list) -> list:
-    """`findings` with the same advisory lint code three times or more in one file as one finding: it is
-    one decision and, where the tool can do it, one command. `also` keeps the other lines."""
+    """`findings` with repeats of lint advice in one file as one finding, because each is one decision and one
+    command: every style code that ruff can fix itself together, any other code from three times on. `also`
+    keeps the other lines."""
     groups: dict[tuple[str, str], list] = {}
+
+    def key(f) -> tuple[str, str]:
+        return ("" if fixes_itself(f) and STYLE.match(f.rule) else f.rule), f.file
+
     for f in findings:
         if f.tool == "ruff" and f.sev == "warn":
-            groups.setdefault((f.rule, f.file), []).append(f)
+            groups.setdefault(key(f), []).append(f)
     out = []
     for f in findings:
-        same = groups.get((f.rule, f.file), [])
-        if f.sev != "warn" or len(same) < REPEATS:
+        same = groups.get(key(f), []) if f.sev == "warn" else []
+        if len(same) < (2 if fixes_itself(f) else REPEATS):
             out.append(f)
         elif f is same[0]:
+            codes = list(dict.fromkeys(x.rule.removeprefix("ruff:") for x in same))
             f.also = [x.line for x in same[1:]]
-            f.msg = f"{f.msg} (and {len(f.also)} more in this file)"
-            if getattr(f, "fix", False):
-                f.hint = f"run `ruff check --select {f.rule.removeprefix('ruff:')} --fix {f.file}`"
+            f.msg = (f"{f.msg} (and {len(f.also)} more in this file)" if len(codes) == 1 else
+                     f"{len(same)} places break the lint rules {', '.join(codes)}, and ruff can fix them all")
+            if fixes_itself(f):
+                f.hint = f"run `ruff check --select {','.join(codes)} --fix {f.file}`"
             out.append(f)
     return out
+
+
+def fixes_itself(f) -> bool:
+    return bool(getattr(f, "fix", False))
 
 
 # --------------------------------------------------------------------------- what to read first

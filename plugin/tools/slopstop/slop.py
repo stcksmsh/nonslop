@@ -2656,6 +2656,7 @@ def broken_before(findings: list[Finding], diffs: dict[str, FileDiff]) -> set[st
             and f.line not in diffs[f.file].added}
 
 def run_checks(root: Path, diffs: dict[str, FileDiff], cfg: dict, fast: bool) -> list[Finding]:
+    import advice
     everything, diffs = diffs, {p: d for p, d in diffs.items() if not excluded(p, cfg)}
     diffs = settle_moved_tests(diffs, root, cfg)
     findings: list[Finding] = []
@@ -2691,7 +2692,8 @@ def run_checks(root: Path, diffs: dict[str, FileDiff], cfg: dict, fast: bool) ->
                 f.text = d.added.get(f.line, "")
             kept.append(f)
     loose = broken_before(findings, diffs)
-    kept = [f for f in apply_policy(kept, cfg) if f.sev == "block" or f.rule not in loose]
+    # what one command fixes stays: `joined` makes it one line per file
+    kept = [f for f in apply_policy(kept, cfg) if f.sev == "block" or f.rule not in loose or advice.fixes_itself(f)]
     return judged_advice(kept, diffs, root, cfg)
 
 def fmt(fs: list[Finding], cfg: dict, header: str) -> str:

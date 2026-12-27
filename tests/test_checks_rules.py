@@ -49,8 +49,12 @@ def body(work: Path) -> None:
     new = old + "\n\ndef last(rows: List[int]):\n    return rows[-1]\n"
     own = {"ruff.toml": '[lint]\nselect = ["D103", "UP006"]\n'}
     rules = {f.rule for f in found(work / "loose", {**own, "a.py": old}, {"a.py": new})}
-    check("a code the project selects and its files already break is not reported", "ruff:UP006" not in rules, rules)
+    check("a code its files already break is reported when ruff can fix it", "ruff:UP006" in rules, rules)
     check("a code the project selects and keeps to is reported", "ruff:D103" in rules, rules)
+    old = "def show(rows):\n    print(rows)\n"
+    rules = {f.rule for f in found(work / "by_hand", {"ruff.toml": '[lint]\nselect = ["T201"]\n', "a.py": old},
+                                   {"a.py": old + "\n\n" + old.replace("show", "tell")})}
+    check("a code its files already break is not reported when people must fix it", "ruff:T201" not in rules, rules)
 
     many = "import os\n\n" + "".join(f"P{i} = os.path.join('a', 'b{i}')\n" for i in range(4))
     joins = [f for f in found(work / "many", {"ruff.toml": '[lint]\nselect = ["PTH118"]\n'}, {"b.py": many})
@@ -63,6 +67,12 @@ def body(work: Path) -> None:
              if f.rule == "ruff:UP006"]
     check("it gives the command that fixes them all",
           len(lists) == 1 and "ruff check --select UP006 --fix c.py" in lists[0].hint, lists)
+
+    mixed = "import typing\nimport os\n\nA: typing.List[str] = [os.sep]\nB: typing.Dict[str, str] = {}\n"
+    both = [f for f in found(work / "mixed", {"ruff.toml": '[lint]\nselect = ["UP006", "I001"]\n'}, {"c.py": mixed})
+            if f.tool == "ruff"]
+    check("style codes that ruff can fix are one advisory for a file",
+          len(both) == 1 and "--fix c.py" in both[0].hint and "I001" in both[0].hint and "UP006" in both[0].hint, both)
 
     taste = "from typing import List\n\n\ndef show(rows: List[int]):\n    print(rows)\n    print(rows is 'a')\n"
     rules = {f.rule for f in found(work / "taste", {"d.py": ""}, {"d.py": taste})}

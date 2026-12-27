@@ -927,6 +927,234 @@ advised("unclosed-body", "adv/ping.go", """\
     """)
 
 
+# traps.py: code that reads right and does something else
+advised("unit-mismatch", "adv/wait.py", """\
+    import requests
+
+
+    def ask(url, timeout_ms):
+        return requests.get(url, timeout=timeout_ms)
+    """, """\
+    import requests
+
+
+    def ask(url, timeout_ms):
+        return requests.get(url, timeout=timeout_ms / 1000)
+    """)
+advised("unit-mismatch", "adv/wait.go", """\
+    package adv
+
+    import "time"
+
+    func pause(idleSeconds int) {
+    	time.Sleep(time.Duration(idleSeconds))
+    }
+    """, """\
+    package adv
+
+    import "time"
+
+    func pause(idleSeconds int) {
+    	time.Sleep(time.Duration(idleSeconds) * time.Second)
+    }
+    """)
+advised("unit-mismatch", "adv/later.ts", """\
+    export const later = (run: () => void, delaySeconds: number) => setTimeout(run, delaySeconds);
+    """, """\
+    export const later = (run: () => void, delaySeconds: number) => setTimeout(run, delaySeconds * 1000);
+    """)
+advised("always-true", "adv/state.py", """\
+    def is_open(state):
+        return state != "closed" or state != "cancelled"
+    """, """\
+    def is_open(state):
+        return state != "closed" and state != "cancelled"
+    """)
+advised("always-true", "adv/state.ts", """\
+    export const open = (s: string) => {
+      if (s !== 'closed' || s !== 'cancelled') return 1;
+      return 0;
+    };
+    """, """\
+    export const open = (s: string) => {
+      if (s !== 'closed' && s !== 'cancelled') return 1;
+      return 0;
+    };
+    """)
+advised("always-true", "adv/short.js", """\
+    export function warn(items, say) {
+      const short = items.filter((i) => i.count < 2);
+      if (short) say(short);
+    }
+    """, """\
+    export function warn(items, say) {
+      const short = items.filter((i) => i.count < 2);
+      if (short.length) say(short);
+    }
+    """)
+advised("never-asserted", "tests/test_advice_port.py", """\
+    import pytest
+
+
+    def test_bad_port():
+        with pytest.raises(ValueError) as error:
+            int("x")
+            assert "invalid" in str(error.value)
+    """, """\
+    import pytest
+
+
+    def test_bad_port():
+        with pytest.raises(ValueError) as error:
+            int("x")
+        assert "invalid" in str(error.value)
+    """)
+advised("never-asserted", "tests/test_advice_pay.py", """\
+    from pay import monthly
+
+
+    def test_monthly():
+        expected = monthly(1200, 12)
+        assert monthly(1200, 12) == expected
+    """, """\
+    from pay import monthly
+
+
+    def test_monthly():
+        expected = monthly(1200, 12)
+        monthly.reset()
+        assert monthly(1200, 12) == expected
+        assert expected == 100
+    """)
+advised("spent-generator", "adv/rows.py", """\
+    def load(lines, save):
+        rows = (line.strip() for line in lines)
+        save(sorted(rows))
+        return len(list(rows))
+    """, """\
+    def load(lines, save):
+        rows = [line.strip() for line in lines]
+        save(sorted(rows))
+        return len(list(rows))
+    """)
+advised("changed-in-loop", "adv/prune.py", """\
+    def prune(users, old):
+        for user in users:
+            if user in old:
+                users.remove(user)
+    """, """\
+    def prune(users, old):
+        for user in list(users):
+            if user in old:
+                users.remove(user)
+    """)
+advised("unhandled-choice", "adv/cli.py", """\
+    import argparse
+
+
+    def show(rows):
+        p = argparse.ArgumentParser()
+        p.add_argument("--output", choices=["text", "json", "yaml"], default="text")
+        args = p.parse_args()
+        return repr(rows) if args.output == "json" else str(rows)
+    """, """\
+    import argparse
+
+
+    def show(rows):
+        p = argparse.ArgumentParser()
+        p.add_argument("--output", choices=["text", "json"], default="text")
+        args = p.parse_args()
+        return repr(rows) if args.output == "json" else str(rows)
+    """)
+advised("doc-mismatch", "adv/newest.py", '''\
+    def by_date(posts):
+        """The posts, newest first."""
+        return sorted(posts, key=lambda p: p.date)
+    ''', '''\
+    def by_date(posts):
+        """The posts, newest first."""
+        return sorted(posts, key=lambda p: p.date, reverse=True)
+    ''')
+advised("key-too-short", "adv/prices.py", """\
+    CACHE = {}
+
+
+    def price(shop, sku, currency):
+        key = sku
+        if key not in CACHE:
+            CACHE[key] = shop.ask(sku, currency)
+        return CACHE[key]
+    """, """\
+    CACHE = {}
+
+
+    def price(shop, sku, currency):
+        key = (sku, currency)
+        if key not in CACHE:
+            CACHE[key] = shop.ask(sku, currency)
+        return CACHE[key]
+    """)
+advised("text-sort", "adv/median.ts", """\
+    export const median = (values: number[]) => [...values].sort()[values.length >> 1];
+    """, """\
+    export const median = (values: number[]) => [...values].sort((a, b) => a - b)[values.length >> 1];
+    """)
+advised("month-from-zero", "adv/month.js", """\
+    export const month = (d) => `${d.getFullYear()}-${d.getMonth()}`;
+    """, """\
+    export const month = (d) => `${d.getFullYear()}-${d.getMonth() + 1}`;
+    """)
+advised("ignored-option", "adv/fetch.js", """\
+    export const ask = (url) => fetch(url, { headers: { a: 'b' }, timeout: 5000 });
+    """, """\
+    export const ask = (url) => fetch(url, { headers: { a: 'b' }, signal: AbortSignal.timeout(5000) });
+    """)
+advised("missing-await", "adv/flush.ts", """\
+    async function flush(items: string[]) {
+      await send(items);
+    }
+    export async function close(items: string[]) {
+      flush(items);
+      await stop();
+    }
+    """, """\
+    async function flush(items: string[]) {
+      await send(items);
+    }
+    export async function close(items: string[]) {
+      await flush(items);
+      await stop();
+    }
+    """)
+advised("lost-in-subshell", "adv/count.sh", """\
+    #!/usr/bin/env bash
+    failed=0
+    find . -name '*.txt' | while read -r file; do
+      [ -s "$file" ] || failed=1
+    done
+    exit "$failed"
+    """, """\
+    #!/usr/bin/env bash
+    failed=0
+    while read -r file; do
+      [ -s "$file" ] || failed=1
+    done < <(find . -name '*.txt')
+    exit "$failed"
+    """)
+advised("unread-variable", "adv/deploy.sh", """\
+    #!/usr/bin/env bash
+    host="$1"
+    target="$2"
+    echo "to $target"
+    """, """\
+    #!/usr/bin/env bash
+    host="$1"
+    target="$2"
+    echo "to $target on $host"
+    """)
+
+
 def quiet(why: str, rule: str, path: str, new: str, tools: tuple = (), keeps: tuple = ()) -> None:
     """A match of `rule` that people leave as it is (eval/precision/README.md), so nothing is said."""
     CASES.append(dict(name=f"quiet: {rule}, {why}", path=path, tools=list(tools), base=None, new=D(new),
@@ -1963,7 +2191,8 @@ def main(kit: Path) -> int:
             fails += 1
             print(f"FAIL renamed copy not detected, got={sorted(got)}")
 
-        emitted |= set(re.findall(r'\(\s*"([a-z]+-[a-z-]+)", ', (kit / "defects.py").read_text()))
+        for name in ("defects.py", "traps.py"):
+            emitted |= set(re.findall(r'(?:\(\s*|return )"([a-z]+-[a-z-]+)", ', (kit / name).read_text()))
         wanted.add("near-duplicate-code")
         unseeded = sorted(emitted - wanted - NOT_SEEDED)
         if unseeded:
