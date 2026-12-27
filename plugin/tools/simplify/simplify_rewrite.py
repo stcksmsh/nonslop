@@ -2,6 +2,7 @@
 import dataclasses
 import difflib
 import json
+import math
 import subprocess
 import tempfile
 import time
@@ -103,7 +104,8 @@ class Run:
         self.notes: list[str] = []
         self.tell, self.progress = note, progress
         self.attempts: list[Attempt] = []
-        self.asked, self.cost = 0, 0.0
+        self.asked, self.cost, self.unpriced = 0, 0.0, 0
+        self.stopped = ""  # why the run ended before its work was done
         try:
             self.base = git(root, "rev-parse", "HEAD")
         except CannotRun as error:
@@ -126,7 +128,8 @@ class Run:
         return {
             "project": self.root.name, "branch": self.branch if self.kept() else "", "base": self.base,
             "attempts": [dataclasses.asdict(each) for each in self.attempts], "asked": self.asked,
-            "cost_usd": round(self.cost, 4), "tests_command": self.choices.tests, "notes": self.notes,
+            "cost_usd": round(self.cost, 4), "unpriced": self.unpriced, "stopped": self.stopped,
+            "tests_command": self.choices.tests, "notes": self.notes,
             "ran_in": "in a sandbox without network" if self.options.sandbox else
                       "directly on this machine, without a sandbox (--no-sandbox)",
             "records": str(self.records)}
@@ -172,17 +175,32 @@ class Run:
         for part in parts:
             if asked >= self.choices.most:
                 break
-            if self.cost >= self.choices.budget:
-                self.note(f"Stopped after ${self.cost:.2f}; the limit set with --budget-usd is ${self.choices.budget:.2f}.")
+            if not self.may_ask():
                 break
             if refused >= NO_CHANCE * self.choices.most:
-                self.note(f"Stopped: {refused} parts could not be compared well enough.")
+                self.stop(f"{refused} parts could not be compared well enough")
                 break
             attempt = self.attempt(part)
             if attempt:
                 self.attempts.append(attempt)
                 self.progress(f"  {simplify_report.OUTCOMES[attempt.outcome]}: {attempt.why}")
                 asked, refused = asked + bool(attempt.tries), refused + (attempt.outcome == "refused")
+
+    def stop(self, why: str) -> None:
+        if not self.stopped:
+            self.stopped = f"Stopped before the end: {why}."
+            self.note(self.stopped)
+
+    def may_ask(self) -> bool:
+        if self.choices.budget == math.inf:
+            return True
+        if self.unpriced:
+            self.stop("the last request to the model came back without a price, so the limit set with --budget-usd cannot "
+                      "be kept; --budget-usd none asks without a limit")
+        elif self.cost >= self.choices.budget:
+            self.stop(f"the model has cost ${self.cost:.2f}, and the limit set with --budget-usd is "
+                      f"${self.choices.budget:.2f}")
+        return not self.stopped
 
     def attempt(self, part: simplify_rank.Part) -> Attempt | None:
         source, _ = read(self.tree / part.file)
@@ -198,7 +216,7 @@ class Run:
             return attempt
         said = ""
         for number in range(1, self.choices.tries + 1):
-            if number > 1 and self.cost >= self.choices.budget:
+            if number > 1 and not self.may_ask():
                 break
             attempt.tries = number
             self.progress(f"  asking for a simpler version ({number} of {self.choices.tries})")
@@ -244,7 +262,7 @@ class Run:
         told = [f"{each['input']}\n  {each['what']}, old: {simplify_report.cut(each['old'])}\n"
                 f"  {each['what']}, yours: {simplify_report.cut(each['new'])}" for each in found[:SHOWN]]
         return "Your last version behaves differently from the old code, which has to be matched exactly:\n\n" + \
-            "\n\n".join(told) if told else f"Your last version is too slow: {result['reason']}."
+            "\n\n".join(told) if told else f"Your last version was not accepted: {attempt.why}"
 
     def keep(self, attempt: Attempt, rewrite: Rewrite) -> str:
         """Runs the project's tests with the rewrite and commits it."""
@@ -283,11 +301,14 @@ class Run:
             file=part.file, names=", ".join(part.names), language=language, part=before, rest=rest,
             hints=f"Signs that it could be shorter:\n{hints}\n" if hints else "", before=f"{said}\n\n" if said else "")
         self.asked += 1
+        self.unpriced += 1  # until a price is known: a request that fails may have cost something too
         try:
             answer = self.model.ask(prompt, cwd=self.tree, tools=[], schema=SCHEMA, max_turns=5, model=self.choices.model)
         except (RuntimeError, OSError, ValueError, getattr(self.model, "ModelError", RuntimeError)) as error:
             return f"The model gave no answer: {error}"
-        self.cost += answer.cost_usd or 0.0
+        if answer.cost_usd and answer.cost_usd > 0:
+            self.cost += answer.cost_usd
+            self.unpriced -= 1
         data = answer.data
         if not isinstance(data, dict) or not isinstance(data.get("possible"), bool):
             return "The model's answer did not have the form asked for."

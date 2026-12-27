@@ -78,7 +78,7 @@ def in_sandbox(command: list[str], workdir: Path, timeout: float, env: dict[str,
     except sandbox.SandboxUnavailable as error:
         raise CannotRun(f"no sandbox can be started here: {error}. Pass --no-sandbox to run the code directly on this "
                         "machine, if it is code you would run here anyway") from error
-    return Ran(done.code, done.out, done.err, done.timed_out)
+    return Ran(done.code or 124 * done.timed_out, done.out, done.err, done.timed_out)
 
 
 def directly(command: list[str], workdir: Path, timeout: float, env: dict[str, str]) -> Ran:
@@ -225,7 +225,7 @@ class Workspace:
         result.unlink(missing_ok=True)
         (self.area / "job.json").write_text(json.dumps(job), encoding="utf-8")
         ran = self.run([*command, "job.json", "result.json"], self.options.seconds * 5 + 120)
-        if not result.is_file():
+        if ran.code or not result.is_file():
             said = (ran.err or ran.out).strip()[-1500:]
             return refused(job.get("path", ""), f"the comparison itself stopped with code {ran.code}: {said}")
         return json.loads(result.read_text(encoding="utf-8"))
@@ -252,9 +252,12 @@ class Workspace:
     def compare(self, path: str, new: str | None, focus: set[str] | None = None) -> dict:
         """Compares one file with its new text, or with the other tree when there is one. Without either it only
         measures how strong a comparison of `focus` would be."""
-        old = (self.area / "old" / path).read_text(encoding="utf-8")
-        if new is None and self.new_root:
-            new = (self.area / "new" / path).read_text(encoding="utf-8")
+        try:
+            old = (self.area / "old" / path).read_text(encoding="utf-8")
+            if new is None and self.new_root:
+                new = (self.area / "new" / path).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as error:
+            return refused(path, f"the file cannot be read: {error}")
         compare = self.compare_python if Path(path).suffix == ".py" else self.compare_script
         started = compare(path, old, new, focus)
         return {**started, "path": path}
@@ -371,16 +374,21 @@ def changed(path: str, old: str, new: str) -> bool:
         return True  # the comparison itself says what is wrong with it
 
 
-def changed_files(old: Path, new: Path, note: Callable[[str], None]) -> list[str]:
+def changed_files(old: Path, new: Path, note: Callable[[str], None]) -> tuple[list[str], list[str]]:
+    """The source files that differ in code, and those the new version no longer has."""
     before, after = ({str(path.relative_to(root)) for path in simplify_rank.source_files(root, root)}
                      for root in (old, new))
-    for names, where in ((before - after, "old"), (after - before, "new")):
+    everything = [{str(path.relative_to(root)): path for path in project_files(root) if path.is_file()} for root in (old, new)]
+    others = [name for name in everything[0].keys() & everything[1].keys() - (before & after)
+              if everything[0][name].read_bytes() != everything[1][name].read_bytes()]
+    for names, what in ((after - before, "only in the new version"), (others, "tests, generated files and other kinds of file "
+                                                                              "that differ")):
         if names:
             shown = ", ".join(sorted(names)[:8]) + (f" and {len(names) - 8} more" if len(names) > 8 else "")
-            note(f"only in the {where} version, not compared: {shown}")
+            note(f"{what}, not compared: {shown}")
     return [name for name in sorted(before & after) if changed(
         name, (old / name).read_text(encoding="utf-8", errors="replace"),
-        (new / name).read_text(encoding="utf-8", errors="replace"))]
+        (new / name).read_text(encoding="utf-8", errors="replace"))], sorted(before - after)
 
 
 def check(old: str, new: str, options: Options, note: Callable[[str], None], progress: Callable[[str], None]) -> list[dict]:
@@ -388,7 +396,7 @@ def check(old: str, new: str, options: Options, note: Callable[[str], None], pro
     with tempfile.TemporaryDirectory(prefix="simplify-old-") as a, tempfile.TemporaryDirectory(prefix="simplify-new-") as b:
         before, after = side(old, Path(a)), side(new, Path(b))
         if before.path is None and after.path is None:
-            paths, given = changed_files(before.root, after.root, note), None
+            (paths, gone), given = changed_files(before.root, after.root, note), None
         elif before.path is None or after.path is None:
             raise CannotRun("compare a file with a file, or a folder with a folder")
         else:
@@ -396,7 +404,7 @@ def check(old: str, new: str, options: Options, note: Callable[[str], None], pro
             if not suffixes <= simplify_rank.PYTHON and not suffixes <= simplify_rank.SCRIPT:
                 raise CannotRun("both files have to be Python, or both JavaScript or TypeScript; "
                                 "for any other program use --run")
-            paths, given = [before.path], after.root / after.path
+            paths, gone, given = [before.path], [], after.root / after.path
             if before.path == after.path and before.root != after.root:
                 given = None  # the same file in two trees: each with the files around it
         results = []
@@ -405,4 +413,4 @@ def check(old: str, new: str, options: Options, note: Callable[[str], None], pro
                 progress(f"[{number}/{len(paths)}] {path}: about {options.seconds:.0f} s")
                 text = given.read_text(encoding="utf-8") if given else None
                 results.append(space.compare(path, text))
-        return results
+        return results + [refused(path, "the new version does not have this file") for path in gone]

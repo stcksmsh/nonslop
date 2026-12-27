@@ -22,6 +22,7 @@ import os
 import sys
 from typing import Any
 
+LATEST_NANS: collections.deque[float] = collections.deque(maxlen=101)  # keeps their addresses taken for a while
 SEQUENCES = ("list", "tuple", "set", "fset", "iter")
 SCALARS = (int, float, str, bytes, bool, type(None), complex, type(Ellipsis))
 FN_KINDS = ("id", "str", "len", "none", "true", "false", "neg", "first", "raise", "args", "cmp")
@@ -66,6 +67,14 @@ def callback(kind: str, log: list, error: type) -> Any:
     return recorded
 
 
+def another_nan() -> float:
+    """The hash of a NaN is its address. One that comes at the same address every time would make the order of a set look
+    fixed, and a rewrite that builds the same set would then seem to change it."""
+    found = float("nan")
+    LATEST_NANS.append(found)
+    return found
+
+
 class Builder:
     """Turns recipes into values for one case; remembers callback calls and the files it made."""
 
@@ -76,7 +85,8 @@ class Builder:
     def __call__(self, recipe: tuple) -> Any:
         kind = recipe[0]
         if kind == "v":
-            return recipe[1]
+            value = recipe[1]
+            return another_nan() if value != value and type(value) is float else value
         if kind == "var":
             return self.results[recipe[1]]
         try:
@@ -226,6 +236,14 @@ def uses(step: tuple) -> set[int]:
     """The earlier steps whose results this step needs."""
     needed = {recipe[1] for top in step_inputs(step) for recipe in walk(top) if recipe[0] == "var"}
     return needed | {step[1]} if step[0] == "op" else needed
+
+
+def has_nan(recipe: tuple) -> bool:
+    return any(part[0] == "v" and part[1] != part[1] for part in walk(recipe))
+
+
+def holds_nan(case: tuple) -> bool:
+    return any(has_nan(recipe) for step in case for recipe in step_inputs(step))
 
 
 def renumber(recipe: tuple, numbers: dict[int, int]) -> tuple:

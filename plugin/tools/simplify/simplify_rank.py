@@ -71,7 +71,7 @@ def source_files(root: Path, inside: Path) -> list[Path]:
         return [inside] if inside.suffix in PYTHON | SCRIPT else []
     listed = subprocess.run(["git", "-C", str(inside), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
                             capture_output=True, text=True, check=False)
-    paths = [inside / name for name in listed.stdout.split("\0") if name] if not listed.returncode else \
+    paths = [inside / name for name in listed.stdout.split("\0") if name] if listed.stdout else \
         [path for path in inside.rglob("*") if not any(part.startswith(".") for part in path.relative_to(inside).parts)]
     found = []
     for path in sorted(set(paths)):

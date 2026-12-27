@@ -1,5 +1,6 @@
 """Rewriting with a scripted model on a throwaway repository: what is committed, what is rejected and what is told to the
 model. Run: python3 tests/test_simplify_rewrite.py"""
+import importlib
 import json
 import subprocess
 import sys
@@ -8,6 +9,8 @@ from pathlib import Path
 
 from harness import run
 from simplify_command import Checks, tool
+
+simplify_report = importlib.import_module("simplify_report")
 
 check = Checks()
 SOURCE = '''"""Little helpers."""
@@ -72,13 +75,24 @@ BIGGEST_SQUEEZED = '''def biggest(values: list[int]) -> int:
         if found is None or value > found: found = value
     return 0 if found is None else found
 '''
+DEAF = '''def note(text: str) -> None:
+    size = len(text) + 1
+    size = size * 2
+    if size > 5:
+        size = 7
+    if size > 6:
+        size = size + 1
+    else:
+        size = size - 1
+    size = size * 3
+'''
 OPTIONS = ["--no-sandbox", "--seconds", "12", "--min-caught", "0.6"]
 
 
 class Model:
     """Stands in for prove/model.py: gives the scripted answers for a part in order and keeps the prompts."""
 
-    def __init__(self, answers: dict[str, list[dict]], cost: float = 0.01) -> None:
+    def __init__(self, answers: dict[str, list[dict]], cost: float | None = 0.01) -> None:
         self.answers, self.cost, self.prompts = answers, cost, []
 
     def ask(self, prompt: str, *, cwd: Path, tools: list[str], schema: dict | None = None, max_turns: int = 30,
@@ -172,8 +186,31 @@ def rejected_and_limits(work: Path) -> None:
           git(repo, "branch"))
 
     dear = Model({"shorten": [rewrite("shorten", SHORTEN_WRONG), rewrite("shorten", SHORTEN)]}, cost=3.0)
-    _, data, _ = simplify(dear, str(repo), *OPTIONS, "--only", "shorten", "--budget-usd", "2")
+    code, data, _ = simplify(dear, str(repo), *OPTIONS, "--only", "shorten", "--budget-usd", "2")
     check("the budget stops further questions", data["asked"] == 1 and data["cost_usd"] == 3.0, data)
+
+    check("a run cut short by the budget says so and is no success", code == 1 and "$3.00" in data["stopped"], [code, data])
+
+    for price in (None, 0.0):
+        free = Model({"shorten": [rewrite("shorten", SHORTEN_WRONG)]}, cost=price)
+        code, data, told = simplify(free, str(repo), *OPTIONS, "--only", "shorten")
+        check(f"an answer with the price {price} ends the questions, for the budget cannot be kept", data["asked"] == 1
+              and data["unpriced"] == 1 and code == 1 and "without a price" in told, [code, data, told])
+        check("and the report does not call it free", "real cost is not known" in simplify_report.run_page(data).markdown())
+    broken = Model({"shorten": [], "tally": [], "biggest": []})
+    code, data, _ = simplify(broken, str(repo), *OPTIONS)
+    check("a request that failed may have cost something: no more are made", data["asked"] == 1 and code == 1, [code, data])
+    free = Model({"shorten": [rewrite("shorten", SHORTEN_WRONG), rewrite("shorten", SHORTEN)]}, cost=None)
+    code, data, _ = simplify(free, str(repo), *OPTIONS, "--only", "shorten", "--budget-usd", "none")
+    check("without a budget no price is needed", data["asked"] == 2 and code == 0 and not data["stopped"], [code, data])
+
+    (repo / "tools" / "deaf.py").write_text(DEAF, encoding="utf-8")
+    git(repo, "add", "tools/deaf.py")
+    git(repo, "commit", "-qm", "deaf")
+    unasked = Model({})
+    code, data, _ = simplify(unasked, str(repo), *OPTIONS, "--only", "note")
+    check("a run in which every part was refused is no success", code == 1 and not unasked.prompts
+          and [each["outcome"] for each in data["attempts"]] == ["refused"], [code, data])
 
     unused = Model({})
     code, _, told = simplify(unused, str(repo), *OPTIONS, "--only", "shorten", "--tests", "exit 3")

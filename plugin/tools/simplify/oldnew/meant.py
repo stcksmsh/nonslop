@@ -6,7 +6,7 @@ treating it like a real one would turn away nearly every correct rewrite and hid
 from collections.abc import Callable
 
 from .plan import Operation, Param, Plan
-from .recipes import SEQUENCES, step_inputs, walk, with_inputs
+from .recipes import SEQUENCES, has_nan, step_inputs, walk, with_inputs
 
 # MAYBE: the code would take it, but another kind of value fits its use just as well, so an error for a wrong type or a
 # used-up iterator says little.
@@ -108,10 +108,6 @@ def skeleton(recipe: tuple) -> object:
     if kind == "dict":
         return kind, frozenset((skeleton(key), skeleton(value)) for key, value in recipe[1])
     return kind, recipe[1] if kind in ("new", "ref") else ""
-
-
-def has_nan(recipe: tuple) -> bool:
-    return any(part[0] == "v" and part[1] != part[1] for part in walk(recipe))
 
 
 def bound(params: list[Param], args: tuple, kwargs: Named) -> list[tuple[Param, tuple]] | None:

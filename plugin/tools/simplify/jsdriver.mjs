@@ -12,6 +12,7 @@ import { isMainThread, parentPort, Worker, workerData } from 'node:worker_thread
 const START = 1_600_000_000_000
 const STILL_AFTER = 1000 // ms without finishing a call: it is taken to run forever
 const ENOUGH = 6
+const LEAST_PLANTED = 15
 const LONG = 2000
 const KINDS = ['or', 'only', 'array', 'fields', 'typed', 'record', 'map']
 
@@ -372,6 +373,11 @@ class Runner {
     const seen = await this.ask('see', steps)
     return seen.died ? [{ result: seen.died }] : seen
   }
+  async describe() {
+    const about = await this.ask('describe')
+    if (typeof about.died === 'string') throw new CannotLoad(about.died)
+    return about
+  }
 }
 
 function isCommon(file) {
@@ -699,11 +705,14 @@ class Comparison {
     if (steady.length < lists.length * 0.8)
       return `on ${lists.length - steady.length} of ${lists.length} inputs the old version does not end or answers differently from one run to the next`
     const cases = steady.map((index) => lists[index]), wanted = steady.map((index) => first[index][0])
-    const found = { planted: 0, caught: 0, by_kind: {}, by_definition: {}, not_caught: [] }
+    const found = { planted: 0, untried: 0, caught: 0, by_kind: {}, by_definition: {}, not_caught: [] }
     const queue = faults.entries(), folder = dirname(this.old.file), end = extname(this.old.file)
     const work = async (number) => {
       for (const [index, fault] of queue) {
-        if (this.left(share) < 0) return
+        if (this.left(share) < 0) {
+          found.untried++
+          continue
+        }
         const file = join(folder, `oldnew-fault-${index}${end}`)
         writeFileSync(file, fault.text)
         const runner = new Runner(file, this.job)
@@ -794,7 +803,7 @@ class Comparison {
     const runners = [this.old, this.guide, this.new]
     let about
     try {
-      about = await this.old.ask('describe')
+      about = await this.old.describe()
     } catch (error) {
       if (!(error instanceof CannotLoad)) throw error
       return { ...result, verdict: 'refused', reason: `the old version cannot be imported: ${error.message}` }
@@ -802,7 +811,7 @@ class Comparison {
     try {
       const promised = []
       try {
-        const other = await this.new.ask('describe')
+        const other = await this.new.describe()
         for (const [name, was] of Object.entries(about)) if (was.text !== (other[name]?.text ?? 'not there'))
           promised.push({ input: `m.${name}`, what: 'name, signature or value', old: was.text, new: other[name]?.text ?? 'not there',
             side: 'unclear', times_seen: 1, target: name, why: 'other code may rely on this name as it was' })
@@ -821,8 +830,9 @@ class Comparison {
       if (!this.found.size && !promised.length) {
         const noise = await this.strength(0.8)
         if (noise) return { ...result, verdict: 'refused', reason: noise }
-        const { planted, caught, share } = result.strength
-        if (!planted) weak.push('no fault could be planted in the changed code, so nothing shows how strong the inputs are')
+        const { planted, untried, caught, share } = result.strength
+        if (untried && planted < LEAST_PLANTED) weak.push(`the time was too short: only ${planted} of ${planted + untried} faults could be planted; give more seconds`)
+        else if (!planted) weak.push('no fault could be planted in the changed code, so nothing shows how strong the inputs are')
         else if (share < job.min_caught) weak.push(`the inputs notice only ${caught} of ${planted} faults planted in the old code ` +
           `(${Math.round(share * 100)}%, and ${Math.round(job.min_caught * 100)}% is needed)`)
         if (job.new_root) await this.explore(0.9, 1)

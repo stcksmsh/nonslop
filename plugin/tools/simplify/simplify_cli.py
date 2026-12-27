@@ -1,6 +1,7 @@
 """The simplify command: ranks code by how much it could shrink, rewrites it, and compares old with new."""
 import argparse
 import json
+import math
 import os
 import sys
 from pathlib import Path
@@ -19,7 +20,7 @@ EPILOG = """examples:
   nonslop simplify --check-only old.py new.py --report result.html
   nonslop simplify --check-only old.sh new.sh --run "sh {program}"
 
-exit code: 0 fine, 1 a difference or a failure, 2 the command cannot run"""
+exit code: 0 fine, 1 a difference, a refusal, a failure or an early stop, 2 the command cannot run"""
 
 
 def positive(text: str) -> float:
@@ -27,6 +28,10 @@ def positive(text: str) -> float:
     if not value > 0:
         raise argparse.ArgumentTypeError("has to be more than 0")
     return value
+
+
+def budget(text: str) -> float:
+    return math.inf if text == "none" else positive(text)
 
 
 def whole(text: str) -> int:
@@ -57,8 +62,8 @@ def parser() -> argparse.ArgumentParser:
     rewriting.add_argument("--max-parts", type=whole, default=5, metavar="N", help="parts to rewrite (default 5)")
     rewriting.add_argument("--only", action="append", default=[], metavar="NAME", help="only this function or class")
     rewriting.add_argument("--tries", type=whole, default=3, metavar="N", help="versions to ask for per part (default 3)")
-    rewriting.add_argument("--budget-usd", type=positive, default=5.0, metavar="X",
-                           help="stop asking once the model has cost this much (default 5)")
+    rewriting.add_argument("--budget-usd", type=budget, default=5.0, metavar="X",
+                           help="stop asking once the model has cost this much, or gives no price; none for no limit (default 5)")
     rewriting.add_argument("--tests", metavar="COMMAND", help="the project's test command, run after each rewrite")
     rewriting.add_argument("--model", metavar="NAME", help="model to ask")
     comparing = found.add_argument_group("comparing")
@@ -141,10 +146,11 @@ def rewrite(args: argparse.Namespace) -> int:
         args.max_parts, args.tries, args.budget_usd, tuple(args.only), args.tests, args.model), progress, progress)
     run.go()
     data = run.as_dict()
+    outcomes = {each["outcome"] for each in data["attempts"]}
     decide = [each for each in data["attempts"] if each["outcome"] == "decide"]
     findings = [finding for each in decide for finding in simplify_report.findings(each["result"])]
     finish(args, {**data, "findings": findings}, simplify_report.run_text(data), simplify_report.run_page(data))
-    return int(bool(decide) or any(each["outcome"] == "failed" for each in data["attempts"]))
+    return int(bool(data["stopped"] or outcomes & {"decide", "failed"} or outcomes == {"refused"}))
 
 
 def cmd_simplify(argv: list[str]) -> int:

@@ -205,7 +205,7 @@ class Service:
         return self.project.coverage.possible()
 
     def seconds(self, case: tuple, repeats: int) -> float | None:
-        """The fastest of a few runs; None when the case does not finish or raises."""
+        """The fastest of a few runs; None when the case does not finish or runs out of memory or stack."""
         gc.collect()
         times: list[float] = []
         with contextlib.suppress(CaseTimeout), Caught() as caught:

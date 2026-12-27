@@ -4,6 +4,7 @@ import dataclasses
 import time
 
 from .generate import Generator
+from .meant import skeleton
 from .recipes import step_inputs, with_inputs
 from .search import target_of
 from .worker import Worker
@@ -56,15 +57,14 @@ def confirmed(old: Worker, new: Worker, case: tuple) -> tuple[float, tuple[float
 def grown_cases(generator: Generator, cases: list[tuple], wanted: set[str]) -> list[tuple]:
     """Large and deep versions of small cases. Every input of every function of interest gets its turn early, because one
     that never does could hide slower growth or recursion that runs out of stack."""
-    spots: dict[tuple, dict[str, list[tuple]]] = {}
+    spots: dict[tuple, dict[object, list[tuple]]] = {}
     for case in cases:
         for index, step in enumerate(case):
             target = target_of(case, index)
             if target not in wanted and target.split(".")[0] not in wanted:
                 continue
             for place, recipe in enumerate(step_inputs(step)):
-                kind = type(recipe[1]).__name__ if recipe[0] == "v" else recipe[0]
-                spots.setdefault((target, place), {}).setdefault(kind, []).append((case, index, place))
+                spots.setdefault((target, place), {}).setdefault(skeleton(recipe), []).append((case, index, place))
     queues = [collections.deque() for _ in spots]
     for queue, kinds in zip(queues, spots.values(), strict=True):
         for size in reversed(SIZES):

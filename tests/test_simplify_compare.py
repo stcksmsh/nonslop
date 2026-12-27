@@ -99,7 +99,7 @@ def relative_folders(work: Path) -> None:
 
 
 @contextlib.contextmanager
-def fake_sandbox(*, works: bool) -> Iterator[list[dict]]:
+def fake_sandbox(*, works: bool, late: int | None = None) -> Iterator[list[dict]]:
     """Stands in for the sandbox piece, whose agreed interface this follows."""
     calls: list[dict] = []
     module = types.ModuleType("sandbox")
@@ -114,8 +114,8 @@ def fake_sandbox(*, works: bool) -> Iterator[list[dict]]:
             raise SandboxUnavailable("nothing here can hold a program in")
         done = subprocess.run(cmd, cwd=workdir, capture_output=True, text=True, timeout=timeout, check=False,
                               env={"PATH": os.environ["PATH"], **(env or {})})
-        return types.SimpleNamespace(code=done.returncode, out=done.stdout, err=done.stderr, seconds=1.0, timed_out=False,
-                                     backend="fake")
+        return types.SimpleNamespace(code=done.returncode if late is None else late, out=done.stdout, err=done.stderr,
+                                     seconds=1.0, timed_out=late is not None, backend="fake")
 
     vars(module).update(run=start, SandboxUnavailable=SandboxUnavailable)
     sys.modules["sandbox"] = module
@@ -204,13 +204,18 @@ def no_false_alarms(work: Path) -> None:
              "        return [row['name'] for row in json.load(file)['rows'] if row['name'] != '']\n")
     rows = ("def owners(rows):\n    found = []\n    for row in rows:\n        if row['owner'] not in found:\n"
             "            found.append(row['owner'])\n    found.sort()\n    return found\n")
-    write(work, {"sizes.py": sizes, "sizes2.py": short, "names.py": names, "names2.py": fewer, "rows.py": rows,
+    label = "def label(marks: set[float]) -> str:\n    text = f'{marks}'\n    if text == '{0.0}':\n        return 'zero'\n" \
+            "    return 'marks ' + text\n"
+    write(work, {"label.py": label, "label2.py": "def label(marks: set[float]) -> str:\n"
+                 "    text = str(marks)\n    return 'zero' if text == '{0.0}' else f'marks {text}'\n",
+                 "sizes.py": sizes, "sizes2.py": short, "names.py": names, "names2.py": fewer, "rows.py": rows,
                  "rows2.py": "def owners(rows):\n    return sorted({row['owner'] for row in rows})\n",
                  "rows3.py": "def owners(rows):\n    return sorted({row['owner'] for row in rows if row['owner']})\n",
                  "names3.py": fewer.replace(" if row['name'] != ''", " if row['name'].strip()")})
     for old, new, wanted, why in (
             ("sizes.py", "sizes2.py", "no difference found", "lists nested deeper than the annotation says do not count"),
             ("names.py", "names2.py", "no difference found", "code that reads JSON gets files it can use"),
+            ("label.py", "label2.py", "no difference found", "the order of a set that holds a NaN is no answer"),
             ("rows.py", "rows2.py", "no difference found", "a list in a field that nothing asks a list for does not count"),
             ("rows.py", "rows3.py", "different", "a field left out when it is empty"),
             ("names.py", "names3.py", "different", "a mistake that shows only with a fitting JSON file")):
@@ -233,6 +238,38 @@ def refusals(work: Path) -> None:
           and "planted" in result["reason"], result)
     code, data = compared(here, "old.py", "new.py", "--seconds", "6")
     check("answers that change from run to run never pass", data["results"][0]["verdict"] == "refused", data["results"][0])
+    (here / "latin.py").write_bytes("NAME = 'caf\u00e9'\n".encode("latin-1"))
+    code, data = compared(here, "latin.py", "old.py", "--seconds", "6")
+    check("a file that is not UTF-8 is refused", (code, data["results"][0]["verdict"]) == (1, "refused"), data)
+
+
+def unfinished(work: Path) -> None:
+    """A comparison that did not get to its end may not look like a clean one."""
+    here = write(work / "unfinished", {"old.py": OLD, "new.py": GOOD, "one/a.py": OLD, "one/b.py": GOOD, "two/a.py": OLD,
+                                       "one/notes.txt": "1", "two/notes.txt": "2"})
+    for code_given in (0, 9):
+        with fake_sandbox(works=True, late=code_given):
+            code, out, _ = tool(here, "--check-only", "old.py", "new.py", "--seconds", "4", "--json")
+        result = json.loads(out)["results"][0]
+        check(f"a comparison that ran out of time with code {code_given} is refused", (code, result["verdict"]) == (1, "refused")
+              and "itself stopped" in result["reason"], result)
+    git(here, "init", "-q")
+    write(here, {".gitignore": "one/\ntwo/\n"})
+    code, data = compared(here, "one", "two")
+    check("a source file that is gone is no clean result", code == 1 and [(each["path"], each["verdict"]) for each in data[
+        "results"]] == [("b.py", "refused")], [code, data])
+    check("other files that differ are named", any("notes.txt" in note for note in data["notes"]), data["notes"])
+
+
+def few_script_faults(work: Path) -> None:
+    slow = "const spent = (() => { let n = 0; for (let i = 0; i < 1e9; i++) n += i % 7; return n })();\n"
+    sums = "\n".join(f"  if (n > {i} && n < {i + 5}) sum += n * {i + 2}" for i in range(12))
+    text = f"{slow}export function weigh(n) {{\n  let sum = 0\n{sums}\n  return sum\n}}\n"
+    here = write(work / "few", {"old.mjs": text, "new.mjs": text.replace("let sum = 0", "let sum = 1 - 1")})
+    code, data = compared(here, "old.mjs", "new.mjs", "--seconds", "3")
+    result = data["results"][0]
+    check("a strength measured on a handful of faults does not count", (code, result["verdict"]) == (1, "refused")
+          and "time was too short" in result["reason"], result)
 
 
 def trees(work: Path) -> None:
@@ -288,8 +325,11 @@ def scripts(work: Path) -> None:
         return
     bad = JS_GOOD.replace("(word) => word)", "(word) => word.length > 1)")
     here = write(work / "scripts", {"old.mjs": JS_OLD, "good.mjs": JS_GOOD, "bad.mjs": bad})
-    code, data = compared(here, "old.mjs", "good.mjs", "--seconds", "8")
+    code, data = compared(here, "old.mjs", "good.mjs", "--seconds", "8", "--report", "js.md")
     check("JavaScript, correct", (code, data["results"][0]["verdict"]) == (0, "no difference found"), data)
+    page = (here / "js.md").read_text(encoding="utf-8")
+    check("a JavaScript report does not claim that calls are stopped", "only the sandbox stops" in page
+          and "are stopped" not in page, page)
     own = """export function unique(items) {
   const seen = new Set();
   for (const item of items) {
@@ -317,7 +357,8 @@ def scripts(work: Path) -> None:
 
 
 def body(work: Path) -> None:
-    for part in (relative_folders, files, edges_and_queues, no_false_alarms, refusals, trees, sandboxed, environments, scripts):
+    for part in (relative_folders, files, edges_and_queues, no_false_alarms, refusals, unfinished,
+                 few_script_faults, trees, sandboxed, environments, scripts):
         part(work)
 
 

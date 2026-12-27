@@ -168,6 +168,7 @@ def telling(_: Path) -> None:
                   "4: `return 0`", "2 inputs left out"):
         check(f"no difference also says: {words}", words in text, text)
     unmeasured = simplify_report.terminal({**result, "strength": None})
+    check("unmeasured speed is said", "Speed was not compared" in text, text)
     check("unmeasured strength is said", "was not measured" in unmeasured, unmeasured)
     page = simplify_report.Page("a < b")
     page.add("p", "`x | y` and <script>alert(1)</script>")

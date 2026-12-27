@@ -16,6 +16,8 @@ NEVER_SEEN = ("Not looked at in any comparison: the network and other programs (
 PROGRAM_NEVER_SEEN = ("Not looked at in any comparison: what happens inside the program, which of its lines ran, a real terminal, "
                       "the clock and random numbers (both versions get the real ones), memory use, and slowdowns on inputs "
                       "larger than the ones tried.")
+SCRIPT_NEVER_SEEN = ("Not looked at in any comparison: the network, files, other programs and timers, memory use, and slowdowns on "
+                     "inputs larger than the ones tried. Unlike for Python, only the sandbox stops the compared code from reaching them.")
 SIDES = {"old": "the old version", "new": "the new version", "unclear": "cannot be told"}
 
 
@@ -85,6 +87,10 @@ def gaps(result: dict) -> list[str]:
     if result.get("skipped_changing_answers"):
         said.append(f"{count(result['skipped_changing_answers'], 'input')} left out because the old version answers them "
                     "differently from one run to the next.")
+    if result["verdict"] == "no difference found" and not (result.get("speed") or {}).get("cases"):
+        said.append("Speed was not compared: no input took long enough to time, or none was left.")
+    if (result.get("strength") or {}).get("untried"):
+        said.append(f"{count(result['strength']['untried'], 'more fault')} could have been planted, but the time was over.")
     if result.get("new_public_names"):
         said.append(f"New public names, which the old version does not have: {', '.join(result['new_public_names'])}.")
     return said
@@ -251,7 +257,8 @@ def evidence(page: Page, result: dict) -> None:
         if result["verdict"] == "slower" and speed.get("worst_input"):
             page.add("code", speed["worst_input"])
     page.add("h3", "Not covered")
-    page.add("list", [*gaps(result), PROGRAM_NEVER_SEEN if result.get("as_program") else NEVER_SEEN])
+    page.add("list", [*gaps(result), PROGRAM_NEVER_SEEN if result.get("as_program") else
+                      NEVER_SEEN if Path(result["path"]).suffix == ".py" else SCRIPT_NEVER_SEEN])
 
 
 def summary_rows(results: list[dict]) -> tuple:
@@ -300,8 +307,9 @@ def run_page(run: dict) -> Page:
     kept = [each for each in attempts if each["outcome"] == "kept"]
     saved = sum(each["lines_before"] - each["lines_after"] for each in kept)
     page.add("p", f"{count(len(attempts), 'part')} looked at, {len(kept)} rewritten in fewer lines and committed: "
-                  f"{count(saved, 'line')} of code less. A rewrite was only kept when the old and the new code behaved the "
-                  "same on every generated input.")
+                  f"{count(saved, 'line')} of code less. A rewrite was only kept when no generated input that counts showed a "
+                  "difference; those on unusual inputs are listed with it.")
+    page.add("p", run["stopped"])
     if kept:
         page.add("p", f"The commits are on the branch `{run['branch']}`, one for each part, based on {run['base'][:10]}.")
         page.add("p", NOT_PROOF)
@@ -318,8 +326,10 @@ def run_page(run: dict) -> Page:
     page.add("h2", "How this was done")
     page.add("list", [
         f"The code ran {run['ran_in']}.",
-        f"The model was asked {count(run['asked'], 'time')}" + (f" and cost ${run['cost_usd']:.2f}." if run["cost_usd"]
-                                                               else "."),
+        f"The model was asked {count(run['asked'], 'time')}" + (f" and cost ${run['cost_usd']:.2f}" if run["cost_usd"]
+                                                               else "") + (
+            f"; {run['unpriced']} of these requests came back without a price, so the real cost is not known."
+            if run["unpriced"] else "."),
         f"The project's own tests: {run['tests_command']}, before and after each rewrite." if run["tests_command"] else
         "The project's own tests were not run (no --tests command was given).", *run["notes"]])
     return page
@@ -428,7 +438,10 @@ def run_text(run: dict) -> str:
         lines += [f"{count(len(kept), 'commit')} on the branch {run['branch']}. {NOT_PROOF}",
                   f"Look at them with: git log -p {run['base'][:10]}..{run['branch']}"]
     else:
-        lines.append("Nothing was changed.")
+        lines.append("Nothing was changed." if run["attempts"] or run["stopped"] else
+                     "Nothing was changed: no Python, JavaScript or TypeScript code of a size worth simplifying found.")
+    if run["stopped"]:
+        lines.append(run["stopped"])
     lines.append(f"All results, and the patches that were not committed: {run['records']}")
     return "\n".join(lines)
 

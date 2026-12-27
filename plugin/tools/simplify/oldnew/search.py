@@ -7,7 +7,7 @@ from collections.abc import Callable
 
 from .generate import Generator
 from .meant import UNUSUAL, Meant
-from .recipes import drop_step, step_inputs, walk
+from .recipes import drop_step, holds_nan, step_inputs, walk
 from .worker import Worker
 
 BATCH_SECONDS = 0.3
@@ -15,6 +15,7 @@ MOST_EXAMINED = 300
 MOST_SET_ASIDE = 100
 MOST_OUT_OF_TIME = 2000
 A_WHILE = 0.03  # seconds; the counters of the system move on in steps of up to 16 ms
+LOOKS = 20
 PATIENCE = 20  # how many times the usual limit a case gets that is tried again
 OUTCOME = re.compile(r"raises [\w.]+|limit|not run|nothing")
 NUMBER = re.compile(r"\br\d+ ")
@@ -152,6 +153,10 @@ class Search:
 
     def steady(self, case: tuple, look_often: bool) -> bool:
         """Whether the old version gives the same answers a little later, in another process with other string hashes."""
+        if holds_nan(case) and self.same_at_times(case, look_often):
+            self.unstable += 1
+            self.unstable_what[target_of(case, len(case) - 1)] += 1
+            return False
         if self.apart is None:
             return True
         before = self.old.see(case, look_often)[0]
@@ -161,6 +166,11 @@ class Search:
             self.unstable += 1
             self.unstable_what[target_of(case, found[0])] += 1
         return found is None
+
+    def same_at_times(self, case: tuple, look_often: bool) -> bool:
+        """Whether both versions can give the same answer: the place of a NaN in a set depends on its address."""
+        answers = [self.old.see(case, look_often)[0] for _ in range(LOOKS)]
+        return any(self.new.see(case, look_often)[0] in answers for _ in range(LOOKS))
 
     def examine(self, case: tuple, look_often: bool) -> bool:
         """Notes the difference, if any; False when the case is set aside as one the code is not meant for."""

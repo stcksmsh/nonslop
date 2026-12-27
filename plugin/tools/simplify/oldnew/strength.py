@@ -12,6 +12,7 @@ from .controls import World
 from .generate import Generator
 from .meant import LIKELY, UNUSUAL, Meant
 from .plan import Plan
+from .recipes import holds_nan
 from .search import Search
 from .worker import LoadError, Version, Worker, read_message, write_message
 
@@ -41,11 +42,13 @@ class Pool:
 
 
 def make_pool(cases: list[tuple], old: Worker, apart: Worker, meant: Meant | None) -> Pool:
-    """Leaves out cases the old version does not finish or answers differently from one process to the next, and those
-    whose differences would not count in the comparison either."""
+    """Leaves out cases the old version does not finish or answers differently from one process to the next, those
+    with a NaN, which can place a set in another order each time, and those whose differences would not count in the
+    comparison either."""
     here, there = old.run(cases), apart.run(cases)
     keep = [index for index, (a, b) in enumerate(zip(here, there, strict=True)) if a[0] == b[0] and "l" not in a[1]]
     lost = len(cases) - len(keep)
+    keep = [index for index in keep if not holds_nan(cases[index])]
     if meant:
         known = old.ask_or(None, "resolved", [cases[index] for index in keep]) or [cases[index] for index in keep]
         keep = [index for index, case in zip(keep, known, strict=True)

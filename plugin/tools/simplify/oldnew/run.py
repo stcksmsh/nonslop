@@ -175,7 +175,7 @@ class Runner:
             seen.append((index, label, "raises " + self.project.error_text(caught.error, encoder)))
 
     def seconds(self, case: tuple, limit: float) -> float:
-        """Processor time of the calls alone, results that are read piece by piece included."""
+        """Processor time of the calls alone, results that are read piece by piece included, up to the first error."""
         self.world.begin(len(case))
         results: list[Any] = []
         build, spent = Builder(self.modules, results), 0.0
@@ -185,16 +185,22 @@ class Runner:
                 values = [build(recipe) for recipe in step_inputs(step)]
                 name, split = step[1] if step[0] == "call" else step[2], len(step[-2])
                 kwargs = {key: value for (key, _), value in zip(step[-1], values[split:], strict=True)}
+                result: Any = None
                 started = controls.real_thread_time()
-                if name.startswith(("!", "=")):
-                    result = special(name, values, self.project.module) if name[0] == "!" else self.target(name[1:])
-                elif step[0] == "op":
-                    result = operate(results[step[1]], name, values[:split], kwargs)
-                else:
-                    result = self.target(name)(*values[:split], **kwargs)
-                if hasattr(type(result), "__next__"):
-                    collections.deque(result, maxlen=0)
+                with Caught() as caught:
+                    if name.startswith(("!", "=")):
+                        result = special(name, values, self.project.module) if name[0] == "!" else self.target(name[1:])
+                    elif step[0] == "op":
+                        result = operate(results[step[1]], name, values[:split], kwargs)
+                    else:
+                        result = self.target(name)(*values[:split], **kwargs)
+                    if hasattr(type(result), "__next__"):
+                        collections.deque(result, maxlen=0)
                 spent += controls.real_thread_time() - started
+                if isinstance(caught.error, (MemoryError, RecursionError)):
+                    raise caught.error
+                if caught.error:
+                    break
                 results.append(result)
             self.disarm()
         finally:
