@@ -130,9 +130,11 @@ def on_pull_request(service: Service, payload: dict) -> None:
 def ask(service: Service, payload: dict, number: int, login: str, verb: str, word: str = "") -> None:
     """Queues what a person asked for. The worker asks GitHub whether they may write to the repository first."""
     repo = known_repo(service, payload)
-    waiting = repo and service.db.value("SELECT COUNT(*) AS v FROM jobs WHERE repo_id = ? AND kind = 'command' "
-                                        "AND state = 'queued'", repo)
-    if repo is not None and waiting < MAX_WAITING_COMMANDS:
+    if repo is None:
+        return
+    waiting = service.db.value("SELECT COUNT(*) AS v FROM jobs WHERE repo_id = ? AND kind = 'command' "
+                               "AND state = 'queued'", repo)
+    if waiting < MAX_WAITING_COMMANDS:
         account = service.db.value("SELECT account_id AS v FROM repos WHERE id = ?", repo)
         service.queue.add("command", account, repo, int(number), verb=verb, word=word[:60], login=login)
 

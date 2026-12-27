@@ -5,6 +5,7 @@ import sqlite3
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
+from importlib import import_module
 from pathlib import Path
 from typing import Any
 
@@ -115,17 +116,19 @@ class Database:
     def postgres(self) -> bool:
         return bool(self.url)
 
-    def connection(self):
+    def connection(self) -> Any:
         conn = getattr(self.local, "conn", None)
         if conn is None or (self.postgres and conn.closed):
             conn = self.local.conn = self.connect()
         return conn
 
-    def connect(self):
+    def connect(self) -> Any:
         if self.postgres:
-            import psycopg
-            from psycopg.rows import dict_row
-            return psycopg.connect(self.url, autocommit=True, row_factory=dict_row, connect_timeout=10)
+            # Not installed with SQLite: requirements-postgres.txt adds it.
+            psycopg, rows = import_module("psycopg"), import_module("psycopg.rows")
+            return psycopg.connect(self.url, autocommit=True, row_factory=rows.dict_row, connect_timeout=10)
+        if self.path is None:
+            raise ValueError("a database needs a path or an address")
         conn = sqlite3.connect(self.path, timeout=30, isolation_level=None)
         conn.row_factory = sqlite3.Row
         for pragma in ("journal_mode=WAL", "synchronous=NORMAL", "foreign_keys=ON", "secure_delete=ON"):

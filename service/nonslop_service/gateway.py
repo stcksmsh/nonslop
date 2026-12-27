@@ -201,7 +201,7 @@ class Handler(BaseHTTPRequestHandler):
     timeout = 60
     gateway: Gateway
 
-    def log_message(self, *args) -> None:
+    def log_message(self, format: str, *args: object) -> None:
         """Nothing: requests hold customers' code."""
 
     def refuse(self, error: Refused) -> None:
@@ -267,7 +267,7 @@ class Handler(BaseHTTPRequestHandler):
         """Sends the call on and streams the answer back as it comes."""
         base = urlsplit(self.gateway.config.anthropic_api)
         kind = http.client.HTTPSConnection if base.scheme == "https" else http.client.HTTPConnection
-        upstream = kind(base.hostname, base.port, timeout=600)
+        upstream = kind(base.hostname or "", base.port, timeout=600)
         try:
             try:
                 upstream.request("POST", base.path + path, json.dumps(body).encode(), headers)

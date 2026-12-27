@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from importlib import import_module
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -19,6 +20,12 @@ TOOLS = Path(os.environ.get("NONSLOP_TOOLS", "/opt/nonslop/plugin/tools"))
 MAX_OUTPUT = 8 * 1024 * 1024
 RECHECK_SECONDS = 300
 NOT_FOUND, TIMED_OUT = 127, 124
+
+
+def engine_sandbox():
+    """The engine's sandbox module, from where the image or a test keeps the engine."""
+    sys.path.insert(0, str(TOOLS / "sandbox"))
+    return import_module("sandbox")
 
 
 def git(*args: str, cwd: Path, env: dict | None = None) -> str:
@@ -62,8 +69,7 @@ def recheck(repo: Path, job: dict) -> dict[str, str]:
     A proof that cannot run, or that does not pass on the base any more, says nothing: `unknown`. The proof of a bug in new
     code never passed on the base, so there the head decides alone.
     """
-    sys.path.insert(0, str(TOOLS / "sandbox"))
-    import sandbox
+    sandbox = engine_sandbox()
 
     codes: dict[str, list[int]] = {bug["id"]: [] for bug in job["bugs"]}
     for commit in (job["base"], job["head"]):
@@ -120,8 +126,7 @@ def engine(job: dict) -> None:
 
 def probe(_job: dict) -> None:
     """Whether the engine's sandbox works in this container; the worker's `doctor` asks."""
-    sys.path.insert(0, str(TOOLS / "sandbox"))
-    import sandbox
+    sandbox = engine_sandbox()
 
     with tempfile.TemporaryDirectory(dir=WORK) as folder:
         done = sandbox.run(["true"], Path(folder))
