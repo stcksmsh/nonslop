@@ -82,8 +82,10 @@ def confinement(name: str, work: Path) -> None:
     check(f"{name}: names the backend and the time", done.backend == name and done.seconds > 0, done)
     with tempfile.NamedTemporaryFile(prefix="nonslop-test-secret-") as secret:
         done = shell(f"ls {secret.name} {Path.home()}/.ssh {Path.home()}/.claude.json /var/run/docker.sock;"
-                     " head -c 1 /etc/shadow")
-    check(f"{name}: host files are not there", done.out == "" and done.code != 0, done)
+                     " cat /etc/shadow; true")
+    shadow = Path("/etc/shadow")  # a container image brings one of its own
+    ours = shadow.read_text() if os.access(shadow, os.R_OK) else "unreadable"
+    check(f"{name}: host files are not there", done.err.count("No such file") >= 4 and done.out != ours, done)
     done = shell("echo x > /usr/planted; echo x > /etc/planted; for f in core_pattern modprobe; do"
                  " (cat /proc/sys/kernel/$f > /proc/sys/kernel/$f) 2>/dev/null && echo WROTE; done; true")
     check(f"{name}: system files and kernel settings are read-only", "WROTE" not in done.out, done)

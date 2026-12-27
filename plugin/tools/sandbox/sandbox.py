@@ -364,6 +364,11 @@ def _docker(*args: str, timeout: float = 60) -> subprocess.CompletedProcess[str]
     return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout, check=False)
 
 
+def _mount(source: Path, target: str, *flags: str) -> list[str]:
+    path = str(source).replace('"', '""')  # the option is one line of CSV, and a path may hold commas
+    return ["--mount", ",".join(["type=bind", f'"source={path}"', f"target={target}", *flags])]
+
+
 def _have_image(image: str) -> None:
     if _docker("image", "inspect", image).returncode != 0:
         pulled = _docker("pull", "--quiet", image, timeout=1800)
@@ -387,7 +392,7 @@ def _docker_network(hosts: tuple[str, ...]) -> Iterator[tuple[str, dict[str, str
     try:
         steps = [("network", "create", "--internal", name),
                  ("create", "--name", name, "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-                  "--read-only", "--memory", "256m", "-v", f"{HERE}:/nonslop:ro",
+                  "--read-only", "--memory", "256m", *_mount(HERE, "/nonslop", "readonly"),
                   *_upstream_flags(), "python:3.13-alpine", "python3", "-I", "-B", "/nonslop/proxy.py", str(PROXY_PORT),
                   ",".join(hosts)),
                  ("network", "connect", "--alias", "nonslop-proxy", name, name),
@@ -424,12 +429,12 @@ def _run_docker(cmd: list[str], pairs: list[tuple[Path, str]], env: dict[str, st
             "--shm-size", "512m", "--ulimit", "core=0", "--ulimit", f"fsize={LIMITS['file']}",
             "--hostname", "sandbox", "--entrypoint", "", *_docker_user(), "--workdir", WORK]
     for source, target in pairs:
-        argv += ["--mount", f"type=bind,source={source},target={target}"]
+        argv += _mount(source, target)
     ca_env, ca_files = _certificates([])
     for path, text in ca_files.items():
         kept = scratch / Path(path).name
         kept.write_text(text)
-        argv += ["--mount", f"type=bind,source={kept},target={path},readonly"]
+        argv += _mount(kept, path, "readonly")
     # PATH and toolchain homes stay the image's own.
     for key, value in (_base_env() | ca_env | network_env | env).items():
         argv += ["--env", f"{key}={value}"]
