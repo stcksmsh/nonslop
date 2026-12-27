@@ -31,6 +31,12 @@ MAX_VALUES = 64   # spellings tried of one part, at most
 MAX_TEXT = 65536  # longer text is not followed
 MAX_DEPTH = 4     # functions, scripts and shells within each other
 MAX_LISTED = 5000  # directory entries looked at for one listing
+FIND_NAMES = ("-name", "-iname", "-path", "-wholename", "-ipath")
+FIND_AGES = ("-mtime", "-mmin", "-size")
+FIND_NUMBER = re.compile(r"([-+]?)(\d+)([cwbkMG]?)")
+FIND_UNITS = {"c": 1, "w": 2, "b": 512, "k": 1 << 10, "M": 1 << 20, "G": 1 << 30}
+FIND_NO_TESTS = {"-a", "-and", "-daystart", "-delete", "-depth", "-follow", "-fprint", "-fprint0", "-fprintf", "-ls", "-mount",
+                 "-noleaf", "-print", "-print0", "-printf", "-quit", "-regextype", "-true", "-xdev"}
 DECLARE = {"export", "declare", "typeset", "local", "readonly"}
 PASS_ON = {"cat", "tee", "sort", "uniq", "head", "tail"}  # filters whose output holds their input's lines
 # programs that run the rest of their words: name -> options that take a value, words before the command
@@ -745,11 +751,15 @@ class _Reader:
         return [n for n in re.split(r"[\n\0]", done.stdout)[:4 * MAX_LISTED] if n and self.matters(n)]
 
     def find(self, words: list[str]) -> Iterator[str]:
-        """The files a `find` names. A test that is not read here counts as met."""
-        at = next((i for i in range(1, len(words)) if words[i].startswith(("-", "(", "!"))), len(words))
+        """The files a `find` names. A test that is not read here counts as met only beside a name: `find . -perm 600`
+        may name any file or none."""
+        first = 1
+        while first < len(words) and re.fullmatch(r"-(?:[HLPD]|O\d*)", words[first]):
+            first += 1 + (words[first] == "-D")
+        at = next((i for i in range(first, len(words)) if words[i].startswith(("-", "(", "!"))), len(words))
         tests: list[list[tuple[str, str, bool]]] = [[]]  # met when all of one group are
         pruned: list[list[tuple[str, str, bool]]] = []
-        depth, no, i = 99, False, at
+        least, depth, no, i = 0, 99, False, at
         while i < len(words):
             word, value = words[i], words[i + 1] if i + 1 < len(words) else ""
             if word in ("!", "-not"):
@@ -759,22 +769,34 @@ class _Reader:
             elif word in ("-exec", "-execdir", "-ok", "-okdir"):
                 while i < len(words) and words[i] not in (";", "+"):
                     i += 1
-            elif word == "-maxdepth":
-                depth, no = int(value) if value.isdigit() else depth, False
+            elif word in ("-maxdepth", "-mindepth"):
+                if value.isdigit():
+                    least, depth = (int(value), depth) if word == "-mindepth" else (least, int(value))
+                no = False
                 i += 1
             elif word == "-prune":
                 pruned.append(tests[-1])
-            elif word in ("-name", "-iname", "-path", "-wholename", "-ipath", "-type"):
+            elif word in (*FIND_NAMES, "-type", "-newer") or word in FIND_AGES and FIND_NUMBER.fullmatch(value):
                 tests[-1].append((word, value, no))
                 no = False
                 i += 1
-            elif word not in ("(", ")"):
+            elif word == "-empty" or word.startswith("-") and word not in FIND_NO_TESTS and not FIND_NUMBER.fullmatch(word):
+                tests[-1].append((word, "", no))
                 no = False
             i += 1
 
         def met(group: list, path: str, kind: str) -> bool:
             for test, value, negated in group:
                 name = os.path.basename(path)
+                if test not in (*FIND_NAMES, "-type"):
+                    hit = self.find_state(test, value, path)
+                    if hit is None:
+                        if any(other in FIND_NAMES for other, *_ in group):
+                            continue
+                        return False
+                    if hit == negated:
+                        return False
+                    continue
                 hit = (value == kind if test == "-type" else fnmatch.fnmatchcase(name.lower(), value.lower())
                        if test == "-iname" else fnmatch.fnmatchcase(name, value) if test == "-name" else
                        fnmatch.fnmatch(path, value))
@@ -783,7 +805,7 @@ class _Reader:
             return True
 
         seen = 0
-        for top in words[1:at] or ["."]:
+        for top in words[first:at] or ["."]:
             todo = [(top, 0)]
             while todo:
                 folder, level = todo.pop(0)
@@ -801,8 +823,27 @@ class _Reader:
                     if kind == "d":
                         if level + 1 < depth and entry.name != ".git":
                             todo.append((path, level + 1))
-                    elif level < depth and any(met(g, path, kind) for g in tests if g not in pruned):
+                    elif least <= level + 1 <= depth and any(met(g, path, kind) for g in tests if g not in pruned):
                         yield path
+
+    def find_state(self, test: str, value: str, path: str) -> bool | None:
+        """Whether a file's age or size meets a test of `find`; None for a test that is not read here."""
+        try:
+            info = os.stat(self.cwd / os.path.expanduser(path), follow_symlinks=False)
+            if test == "-empty":
+                return not info.st_size
+            if test == "-newer":
+                return info.st_mtime > os.stat(self.cwd / os.path.expanduser(value)).st_mtime
+        except OSError:
+            return None
+        if test not in FIND_AGES:
+            return None
+        sign, number, unit = FIND_NUMBER.fullmatch(value).groups()
+        if test == "-size":
+            have = -(-info.st_size // FIND_UNITS[unit or "b"])
+        else:
+            have = int(time.time() - info.st_mtime) // (86400 if test == "-mtime" else 60)
+        return have > int(number) if sign == "+" else have < int(number) if sign == "-" else have == int(number)
 
     def found(self, words: list[str], inner: list[str], names: list[str]):
         """What a listing command prints, or does to the files it finds."""

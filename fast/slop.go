@@ -4,6 +4,7 @@ package main
 // post). Like the guard's, they answer only what slop.py would let pass without a word.
 
 import (
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -12,7 +13,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // PROTECTED_DEFAULT in slop.py; tests/test_guard_fast.py compares the two lists.
@@ -347,10 +350,12 @@ var (
 	manifests = set("Cargo.toml", "pyproject.toml", "package.json", "build.gradle.kts", "build.gradle", "tsconfig.json")
 	testPath  = regexp.MustCompile(`(?:^|/)(?:tests?|__tests__|spec|androidTest|testFixtures)/`)
 	testName  = regexp.MustCompile(`^(?:test_.*\.py|.*_test\.(?:py|go|rs)|.*\.(?:test|spec)\.[jt]sx?|.*Test\.(?:kt|java))$`)
-	// every marker SUPPRESS in slop.py knows holds one of these, in small letters
-	quiets = regexp.MustCompile(`ignore|disable|skip|xfail|noqa|nolint|nosec|nosonar|suppress|slop-|expect|allow\(|only\(|todo\(|` +
-		`\b[xf](?:it|describe|context|specify)\b|fixme\(|fails\(|assume|pragma|cfg\(`)
+	// the pattern is made from SUPPRESS in slop.py (build.py); few calls need it, so it is not compiled at the start
+	marks = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(strings.TrimSuffix(markText, "\n")) })
 )
+
+//go:embed marks.txt
+var markText string
 
 // language says whether slop.py reads p as code; a file without an ending goes by its first line.
 func language(p string) bool {
@@ -374,32 +379,6 @@ func (s *slop) edit(in *hookInput) {
 	if !strings.HasPrefix(p, "/") {
 		giveUp("relative path")
 	}
-	var added []string
-	if _, found := in.args["content"]; found {
-		added = []string{in.arg("content")}
-	} else {
-		one := func(e map[string]any) {
-			in.text(e, "old_string")
-			added = append(added, in.text(e, "new_string"), in.text(e, "new_source"))
-		}
-		switch edits := in.args["edits"].(type) {
-		case nil:
-			one(in.args)
-		case []any:
-			if len(edits) == 0 {
-				giveUp("no edits")
-			}
-			for _, e := range edits {
-				m, ok := e.(map[string]any)
-				if !ok {
-					giveUp("an edit is not an object")
-				}
-				one(m)
-			}
-		default:
-			giveUp("edits is not a list")
-		}
-	}
 	name := s.rel(p)
 	if info, err := os.Lstat(p); err == nil && !info.Mode().IsRegular() || strings.HasSuffix(p, "/") {
 		giveUp("not a plain file")
@@ -411,14 +390,61 @@ func (s *slop) edit(in *hookInput) {
 	if code && (testPath.MatchString(name) || testName.MatchString(lastPart(name))) {
 		giveUp("a test")
 	}
-	if !code || s.lax {
-		return
+	text := edited(in, p)
+	if code && !s.lax && marks().MatchString(text) {
+		giveUp("a marker in the file may silence a check")
 	}
-	for _, text := range added {
-		if quiets.MatchString(fold(text)) {
-			giveUp("may silence a check")
+}
+
+// edited is the whole text the call makes of the file. A marker can be completed from what was there, and one that
+// was there can start to matter, so what the call adds is not enough to go by.
+func edited(in *hookInput, p string) string {
+	const most = 256 << 10 // a longer text takes longer to search than Python takes to start
+	if _, found := in.args["notebook_path"]; found || in.get("tool_name") == "NotebookEdit" {
+		giveUp("a notebook edit")
+	}
+	var text string
+	if _, found := in.args["content"]; found {
+		text = in.arg("content")
+	} else {
+		data, err := os.ReadFile(p)
+		if err != nil && !os.IsNotExist(err) || !utf8.Valid(data) || !plainText(string(data)) {
+			giveUp("cannot read the file as Python does")
+		}
+		text = string(data)
+		edits, found := []any{in.args}, false
+		if given := in.args["edits"]; given != nil {
+			if edits, found = given.([]any); !found || len(edits) == 0 {
+				giveUp("edits is not a list of edits")
+			}
+		}
+		for _, e := range edits {
+			one, ok := e.(map[string]any)
+			if !ok || one["new_source"] != nil {
+				giveUp("not an ordinary edit")
+			}
+			before, after, count := in.text(one, "old_string"), in.text(one, "new_string"), 1
+			switch every := one["replace_all"].(type) {
+			case nil:
+			case bool:
+				if every {
+					count = -1
+				}
+			default:
+				giveUp("replace_all is not yes or no")
+			}
+			if before == "" || !strings.Contains(text, before) {
+				giveUp("nothing to replace")
+			}
+			if text = strings.Replace(text, before, after, count); len(text) > most {
+				giveUp("a long file")
+			}
 		}
 	}
+	if len(text) > most || !plainText(text) {
+		giveUp("a long file or characters Python may read otherwise")
+	}
+	return text
 }
 
 func slopPre(in *hookInput, began time.Time) {

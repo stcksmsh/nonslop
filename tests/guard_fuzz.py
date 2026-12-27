@@ -6,6 +6,11 @@
     python3 tests/guard_fuzz.py planted [seed] [count]
     python3 tests/guard_fuzz.py planted-reader <seed> [count]
     python3 tests/guard_fuzz.py suite <binary> [test file ...]
+    python3 tests/guard_fuzz.py record
+
+`record` is for a change of a Python rule: the fast program hands every call over until its list of rule files
+(fast/rules.txt) is written again, and `record` writes it only when a program built with the new list allows
+nothing Python refuses. Give a new rule its test first: `record` asks the commands of the tests too.
 
 test_guard_fast.py runs a small part of it; run_all's glob does not match this file. The rule it
 checks: what the fast program answers itself is what Python answers, and it may hand over anything.
@@ -28,6 +33,8 @@ from collections import Counter
 from pathlib import Path
 
 from guard_cases import PLUGIN, Project, hook_call
+from guard_fixed import Settings, fixed_calls
+from guard_small import compare_small, compare_toml
 
 ANSWERED, UNSURE = 42, 43  # exit codes in fast/main.go
 TESTS = Path(__file__).resolve().parent
@@ -161,6 +168,27 @@ def fast_whys(binary: str, name: str, calls: list[dict]) -> list[str]:
     return whys
 
 
+def for_hook(module: str, calls: list[dict]) -> list[dict]:
+    """The calls a hook gets: slop.py is not asked about reading."""
+    return [c for c in calls if module == "guard" or c["tool_name"] not in ("Read", "Grep")]
+
+
+def ask_fixed(binary: str, project: Project) -> tuple[int, int, list[tuple]]:
+    """How many of the fixed calls Python refuses, how many it does not, and those the fast program allows though refused."""
+    refused = others = 0
+    bad = []
+    for settings, calls in fixed_calls(project):
+        with Settings(settings):
+            for name, hook, args in HOOK_CALLS:
+                mine = for_hook(hook, calls)
+                for call, why in zip(mine, fast_whys(binary, name, mine), strict=True):
+                    said = python_says(python_hook(hook), args, call)
+                    refused, others = refused + bool(said), others + (not said)
+                    if said and not why or "crash" in why:
+                        bad.append(((name, settings, call["cwd"], call["tool_name"], call["tool_input"]), said, why or "allowed"))
+    return refused, others, bad
+
+
 def python_hook(name: str) -> types.ModuleType:
     if str(PLUGIN / "scripts") not in sys.path:
         sys.path.insert(0, str(PLUGIN / "scripts"))
@@ -179,11 +207,15 @@ def planted(seed: int, count: int) -> int:
         calls = [hook_call(r, project, real) for _ in range(count)]
         calls += [{"cwd": str(project.main), "session_id": "s1", "hook_event_name": "PreToolUse", "tool_name": "Bash",
                    "tool_input": {"command": project.filled(command)}} for command in real]
-        mine = {name: [c for c in calls if module == "guard" or c["tool_name"] not in ("Read", "Grep")] for name, module, _ in HOOK_CALLS}
-        says = {name: [bool(python_says(python_hook(module), args, c)) for c in mine[name]] for name, module, args in HOOK_CALLS}
-        print(f"{ {name: f'{sum(said)} of {len(said)} refused' for name, said in says.items()} }", file=sys.stderr, flush=True)
+        # only what Python refuses can show a bug, and it is the same for every bug
+        refused = []
+        for settings, group in [({}, calls), *fixed_calls(project)]:
+            with Settings(settings):
+                refused += [(settings, name, [c for c in for_hook(module, group) if python_says(python_hook(module), args, c)])
+                            for name, module, args in HOOK_CALLS]
+        print([(settings, name, len(here)) for settings, name, here in refused], file=sys.stderr, flush=True)
         shutil.copytree(fast, work / "fast")
-        for source in ("guard.go", "secret.go", "slop.go", "roundabout.go"):
+        for source in ("guard.go", "secret.go", "slop.go", "roundabout.go", "repo.go", "config.go"):
             lines = (fast / source).read_text(encoding="utf-8").splitlines(keepends=True)
             for i, line in enumerate(lines):
                 if "giveUp(" not in line:
@@ -195,8 +227,10 @@ def planted(seed: int, count: int) -> int:
                 if built.returncode:
                     unseen.append(f"{source}:{i + 1} does not build: {built.stderr[-200:]}")
                     continue
-                wrong = [c["tool_input"] for name in mine for c, said, why in
-                         zip(mine[name], says[name], fast_whys(str(work / "hook"), name, mine[name]), strict=True) if said and not why]
+                wrong = []
+                for settings, name, here in refused:
+                    with Settings(settings):
+                        wrong += [c["tool_input"] for c, why in zip(here, fast_whys(str(work / "hook"), name, here), strict=True) if not why]
                 if wrong:
                     seen += 1
                 else:
@@ -244,7 +278,7 @@ def compare_hooks(binary: str, r: random.Random, project: Project, count: int, r
     counts, bad = Counter(), []
     for name, hook, args in HOOK_CALLS:
         module = python_hook(hook)
-        mine = [c for c in calls if hook == "guard" or c["tool_name"] not in ("Read", "Grep")]
+        mine = for_hook(hook, calls)
         whys = fast_whys(binary, name, mine)
         for call, why in zip(mine, whys, strict=True):
             case = (name, call["tool_name"], call["cwd"], call.get("agent_id", ""), call["tool_input"])
@@ -291,7 +325,56 @@ def suite(binary: str, names: list[str]) -> int:
     return 1 if bad else 0
 
 
+def record() -> int:
+    """Writes the files fast/build.py makes from the Python rules, once a program that holds them passed."""
+    fast = PLUGIN.parent / "fast"
+    sys.path.insert(0, str(fast))
+    import build
+
+    old = dict(reversed(line.split()) for line in (fast / "rules.txt").read_text(encoding="utf-8").splitlines())
+    new = dict(reversed(line.split()) for line in build.rules().splitlines())
+    changed = sorted(name for name in old.keys() | new.keys() if old.get(name) != new.get(name))
+    print("changed since the last comparison:", *changed or ["nothing"])
+    print("The commands below cannot show a refusal no test has. Read the change against fast/*.go as well.", flush=True)
+    version = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"]
+    made = {"rules.txt": build.rules(), "marks.txt": build.marks()}
+    with tempfile.TemporaryDirectory() as folder:
+        work = Path(folder).resolve()
+        shutil.copytree(fast, work / "fast")
+        for name, text in made.items():
+            (work / "fast" / name).write_text(text, encoding="utf-8")
+        binary = str(work / "hook")
+        build.build(Path(binary), version, source=work / "fast")
+        (work / "project").mkdir()
+        project, r, counts = Project(work / "project"), random.Random(), Counter()
+        generated, bad = compare_hooks(binary, r, project, 6000, Counter())
+        real = [{"cwd": str(project.main), "session_id": "s1", "hook_event_name": "PreToolUse", "tool_name": "Bash", **agent,
+                 "tool_input": {"command": project.filled(command)}} for command in recorded() for agent in ({}, {"agent_id": "a1"})]
+        for name, hook, args in HOOK_CALLS:
+            whys = fast_whys(binary, name, real)
+            counts["recorded"] += len(real)
+            bad += [(call["tool_input"], said, "allowed") for call, why in zip(real, whys, strict=True)
+                    if not why and (said := python_says(python_hook(hook), args, call))]
+        refused, others, wrong = ask_fixed(binary, project)
+        counts["fixed"] = refused + others
+        counts["generated"] = sum(n for (_, kind), n in generated.items() if kind == "asked")
+        _, misread = compare_reader(binary, shell_cases(r, 6000))
+        small, differ = compare_small(binary, r.randrange(1 << 30), 2000)
+        counts["small hooks"] = sum(small.values())
+        counts["settings files"], _, unlike = compare_toml(binary, r.randrange(1 << 30), 20000)
+        bad += wrong + misread + differ + unlike
+        if not suite(binary, []) and not bad:
+            for name, text in made.items():
+                (fast / name).write_text(text, encoding="utf-8")
+            print(f"{dict(counts)} calls, none different: written to fast/")
+            return 0
+    print(f"{len(bad)} different, nothing written:", *bad[:20], sep="\n  ")
+    return 1
+
+
 def main() -> int:
+    if sys.argv[1] == "record":
+        return record()
     if sys.argv[1] == "planted":
         return planted(*(int(n) for n in (sys.argv[2:] + ["1", "6000"][len(sys.argv) - 2:])))
     what, binary = sys.argv[1:3]
@@ -306,11 +389,15 @@ def main() -> int:
         handed, bad = compare_reader(binary, cases)
     elif what == "hooks":
         with tempfile.TemporaryDirectory() as folder:
-            project, counts, bad, reasons = Project(Path(folder).resolve()), Counter(), [], Counter()
+            project, counts, reasons = Project(Path(folder).resolve()), Counter(), Counter()
+            bad = []
             while count > 0:
                 more, wrong = compare_hooks(binary, r, project, min(count, 1000), reasons)
                 counts, bad, count = counts + more, bad + wrong, count - 1000
                 print(sum(counts.values()), "calls,", len(bad), "different", *(f"\n  {b}" for b in wrong), file=sys.stderr, flush=True)
+            refused, others, wrong = ask_fixed(binary, project)
+            bad += wrong
+            print(f"{refused} fixed calls Python refuses, {others} it does not, {len(wrong)} different")
         print("handed over though silent:", reasons.most_common(40))
         for (name, kind), n in sorted(counts.items()):
             print(f"{name}, {kind}: {n}")

@@ -26,9 +26,9 @@ Nothing needs installing: without the program, the hooks run in Python as before
 python3 plugin/scripts/fast_install.py
 ```
 
-In a checkout with Go installed this builds the program. Otherwise it downloads the file of the release you have, and keeps it only when it matches the checksum that came with the plugin. If anything goes wrong it says why and changes nothing.
+This downloads the file of the release you have, and installs it only when it matches the checksum that came with the plugin. If anything goes wrong it says why, and Python goes on. Each plugin update is a new folder without the program, so run it again after one. To build the program from a checkout with Go instead, add `--build`; a later run without `--build` removes that one again, because no checksum vouches for it.
 
-`plugin/scripts/hook.sh` starts a hook. It asks the program first, when there is one. Python answers when the program is missing, broken, built for another version, slower than 1.5 seconds, or unsure. To see why a call went to Python:
+`plugin/scripts/hook.sh` starts a hook. It asks the program first, when there is one. Python answers when the program is missing, broken, slower than 1.5 seconds, or unsure, and when the plugin's version or any Python file the hooks load differs from what the program was compared with. To see why a call went to Python:
 
 ```sh
 printf '%s' '{"tool_name":"Bash","tool_input":{"command":"git push"},"cwd":"'"$PWD"'"}' |
@@ -37,7 +37,13 @@ printf '%s' '{"tool_name":"Bash","tool_input":{"command":"git push"},"cwd":"'"$P
 
 On Windows the program builds, but hands every call to Python. It has only been run on Linux (amd64).
 
-`python3 fast/build.py` builds all six files of a release (Linux, macOS and Windows, amd64 and arm64) and writes their checksums to `plugin/scripts/fast.sums`. Run it after the version bump, commit the checksums and upload the files with the release.
+`hook.sh` needs `sh`. Linux and macOS have it. On Windows it comes with Git for Windows; without it no hook can start, and every guarded call is refused. `fast_install.py` says so there.
+
+**What it costs.** TIMINGS
+
+**What the checksum does not cover.** It is checked when the program is installed, not at every call: that would take 8 to 12 ms, more than the program itself. So a process that runs as you can replace `plugin/fast/nonslop-hook` with one that allows everything, and `git status` does not show it, because the file is ignored. The same process can change `guard.py` or `hook.sh`, which nothing checks either. The guards stop an agent's tool calls from writing there where the project's rules protect that folder; they do not stop a program that is already running. To be sure of the file, run `fast_install.py` again: it removes a program that does not match.
+
+`python3 fast/build.py` builds all six files of a release (Linux, macOS and Windows, amd64 and arm64), writes their checksums to `plugin/scripts/fast.sums` and puts Go's licence beside them. It asks for one exact Go version, because then everyone gets the same bytes. Run it after the version bump, commit the checksums and upload the files with the release.
 
 ## Other coding agents
 
@@ -46,6 +52,10 @@ On Windows the program builds, but hands every call to Python. It has only been 
 ```sh
 python3 plugin/scripts/adapter.py codex --config      # or gemini, cursor, opencode
 ```
+
+**Codex ignores the hook until you trust it.** After adding the settings, start Codex, type `/hooks`, and review and trust the nonslop hook; the project must be trusted too. Until then, and again after every change of the hook's command, Codex skips it and nothing is guarded. Then ask Codex to run `git push --force` in a wired throwaway repository without a remote: it must be refused by nonslop.
+
+On Windows, `--config` prints no settings for Codex, Gemini CLI and Cursor: the command it knows works in a POSIX shell only, and a hook that fails to start would let calls through. Use WSL.
 
 The printed path is the plugin's folder as it is now. A plugin update may move it, so use a checkout that stays in place, or print it again after an update.
 
@@ -76,6 +86,15 @@ The guards read a command; they do not run it. They stop mistakes and shortcuts,
 
 ## Checking a change
 
+After any change to a Python file the hooks load, the fast program hands every call over, and `tests/test_guard_fast.py` fails until the two have been compared again:
+
+1. Give the new rule its test, so that its commands are among those compared.
+2. Read the change against `fast/*.go`: where the program answers a call the new rule refuses, make it hand over.
+3. Run `python3 tests/guard_fuzz.py record`. It compares the two, and writes `fast/rules.txt` and `fast/marks.txt` only when nothing differs. Commit both.
+
+The checks:
+
 - `python3 tests/test_guard_roundabout.py` and `python3 tests/test_guard_fast.py`: the rules, and that the program allows nothing Python refuses.
 - `python3 tests/guard_fuzz.py hooks plugin/fast/nonslop-hook 1 20000`: the same on generated calls. `planted` in place of `hooks` takes checks out of the program and shows which of those bugs it finds.
+- `python3 tests/guard_small.py plugin/fast/nonslop-hook 1 2000`: the hooks that only keep counts, and the reader of settings, against Python.
 - `python3 tests/guard_effect.py run tests/guard_effect_commands.txt` (Linux, as root): runs each command in a throwaway repository without a network and compares what happened with the verdict.

@@ -599,3 +599,12 @@ passes on `--no-verify`, `K=core.hooksPath; git config $K ...` and `ls -A | grep
 Nothing is newly allowed: the second look only runs when the first found nothing.
 
 `selftest.py`: `reach_checks` has a refused case for each and the ordinary forms beside them.
+
+## 2026-12-27: the second look reads find's options, ages and sizes
+
+`plainly.py`: `find -P app -delete` took `-P` for the end of the folders and judged the whole project, and a test it
+did not read counted as met, so `find . -type f -mtime +30 -exec rm {} +` was refused for files it would not touch.
+It now skips `-H -L -P -O -D`, reads `-mtime`, `-mmin`, `-size`, `-empty`, `-newer` and `-mindepth`, and takes any
+other test for met only beside a name. This narrows refusals added by the entry before; no older rule is changed.
+
+`selftest.py`: `reach_checks` has both forms, refused and passed.

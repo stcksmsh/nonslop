@@ -1,8 +1,8 @@
 package main
 
 // The common paths of the small hooks: log_event.py worktree-owner, session_start.py --late and
-// context_budget.py. They leave the same files behind as the Python programs do, and give up before
-// they write anything whenever there is something to say.
+// context_budget.py. They leave the same files behind as the Python programs do. When there is something
+// to say they give up, with nothing written that Python would not write itself (tests/guard_small.py).
 
 import (
 	"bytes"

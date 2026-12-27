@@ -208,6 +208,11 @@ def config(agent: str) -> str:
         return (f"// .opencode/plugins/nonslop.js\nexport {{ default }} from {json.dumps(module)}\n"
                 f"// OpenCode 1.x instead:\n// export {{ Nonslop }} from "
                 f"{json.dumps(module.replace('opencode.js', 'opencode-v1.js'))}")
+    if os.name == "nt":
+        # neither the quoting nor `|| exit 2` below is safe in every shell an agent may use there, and a hook that
+        # does not start lets the call through
+        raise SystemExit("On Windows there are no settings for this agent yet, and a hook that is wrong there would let "
+                         "calls through: nothing was printed. Run the agent inside WSL and ask again there.")
     command = f"python3 {shlex.quote(str(SCRIPTS / 'adapter.py'))} {agent} || exit 2"
     hook = {"type": "command", "command": command}
     files = {

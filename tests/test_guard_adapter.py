@@ -122,6 +122,12 @@ def body(work: Path) -> None:
                               env={**os.environ, "PATH": str(elsewhere)})
         check(f"{agent}: ... and refuse when there is no Python", done.returncode == 2, done)
 
+    on_windows = f"import os, sys\nsys.path.insert(0, {str(PLUGIN / 'scripts')!r})\nimport adapter\nos.name = 'nt'\nadapter.config(sys.argv[1])"
+    for agent in ("codex", "gemini", "cursor", "json"):
+        done = subprocess.run([sys.executable, "-c", on_windows, agent], capture_output=True, text=True, check=False)
+        check(f"{agent}: on Windows it prints no settings and says why",
+              done.returncode == 1 and not done.stdout and "nothing was printed" in done.stderr, done)
+
     if node := shutil.which("node"):
         adapters = (PLUGIN / "adapters").as_uri()
         script = work / "drive.mjs"

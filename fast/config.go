@@ -369,6 +369,9 @@ func (p *tomlReader) value() any {
 	if end < 0 {
 		end = len(rest)
 	}
+	if end == 0 {
+		giveUp("config key without a value")
+	}
 	p.at += end
 	switch rest[:end] {
 	case "true":
