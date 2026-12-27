@@ -73,7 +73,7 @@ def arguments(argv: list[str]) -> argparse.Namespace:
     return args
 
 
-def _on_signal(meter: Meter, say: Callable[[str], None]) -> None:
+def on_signal(meter: Meter, say: Callable[[str], None]) -> None:
     """Ctrl-C ends the review in order: what is done is kept and shown. A second one ends the program at once."""
     def stop(number: int, _frame: object) -> None:
         signal.signal(number, signal.default_int_handler if number == signal.SIGINT else signal.SIG_DFL)
@@ -137,7 +137,7 @@ def review(args: argparse.Namespace, target: prove_target.Target, folder: Path, 
     bench = Bench(folder, view, stacks, meter, say, tuple(args.allow_host))
     run = Review(target, files, view, bench, meter, say, args.depth, args.jobs)
     before = {number: signal.getsignal(number) for number in (signal.SIGINT, signal.SIGTERM)}
-    _on_signal(meter, say)
+    on_signal(meter, say)
     try:
         stopped = run.run()
     except sandbox.SandboxUnavailable as e:

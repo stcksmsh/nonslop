@@ -1,0 +1,30 @@
+{
+  "name": "nonslop-prove",
+  "display_name": "nonslop prove",
+  "image": "ghcr.io/stcksmsh/nonslop-reviewbench@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "image_visibility": "public",
+  "contacts": ["stcksmsh"],
+  "configuration": [
+    {"key": "model", "value": "opus"},
+    {"key": "depth", "value": "normal"},
+    {"key": "max-cost", "value": "10"},
+    {"key": "max-minutes", "value": "50"},
+    {"key": "findings", "value": "all"}
+  ],
+  "secrets": {"env": ["ANTHROPIC_API_KEY"]},
+  "pr_timeout_seconds": 3600,
+  "egress": [
+    "api.anthropic.com",
+    "pypi.org", "files.pythonhosted.org",
+    "registry.npmjs.org", "registry.yarnpkg.com", "nodejs.org", "jsr.io", "npm.jsr.io",
+    "proxy.golang.org", "sum.golang.org",
+    "index.crates.io", "static.crates.io", "static.rust-lang.org",
+    "repo.maven.apache.org", "repo1.maven.org", "plugins.gradle.org", "plugins-artifacts.gradle.org",
+    "services.gradle.org", "downloads.gradle.org", "dl.google.com", "maven.google.com",
+    "rubygems.org", "index.rubygems.org",
+    "repo.packagist.org", "api.nuget.org",
+    "github.com", "codeload.github.com", "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com", "raw.githubusercontent.com"
+  ],
+  "notes": "Runs a test for each finding itself, in the container, as a user without access to the key. Package hosts are used only to install the reviewed project's dependencies."
+}
