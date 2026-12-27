@@ -32,6 +32,8 @@ class Project:
         self.write(".nonslop.toml", config)
         if git:
             self.sh("git init -q -b main")
+        if undo_client.find_root(str(self.root)) != os.path.realpath(self.root):
+            raise RuntimeError(f"{self.root} is inside another repository, and an undo here would reach into it")
 
     # the person and the agent
 

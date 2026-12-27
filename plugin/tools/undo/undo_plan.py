@@ -96,6 +96,8 @@ class Planner:
                 self.finals[path] = then  # putting back what a background command may have deleted loses nothing
             elif self.everything:
                 self.back(path, then, now)
+            elif "background" in roles and now is not None and not now.same(then) and undo_git.split(path) is None:
+                self.plan.kept.append((path, "changed while the step ran, perhaps not by it; it stays"))
             return
         if self.everything:
             self.back(path, then, now)

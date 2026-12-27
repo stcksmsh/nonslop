@@ -2,8 +2,10 @@
 Run: python3 tests/test_undo.py"""
 import json
 import os
+import socket
 import stat
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -326,11 +328,78 @@ def test_unwired(work: Path) -> None:
         check("a wrong word is a usage error", p.cli("frobnicate").returncode == 2)
 
 
-def test_no_git(work: Path) -> None:
-    p = Project(work, "nogit", git=False)
-    with p:
+def test_no_git(_: Path) -> None:
+    # not in the usual folder: that one is inside this repository
+    with tempfile.TemporaryDirectory(prefix="test-undo-nogit-") as outside, \
+            Project(Path(outside), "nogit", git=False) as p:
         p.write("a.txt", "1\n")
         there_and_back(p, "a project without git", "rm a.txt; echo 2 > b.txt")
+
+
+def test_no_notices(work: Path) -> None:
+    """Where the system gives no change notices, every hook looks at every file."""
+    p = filled(work, "scan")
+    p.env["NONSLOP_UNDO_WATCH"] = "scan"
+    with p:
+        p.step("true")
+        check("without change notices", p.ask("status")["watcher"] == "full scan", p.ask("status")["watcher"])
+        there_and_back(p, "files", "rm -r src; echo x >> a.txt; mkdir new; echo y > new/z")
+        p.write("mine.txt", "a person's\n")
+        step = p.step("echo z >> a.txt")
+        p.undo(step)
+        check("a person's file is told apart", p.read("mine.txt") == "a person's\n")
+
+
+def test_long_path(work: Path) -> None:
+    """A socket's path may have about 100 characters; a store further down uses a local port with a password."""
+    p = filled(work, "deep")
+    p.home = work / ("d" * 90) / "home"
+    p.env["NONSLOP_UNDO_HOME"] = str(p.home)
+    with p:
+        there_and_back(p, "a store with a long path", "rm a.txt")
+        port = p.store / "port"
+        check("it uses a port, and only its owner can read which", stat.S_IMODE(port.stat().st_mode) == 0o600)
+        number = int(port.read_text().split()[0])
+        with socket.create_connection(("127.0.0.1", number), 5) as stranger:
+            stranger.sendall(b"0" * 64 + b"\n" + b"x" * 100)
+            stranger.shutdown(socket.SHUT_WR)
+            stranger.settimeout(5)
+            try:
+                said = stranger.recv(1000)
+            except OSError:
+                said = b""
+        check("somebody without the password gets nothing", said == b"", said)
+
+
+def test_other_checkouts(work: Path) -> None:
+    """Somebody else works in another worktree while a command runs: none of that is the command's."""
+    with filled(work, "team") as p:
+        mine, theirs = work / "mine", work / "theirs"
+        p.sh(f"git worktree add -q {mine} -b mine && git worktree add -q {theirs} -b theirs")
+        p.step("true", cwd=mine)
+        call = p.before("make all", cwd=str(mine))
+        (mine / "built.txt").write_text("by the command\n")
+        (theirs / "a.txt").write_text("their work\n")
+        (theirs / "new.txt").write_text("their work\n")
+        p.sh("git add new.txt && git commit -qm theirs", cwd=theirs)
+        p.write("in-main.txt", "their work\n")
+        p.after(call)
+        step = p.ask("list")["steps"][-1]["id"]
+        found = p.cli("to", str(step), "-y", cwd=mine)
+        check("the command's own files go", not (mine / "built.txt").exists(), found.stdout + found.stderr)
+        check("work in the other checkouts stays", (theirs / "a.txt").read_text() == "their work\n"
+              and (theirs / "new.txt").exists() and p.read("in-main.txt") == "their work\n"
+              and p.sh("git log -1 --format=%s", cwd=theirs) == "theirs", found.stdout)
+        check("and that is said", "perhaps not by it" in found.stdout, found.stdout)
+        step = p.step("cd ../theirs && echo mine >> a.txt && git commit -qam more", cwd=mine)
+        p.undo(step)
+        check("a command that names another checkout is undone there", (theirs / "a.txt").read_text() == "their work\n"
+              and p.sh("git log -1 --format=%s", cwd=theirs) == "theirs", p.ask("show", step=step))
+        call = p.before("make clean", cwd=str(mine))
+        (theirs / "new.txt").unlink()
+        p.after(call)
+        p.undo(p.ask("list")["steps"][-1]["id"])
+        check("what a command may have deleted there comes back", (theirs / "new.txt").exists())
 
 
 def test_messages(work: Path) -> None:

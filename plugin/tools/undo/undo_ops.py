@@ -198,6 +198,7 @@ class Operations:
     def refresh(self) -> None:
         """Before an undo nothing may be missed: every file is looked at, not only those with a change notice."""
         self.tree.sync(full=True)
+        self.recorder.follow_worktrees()
         for path, entry in self.recorder.databases.look(wait=True):
             self.tree.note(path, entry)
         self.tree.cut(self.recorder.who)

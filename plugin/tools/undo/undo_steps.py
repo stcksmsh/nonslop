@@ -6,12 +6,13 @@ interval in which the call ran. So a change belongs to the calls that were runni
 from __future__ import annotations
 
 import os
+import re
 import time
 import tomllib
 from dataclasses import dataclass, field
 
 import undo_git
-from undo_client import checkout_of
+from undo_client import checkout_of, under
 from undo_databases import Databases
 from undo_store import Entry, Step, Store
 from undo_tree import Tree
@@ -63,6 +64,8 @@ class Running:
     targets: tuple[str, ...]    # for edit tools: the only paths that are theirs
     started: float
     background: bool = False
+    text: str = ""              # the command as written
+    trees: frozenset[str] | None = None     # the checkouts there were when it began; None when not known any more
 
 
 @dataclass
@@ -73,6 +76,7 @@ class Recorder:
     databases: Databases
     running: dict[str, Running] = field(default_factory=dict)
     interrupted: bool = False   # while closing calls that never reported back
+    trees: dict[str, str] = field(default_factory=dict)     # the repository's other checkouts, as undo_git finds them
 
     def __post_init__(self) -> None:
         for step in self.store.steps("state IN ('open','background')"):
@@ -81,7 +85,7 @@ class Recorder:
             targets = tuple(filter(None, step.target.split("\0"))) if step.tool in EDIT_TOOLS else ()
             self.running[step.use_id or f"step{step.id}"] = Running(
                 step.id, step.use_id, step.session, "", step.lane, step.tool, targets, step.started,
-                step.state == "background")
+                step.state == "background", step.summary)
 
     # whose change it is
 
@@ -99,7 +103,36 @@ class Recorder:
             return "?" + ",".join(waiting) if waiting else ""
         if not editors and len(shells) > 1:
             shells = self.nearest(path, shells)
+        if not editors and self.trees:
+            home = self.home(path)
+            near = [run for run in shells if home in (None, run.lane) or self.reaches(run, home, path)]
+            if not near:
+                # Somebody else at work in another checkout of the repository. Taking it for the command's would undo
+                # their work; `?` only brings back what is gone.
+                return "?" + ",".join(str(run.id) for run in shells)
+            shells = near
         return ("!" if self.interrupted else "") + ",".join(str(run.id) for run in sorted(shells, key=lambda r: r.id))
+
+    def home(self, path: str) -> str | None:
+        """The checkout a path belongs to; None for what all of them share."""
+        everywhere = {self.root, *self.trees}
+        if path.startswith(os.path.join(self.root, ".git") + os.sep):
+            return undo_git.lane_of(path, self.root, self.trees, everywhere)
+        return max((top for top in everywhere if under(path, top)), key=len, default=None)
+
+    def reaches(self, run: Running, home: str, path: str) -> bool:
+        """Whether a command that runs in one checkout may have changed another one: it made it, or it names it."""
+        if home != self.root and run.trees is not None and home not in run.trees:
+            return True
+        text = run.text
+        for tree in sorted({*self.trees, run.lane} - {home, self.root}, key=len, reverse=True):
+            text = re.sub(rf"\S*(?<![\w-]){re.escape(os.path.basename(tree))}(?![\w-])", " ", text)
+        if home in text or home == self.root and ".." in text:
+            return True
+        if home != self.root and re.search(rf"(?<![\w-]){re.escape(os.path.basename(home))}(?![\w-])|worktree", text):
+            return True
+        branch = path.partition(os.sep + os.path.join("refs", "heads") + os.sep)[2]
+        return bool(branch) and re.search(rf"(?<![\w/-]){re.escape(branch)}(?![\w/-])", text) is not None
 
     def nearest(self, path: str, shells: list[Running]) -> list[Running]:
         """Of several calls running at once, those whose checkout the path is in."""
@@ -107,7 +140,7 @@ class Recorder:
         if len(lanes) == 1:
             return shells
         if path.startswith(os.path.join(self.root, ".git") + os.sep):
-            lane = undo_git.lane_of(path, self.root, undo_git.linked_worktrees(self.root), lanes)
+            lane = undo_git.lane_of(path, self.root, self.trees, lanes)
         else:
             around = [lane for lane in lanes if path.startswith(lane + os.sep) and os.path.isdir(lane)]
             lane = max(around, key=len, default=None)
@@ -129,8 +162,10 @@ class Recorder:
             return
         marker = os.path.join(self.root, ".git", "worktrees")
         if marker not in self.tree.files:
+            self.trees = {}
             return
-        added = [folder for folder in undo_git.linked_worktrees(self.root)
+        self.trees = undo_git.linked_worktrees(self.root)
+        added = [folder for folder in self.trees
                  if os.path.isdir(folder) and self.tree.add_root(folder)]
         if added:
             self.tree.sync(READ_SECONDS)
@@ -161,7 +196,8 @@ class Recorder:
                                    "\0".join(targets), point)
         self.store.commit()
         use_id = str(payload.get("tool_use_id") or f"step{step}")
-        self.running[use_id] = Running(step, use_id, session, agent, lane, tool, targets, time.time())
+        self.running[use_id] = Running(step, use_id, session, agent, lane, tool, targets, time.time(), text=summary,
+                                       trees=frozenset(self.trees))
         return step
 
     def lane_belongs(self, lane: str) -> bool:

@@ -49,6 +49,9 @@ def rebuildable(path: str) -> bool:
     return undo_git.MARKER not in path and not REBUILDABLE.isdisjoint(path.split(os.sep))
 
 
+JUNCTION = 0xA0000003       # Windows: a folder that stands for another one; DirEntry.is_junction needs Python 3.12
+
+
 class Tree:
     def __init__(self, store: Store, watcher, roots: list[str], max_file: int, max_files: int, limit: int,
                  exclude: list[str], hidden: list[str]) -> None:
@@ -205,7 +208,7 @@ class Tree:
                 known = files.get(path)
                 if stat.S_ISDIR(info.st_mode):
                     self.record_dir(path, info)
-                    if item.is_junction() or info.st_dev not in (0, device):
+                    if getattr(info, "st_reparse_tag", 0) == JUNCTION or info.st_dev not in (0, device):
                         self.left_out.add(path)  # another disk or a mount: a restore could not move files there
                     else:
                         stack.append(path)
