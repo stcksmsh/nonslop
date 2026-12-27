@@ -144,4 +144,6 @@ class Proxy:
 
 
 if __name__ == "__main__":
-    Proxy(socket.create_server(("0.0.0.0", int(sys.argv[1]))), tuple(sys.argv[2].split(",")), announce=True).serve()
+    server = socket.create_server(("0.0.0.0", int(sys.argv[1])))
+    print("listening", file=sys.stderr, flush=True)
+    Proxy(server, tuple(sys.argv[2].split(",")), announce=True).serve()

@@ -3,12 +3,13 @@
 Uses the standard library and raw system calls, so it needs no helper program and no root. It writes "ok" to the status
 fd once the box is closed, or the reason it could not close it; the command never starts in the second case.
 
-Also runs inside bubblewrap as `_enter.py inside <limits> <port or -> -- <cmd...>` to set the limits there and to reach
-the download proxy, and in a container that allows no namespaces as `_enter.py container <limits> <uid> -- <cmd...>`.
+Also runs inside bubblewrap, as its first process, as `_enter.py inside <settings> <status-fd> -- <cmd...>`, and in a
+container that allows no namespaces as `_enter.py container <settings> <uid> <status-fd> -- <cmd...>`.
 """
 import ctypes
 import json
 import os
+import re
 import resource
 import signal
 import socket
@@ -26,7 +27,7 @@ MS_NOSUID, MS_NODEV, MS_NOEXEC, MS_BIND, MS_REC, MS_PRIVATE = 2, 4, 8, 4096, 163
 MNT_DETACH = 2
 RDONLY, NOSUID, NODEV = 1, 2, 4
 PR_SET_PDEATHSIG, PR_CAPBSET_DROP, PR_SET_NO_NEW_PRIVS, PR_SET_SECCOMP = 1, 24, 38, 22
-PR_SET_CHILD_SUBREAPER = 36
+PR_SET_DUMPABLE, PR_SET_CHILD_SUBREAPER = 4, 36
 PIVOT_ROOT = {"x86_64": 155, "aarch64": 41}
 MOUNT_SETATTR = 442  # same number on every architecture
 
@@ -40,9 +41,17 @@ DENIED = {
 }
 # Unix, IPv4, IPv6 and netlink. Others (vsock above all) are not confined by a network namespace.
 SOCKET_FAMILIES = (1, 2, 10, 16)
+SETUID, CREATES = 0o4000, 0o100 | 0x400000  # O_CREAT, and the bit that only O_TMPFILE has
+# {call: argument with the file mode}, and the same for calls that read it only when their flags, the argument before
+# it, say that they create a file.
+MODE_CALLS = {"x86_64": ({90: 1, 91: 1, 268: 2, 452: 2, 85: 1, 133: 1, 259: 2}, {2: 2, 257: 3}),
+              "aarch64": ({52: 1, 53: 2, 452: 2, 33: 2}, {56: 3})}
+MEMFD_CREATE = {"x86_64": 319, "aarch64": 279}
 
 
-def seccomp_filter(machine: str) -> bytes:
+def seccomp_filter(machine: str, *, network: bool = True, hidden_memory: bool = True) -> bytes:
+    """`network=False` leaves unix sockets only, for a box without a network namespace. `hidden_memory=False` refuses
+    files in memory that no process shows as its own, for a box whose memory is only watched."""
     arch, socket_nr, clone_nr, denied = DENIED[machine]
     allow, eperm, nosys, nofamily = 0x7FFF0000, 0x00050001, 0x00050000 | 38, 0x00050000 | 97
 
@@ -53,17 +62,31 @@ def seccomp_filter(machine: str) -> bytes:
         return struct.pack("=HBBI", code, yes, no, k)
 
     load, equal, at_least, any_bit, ret = 0x20, 0x15, 0x35, 0x45, 0x06
+
+    def refuse_bits(number: int, *tests: tuple[int, int]) -> list[bytes]:
+        """Refuses the call when every (argument, bits) has one of its bits set."""
+        body: list[bytes] = []
+        for left, (argument, bits) in enumerate(reversed(tests)):
+            body = [stmt(load, 16 + 8 * argument), jump(any_bit, bits, 0, 2 * left + 1)] + body
+        return [jump(equal, number, 0, len(body) + 2), *body, stmt(ret, eperm), stmt(load, 0)]
+
     prog = [stmt(load, 4), jump(equal, arch, 1, 0), stmt(ret, eperm), stmt(load, 0),
             jump(at_least, 0x40000000, 0, 1), stmt(ret, eperm)]  # the x32 call numbers would bypass the list
     for number in denied:
         prog += [jump(equal, number, 0, 1), stmt(ret, eperm)]
-    # A new user namespace would hand back rights over the kernel. clone3 hides its flags behind a pointer, so it
-    # reports "no such call" and the C library falls back to clone.
-    prog += [jump(equal, 435, 0, 1), stmt(ret, nosys),
-             jump(equal, clone_nr, 0, 4), stmt(load, 16), jump(any_bit, NEWUSER, 0, 1), stmt(ret, eperm),
-             stmt(ret, allow)]
+    # clone3 and openat2 hide what they ask for behind a pointer. "No such call" makes programs use the older ones.
+    for number in (435, 437) if hidden_memory else (435, 437, MEMFD_CREATE[machine]):
+        prog += [jump(equal, number, 0, 1), stmt(ret, nosys)]
+    # A new user namespace would hand back rights over the kernel.
+    prog += refuse_bits(clone_nr, (0, NEWUSER))
+    # What the box writes belongs to the user who started it, so a setuid file would let others act as that user.
+    always, creating = MODE_CALLS[machine]
+    for number, mode in always.items():
+        prog += refuse_bits(number, (mode, SETUID))
+    for number, mode in creating.items():
+        prog += refuse_bits(number, (mode - 1, CREATES), (mode, SETUID))
     prog += [jump(equal, socket_nr, 1, 0), stmt(ret, allow), stmt(load, 16)]
-    for family in SOCKET_FAMILIES:
+    for family in SOCKET_FAMILIES if network else (1,):
         prog += [jump(equal, family, 0, 1), stmt(ret, allow)]
     prog.append(stmt(ret, nofamily))
     return b"".join(prog)
@@ -117,6 +140,8 @@ def add_devices(root: str) -> None:
     for name in ("null", "zero", "full", "random", "urandom"):
         touch(f"{root}/dev/{name}")
         mount(f"/dev/{name}", f"{root}/dev/{name}", None, MS_BIND)
+        # The node is the machine's own, and root's box is its owner. Writing to the device still works.
+        set_flags(f"{root}/dev/{name}", NOSUID | RDONLY)
     os.makedirs(f"{root}/dev/pts")
     mount("devpts", f"{root}/dev/pts", "devpts", MS_NOSUID | MS_NOEXEC, "newinstance,ptmxmode=0666,mode=620")
     for link, target in (("ptmx", "pts/ptmx"), ("fd", "/proc/self/fd"), ("stdin", "/proc/self/fd/0"),
@@ -141,15 +166,17 @@ def add_throwaway(root: str, source: str, target: str, upper: str) -> None:
 def add_proc(root: str) -> None:
     os.makedirs(root + "/proc", exist_ok=True)
     mount("proc", root + "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC)
-    for name, value in (("kernel/pid_max", "4096"), ("user/max_user_namespaces", "0")):
-        with suppress(OSError):  # pid_max is per namespace only on new kernels; the call filter also refuses unshare
-            write(f"{root}/proc/sys/{name}", value)
-    # Host root stays root for /proc/sys whatever the namespace says, so these must not be writable.
-    for name in ("sys", "sysrq-trigger", "irq", "bus"):
-        path = f"{root}/proc/{name}"
-        if os.path.exists(path):
-            mount(path, path, None, MS_BIND | MS_REC)
-            set_flags(path, RDONLY)
+    # Host root stays root for the machine's settings in here whatever the namespace says.
+    set_flags(root + "/proc", RDONLY)
+
+
+def cover(root: str, paths: list[str]) -> None:
+    """Puts an empty file or directory over each path."""
+    os.makedirs(root + "/.empty/dir")
+    touch(root + "/.empty/file")
+    for path in paths:
+        mount(f"{root}/.empty/{'dir' if os.path.isdir(path) else 'file'}", root + path, None, MS_BIND)
+        set_flags(root + path, NOSUID | NODEV | RDONLY)
 
 
 def build_root(spec: dict) -> None:
@@ -162,6 +189,7 @@ def build_root(spec: dict) -> None:
             os.symlink(os.readlink(path), root + path)
         else:
             bind(path, root + path)
+    cover(root, spec["hidden"])
     for path, text in spec["files"].items():
         touch(root + path)
         write(root + path, text)
@@ -174,6 +202,9 @@ def build_root(spec: dict) -> None:
             add_throwaway(root, item["source"], root + item["target"], item["upper"])
         else:
             bind(item["source"], root + item["target"], writable=True)
+    for source, target in spec["locked"]:
+        mount(source, root + target, None, MS_BIND | MS_REC)
+        set_flags(root + target, NOSUID | NODEV | RDONLY)
     if spec.get("proxy_socket"):
         touch(root + "/run/nonslop.sock")
         mount(spec["proxy_socket"], root + "/run/nonslop.sock", None, MS_BIND)
@@ -266,15 +297,92 @@ def exit_code(status: int) -> int:
     return code if code >= 0 else 128 - code
 
 
+def total(field: str, text: str) -> int:
+    return sum(map(int, re.findall(rf"^{field}:\s*(\d+)", text, re.M)))
+
+
+def usage() -> tuple[dict[str, int], int]:
+    """({process: its bytes of memory}, number of processes and threads) of the whole box."""
+    memory, count = {}, 0
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        with suppress(OSError):  # gone
+            text = read(f"/proc/{pid}/status")
+            count += total("Threads", text)
+            memory[pid] = total("Rss(?:Anon|Shmem)", text) << 10
+    return memory, count
+
+
+def exact(memory: dict[str, int]) -> int:
+    """The processes' memory with a page that several share counted once. Slower, so asked only near the limit."""
+    shares = 0
+    for pid, whole in memory.items():
+        try:
+            shares += total("Pss_(?:Anon|Shmem)", read(f"/proc/{pid}/smaps_rollup")) << 10
+        except PermissionError:  # a process can close itself to this look, and then counts in full
+            shares += whole
+        except OSError:
+            pass  # gone
+    return shares
+
+
+def in_files() -> int:
+    """Memory held by files in the box's memory filesystems and by System V segments."""
+    held = {}
+    for path in ("/tmp", "/var/tmp", "/run", "/dev/shm"):
+        there = os.statvfs(path)
+        held[os.stat(path).st_dev] = (there.f_blocks - there.f_bfree) * there.f_frsize
+    segments = [line.split() for line in read("/proc/sysvipc/shm").splitlines()[1:]]
+    return sum(held.values()) + sum(int(fields[14]) for fields in segments)
+
+
+def read(path: str) -> str:
+    with open(path) as f:
+        return f.read()
+
+
+def exceeded(limits: dict[str, int], watch: list[str]) -> str:
+    memory, count = usage()
+    if "processes" in watch and count > limits["processes"]:
+        return f"more than {limits['processes']} processes and threads"
+    if "memory" in watch:
+        files = in_files()
+        if sum(memory.values()) + files > limits["memory"] and exact(memory) + files > limits["memory"]:
+            return f"more than {limits['memory'] >> 20} MB of memory in all"
+    return ""
+
+
+def supervise(cmd: list[str], cwd: str, env: dict[str, str], limits: dict[str, int], watch: list[str]) -> None:
+    """Process 1 of the box: starts the command, reaps, and takes every other process along when it ends. `watch` names
+    the limits that no control group holds here; the box ends when it is found over one."""
+    LIBC.prctl(PR_SET_DUMPABLE, 0, 0, 0, 0)  # else the command, which is the same user, could stop or change this one
+    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGCHLD})
+    main = os.fork()
+    if main == 0:
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGCHLD})
+        os.setsid()
+        execute(cmd, cwd, env)
+    while True:
+        while (ended := os.waitpid(-1, os.WNOHANG))[0]:
+            if ended[0] == main:
+                os._exit(exit_code(ended[1]))
+        if not watch:
+            signal.sigwait({signal.SIGCHLD})
+        elif why := exceeded(limits, watch):
+            os.kill(-1, signal.SIGKILL)
+            os.write(2, f"\nsandbox: stopped, the command used {why}\n".encode())
+            os._exit(137)
+        else:
+            signal.sigtimedwait({signal.SIGCHLD}, 0.1)
+
+
 def first_process(spec: dict, status_fd: int) -> None:
-    """Process 1 of the box: closes it, starts the command, reaps, and takes every other process along when it ends."""
     LIBC.prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0)
     try:
         loopback_up()
         LIBC.sethostname(b"sandbox", 7)
         build_root(spec)
         set_limits(spec["limits"])
-        drop_rights(seccomp_filter(os.uname().machine))
+        drop_rights(seccomp_filter(os.uname().machine, hidden_memory="memory" not in spec["watch"]))
         if spec.get("proxy_socket"):
             start_forwarder("/run/nonslop.sock", spec["proxy_port"])
     except (OSError, KeyError) as e:
@@ -282,14 +390,20 @@ def first_process(spec: dict, status_fd: int) -> None:
         os._exit(1)
     os.write(status_fd, b"ok")
     os.close(status_fd)
-    main = os.fork()
-    if main == 0:
-        os.setsid()
-        execute(spec["cmd"], spec["cwd"], spec["env"])
-    while True:
-        pid, status = os.wait()
-        if pid == main:
-            os._exit(exit_code(status))
+    supervise(spec["cmd"], spec["cwd"], spec["env"], spec["limits"], spec["watch"])
+
+
+def inside_bubblewrap(settings: dict, status_fd: int, cmd: list[str]) -> None:
+    try:
+        set_limits(settings["limits"])
+        if settings["port"]:
+            start_forwarder("/run/nonslop.sock", settings["port"])
+    except OSError as e:
+        os.write(status_fd, str(e).encode())
+        os._exit(1)
+    os.write(status_fd, b"ok")
+    os.close(status_fd)
+    supervise(cmd, os.getcwd(), dict(os.environ), settings["limits"], settings["watch"])
 
 
 def adopt_orphans() -> None:
@@ -303,33 +417,32 @@ def become(uid: int) -> None:
     os.setresuid(uid, uid, uid)
 
 
-def in_container(limits: dict[str, int], uid: int, cmd: list[str]) -> None:
+def in_container(settings: dict, uid: int, status_fd: int, cmd: list[str]) -> None:
     try:
         for cap in range(64):
             LIBC.prctl(PR_CAPBSET_DROP, cap, 0, 0, 0)
         become(uid)
-        set_limits(limits)
-        drop_rights(seccomp_filter(os.uname().machine))
+        LIBC.prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0)
+        set_limits(settings["limits"])
+        drop_rights(seccomp_filter(os.uname().machine, network=settings["network"]))
     except (OSError, KeyError) as e:
-        os.write(2, f"container sandbox: could not be closed: {e}".encode())
-        os._exit(125)
+        os.write(status_fd, str(e).encode())
+        os._exit(1)
+    os.write(status_fd, b"ok")
+    os.close(status_fd)
     execute(cmd, os.getcwd(), dict(os.environ))
 
 
 def main() -> None:
     if sys.argv[1] == "container":
-        in_container(json.loads(sys.argv[2]), int(sys.argv[3]), sys.argv[5:])
+        in_container(json.loads(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), sys.argv[6:])
     if sys.argv[1] == "sweep":
         become(int(sys.argv[2]))
         with suppress(ProcessLookupError):  # nothing was left running
             os.kill(-1, signal.SIGKILL)  # everything this user may signal, in one step a fork bomb cannot outrun
         os._exit(0)
     if sys.argv[1] == "inside":
-        write("/proc/self/oom_score_adj", "1000")
-        set_limits(json.loads(sys.argv[2]))
-        if sys.argv[3] != "-":
-            start_forwarder("/run/nonslop.sock", int(sys.argv[3]))
-        execute(sys.argv[5:], os.getcwd(), dict(os.environ))
+        inside_bubblewrap(json.loads(sys.argv[2]), int(sys.argv[3]), sys.argv[5:])
     with os.fdopen(int(sys.argv[1])) as f:
         spec = json.load(f)
     status_fd = int(sys.argv[2])
