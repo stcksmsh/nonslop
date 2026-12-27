@@ -1,10 +1,10 @@
 """Measures the comparison behind the simplify tool, with no model:
 
-    python3 eval/simplify/run.py [--seconds N] [--jobs N] [--only TEXT] [--save FILE.json]
+    python3 eval/simplify/run.py [--set later] [--seconds N] [--jobs N] [--only TEXT] [--save FILE.json]
 
 Runs modules/*/new.py (correct rewrites: any difference is a false alarm), every entry of wrong.py (subtly wrong
 rewrites: anything but a difference is a miss) and both sorts for modules of Python itself (borrowed.py), and prints
-counts for each kind.
+counts for each kind. `--set later` does the same for later/ and later.py.
 """
 import argparse
 import dataclasses
@@ -19,10 +19,12 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from borrowed import BORROWED, CORRECT, text
+from later import LATER
 from wrong import WRONG
 
 HERE = Path(__file__).resolve().parent
-ENGINE = HERE.parents[1] / "plugin" / "tools" / "simplify" / "oldnew_engine.py"
+TOOL = HERE.parents[1] / "plugin" / "tools" / "simplify"
+ENGINE = TOOL / "oldnew_engine.py"
 
 
 @dataclasses.dataclass
@@ -32,19 +34,22 @@ class Case:
     why: str
     old: str
     new: str
+    suffix: str = ".py"
 
 
-def own_cases() -> Iterator[Case]:
-    """Stops when an entry of wrong.py no longer fits its module."""
-    versions = {folder.name: [(folder / name).read_text(encoding="utf-8") for name in ("old.py", "new.py")]
-                for folder in sorted((HERE / "modules").iterdir())}
-    for module, (old, new) in versions.items():
-        yield Case(CORRECT, module, "the correct rewrite", old, new)
-    for kind, module, why, before, after in WRONG:
-        old, new = versions[module]
-        if new.count(before) != 1:
-            sys.exit(f"wrong.py: {module}, {why}: the text to replace is there {new.count(before)} times")
-        yield Case(kind, module, why, old, new.replace(before, after))
+def own_cases(folder: str, wrong: list[tuple[str, str, str, str, str]]) -> Iterator[Case]:
+    """Stops when an entry no longer fits its module."""
+    versions = {}
+    for module in sorted((HERE / folder).iterdir()):
+        old, new = (next(module.glob(f"{name}.*")) for name in ("old", "new"))
+        versions[module.name] = Case(CORRECT, module.name, "the correct rewrite", old.read_text(encoding="utf-8"),
+                                     new.read_text(encoding="utf-8"), old.suffix)
+    yield from versions.values()
+    for kind, module, why, before, after in wrong:
+        right = versions[module]
+        if right.new.count(before) != 1:
+            sys.exit(f"{module}, {why}: the text to replace is there {right.new.count(before)} times")
+        yield dataclasses.replace(right, kind=kind, why=why, new=right.new.replace(before, after))
 
 
 def borrowed_cases() -> Iterator[Case]:
@@ -58,8 +63,10 @@ def borrowed_cases() -> Iterator[Case]:
 
 def compare(case: Case, seconds: float) -> dict:
     named = {"kind": case.kind, "module": case.module, "why": case.why}
-    path = f"{case.module}.py"
+    path = f"{case.module}{case.suffix}"
     with tempfile.TemporaryDirectory() as area:
+        if case.suffix != ".py":
+            return {**named, **compare_scripts(case, Path(area), seconds)}
         root = Path(area, "old")
         root.mkdir()
         (root / path).write_text(case.old, encoding="utf-8")
@@ -76,15 +83,31 @@ def compare(case: Case, seconds: float) -> dict:
         return {**named, "wall": spent, **json.loads(answer.read_text(encoding="utf-8"))}
 
 
+def compare_scripts(case: Case, area: Path, seconds: float) -> dict:
+    """JavaScript goes through the command itself: its preparation is part of the comparison."""
+    for name, source in (("old", case.old), ("new", case.new)):
+        (area / f"{name}{case.suffix}").write_text(source, encoding="utf-8")
+    start = time.monotonic()
+    done = subprocess.run([sys.executable, str(TOOL / "simplify_cli.py"), "--check-only", f"old{case.suffix}",
+                           f"new{case.suffix}", "--no-sandbox", "--json", "--seconds", str(seconds)], cwd=area,
+                          capture_output=True, text=True, check=False)
+    spent = round(time.monotonic() - start, 1)
+    if not done.stdout:
+        return {"wall": spent, "verdict": "engine failed", "reason": done.stderr[-2000:]}
+    return {"wall": spent, **json.loads(done.stdout)["results"][0]}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--set", choices=("first", "later"), default="first", help="which rewrites to run")
     parser.add_argument("--seconds", type=float, default=60)
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--only", default="", help="run only cases with this text in their kind, module or reason")
     parser.add_argument("--save", help="write every full result to this JSON file")
     args = parser.parse_args()
     results = []
-    chosen = [case for case in (*own_cases(), *borrowed_cases())
+    known = own_cases("later", LATER) if args.set == "later" else [*own_cases("modules", WRONG), *borrowed_cases()]
+    chosen = [case for case in known
               if args.only in f"{case.kind} {case.module} {case.why}"]
     with ThreadPoolExecutor(args.jobs) as pool:
         for result in pool.map(lambda case: compare(case, args.seconds), chosen):
