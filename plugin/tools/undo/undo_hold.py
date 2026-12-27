@@ -78,6 +78,8 @@ RULES: dict[str, list[tuple[str, str]]] = {
 SAME = {"tofu": "terraform", "terragrunt": "terraform", "flyctl": "fly", "oc": "kubectl", "k": "kubectl", "pnpm": "npm",
         "bun": "npm", "hatch": "poetry", "pdm": "poetry", "podman": "docker", "nerdctl": "docker", "ovsx": "vsce",
         "gradlew": "gradle", "ntl": "netlify", "mvnw": "mvn"}
+UNREAD = re.compile(r"\b(DELETE|" + "|".join(sorted({*RULES, *SAME} - {"k"})) + r")\b")
+UNREAD_REASON = "names a program that acts outside this computer, in a command too tangled to read"
 REHEARSALS = {"--dry-run", "--dryrun", "--dry-run=client", "--dry-run=server", "--snapshot", "--help", "-h"}
 SQL = re.compile(r"\b(drop\s+(table|database|schema|view|index|type|column|user|role)|truncate|delete\s+from|flushall"
                  r"|flushdb|dropdatabase|deletemany|\.drop\()", re.I)
@@ -152,15 +154,26 @@ def sql_client(prog: str, cmd: shellcmd.Simple) -> str:
     return f"deletes data on {outside[0]}" if outside else ""
 
 
+def after_options(argv: list[str]) -> list[str]:
+    """The words from the subcommand on, when each option before it takes a value: `kubectl -n prod delete x`."""
+    at = 1
+    while at < len(argv) and argv[at].startswith("-"):
+        at += 1 if "=" in argv[at] else 2
+    return argv[at:]
+
+
 def simple_outside(cmd: shellcmd.Simple) -> str:
     """What one command does outside this computer that cannot be taken back; empty when nothing known."""
     prog = cmd.prog.removesuffix(".exe").removesuffix(".cmd")
     argv = cmd.argv
     if not argv or not REHEARSALS.isdisjoint(argv) and prog not in SQL_CLIENTS | {"docker"}:
         return ""
+    if CODE_RUNNERS.match(prog) and argv[1:2] == ["-m"] and len(argv) > 2:
+        prog, argv = argv[2], argv[2:]
     words = " ".join(word for word in argv[1:] if not word.startswith("-"))
+    shifted = " ".join(word for word in after_options(argv) if not word.startswith("-"))
     for pattern, reason in RULES.get(SAME.get(prog, prog), ()):
-        if re.search(pattern, words):
+        if re.search(pattern, words) or re.search(pattern, shifted):
             return reason
     if prog == "aws" and "--delete" in argv and " sync " in f" {words} ":
         return "deletes in S3"
@@ -223,7 +236,7 @@ def outside(payload: dict) -> tuple[str, str] | None:
     try:
         simples = shellcmd.commands(command, time.monotonic() + READ_SECONDS)[0]
     except (shellcmd.OutOfTime, ValueError, RecursionError):
-        return None
+        return (command, UNREAD_REASON) if UNREAD.search(command) else None
     reasons = list(dict.fromkeys(filter(None, map(simple_outside, simples))))
     return (command, " and ".join(reasons)) if reasons else None
 
@@ -248,6 +261,7 @@ class Holds:
 
     def __init__(self, store: Store) -> None:
         self.store = store
+        self.asked: dict[str, int] = {}     # tool call -> its hold, while the session shows the question
 
     def judge(self, payload: dict) -> dict | None:
         found = outside(payload)
@@ -261,7 +275,32 @@ class Holds:
             return decision("deny", request, reason,
                             f" This mode asks nobody, so it waits as hold {number}. The user can run"
                             f" `nonslop undo approve {number}` in a terminal; then run the same command again.")
+        self.asked[str(payload.get("tool_use_id"))] = number
         return decision("ask", request, reason)
+
+    def ran(self, payload: dict) -> None:
+        """The person said yes to the session's question."""
+        self.settle([self.asked.pop(str(payload.get("tool_use_id")), 0)], "allowed")
+
+    def stopped(self) -> None:
+        self.settle(list(self.asked.values()), "not run")
+        self.asked.clear()
+
+    def settle(self, numbers: list[int], state: str) -> None:
+        if any(numbers):
+            self.store.begin()
+            self.store.db.executemany("UPDATE holds SET state=?,decided=? WHERE id=? AND state='waiting'",
+                                      [(state, time.time(), number) for number in numbers])
+            self.store.commit()
+
+    def hold(self, request: dict) -> dict:
+        """A request the gateway holds. Its key matches nothing, so its approval serves this request only."""
+        number, _ = self.note(os.urandom(16).hex(), str(request["request"]), str(request["reason"]))
+        return {"hold": number}
+
+    def hold_state(self, request: dict) -> dict:
+        row = self.store.db.execute("SELECT state FROM holds WHERE id=?", (request["hold"],)).fetchone()
+        return {"state": row[0] if row else "refused"}
 
     def note(self, key_text: str, request: str, reason: str) -> tuple[int, str]:
         """The hold of this request. An approval is used up by the call that finds it."""

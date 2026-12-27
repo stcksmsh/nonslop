@@ -48,7 +48,9 @@ def fail(body: bytes, store: str, reason: str) -> None:
     answer = {}
     try:
         import undo_hold
-        answer = undo_hold.judge_alone(payload) or {}
+        import undo_steps
+        root = undo_client.find_root(str(payload.get("cwd") or os.getcwd()))
+        answer = undo_hold.judge_alone(payload) or {} if undo_steps.read_config(root)[0]["hold"] else {}
     except (ImportError, OSError, ValueError, RecursionError) as error:  # a fault here must not stop every tool call
         reason += f"; and outside actions are not checked: {error}"
     session = "".join(c for c in str(payload.get("session_id")) if c.isalnum() or c == "-")[:64]

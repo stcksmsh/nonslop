@@ -183,16 +183,27 @@ class Keeper:
 
     def hook(self, verb: str, payload: dict) -> bytes:
         if verb == "pre":
-            verdict = self.holds.judge(payload) if self.config["hold"] else None
+            verdict = self.judge(payload) if self.config["hold"] else None
             if verdict is not None and verdict["hookSpecificOutput"]["permissionDecision"] == "deny":
                 return json.dumps(verdict).encode()
-            if self.config["enabled"]:
-                self.recorder.before(payload)
+            try:
+                if self.config["enabled"]:
+                    self.recorder.before(payload)
+            except Exception as error:
+                if verdict is None:
+                    raise
+                LOG.exception("no checkpoint")
+                self.start_over()
+                verdict["systemMessage"] = f"undo: no checkpoint of this step ({undo_restore.explain(error)})."
             if verdict is not None:
                 return json.dumps(verdict).encode()
             return self.warnings(payload) if self.config["enabled"] else b""
         if verb == "start" and self.config_stat() != self.config_seen:
             self.leave = True  # the next message starts a process that has read the new settings
+        if verb == "post" and self.holds.asked:
+            self.holds.ran(payload)
+        elif verb == "stop":
+            self.holds.stopped()
         if not self.config["enabled"]:
             return b""
         if verb == "post":
@@ -200,6 +211,15 @@ class Keeper:
         elif verb == "stop":
             self.recorder.stopped(payload)
         return b""
+
+    def judge(self, payload: dict) -> dict | None:
+        """Unlike a checkpoint, a hold that fails must not let the call through unseen."""
+        try:
+            return self.holds.judge(payload)
+        except Exception:
+            LOG.exception("cannot note a held request")
+            self.start_over()
+            return undo_hold.judge_alone(payload)
 
     def start_over(self) -> None:
         try:
@@ -236,7 +256,7 @@ class Keeper:
                 if name == "clean" and self.databases.busy():
                     raise Refused("a database is being copied right now; try again in a moment.")
                 result = getattr(self.operations, name)(request)
-            elif name in ("holds", "approve", "refuse"):
+            elif name in ("holds", "approve", "refuse", "hold", "hold_state"):
                 result = getattr(self.holds, name)(request)
             else:
                 raise Refused(f"unknown request {name!r}")

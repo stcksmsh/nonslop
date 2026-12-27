@@ -74,6 +74,11 @@ def parser() -> argparse.ArgumentParser:
     for name, text in (("approve", "allow a held request once"), ("refuse", "refuse a held request")):
         each = add(name, text)
         each.add_argument("hold", type=int, metavar="NUMBER")
+    each = subs.add_parser("gateway", help="run a command and hold what it sends out that cannot be undone",
+                           description="Runs COMMAND behind a proxy on this computer. DELETE requests, publishing and"
+                                       " the like wait until you approve them in another terminal.")
+    each.add_argument("program", nargs=argparse.REMAINDER, metavar="COMMAND", help="the command and its arguments")
+    each.set_defaults(json=False)
     return top
 
 
@@ -85,7 +90,7 @@ def cmd_undo(argv: list[str]) -> int:
     if args.command is None:
         args.command, args.all, args.n = "list", False, 20
     try:
-        return {"to": go, "last": go, "redo": go, "clean": clean}.get(args.command, read)(args)
+        return {"to": go, "last": go, "redo": go, "clean": clean, "gateway": gateway}.get(args.command, read)(args)
     except (Failed, undo_client.NoKeeper) as error:
         if args.json:
             print(json.dumps({"error": str(error)}))
@@ -402,6 +407,24 @@ def clean(args: argparse.Namespace) -> int:
         print(f"Forgot {plural(answer['dropped'], 'step')}, freed {amount(answer['freed'])}."
               f" {plural(answer['left'], 'step')} left, {amount(answer['bytes'])}.")
     return 0
+
+
+def gateway(args: argparse.Namespace) -> int:
+    command = args.program[1:] if args.program[:1] == ["--"] else args.program
+    if not command:
+        sys.stderr.write("usage: nonslop undo gateway COMMAND ...\n")
+        return 2
+    import undo_gateway  # brings in ssl, which nothing else here needs
+
+    call("holds")   # fails here, not at the first held request, when this project has no undo process
+
+    def ask(name: str, **request: object) -> dict:
+        try:
+            return call(name, **request)
+        except (Failed, undo_client.NoKeeper) as error:
+            raise OSError(f"a request was not sent, because it could not be held: {error}") from error
+
+    return undo_gateway.run(command, ask, undo_client.store_dir(undo_client.find_store_root(os.getcwd())))
 
 
 def decide(args: argparse.Namespace) -> int:
