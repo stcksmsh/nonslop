@@ -242,6 +242,14 @@ WORTH = {
     "unreachable-code": 2, "unused-function": 2, "weak-test": 2, "assert-swallowed": 2, "py-test-no-assert": 2,
     "ruff:F841": 2, "ruff:F821": 2, "ruff:ERA001": 2, "ruff:T100": 2, "ruff:RUF006": 2, "ruff:S113": 2,
     "file-too-large": 0, "function-growth": 0, "thin-wrapper": 0, "single-impl-trait": 0,
+    **dict.fromkeys((  # traps.py and slips.py
+        "always-true", "async-callback", "blocking-sleep", "changed-in-loop", "defer-in-loop", "discarded-result",
+        "extra-page", "guessable-secret", "half-await", "ignored-option", "key-too-short", "late-wait", "lost-exit-code",
+        "lost-in-subshell", "lost-path", "month-from-zero", "never-asserted", "not-a-tuple", "open-pattern",
+        "shadowed-variable", "spent-generator", "text-sort", "timer-not-cleared", "unawaited-list", "unchanged-state",
+        "unhandled-choice", "unit-mismatch", "unlocked-map", "unread-error", "unread-option", "unread-variable",
+        "value-in-sql", "whole-number", "wrong-date-format",
+    ), 2),
 }
 STYLE = re.compile(r"^ruff:(?:I|UP|LOG|PLR(?!0124)|B9|RET|SIM|ARG|C901|T20|PIE|FA|Q|E|W|D|N|COM|ANN|PT|PTH|TRY|EM)\d*")
 

@@ -214,7 +214,7 @@ def assertions(names: Python, added) -> Iterator[Hit]:
                     and len(n.test.ops) == 1 and touched(n, added):
                 sides = [made.get(s.id) or s if isinstance(s, ast.Name) else s for s in (n.test.left, n.test.comparators[0])]
                 # Something that ran in between may have changed what the call gives: then this is a real check.
-                between = any(isinstance(x, (ast.Expr, ast.With, ast.For, ast.Delete)) and sides[0].lineno < x.lineno < n.lineno
+                between = any(isinstance(x, (ast.Expr, ast.With, ast.For, ast.Delete)) and min(y.lineno for y in sides) < x.lineno < n.lineno
                               for x in own_nodes(fn))
                 if all(isinstance(s, ast.Call) and s.args for s in sides) and ast.dump(sides[0]) == ast.dump(sides[1]) and not between:
                     yield ("never-asserted", n.lineno, f"compares `{ast.unparse(sides[0])[:60]}` with itself, so any result passes",
@@ -395,6 +395,7 @@ def short_keys(names: Python, added) -> Iterator[Hit]:
         looked_up = any(isinstance(n, ast.Call) and dotted(n.func) == f"{where}.get" for n in nodes) or any(
             isinstance(n, ast.Compare) and isinstance(n.ops[0], (ast.In, ast.NotIn)) and dotted(n.comparators[0]) == where for n in nodes)
         used = {x.id for n in nodes if isinstance(n, ast.Call) for x in ast.walk(n) if isinstance(x, ast.Name)}
+        used -= {n.value.id for n in nodes if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name)}  # the object asked
         left = sorted(params & used - inside)
         held = {n.targets[0].id for n in nodes if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)
                 and where in ast.unparse(n.value)}
@@ -489,7 +490,7 @@ def shell_traps(lines: list[str], added) -> Iterator[Hit]:
                         yield ("lost-in-subshell", k + 1, f"`{name}` is set inside a loop behind a pipe, so the value is lost after `done`",
                                "feed the loop with `done < <(command)` instead of a pipe")
                         break
-    if not lines or not lines[0].startswith("#!") or re.search(r"\b(?:eval|envsubst|source|export -f|set -a)\b|<<|^\s*\.\s", text, re.M):
+    if not lines or not lines[0].startswith("#!") or re.search(r"\b(?:eval|envsubst|source|export -f|set -a|(?:python[\d.]*|node|ruby|perl)\s+-[ce])\b|<<|^\s*\.\s", text, re.M):
         return
     for i, row in enumerate(rows):
         m = re.match(r"\s*(?:local\s+|readonly\s+)?([a-z][a-z0-9_]*)=", row)

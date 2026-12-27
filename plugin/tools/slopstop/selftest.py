@@ -1155,6 +1155,528 @@ advised("unread-variable", "adv/deploy.sh", """\
     """)
 
 
+# slips.py: library and language slips
+advised("discarded-result", "adv/names.py", """\
+    def test_clean(name):
+        name.strip()
+        return name
+    """, """\
+    def test_clean(name):
+        name = name.strip()
+        return name
+    """)
+advised("discarded-result", "adv/list.ts", """\
+    export function add(items: string[], item: string) {
+      items.concat(item);
+      return items;
+    }
+    """, """\
+    export function add(items: string[], item: string) {
+      const all = items.concat(item);
+      return all;
+    }
+    """)
+advised("not-a-tuple", "adv/roles.py", """\
+    def test_admin(role):
+        return role in ("admin")
+    """, """\
+    def test_admin(role):
+        return role in ("admin", "owner") or "adm" in role
+    """)
+advised("lost-path", "adv/files.py", """\
+    import os
+
+    def test_config(root):
+        return os.path.join(root, "/etc/app.conf")
+    """, """\
+    import os
+
+    def test_config(root):
+        return os.path.join(root, "etc/app.conf")
+    """)
+advised("wrong-date-format", "adv/dates.py", """\
+    def test_day(when):
+        return when.strftime("%Y-%M-%d")
+    """, """\
+    def test_day(when):
+        return when.strftime("%Y-%m-%d %H:%M")
+    """)
+advised("wrong-date-format", "adv/dates.ts", """\
+    import { format } from "date-fns";
+    export const day = (when: Date) => format(when, "yyyy-mm-dd");
+    """, """\
+    import { format } from "date-fns";
+    export const day = (when: Date) => format(when, "yyyy-MM-dd HH:mm");
+    """)
+advised("wrong-date-format", "adv/dates.go", """\
+    package adv
+
+    import "time"
+
+    func day(t time.Time) string {
+    	return t.Format("YYYY-MM-DD")
+    }
+    """, """\
+    package adv
+
+    import "time"
+
+    func day(t time.Time) string {
+    	return t.Format("2006-01-02")
+    }
+    """)
+advised("value-in-sql", "adv/users.py", """\
+    def test_find(db, email):
+        return db.execute(f"SELECT id FROM users WHERE email = '{email}'").fetchone()
+    """, """\
+    def test_find(db, email, table):
+        return db.execute(f"SELECT id FROM {table} WHERE email = ?", (email,)).fetchone()
+    """)
+advised("value-in-sql", "adv/users.ts", """\
+    export const find = (db: Db, email: string) =>
+      db.query(`SELECT id FROM users WHERE email = '${email}'`);
+    """, """\
+    export const find = (db: Db, email: string) =>
+      db.query("SELECT id FROM users WHERE email = $1", [email]);
+    """)
+advised("unread-option", "adv/purge.py", """\
+    def test_purge(store, dry_run=False):
+        names = store.names()
+        store.delete(names)
+        return names
+    """, """\
+    def test_purge(store, dry_run=False):
+        names = store.names()
+        if not dry_run:
+            store.delete(names)
+        return names
+    """)
+advised("never-asserted", "tests/test_advice_refuse.py", """\
+    from shop import pay
+
+    def test_refuses_nothing():
+        try:
+            pay(0)
+        except ValueError as e:
+            assert "amount" in str(e)
+    """, """\
+    import pytest
+    from shop import pay
+
+    def test_refuses_nothing():
+        with pytest.raises(ValueError, match="amount"):
+            pay(0)
+    """)
+advised("never-asserted", "adv/refuse.test.ts", """\
+    import { pay } from "./pay";
+    it("refuses nothing", async () => {
+      try {
+        await pay(0);
+      } catch (e) {
+        expect(e.message).toBe("amount");
+      }
+    });
+    """, """\
+    import { pay } from "./pay";
+    it("refuses nothing", async () => {
+      await expect(pay(0)).rejects.toThrow("amount");
+    });
+    """)
+advised("never-asserted", "adv/total.test.ts", """\
+    import { total } from "./total";
+    it("adds", () => {
+      expect(total([1, 2]) === 3);
+    });
+    """, """\
+    import { total } from "./total";
+    it("adds", () => {
+      expect(total([1, 2])).toBe(3);
+    });
+    """)
+advised("async-callback", "adv/allowed.ts", """\
+    export async function allowed(ids: string[]) {
+      return ids.filter(async (id) => await mayRead(id));
+    }
+    """, """\
+    export async function allowed(ids: string[]) {
+      const ok = await Promise.all(ids.map((id) => mayRead(id)));
+      return ids.filter((_, i) => ok[i]);
+    }
+    """)
+advised("unawaited-list", "adv/sizes.ts", """\
+    export async function sizes(paths: string[]) {
+      const found = paths.map(async (p) => (await stat(p)).size);
+      return found.filter((n) => n > 0);
+    }
+    """, """\
+    export async function sizes(paths: string[]) {
+      const found = await Promise.all(paths.map(async (p) => (await stat(p)).size));
+      return found.filter((n) => n > 0);
+    }
+    """)
+advised("unchanged-state", "adv/Basket.tsx", """\
+    import { useState } from "react";
+    export function Basket() {
+      const [items, setItems] = useState<string[]>([]);
+      const add = (item: string) => {
+        items.push(item);
+        setItems(items);
+      };
+      return <button onClick={() => add("x")}>{items.length}</button>;
+    }
+    """, """\
+    import { useState } from "react";
+    export function Basket() {
+      const [items, setItems] = useState<string[]>([]);
+      const add = (item: string) => {
+        setItems([...items, item]);
+      };
+      return <button onClick={() => add("x")}>{items.length}</button>;
+    }
+    """)
+advised("guessable-secret", "adv/tokens.py", """\
+    import random
+
+    def test_make(letters):
+        reset_token = "".join(random.choices(letters, k=32))
+        return reset_token
+    """, """\
+    import random
+    import secrets
+
+    def test_make(letters):
+        colour = random.choice(letters)
+        return colour, secrets.token_urlsafe(32)
+    """)
+advised("guessable-secret", "adv/tokens.ts", """\
+    export function createSessionToken() {
+      return Math.random().toString(36).slice(2);
+    }
+    """, """\
+    export function createSessionToken() {
+      return crypto.randomUUID();
+    }
+    export const jitterMs = Math.random() * 100;
+    """)
+advised("unit-mismatch", "adv/expired.ts", """\
+    export const expired = (claims: { exp: number }) => claims.exp < Date.now();
+    """, """\
+    export const expired = (claims: { exp: number }) => claims.exp < Date.now() / 1000;
+    """)
+advised("unread-error", "adv/load.go", """\
+    package adv
+
+    import "encoding/json"
+
+    func load(data []byte) map[string]int {
+    	out := map[string]int{}
+    	json.Unmarshal(data, &out)
+    	return out
+    }
+    """, """\
+    package adv
+
+    import "encoding/json"
+
+    func load(data []byte) (map[string]int, error) {
+    	out := map[string]int{}
+    	err := json.Unmarshal(data, &out)
+    	return out, err
+    }
+    """)
+advised("shadowed-variable", "adv/client.go", """\
+    package adv
+
+    func pick(remote bool) *Client {
+    	var client *Client
+    	if remote {
+    		client, err := dial()
+    		if err != nil {
+    			return nil
+    		}
+    		client.Ping()
+    	}
+    	return client
+    }
+    """, """\
+    package adv
+
+    func pick(remote bool) *Client {
+    	var client *Client
+    	if remote {
+    		var err error
+    		client, err = dial()
+    		if err != nil {
+    			return nil
+    		}
+    		client.Ping()
+    	}
+    	return client
+    }
+    """)
+advised("defer-in-loop", "adv/merge.go", """\
+    package adv
+
+    func merge(names []string) error {
+    	for _, name := range names {
+    		f, err := os.Open(name)
+    		if err != nil {
+    			return err
+    		}
+    		defer f.Close()
+    		read(f)
+    	}
+    	return nil
+    }
+    """, """\
+    package adv
+
+    func merge(names []string) error {
+    	for _, name := range names {
+    		f, err := os.Open(name)
+    		if err != nil {
+    			return err
+    		}
+    		read(f)
+    		f.Close()
+    	}
+    	return nil
+    }
+    """)
+advised("late-wait", "adv/pool.go", """\
+    package adv
+
+    func all(jobs []func()) {
+    	var wg sync.WaitGroup
+    	for _, job := range jobs {
+    		go func() {
+    			wg.Add(1)
+    			defer wg.Done()
+    			job()
+    		}()
+    	}
+    	wg.Wait()
+    }
+    """, """\
+    package adv
+
+    func all(jobs []func()) {
+    	var wg sync.WaitGroup
+    	for _, job := range jobs {
+    		wg.Add(1)
+    		go func() {
+    			defer wg.Done()
+    			job()
+    		}()
+    	}
+    	wg.Wait()
+    }
+    """)
+advised("blocking-sleep", "adv/retry.rs", """\
+    use std::thread;
+    use std::time::Duration;
+
+    pub async fn retry(client: &Client) {
+        while !client.ready().await {
+            thread::sleep(Duration::from_secs(1));
+        }
+    }
+    """, """\
+    use std::time::Duration;
+
+    pub async fn retry(client: &Client) {
+        while !client.ready().await {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+    """)
+advised("lost-exit-code", "adv/build.sh", """\
+    #!/usr/bin/env bash
+    set -e
+    make release | tee build.log
+    ./publish.sh
+    """, """\
+    #!/usr/bin/env bash
+    set -eo pipefail
+    make release | tee build.log
+    ./publish.sh
+    """)
+advised("lost-exit-code", "adv/version.sh", """\
+    #!/usr/bin/env bash
+    show() {
+      local version=$(git describe)
+      if [ $? -ne 0 ]; then
+        version="none"
+      fi
+      echo "$version"
+    }
+    show
+    """, """\
+    #!/usr/bin/env bash
+    show() {
+      local version
+      if ! version=$(git describe); then
+        version="none"
+      fi
+      echo "$version"
+    }
+    show
+    """)
+advised("half-await", "adv/session.py", """\
+    async def test_logout(store, token):
+        store.delete(token)
+
+    async def test_purge(store, tokens):
+        for t in tokens:
+            await store.delete(t)
+    """, """\
+    async def test_logout(store, token):
+        await store.delete(token)
+
+    async def test_purge(store, tokens):
+        for t in tokens:
+            await store.delete(t)
+    """)
+advised("open-pattern", "adv/username.py", """\
+    import re
+
+    NAME = re.compile(r"[a-z][a-z0-9_]{2,19}")
+
+    def test_name(value):
+        if not NAME.match(value):
+            raise ValueError("bad name")
+        return value
+    """, """\
+    import re
+
+    NAME = re.compile(r"[a-z][a-z0-9_]{2,19}")
+
+    def test_name(value):
+        if not NAME.fullmatch(value):
+            raise ValueError("bad name")
+        return value
+    """)
+advised("extra-page", "adv/paging.py", """\
+    def test_pages(rows, size):
+        page_count = len(rows) // size + 1
+        return page_count
+    """, """\
+    def test_pages(rows, size, offset):
+        page_count = (len(rows) - 1) // size + 1
+        page = offset // size + 1
+        return page_count, page
+    """)
+advised("whole-number", "adv/usage.rs", """\
+    pub fn percent(used: u64, total: u64) -> u64 {
+        used / total * 100
+    }
+    """, """\
+    pub fn percent(used: u64, total: u64) -> u64 {
+        used * 100 / total
+    }
+    """)
+advised("unlocked-map", "adv/sums.go", """\
+    package adv
+
+    func sums(paths []string) map[string]string {
+    	out := make(map[string]string)
+    	var wg sync.WaitGroup
+    	for _, p := range paths {
+    		wg.Add(1)
+    		go func() {
+    			defer wg.Done()
+    			out[p] = sum(p)
+    		}()
+    	}
+    	wg.Wait()
+    	return out
+    }
+    """, """\
+    package adv
+
+    func sums(paths []string) map[string]string {
+    	out := make(map[string]string)
+    	var mu sync.Mutex
+    	var wg sync.WaitGroup
+    	for _, p := range paths {
+    		wg.Add(1)
+    		go func() {
+    			defer wg.Done()
+    			s := sum(p)
+    			mu.Lock()
+    			defer mu.Unlock()
+    			out[p] = s
+    		}()
+    	}
+    	wg.Wait()
+    	return out
+    }
+    """)
+advised("shadowed-variable", "adv/config.go", """\
+    package adv
+
+    func Load(path string) (Config, error) {
+    	cfg := defaults()
+    	if path != "" {
+    		cfg, err := readFile(path, cfg)
+    		if err != nil {
+    			return cfg, err
+    		}
+    	}
+    	return cfg, nil
+    }
+    """, """\
+    package adv
+
+    func Load(path string) (Config, error) {
+    	cfg := defaults()
+    	if path != "" {
+    		var err error
+    		cfg, err = readFile(path, cfg)
+    		if err != nil {
+    			return cfg, err
+    		}
+    	}
+    	return cfg, nil
+    }
+    """)
+advised("timer-not-cleared", "adv/poller.ts", """\
+    export class Poller {
+      private timer?: number;
+      start() {
+        this.timer = setInterval(() => this.check(), 1000);
+      }
+      stop() {
+        this.timer = undefined;
+      }
+    }
+    """, """\
+    export class Poller {
+      private timer?: number;
+      start() {
+        this.timer = setInterval(() => this.check(), 1000);
+      }
+      stop() {
+        clearInterval(this.timer);
+        this.timer = undefined;
+      }
+    }
+    """)
+advised("unread-option", "adv/upload.ts", """\
+    export async function test_upload(file: File, signal?: AbortSignal) {
+      const response = await fetch("/files", { method: "POST", body: file });
+      if (!response.ok) throw new Error("upload failed");
+      return response.json();
+    }
+    """, """\
+    export async function test_upload(file: File, signal?: AbortSignal) {
+      const response = await fetch("/files", { method: "POST", body: file, signal });
+      if (!response.ok) throw new Error("upload failed");
+      return response.json();
+    }
+    """)
+
+
 def quiet(why: str, rule: str, path: str, new: str, tools: tuple = (), keeps: tuple = ()) -> None:
     """A match of `rule` that people leave as it is (eval/precision/README.md), so nothing is said."""
     CASES.append(dict(name=f"quiet: {rule}, {why}", path=path, tools=list(tools), base=None, new=D(new),
@@ -2191,8 +2713,8 @@ def main(kit: Path) -> int:
             fails += 1
             print(f"FAIL renamed copy not detected, got={sorted(got)}")
 
-        for name in ("defects.py", "traps.py"):
-            emitted |= set(re.findall(r'(?:\(\s*|return )"([a-z]+-[a-z-]+)", ', (kit / name).read_text()))
+        for name in ("defects.py", "traps.py", "slips.py"):
+            emitted |= set(re.findall(r'(?:\(\s*|return |yield )"([a-z]+-[a-z-]+)", ', (kit / name).read_text()))
         wanted.add("near-duplicate-code")
         unseeded = sorted(emitted - wanted - NOT_SEEDED)
         if unseeded:
