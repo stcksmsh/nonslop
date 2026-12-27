@@ -1,0 +1,49 @@
+"""Runs the Python steps of one check in one process: python3 keep_python.py STEPS.json RESULTS.json
+
+STEPS.json is a list of sources. Each runs in the same namespace, the way they would at a Python prompt: the value of
+a last expression is printed. The result of each is what it printed and what it raised.
+"""
+import ast
+import contextlib
+import io
+import json
+import sys
+
+
+def run(source: str, names: dict) -> dict:
+    out = io.StringIO()
+    result = {"out": "", "raises": ""}
+    with contextlib.redirect_stdout(out):
+        try:
+            tree = ast.parse(source)
+            last = tree.body.pop() if tree.body and isinstance(tree.body[-1], ast.Expr) else None
+            exec(compile(tree, "<step>", "exec"), names)
+            if last is not None:
+                value = eval(compile(ast.Expression(last.value), "<step>", "eval"), names)
+                if value is not None:
+                    print(repr(value))
+        except (Exception, SystemExit) as error:
+            text = str(error)
+            kind = type(error)
+            home = "" if kind.__module__ in ("builtins", "__main__") else kind.__module__ + "."
+            result["raises"] = f"{home}{kind.__qualname__}" + (f": {text}" if text else "")
+    result["out"] = out.getvalue()
+    return result
+
+
+def main() -> None:
+    steps, results = sys.argv[1:3]
+    sys.argv = [""]
+    sys.path[0] = ""  # the project's folder, not this file's
+    with open(steps, encoding="utf-8") as handle:
+        sources = json.load(handle)
+    names = {"__name__": "__main__", "__builtins__": __builtins__}
+    done = []
+    for source in sources:
+        done.append(run(source, names))
+        with open(results, "w", encoding="utf-8") as handle:  # after each step, so a later crash keeps the earlier ones
+            json.dump(done, handle)
+
+
+if __name__ == "__main__":
+    main()

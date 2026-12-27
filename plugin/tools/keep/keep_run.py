@@ -1,0 +1,177 @@
+"""Decides where checks run, on this machine or in the sandbox, and runs them.
+
+A check made on this machine runs here, in a throwaway copy of the project with a home directory of its own and
+without the caller's environment: it is the user's own program, which the user and their agent already run here, with
+the toolchain installed here, and it has to be quick. A check that came with the repository is a stranger's command:
+it runs in the sandbox, or not at all until the user says `keep check --trust`.
+"""
+import importlib
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import keep_replay  # noqa: E402
+from keep_marks import settle  # noqa: E402
+from keep_store import KEEP, KeepError, Store  # noqa: E402
+
+LINKED = (".venv", "venv", "node_modules", "vendor")
+TIMES = 5  # runs of a new check: enough to see most of what changes, still under a second for a small program
+SHIPPED = ("keep_replay.py", "keep_marks.py", "keep_python.py")
+
+
+def listed_files(root: Path) -> list[str]:
+    """The project's files: what git tracks or would track, or everything when git does not know the folder."""
+    done = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=root,
+                          capture_output=True, check=False)
+    if done.returncode == 0:
+        names = [os.fsdecode(name) for name in done.stdout.split(b"\0") if name]
+    else:
+        names = [name for name, mark in keep_replay.snapshot(root, LINKED).items() if mark is not None]
+    return sorted({name for name in names if not name.startswith((KEEP + "/", ".claude/tmp/"))})
+
+
+def copy_project(root: Path, target: Path) -> None:
+    target.mkdir(parents=True)
+    made = {target}
+    for name in listed_files(root):
+        source, copy = root / name, target / name
+        if copy.parent not in made:
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            made.add(copy.parent)
+        if source.is_dir() and not source.is_symlink():  # a submodule or a repository inside this one
+            shutil.copytree(source, copy, symlinks=True, ignore=shutil.ignore_patterns(".git"), dirs_exist_ok=True)
+        elif os.path.lexists(source):  # a file deleted but not yet committed is still listed
+            shutil.copy2(source, copy, follow_symlinks=False)
+
+
+def copy_revision(root: Path, revision: str, target: Path) -> None:
+    done = subprocess.run(["git", "archive", "--format=tar", revision, "--", "."], cwd=root, capture_output=True,
+                          check=False)
+    if done.returncode:
+        raise KeepError(f"git has no version {revision}: {done.stderr.decode(errors='replace').strip()}")
+    target.mkdir(parents=True)
+    with tarfile.open(fileobj=io.BytesIO(done.stdout)) as archive:
+        archive.extractall(target, filter="data")
+    shutil.rmtree(target / KEEP, ignore_errors=True)
+
+
+@contextmanager
+def workshop() -> Iterator[Path]:
+    top = Path(tempfile.mkdtemp(prefix="nonslop-keep-")).resolve()
+    try:
+        yield top
+    finally:
+        shutil.rmtree(top, ignore_errors=True)
+
+
+def job_settings(store: Store) -> dict:
+    names = ("build", "serve", "python", "port", "step_timeout", "serve_timeout", "build_timeout", "ignore")
+    settings = {name: store.settings[name] for name in names if name in store.settings}
+    passed = {name: os.environ[name] for name in store.settings.get("pass_env", ()) if name in os.environ}
+    return {**settings, "env": {**passed, **store.settings.get("env", {})}}
+
+
+def links(store: Store, base: Path) -> dict[str, str]:
+    """Installed dependencies that git ignores: too big to copy, so a check sees the project's own through a link."""
+    names = store.settings.get("link", LINKED)
+    return {name: str(store.root / name) for name in names
+            if (store.root / name).is_dir() and not os.path.lexists(base / name)}
+
+
+def run_here(store: Store, top: Path, job: dict) -> list[dict]:
+    path = os.environ.get("PATH", os.defpath)
+    if not shutil.which("python", path=path):  # an example says `python`, this machine has only `python3`
+        (top / "bin").mkdir()
+        (top / "bin" / "python").symlink_to(shutil.which("python3", path=path) or sys.executable)
+        path = f"{path}{os.pathsep}{top / 'bin'}"
+    settings = {**job["settings"], "path": path, "home": str(Path.home()), "links": links(store, top / "base")}
+    results: list[dict] = []
+    keep_replay.replay({**job, "settings": settings, "base": str(top / "base"), "work": str(top / "work")},
+                       results.append)
+    return results
+
+
+def run_boxed(store: Store, top: Path, job: dict) -> list[dict] | str:
+    """The results from the sandbox, or why there is none."""
+    sys.path.insert(0, str(HERE.parent / "sandbox"))
+    try:
+        sandbox = importlib.import_module("sandbox")
+    except ImportError:
+        return "this installation has no sandbox"
+    for name, source in links(store, top / "base").items():
+        shutil.copytree(source, top / "base" / name, symlinks=True)
+    for name in SHIPPED:
+        shutil.copy2(HERE / name, top / name)
+    (top / "job.json").write_text(json.dumps({**job, "base": "base", "work": "work"}), encoding="utf-8")
+    try:
+        done = sandbox.run(["python3", "keep_replay.py", "job.json", "results.jsonl"], top,
+                           image=store.settings.get("image"), timeout=job.get("budget", 900) + 30)
+    except sandbox.SandboxUnavailable as error:
+        return str(error)
+    results = top / "results.jsonl"
+    if done.code and not done.timed_out:
+        return f"the sandbox run failed: {(done.err or done.out).strip()[-300:]}"
+    lines = results.read_text(encoding="utf-8").split("\n") if results.is_file() else []
+    return [json.loads(line) for line in lines if line.endswith("}")]
+
+
+def run_checks(store: Store, checks: list[dict], *, times: int = 0, budget: float | None = None,
+               revision: str = "") -> dict:
+    """Runs the checks: `results` by check id, `build` with the end of a failed build's output, and `skipped`
+    with the reason for every check that was not allowed to run. A check in none of them was not reached in time."""
+    job = {"settings": job_settings(store), "times": times, **({"budget": budget} if budget else {})}
+    done: dict = {"results": {}, "build": "", "skipped": {}}
+    strangers = store.strangers(checks)
+    where = os.environ.get("NONSLOP_KEEP_WHERE") or store.settings.get("where", "auto")
+    if where not in ("auto", "sandbox", "local"):
+        raise KeepError(f"`where` is {where!r}; it is auto, sandbox or local")
+    if where == "sandbox":
+        strangers = {check["id"] for check in checks}
+    for boxed in (False, True):
+        chosen = [check for check in checks if (check["id"] in strangers) == boxed]
+        if not chosen:
+            continue
+        with workshop() as top:
+            if revision:
+                copy_revision(store.root, revision, top / "base")
+            else:
+                copy_project(store.root, top / "base")
+            results = (run_boxed if boxed else run_here)(store, top, {**job, "checks": chosen})
+        if isinstance(results, str):
+            done["skipped"] |= {check["id"]: results for check in chosen}
+            continue
+        for result in results:
+            if "build" in result:
+                done["build"] = result["build"]
+            else:
+                done["results"][result["id"]] = result
+    return done
+
+
+def record(store: Store, checks: list[dict], times: int = TIMES) -> dict[str, dict]:
+    """Runs each check `times` times. By id: `step` and `wrote` as they settle, `runs`, and `why` when it cannot be
+    recorded. Raises KeepError when nothing could run."""
+    done = run_checks(store, checks, times=times)
+    if done["build"]:
+        raise KeepError(f"the project does not build, so nothing was recorded: {done['build']}")
+    found = {}
+    for check in checks:
+        name = check["id"]
+        result = done["results"].get(name, {})
+        if "runs" not in result:
+            why = done["skipped"].get(name) or result.get("error") or "it did not finish"
+            found[name] = {"step": [], "wrote": {}, "runs": [], "why": why}
+            continue
+        steps, wrote, why = settle(check["step"], result["runs"])
+        found[name] = {"step": steps, "wrote": wrote, "runs": result["runs"], "why": why}
+    return found
