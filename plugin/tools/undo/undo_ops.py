@@ -527,6 +527,8 @@ class Operations:
         dropped = self.forget(point)
         if request.get("everything"):
             shutil.rmtree(os.path.join(self.store.directory, "saved"), ignore_errors=True)
+        else:
+            self.drop_copies(time.time() - days * 86400)
         self.pack_all()
         return {"dropped": dropped, "freed": max(0, before - self.store.size()), "bytes": self.store.size(),
                 "left": len(self.store.steps())}
@@ -555,15 +557,34 @@ class Operations:
             pass
         self.store.shrink()
 
-    def keep_within_limits(self) -> Iterator[None]:
-        """Drops the oldest steps until age and size are within the limits. It pauses after every piece of work, so
-        that a hook does not wait for the whole of it."""
+    def drop_old(self) -> Iterator[None]:
+        """Once a day: what is older than keep_days goes, and its bytes with it, for there can be secrets among them."""
+        now = time.time()
+        if now - float(self.store.get("aged", "0")) < 86400:
+            return
+        old = now - self.limits["keep_days"] * 86400
         steps = self.store.steps()
-        old = time.time() - self.limits["keep_days"] * 86400
         if steps and steps[0].started < old:
             fresh = next((step for step in steps if step.started >= old), None)
             self.forget(fresh.before if fresh else self.store.last_point())
             yield
+        while self.store.compact_one(1e-9):
+            yield
+        self.drop_copies(old)
+        self.store.begin()
+        self.store.db.execute("DELETE FROM holds WHERE at<?", (old,))
+        self.store.set("aged", str(now))
+        self.store.commit()
+
+    def drop_copies(self, old: float) -> None:
+        for folder in glob.glob(os.path.join(glob.escape(self.store.directory), "saved", "*")):
+            if os.lstat(folder).st_mtime < old:
+                shutil.rmtree(folder, ignore_errors=True)
+
+    def keep_within_limits(self) -> Iterator[None]:
+        """Drops the oldest steps until age and size are within the limits. It pauses after every piece of work, so
+        that a hook does not wait for the whole of it."""
+        yield from self.drop_old()
         if self.store.size() > self.tree.limit:
             self.sweep()
             yield

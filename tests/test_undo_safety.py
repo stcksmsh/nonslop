@@ -1,14 +1,18 @@
 """`nonslop undo` and what is not the agent's: a person's work stays or is saved in a copy that the message names.
 Run: python3 tests/test_undo_safety.py [TEST ...]"""
+import contextlib
 import json
 import os
 import signal
+import sqlite3
+import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from harness import run
-from undo_lab import Project, stay_home
+from undo_lab import UNDO, Project, stay_home
 import undo_client
 
 passed = failed = 0
@@ -348,6 +352,190 @@ def test_git_elsewhere(work: Path) -> None:
         check("it says that git history is not covered", "git" in shown and str(p.root) in shown, shown)
         check("and undoes the file", p.read("part/a.txt") == "one\n")
         os.kill(int(json.loads(p.cli("status", "--json", cwd=part).stdout)["pid"]), signal.SIGTERM)
+
+
+def altered(p: Project, code: str) -> None:
+    """Starts the undo process of this project with a fault built in."""
+    p.kill()
+    lines = "import sys, os, signal, undo_keeper, undo_restore, undo_store\n" + code
+    path = p.store / "altered.log"
+    with path.open("wb") as log:
+        subprocess.Popen([sys.executable, "-c", f"{lines}\nsys.exit(undo_keeper.main(sys.argv[1:]))", str(p.root),
+                          str(p.store)], env={**p.env, "PYTHONPATH": str(UNDO)}, stdout=log, stderr=log,
+                         start_new_session=True)
+    for _ in range(500):
+        if "serving" in path.read_text():
+            return
+        time.sleep(0.01)
+    raise RuntimeError(f"the altered process did not start: {path.read_text()}")
+
+
+DIE_AT = """
+write = undo_restore.Restore.write_journal
+def dying(self, state):
+    write(self, state)
+    if state == {state!r}:
+        os.kill(os.getpid(), signal.SIGKILL)
+undo_restore.Restore.write_journal = dying
+"""
+
+
+def test_crash_then_edit(work: Path) -> None:
+    """The undo process dies after the files moved; the person writes on, and then it starts again."""
+    for state in ("moving", "databases"):
+        with Project(work, f"crash-{state}") as p:
+            p.write("a.txt", "one\n")
+            p.write("b.txt", "one\n")
+            p.step("true")
+            step = p.step("echo two > a.txt; echo two > b.txt; echo new > c.txt")
+            altered(p, DIE_AT.format(state=state))
+            pid = p.pid()
+            try:
+                p.ask("undo", to=step)
+            except p.gone:
+                pass
+            p.wait_gone(pid)
+            p.write("a.txt", "a person's\n")
+            p.write("c.txt", "a person's too\n")
+            said = p.hook("start", {"source": "startup"}).get("systemMessage", "")
+            p.ask("status")
+            copies = [Path(word.rstrip(".,;")) for word in said.split() if word.startswith(str(p.store))]
+            kept = {file.read_text() for copy in copies for file in [copy, *copy.rglob("*")] if file.is_file()}
+            for name, text in (("a.txt", "a person's\n"), ("c.txt", "a person's too\n")):
+                check(f"a crash at {state}: what was written to {name} after it is kept",
+                      p.read(name) == text or text in kept, (said, kept, p.picture()))
+            check(f"a crash at {state}: the rest is whole", p.read("b.txt") in ("one\n", "two\n"), p.picture())
+
+
+def test_redo_after_own_edit(work: Path) -> None:
+    with Project(work, "redo-edit") as p:
+        p.write("a.txt", "".join(f"line {n}\n" for n in range(20)))
+        p.step("true")
+        step = p.step("sed -i 's/line 2$/agent 2/' a.txt")
+        p.undo(step)
+        p.write("a.txt", p.read("a.txt").replace("line 17\n", "person 17\n"))
+        done = p.undo("redo")
+        now = p.read("a.txt")
+        copies = [Path(copy["copy"]).read_text() for copy in done["saved"]]
+        check("a redo keeps an edit made since the undo", "person 17" in now or any("person 17" in t for t in copies),
+              (now, done))
+        check("and brings the agent's change back", "agent 2" in now, now)
+
+
+def test_torn(work: Path) -> None:
+    """A file that is written to for as long as it is read has no copy, and an undo leaves it alone."""
+    with Project(work, "torn") as p:
+        p.write("log.txt", "one\n")
+        p.write("a.txt", "one\n")
+        p.step("true")
+        altered(p, """
+put = undo_store.Store.put_chunk
+def putting(self, data):
+    if data.startswith(b"growing"):
+        with open(sys.argv[1] + "/log.txt", "ab") as handle:
+            handle.write(b"more\\n")
+    return put(self, data)
+undo_store.Store.put_chunk = putting
+""")
+        step = p.step("echo growing > log.txt; echo two > a.txt")
+        before = p.read("log.txt")
+        found = p.cli("to", str(step), "-y")
+        check("a file that changed while it was read is left alone", (p.read("log.txt") or "").startswith(before or "-"),
+              (before, p.read("log.txt")))
+        check("the message names it", "log.txt" in found.stdout + found.stderr, found.stdout + found.stderr)
+        check("the rest is undone", p.read("a.txt") == "one\n", p.read("a.txt"))
+
+
+def test_other_version(work: Path) -> None:
+    with Project(work, "versions") as p:
+        p.write("a.txt", "one\n")
+        p.step("true")
+        pid, protocol = p.pid(), undo_client.PROTOCOL
+        undo_client.PROTOCOL = "1"
+        try:
+            p.ask("status")
+            check("a hook of another version gets no answer from this process", False)
+        except p.gone as error:
+            check("a hook of another version gets no answer from this process", "version" in str(error), error)
+        finally:
+            undo_client.PROTOCOL = protocol
+        step = p.step("echo two > a.txt")
+        check("and the next one gets a process of its own version", p.pid() != pid)
+        p.undo(step)
+        check("which records and undoes", p.read("a.txt") == "one\n")
+
+
+# how long copies stay
+
+def aged(path: Path, days: float) -> None:
+    then = time.time() - days * 86400
+    os.utime(path, (then, then))
+
+
+def make_old(p: Project, days: float) -> None:
+    """As if the project had last been worked in `days` ago."""
+    p.kill()
+    with contextlib.closing(sqlite3.connect(p.store / "ledger.db")) as db:
+        db.execute("UPDATE steps SET started=started-?", (days * 86400,))
+        db.execute("DELETE FROM meta WHERE key='aged'")
+        db.commit()
+        db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    for path in p.store.iterdir():
+        aged(path, days)
+
+
+def tidy(p: Project) -> None:
+    """A process that cleans up at once, and not half a minute after its start."""
+    altered(p, "undo_keeper.FIRST_CLEAN = 0")
+    p.ask("status")
+    time.sleep(1)
+    p.ask("status")
+
+
+def test_copies_go(work: Path) -> None:
+    """After keep_days nothing of an old secret is left, wherever the person works now."""
+    secret = b"SECRET-" + os.urandom(8).hex().encode()
+
+    def left(p: Project) -> list[str]:
+        return [str(path) for path in p.store.rglob("*") if path.is_file() and secret in path.read_bytes()]
+
+    with Project(work, "ages", "[undo]\nkeep_days = 3\n") as p, Project(work, "elsewhere") as other:
+        other.home = p.home
+        other.env["NONSLOP_UNDO_HOME"] = str(p.home)
+        p.write("a.txt", "one\n")
+        p.write("key.txt", secret)
+        p.step("true")
+        step = p.step("echo two > a.txt; rm key.txt")
+        p.write("a.txt", "a person's\n")
+        p.undo(step, everything=True)
+        (p.root / "key.txt").unlink()
+        p.step("true")
+        old = [path for path in (p.store / "saved").iterdir()]
+        check("the test has something to clean", bool(left(p)) and bool(old), (left(p), old))
+        make_old(p, 2)
+        tidy(other)
+        check("within keep_days another project leaves it", (p.store / "ledger.db").exists() and bool(left(p)))
+        make_old(p, 2)      # four days by now
+        for path in old:
+            aged(path, 4)
+        p.step("true")
+        p.cli("clean")
+        check("after keep_days its own process drops the copies", not any(path.exists() for path in old), old)
+        tidy(p)
+        check("and the content", not left(p), left(p))
+        p.write("key.txt", secret)
+        p.step("true")
+        make_old(p, 4)
+        (p.store / "restore.json").write_text("{}")
+        tidy(other)
+        check("a store with an unfinished undo stays", (p.store / "ledger.db").exists())
+        (p.store / "restore.json").unlink()
+        tidy(other)
+        check("a project nobody works in any more is cleaned from another one", not left(p),
+              (left(p), (other.store / "altered.log").read_text()))
+        p.step("true")
+        p.undo(p.step("rm key.txt"))
+        check("and can be used again", (p.read("key.txt") or "").encode() == secret)
 
 
 def body(work: Path) -> None:

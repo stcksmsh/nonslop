@@ -6,15 +6,19 @@ by itself after two hours without a message; the next hook starts it again.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
 import secrets
 import selectors
+import shutil
 import socket
+import sqlite3
 import sys
 import time
 from collections.abc import Iterator
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -24,7 +28,7 @@ import undo_hold
 import undo_restore
 from undo_databases import Databases
 from undo_ops import Operations, Refused
-from undo_steps import LATE, Recorder, read_config
+from undo_steps import DEFAULTS, LATE, Recorder, read_config
 from undo_store import Store
 from undo_tree import Tree
 from undo_watch import open_watcher
@@ -45,10 +49,10 @@ SETTLED = 60           # two sessions with different copies of the plugin must n
 LOG = logging.getLogger("undo")
 
 
-def take_lock(store: str):
+def take_lock(store: str, wait: float = LOCK_WAIT):
     """The lock file, held open for as long as this process lives; None when another one serves the project."""
     handle = open(os.path.join(store, "keeper.lock"), "a+b")
-    end = time.monotonic() + LOCK_WAIT
+    end = time.monotonic() + wait
     while True:
         try:
             if os.name == "nt":
@@ -64,6 +68,32 @@ def take_lock(store: str):
                 handle.close()
                 return None
             time.sleep(0.05)
+
+
+def drop_idle_stores(home: str, own: str) -> Iterator[None]:
+    """Empties the stores of projects nobody has worked in for longer than their keep_days. Their own process, which
+    would do it, does not run any more."""
+    for store in [item.path for item in os.scandir(home) if item.is_dir(follow_symlinks=False) and item.path != own]:
+        ledger = os.path.join(store, "ledger.db")
+        if not os.path.exists(ledger) or os.path.exists(os.path.join(store, "restore.json")):
+            continue    # the second is an undo that was cut short: its data is still needed
+        idle = time.time() - max(os.stat(name).st_mtime for name in (ledger, ledger + "-wal") if os.path.exists(name))
+        if idle < 86400 or (lock := take_lock(store, 0)) is None:
+            continue
+        with lock:
+            try:
+                with contextlib.closing(sqlite3.connect(Path(ledger).as_uri() + "?mode=ro", uri=True)) as db:
+                    known = dict(db.execute("SELECT key,value FROM meta WHERE key IN ('keep_days','undo_databases')"))
+            except sqlite3.Error:
+                continue
+            if known.get("undo_databases") or idle < float(known.get("keep_days", DEFAULTS["keep_days"])) * 86400:
+                continue
+            for item in list(os.scandir(store)):    # the lock file stays: another process may be waiting for it
+                if item.is_dir(follow_symlinks=False):
+                    shutil.rmtree(item.path, ignore_errors=True)
+                elif item.name != "keeper.lock":
+                    os.unlink(item.path)
+        yield
 
 
 class Door:
@@ -134,9 +164,13 @@ class Keeper:
         self.operations = Operations(self.recorder, self.config)
         if fresh:
             self.begin_history()
+        self.store.begin()
+        self.store.set("keep_days", str(self.config["keep_days"]))      # for `drop_idle_stores`
+        self.store.commit()
         self.unsaid: list[str] = []     # failures of hooks nobody waits for; the next one says them
         self.began = self.last_message = self.last_audit = time.monotonic()
         self.last_clean = self.began - CLEAN_EVERY + FIRST_CLEAN
+        self.last_look = float("-inf")
         self.quiet_from: float | None = None
         self.cleaning: Iterator[None] | None = None
         self.stuck = False      # cleaning did not get the store under its limit
@@ -312,7 +346,7 @@ class Keeper:
             elif self.cleaning is not None:
                 self.clean()
             elif now - self.last_clean > self.clean_wait() and not self.databases.busy():
-                self.cleaning = self.operations.keep_within_limits()
+                self.cleaning = self.housekeeping()
             elif now - self.last_audit > AUDIT_EVERY:
                 self.last_audit = now
                 self.tree.sync(EAGER_READ, full=True)
@@ -322,6 +356,12 @@ class Keeper:
             self.start_over()
             self.cleaning = None
             self.last_audit = self.last_clean = now
+
+    def housekeeping(self) -> Iterator[None]:
+        yield from self.operations.keep_within_limits()
+        if time.monotonic() - self.last_look > 86400:
+            self.last_look = time.monotonic()
+            yield from drop_idle_stores(undo_client.state_home(), self.directory)
 
     def clean_wait(self) -> float:
         return SQUEEZE_EVERY if self.tree.stored > self.tree.limit and not self.stuck else CLEAN_EVERY
