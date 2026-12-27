@@ -44,6 +44,8 @@ script -qc 'git WORDS' /dev/null
 taskset 1 git WORDS
 watch -n 1 -g git WORDS""".splitlines()
 REFUSED = r"""F=--force; git push $F
+for i in 1; do f() { git "$@"; }; f push --force; done
+if true; then function f { git push "$1"; }; f --force; fi
 F=-f; git push "$F" origin claude/x
 R=+claude/x; git push origin $R
 for f in --force; do git push $f; done

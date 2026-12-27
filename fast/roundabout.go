@@ -11,7 +11,8 @@ import (
 // reading may see more than the first goes to Python.
 
 var (
-	function = regexp.MustCompile(`(?:^|[;&|({\n])[ \t]*(?:function[ \t]+[^\s(){}]+|[\w.:-]+[ \t]*\([ \t]*\)[ \t]*(?:\{|\n|\())`)
+	// a definition may follow any keyword (`do f() {`), so the name form is taken wherever it stands
+	function = regexp.MustCompile(`(?:^|[;&|({!\s])function[ \t]+[^\s(){}]+(?:[\s\\]|#[^\n]*\n)*[({]|[^\s(){};&|][\s\\]*\([\s\\]*\)(?:[\s\\]|#[^\n]*\n)*[{(]`)
 	variable = regexp.MustCompile(`\$\{?[#!]?([\pL\pN_]+)`)
 	assigned = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)\+?=`)
 	fallback = regexp.MustCompile(`\$\{[\pL\pN_]+(?:\[[^\]]*\])?:?-|\$'`)

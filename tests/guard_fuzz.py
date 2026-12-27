@@ -4,6 +4,7 @@
     python3 tests/guard_fuzz.py reader <binary> [seed] [count]
     python3 tests/guard_fuzz.py hooks <binary> [seed] [count]
     python3 tests/guard_fuzz.py planted [seed] [count]
+    python3 tests/guard_fuzz.py planted-reader <seed> [count]
     python3 tests/guard_fuzz.py suite <binary> [test file ...]
 
 test_guard_fast.py runs a small part of it; run_all's glob does not match this file. The rule it
@@ -46,8 +47,11 @@ RECORDED = re.compile(r'"((?:' + PROGRAMS + r')[ ](?:[^"\n\\]|\\.){2,300})"')
 
 
 def recorded() -> list[str]:
-    """Every command-like string literal in the hook tests."""
-    found = set()
+    """Every command-like string literal in the hook tests, and the commands of the effect tester."""
+    found = {commands.partition("|")[2].replace("\\\\", "\x01").replace("\\|", "|").replace("\\n", "\n").replace("\x01", "\\")
+             for commands in (TESTS / "guard_effect_commands.txt").read_text(encoding="utf-8").splitlines() if commands.strip()}
+    from test_guard_roundabout import CARRIED, GIT, REFUSED  # it reads this module too
+    found |= {*REFUSED, *(form.replace("WORDS", words) for form in CARRIED for words in GIT.values())}
     for path in sorted(TESTS.glob("test_*.py")):
         for text in RECORDED.findall(path.read_text(encoding="utf-8")):
             try:
@@ -173,11 +177,13 @@ def planted(seed: int, count: int) -> int:
         (work / "project").mkdir()
         r, project, real = random.Random(seed), Project(work / "project"), recorded()
         calls = [hook_call(r, project, real) for _ in range(count)]
+        calls += [{"cwd": str(project.main), "session_id": "s1", "hook_event_name": "PreToolUse", "tool_name": "Bash",
+                   "tool_input": {"command": project.filled(command)}} for command in real]
         mine = {name: [c for c in calls if module == "guard" or c["tool_name"] not in ("Read", "Grep")] for name, module, _ in HOOK_CALLS}
         says = {name: [bool(python_says(python_hook(module), args, c)) for c in mine[name]] for name, module, args in HOOK_CALLS}
         print(f"{ {name: f'{sum(said)} of {len(said)} refused' for name, said in says.items()} }", file=sys.stderr, flush=True)
         shutil.copytree(fast, work / "fast")
-        for source in ("guard.go", "secret.go", "slop.go"):
+        for source in ("guard.go", "secret.go", "slop.go", "roundabout.go"):
             lines = (fast / source).read_text(encoding="utf-8").splitlines(keepends=True)
             for i, line in enumerate(lines):
                 if "giveUp(" not in line:
@@ -198,6 +204,35 @@ def planted(seed: int, count: int) -> int:
                 print(f"{source}:{i + 1} {line.strip()[:60]} -> {len(wrong)} {str(min(wrong, key=lambda w: len(str(w)), default=''))[:100]}", flush=True)
             shutil.copy(fast / source, work / "fast" / source)
     print(f"{seen} planted bugs seen, {len(unseen)} not seen:", *unseen, sep="\n  ")
+    return 0
+
+
+def planted_reader(seed: int, count: int) -> int:
+    """Proves the comparison of the readers: turns one test in shell.go around at a time and asks whether it shows."""
+    fast, seen, unseen = PLUGIN.parent / "fast", 0, []
+    cases = shell_cases(random.Random(seed), count)
+    with tempfile.TemporaryDirectory() as folder:
+        work = Path(folder).resolve() / "fast"
+        shutil.copytree(fast, work)
+        lines = (fast / "shell.go").read_text(encoding="utf-8").splitlines(keepends=True)
+        for i, line in enumerate(lines):
+            turned = re.sub(r" (==|!=|&&|\|\|) ", lambda m: " " + {"==": "!=", "!=": "==", "&&": "||", "||": "&&"}[m[1]] + " ", line, count=1)
+            if turned == line or line.lstrip().startswith("//"):
+                continue
+            (work / "shell.go").write_text("".join([*lines[:i], turned, *lines[i + 1:]]), encoding="utf-8")
+            built = subprocess.run(["go", "build", "-o", str(work / "hook"), "."], cwd=work, capture_output=True, text=True, check=False)
+            if built.returncode:
+                continue
+            try:
+                bad = subprocess.run([sys.executable, __file__, "reader", str(work / "hook"), str(seed), str(count)],
+                                     capture_output=True, timeout=300, check=False).returncode
+            except subprocess.TimeoutExpired:
+                bad = 1
+            seen += bool(bad)
+            if not bad:
+                unseen.append(f"shell.go:{i + 1} {line.strip()}")
+            print(f"shell.go:{i + 1} {line.strip()[:80]} -> {'seen' if bad else 'NOT SEEN'}", flush=True)
+    print(f"{len(cases)} commands, {seen} planted bugs seen, {len(unseen)} not seen:", *unseen, sep="\n  ")
     return 0
 
 
@@ -262,6 +297,8 @@ def main() -> int:
     what, binary = sys.argv[1:3]
     if what == "suite":
         return suite(binary, sys.argv[3:])
+    if what == "planted-reader":
+        return planted_reader(int(binary), int((sys.argv[3:] or ["3000"])[0]))
     seed, count = int((sys.argv[3:] or ["1"])[0]), int((sys.argv[4:] or ["20000"])[0])
     r = random.Random(seed)
     if what == "reader":
