@@ -131,7 +131,8 @@ class Caller:
                                    model=model or None, max_usd=left)
             except self._error as error:
                 answer, why = getattr(error, "answer", None), str(error)
-                passing = bool(PASSING.search(why))
+                # The more special errors (not logged in, usage limit reached) do not pass by asking again.
+                passing = type(error) is self._error and bool(PASSING.search(why))
             finally:
                 known = {"cost_usd": answer.cost_usd, "input_tokens": answer.input_tokens, "turns": answer.turns,
                          "output_tokens": answer.output_tokens} if answer else {}
