@@ -112,7 +112,7 @@ def check(name: str, condition: bool, detail: object = "") -> None:
 
 def judged(cwd: Path, agent: str) -> Callable[[str], str]:
     """What the two hooks say of a command: the reason of the first refusal, or nothing."""
-    hooks = [(python_hook(module), args) for name, module, args in HOOK_CALLS if not name.endswith("post")]
+    hooks = [(python_hook(module), args) for name, module, args in HOOK_CALLS]
 
     def says(command: str) -> str:
         call = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": str(cwd), "session_id": "s",

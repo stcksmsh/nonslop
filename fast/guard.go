@@ -152,7 +152,8 @@ var (
 		"kubectl", "ssh", "su", "doas", "busybox", "toybox", "parallel", "script", "expect", "socat", "nc", "ncat",
 		"hub", "glab", "nonslop", "slop.py", "ln", "link", "rsync", "patch", "tar", "bsdtar", "cpio", "unzip", "7z",
 		"install", "shred", "truncate", "dd", "chroot", "unshare", "nsenter", "at", "batch", "crontab", "systemd-run",
-		"screen", "tmux", "set", "shopt", "popd", "find.exe", "git.exe", "gh.exe", "ksh", "fish", "csh", "tcsh", "pwsh")
+		"screen", "tmux", "scp", "sftp", "zip", "7za", "7zr", "gtar", "split", "gzip", "gunzip", "zcat", "bzip2", "bunzip2",
+		"bzcat", "xz", "unxz", "xzcat", "zstd", "unzstd", "zstdcat", "lz4", "lz4cat", "compress", "uncompress", "pigz", "brotli", "set", "shopt", "popd", "find.exe", "git.exe", "gh.exe", "ksh", "fish", "csh", "tcsh", "pwsh")
 )
 
 // bash gives up unless guard.py allows the command.
@@ -175,10 +176,7 @@ func (g *guard) bash(command string) {
 			giveUp("subagent and nonslop")
 		}
 	}
-	simples, docs, scripts := commands(command, time.Now().Add(time.Second), 0)
-	if len(scripts) > 0 {
-		giveUp("script in a heredoc")
-	}
+	simples, docs := commands(command, time.Now().Add(time.Second))
 	outside := command
 	for _, d := range docs {
 		outside = strings.Replace(outside, d.body, "\n", 1)
@@ -287,7 +285,7 @@ func (g *guard) simple(c *simple, loops bool) {
 	case readers[prog]:
 		files := args
 		if patternFirst[prog] {
-			files, _ = searchWords(texts(c.argv))
+			files, _, _ = searchWords(texts(c.argv))
 		}
 		for _, f := range files {
 			if namesSecret(f) {

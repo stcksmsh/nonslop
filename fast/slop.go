@@ -1,7 +1,8 @@
 package main
 
-// The allow paths of slopstop's edit and shell hooks (plugin/tools/slopstop/slop.py hook pre, hook
-// post). Like the guard's, they answer only what slop.py would let pass without a word.
+// The allow paths of slopstop's edit and shell hooks (plugin/tools/slopstop/slop.py hook pre).
+// Like the guard's, they answer only what slop.py would let pass without a word. What a finished edit
+// left behind (hook post) is Python's: it runs tools that take far longer than Python takes to start.
 
 import (
 	_ "embed"
@@ -34,15 +35,11 @@ var protectedDefault = []string{
 	".git/slopstop/**", "*/slopstop/stop.json", "*/slopstop/released.json", "*/slopstop/hits.jsonl",
 }
 
-var excludeDefault = []string{"target/**", "build/**", "dist/**", "node_modules/**", ".git/**",
-	"**/generated/**", "**/*.min.js", "vendor/**", ".venv/**", "venv/**"}
-
 type slop struct {
 	root      string
 	repo      *repo // nil outside a repository
 	home      string
 	protected []string
-	exclude   []string
 	lax       bool // allow_suppressions
 }
 
@@ -77,7 +74,6 @@ func slopAt(in *hookInput) *slop {
 	config := loadConfig(s.root)
 	own := section(config, "slop")
 	s.protected = slices.Concat(protectedDefault, listKey(own, "protected"), gateScripts(section(config, "commands"), s.root))
-	s.exclude = slices.Concat(excludeDefault, listKey(own, "exclude"))
 	s.lax = boolKey(own, "allow_suppressions", false)
 	return s
 }
@@ -266,12 +262,10 @@ func (s *slop) bash(command, cwd string) {
 		giveUp("not plain text")
 	}
 	deadline := time.Now().Add(time.Second)
-	simples, docs, scripts := commands(command, deadline, 0)
+	simples, docs := commands(command, deadline)
 	outside := command
-	if len(scripts) == 0 {
-		for _, d := range docs {
-			outside = strings.Replace(outside, d.body, "\n", 1)
-		}
+	for _, d := range docs {
+		outside = strings.Replace(outside, d.body, "\n", 1)
 	}
 	checkRoundabout(outside, simples)
 	plain := parse(word{s: command}, 0, false)
@@ -457,34 +451,12 @@ func slopPre(in *hookInput, began time.Time) {
 	} else {
 		s.edit(in)
 	}
-	s.log(in, "pre", began)
-}
-
-// slopPost answers for a file no check looks at; the rest needs slop.py and its tools.
-func slopPost(in *hookInput, began time.Time) {
-	s := slopAt(in)
-	if s == nil {
-		return
-	}
-	p := in.arg("file_path")
-	if p == "" {
-		p = in.arg("notebook_path")
-	}
-	if p != "" && s.repo != nil {
-		if !strings.HasPrefix(p, "/") {
-			giveUp("relative path")
-		}
-		name := s.rel(p)
-		if !slices.ContainsFunc(s.exclude, func(g string) bool { return globMatch(g, name) }) && isFile(joinPath(s.root, name)) {
-			giveUp("a file to check")
-		}
-	}
-	s.log(in, "post", began)
+	s.log(in, began)
 }
 
 // log adds the line that `stats` counts hook calls by. It comes last: once it is written the call is
 // answered, so a failed write is dropped, as slop.py does.
-func (s *slop) log(in *hookInput, event string, began time.Time) {
+func (s *slop) log(in *hookInput, began time.Time) {
 	if s.repo == nil {
 		return
 	}
@@ -502,8 +474,8 @@ func (s *slop) log(in *hookInput, event string, began time.Time) {
 		ts += ".0"
 	}
 	quoted := func(v string) string { b, _ := json.Marshal(v); return string(b) }
-	line := fmt.Sprintf(`{"ts": %s, "session": %s, "event": %s, "branch": %s, "rule": null, "decision": "pass", "ms": %d}`+"\n",
-		ts, quoted(session), quoted(event), quoted(branch), time.Since(began).Milliseconds())
+	line := fmt.Sprintf(`{"ts": %s, "session": %s, "event": "pre", "branch": %s, "rule": null, "decision": "pass", "ms": %d}`+"\n",
+		ts, quoted(session), quoted(branch), time.Since(began).Milliseconds())
 	dir := joinPath(s.repo.common, "slopstop")
 	if os.MkdirAll(dir, 0o777) != nil {
 		return

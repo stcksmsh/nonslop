@@ -673,26 +673,6 @@ func heredocs(command string, deadline time.Time) []doc {
 	return out
 }
 
-func substitutions(body string, deadline time.Time) []string {
-	var found []string
-	var ticks []int
-	for i := 0; i < len(body); i++ {
-		if strings.HasPrefix(body[i:], "$(") {
-			if time.Now().After(deadline) {
-				giveUp("out of time")
-			}
-			found = append(found, body[i+2:matchingParen(body, i+2)])
-		}
-		if body[i] == '`' {
-			ticks = append(ticks, i)
-		}
-	}
-	for i := 1; i < len(ticks); i++ {
-		found = append(found, body[ticks[i-1]+1:ticks[i]])
-	}
-	return found
-}
-
 func optionEnds(args []word, values map[string]bool) []int {
 	todo, seen, found, unknown := []int{0}, map[int]bool{}, map[int]bool{}, 0
 	for len(todo) > 0 {
@@ -823,156 +803,20 @@ func withRunners(simples []*simple, deadline time.Time, seen map[string]int, dep
 	return out
 }
 
-func waitsForScript(c *simple) bool {
-	argv := shellArgv(c)
-	if argv == nil {
-		argv = c.argv
-	}
-	words := argv[min(1, len(argv)):]
-	_, hasBody := shellBody(c)
-	unknown := func(w word) bool { return w.opaque || strings.ContainsAny(w.s, "$`*?[{") }
-	if slices.ContainsFunc(words, unknown) || slices.ContainsFunc(c.reads, unknown) {
-		return !hasBody || slices.ContainsFunc(words, func(w word) bool { return w.opaque || strings.ContainsAny(w.s, "$`") })
-	}
-	if slices.ContainsFunc(c.prefix, func(w word) bool { return lastPart(w.s) == "xargs" }) {
-		return true
-	}
-	file, dash := false, false
-	for _, w := range words {
-		if !strings.HasPrefix(w.s, "-") && !strings.HasPrefix(w.s, "+") && !strings.HasPrefix(w.s, "/dev/") && !strings.HasPrefix(w.s, "/proc/") {
-			file = true
-		}
-		dash = dash || w.s == "-s" || w.s == "-"
-	}
-	return !(hasBody || file && !dash || len(c.reads) > 0 || len(c.heredocs) > 0)
-}
-
-func usedAgain(target word, writer *simple, simples []*simple, deadline time.Time) bool {
-	if target.opaque || strings.ContainsAny(target.s, "$`*?[{") || strings.HasPrefix(target.s, "/dev/") || strings.HasPrefix(target.s, "/proc/") {
-		return target.s != "/dev/null"
-	}
-	path := normPath(target.s)
-	name := lastPart(path)
-	for _, other := range simples {
-		if time.Now().After(deadline) {
-			giveUp("out of time")
-		}
-		if other == writer {
-			continue
-		}
-		has := func(w word) bool { return strings.Contains(w.s, name) }
-		if slices.ContainsFunc(other.argv, has) || slices.ContainsFunc(other.reads, has) ||
-			slices.ContainsFunc(other.heredocs, func(s string) bool { return strings.Contains(s, name) }) {
-			return true
-		}
-		for _, v := range other.env {
-			if has(v) {
-				return true
-			}
-		}
-		if slices.ContainsFunc(other.prefix, func(w word) bool { return lastPart(w.s) == "xargs" }) {
-			return true
-		}
-		switch other.prog() {
-		case "cd", "pushd", "mkdir", "echo", "printf":
-			continue
-		}
-		for _, words := range [][]word{other.argv, other.reads} {
-			for _, w := range words {
-				if w.opaque || strings.ContainsAny(w.s, "$`{") || w.s == "." || w.s == "./" || w.s == ".." || w.s == "/" {
-					return true
-				}
-				dir := w.s
-				if dir == "" {
-					dir = "-"
-				}
-				if strings.HasPrefix(path, normPath(dir)+"/") {
-					return true
-				}
-				for _, part := range strings.FieldsFunc(w.s, func(r rune) bool { return strings.ContainsRune(" \t\n\r\f\v/=:,'\"", r) }) {
-					if strings.ContainsAny(part, "*?[") && globMatch(part, name) {
-						return true
-					}
-				}
-			}
-		}
-	}
-	return false
-}
-
-func scriptsFed(docs []doc, simples []*simple, deadline time.Time) []string {
-	var bodies []string
-	for _, d := range docs {
-		bodies = append(bodies, d.body)
-	}
-	any, waits := false, false
-	for _, c := range simples {
-		if runsStdin(c) {
-			any = true
-			waits = waits || waitsForScript(c)
-		}
-	}
-	if !any {
-		return nil
-	}
-	if waits {
-		return bodies
-	}
-	given := map[string][]*simple{}
-	for _, c := range simples {
-		for _, body := range c.heredocs {
-			given[body] = append(given[body], c)
-		}
-	}
-	namesShell := func(w word) bool { return shells[lastPart(w.s)] }
-	text := func(c *simple) bool {
-		if c.prog() == "" || runsStdin(c) || slices.ContainsFunc(c.argv, namesShell) || slices.ContainsFunc(c.prefix, namesShell) {
-			return false
-		}
-		for _, w := range c.writes {
-			if usedAgain(w, c, simples, deadline) {
-				return false
-			}
-		}
-		for _, w := range c.argv[1:] {
-			if !strings.HasPrefix(w.s, "-") && usedAgain(w, c, simples, deadline) {
-				return false
-			}
-		}
-		return true
-	}
-	var out []string
-	for _, body := range bodies {
-		to, known := given[body]
-		if !known || slices.ContainsFunc(to, func(c *simple) bool { return !text(c) }) {
-			out = append(out, body)
-		}
-	}
-	return out
-}
-
-// commands is what a shell runs for command; see `commands` in shellcmd.py.
-func commands(command string, deadline time.Time, depth int) ([]*simple, []doc, []string) {
-	if time.Now().After(deadline) {
-		giveUp("out of time")
-	}
+// commands is what a shell runs for command; see `commands` in shellcmd.py. A heredoc that may hold
+// a script is Python's to read.
+func commands(command string, deadline time.Time) ([]*simple, []doc) {
 	simples := withRunners(parse(word{s: command}, 0, true), deadline, map[string]int{}, 0)
 	docs := heredocs(command, deadline)
-	var scripts []string
 	for _, d := range docs {
-		if !d.quoted {
-			scripts = append(scripts, substitutions(d.body, deadline)...)
+		if !d.quoted && (strings.Contains(d.body, "$(") || strings.Contains(d.body, "`")) {
+			giveUp("substitution in a heredoc")
 		}
 	}
-	scripts = append(scripts, scriptsFed(docs, simples, deadline)...)
-	if len(scripts) > 0 && depth >= maxDepth {
-		giveUp("nested scripts")
+	if len(docs) > 0 && slices.ContainsFunc(simples, runsStdin) {
+		giveUp("script in a heredoc")
 	}
-	for _, script := range slices.Clone(scripts) {
-		s, d, more := commands(script, deadline, depth+1)
-		simples, docs, scripts = append(simples, s...), append(docs, d...), append(scripts, more...)
-	}
-	return simples, docs, scripts
+	return simples, docs
 }
 
 // ---------------------------------------------------------------- git
@@ -985,7 +829,6 @@ type gitCall struct {
 	args      []word
 	config    []string
 	directory string
-	moved     bool // whether a -C was given
 }
 
 func gitOf(c *simple) *gitCall {
@@ -1004,7 +847,7 @@ func gitOf(c *simple) *gitCall {
 				if g.directory != "" {
 					value = joinPath(g.directory, value)
 				}
-				g.directory, g.moved = value, true
+				g.directory = value
 			}
 			i += 2
 		case strings.HasPrefix(arg, "-c") && strings.Contains(arg, "=") && !strings.HasPrefix(arg, "--"):

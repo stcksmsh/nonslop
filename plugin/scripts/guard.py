@@ -145,7 +145,17 @@ PATTERN_OPTION = re.compile(r"--(regexp|expression|file|from-file)(?:=(.*))?")
 READERS = {"cat", "less", "more", "head", "tail", "grep", "egrep", "fgrep", "rg", "ag", "awk", "sed", "cut", "sort",
            "uniq", "strings", "xxd", "od", "hexdump", "base64", "nl", "tac", "bat", "jq", "yq", "source", ".",
            "diff", "cmp", "tee", "envsubst", "dotenv", "paste", "column", "fold", "rev", "join", "comm", "expand",
-           "unexpand", "fmt", "pr", "iconv", "cp", "dd"}
+           "unexpand", "fmt", "pr", "iconv", "cp", "dd", "split", "gzip", "gunzip", "zcat", "bzip2", "bunzip2", "bzcat",
+           "xz", "unxz", "xzcat", "zstd", "unzstd", "zstdcat", "lz4", "lz4cat", "compress", "uncompress", "pigz", "brotli"}
+# the options that take a value (short letters, long names) of programs that put a file somewhere else (copied_secret)
+COPY_VALUED = {"mv": ("St", ("--suffix", "--target-directory")), "ln": ("St", ("--suffix", "--target-directory")),
+               "install": ("gmoSt", ("--group", "--mode", "--owner", "--suffix", "--target-directory")),
+               "scp": ("cDFiJloPSX", ()),
+               "rsync": ("efBTM", ("--rsh", "--filter", "--include", "--exclude", "--include-from", "--exclude-from", "--files-from",
+                                   "--rsync-path", "--temp-dir", "--compare-dest", "--copy-dest", "--link-dest", "--password-file",
+                                   "--log-file", "--partial-dir", "--backup-dir", "--suffix", "--port", "--timeout", "--chmod"))}
+TAR_VALUED = ("bCfFgHIKLNTVX", ("--file", "--directory", "--exclude", "--exclude-from", "--files-from", "--transform", "--xform",
+                                "--owner", "--group", "--mode", "--mtime", "--format", "--use-compress-program"))
 GREPS = {"grep", "egrep", "fgrep"}
 # grep's short options that take a value: letters after one in a cluster are that value
 GREP_VALUED = set("efABCmdD")
@@ -540,6 +550,44 @@ def reader_secret(simple, literal: frozenset = frozenset(), base: Path | None = 
         operands = [a[3:] for a in simple.argv[1:] if a.startswith("if=")]
     return next((a for a in operands + simple.reads
                  if (is_secret if a in literal else names_secret)(a, base)), None)
+
+
+def copied_secret(simple, literal: frozenset, base: Path | None) -> str | None:
+    """A secret file that a program copies, hard-links or moves to a name that does not show it is one, sends
+    to another machine, or packs into (or prints from) an archive. A symlink copies nothing."""
+    prog, args = simple.prog, [word for arg in simple.argv[1:] for word in ([arg] if arg in literal else braces(arg)[::-1])]
+    if prog in COPY_VALUED:
+        shorts, longs, sources = SH.options(args, *COPY_VALUED[prog])
+        to = target_dirs(simple)[:1] or (sources[-1:] if len(sources) > 1 else ["."])
+        if len(sources) > 1 and not target_dirs(simple):
+            sources = sources[:-1]
+        away = prog in ("scp", "rsync")
+        named = [re.sub(r"^[^/]*:", "", a) for a in sources] if away else sources
+        same = (to[0].endswith("/") or to[0].rsplit("/", 1)[-1] in (".", "..") or bool(target_dirs(simple))
+                or is_secret(to[0]) or os.path.isdir(os.path.join(base or "", expand_home(to[0]))) and base is not None)
+        if prog == "install" and "d" in shorts or prog == "ln" and ("s" in shorts or SH.has_long(longs, "--symbolic", 4)):
+            return None
+        if same and not (away and re.match(r"[^/]*:", to[0])):
+            return None
+    elif prog in ("tar", "bsdtar", "gtar"):
+        old = args[0] if args and not args[0].startswith("-") else ""  # `tar czf out in`: the values follow in turn
+        shorts, longs, named = SH.options(args[1 + len(re.findall(rf"[{TAR_VALUED[0]}]", old)):] if old else args, *TAR_VALUED)
+        if not (shorts | set(old)) & set("cruO") and not {"--create", "--append", "--update", "--to-stdout"} & set(longs):
+            return None
+    elif prog == "zip":
+        named, skipping = [], False  # the words after -x name what is left out
+        for arg in args:
+            if arg.startswith("-"):
+                skipping = arg in ("-x", "--exclude")
+            elif not skipping:
+                named.append(arg)
+        named = named[1:]
+    elif prog == "unzip" and any(re.fullmatch(r"-[a-zA-Z]*[pc][a-zA-Z]*", a) for a in args) or (
+            prog in ("7z", "7za", "7zr") and (args[:1] in (["a"], ["u"]) or "-so" in args)):
+        named = [a for a in args if not a.startswith("-")][1 if prog == "unzip" else 2:]
+    else:
+        return None
+    return next((a for a in named if (is_secret if a in literal else names_secret)(a, base)), None)
 
 
 def pattern_files(argv: list[str]) -> list[str]:
@@ -1431,6 +1479,90 @@ def removed_paths(simple) -> list[str]:
     return []
 
 
+PWD_VARIABLE = re.compile(r"^\$(?:PWD\b|\{PWD\})")
+
+
+def swept_dirs(simple, call) -> list[str]:
+    """The paths that a forced or recursive removal takes with all they hold: of `rm -r`, `git rm -rf`, and a
+    `find` that deletes without choosing."""
+    if call:
+        shorts, longs, positional = SH.options(call.args, "", ("--pathspec-from-file",))
+        forced = "f" in shorts or SH.has_long(longs, "--force", 3)
+        kept = "n" in shorts or SH.has_long(longs, "--dry-run", 3) or SH.has_long(longs, "--cached", 3)
+        if call.sub != "rm" or not forced or kept:
+            return []
+        return positional
+    shorts, longs, _ = SH.options(simple.argv[1:])
+    if simple.prog == "rm":
+        return removed_paths(simple) if {"r", "R"} & shorts or SH.has_long(longs, "--recursive", 3) else []
+    return removed_paths(simple) if simple.prog == "find" and finds_all(simple.argv) else []
+
+
+def finds_all(argv: list[str]) -> bool:
+    """Whether a `find` deletes every file below its folders: `-delete` or `-exec rm`, with no test that
+    chooses among them. One that only leaves something out (`! -name .git`, `-path ./.git -prune -o`) does not."""
+    deletes = recursive = typed = shallow = left_out = False
+    i = next((k for k, arg in enumerate(argv) if k and arg.startswith(("-", "(", "!"))
+              and arg not in ("-H", "-L", "-P") and not arg.startswith("-O")), len(argv))
+    while i < len(argv):
+        arg, i = argv[i], i + 1
+        if arg in ("-exec", "-execdir", "-ok", "-okdir"):
+            end = next((k for k in range(i, len(argv)) if argv[k] in (";", "+")), len(argv))
+            if argv[i:i + 1] and argv[i].rsplit("/", 1)[-1] in ("rm", "unlink", "shred"):
+                deletes, recursive = True, recursive or bool({"r", "R"} & SH.options(argv[i + 1:end])[0])
+            i = end + 1
+        elif arg == "-delete":
+            deletes = True
+        elif arg in ("!", "-not"):
+            left_out = True
+        elif arg in ("-mindepth", "-maxdepth", "-type"):
+            value, i = "".join(argv[i:i + 1]), i + 1
+            if arg == "-type" and not left_out and "f" not in value:
+                return False
+            typed, shallow = typed or arg == "-type", shallow or arg == "-maxdepth"
+            left_out = left_out and arg != "-type"
+        elif arg.startswith("-") and arg not in ("-depth", "-d", "-xdev", "-mount", "-print", "-print0", "-a", "-and", "-true"):
+            end = next((k for k in range(i, len(argv)) if argv[k].startswith(("-", "(", ")", "!"))), len(argv))
+            pruned = argv[end:end + 1] == ["-prune"] and argv[end + 1:end + 2] in (["-o"], ["-or"])
+            if not left_out and not pruned:
+                return False
+            i, left_out = end + 2 if pruned else end, False
+    return deletes and not (shallow and (typed or not recursive))
+
+
+def moved_branches(sub: str, args: list[str]) -> list[tuple[str, str]]:
+    """(branch, commit) for each local branch a git call points at a commit by force, HEAD for the one that is
+    checked out. Not the ones it deletes: the work of a merged branch is often only there as a squashed commit."""
+    if sub in ("checkout", "switch"):
+        name = forced_branch(args, "B" if sub == "checkout" else "C")
+        rest = SH.options(args, "bBcC", ("--force-create", "--conflict"))[2]
+        return [(name, rest[0] if rest else "HEAD")] if name else []
+    if sub == "update-ref":
+        shorts, longs, words = SH.options(args, "m")
+        if len(words) < 2 or "d" in shorts or not (words[0].startswith("refs/heads/") or words[0] == "HEAD" and "--no-deref" not in longs):
+            return []
+        return [(words[0].removeprefix("refs/heads/"), words[1])]
+    if sub == "branch":
+        shorts, longs, words = SH.options(args, "u", ("--set-upstream-to", "--sort", "--format", "--points-at"))
+        forced = "f" in shorts or SH.has_long(longs, "--force", 4)
+        if {"r", "d", "D"} & shorts or "--remotes" in longs or SH.has_long(longs, "--delete", 5) or not words:
+            return []
+        if {"M", "C"} & shorts or forced and ({"m", "c"} & shorts or {"--move", "--copy"} & set(longs)):
+            return [(words[-1], words[0] if len(words) > 1 else "HEAD")]
+        return [(words[0], words[1] if len(words) > 1 else "HEAD")] if forced else []
+    if sub not in ("fetch", "pull"):
+        return []
+    shorts, longs, words = SH.options(args, "jo", ("--depth", "--deepen", "--jobs", "--refmap", "--filter", "--upload-pack",
+                                                  "--negotiation-tip", "--shallow-since", "--server-option"))
+    out = []
+    for spec in words[1:]:
+        source, _, name = spec.removeprefix("+").partition(":")
+        name, source = name.removeprefix("refs/heads/"), source.removeprefix("refs/heads/") or "HEAD"
+        if name and not name.startswith("refs/") and "*" not in name and (spec.startswith("+") or "f" in shorts or "--force" in longs):
+            out.append((name, source if words[0] == "." else f"{words[0]}/{source}"))
+    return out
+
+
 def worktrees_under(raw: str, cwd: Path) -> list[Path]:
     """The worktree tops at or below the path `raw` (a glob is expanded): git's list of this repository's
     worktrees, and `raw` itself when it is the top of any repository's linked worktree."""
@@ -2066,7 +2198,8 @@ class Guard:
         if sub == "add" and ("f" in shorts or "--force" in longs):
             return "`git add -f` commits files the project ignores on purpose. Add the files you changed by name."
         try:
-            if reason := self.history_reason(call, shorts, longs) or self.checkout_reason(call, shorts, longs, positional):
+            if reason := (self.history_reason(call, shorts, longs) or self.moved_branch_reason(call)
+                          or self.checkout_reason(call, shorts, longs, positional)):
                 return reason
         except Unjudged:
             return (f"git failed or took too long, so whether `git {sub}` rewrites pushed commits cannot be told. "
@@ -2254,6 +2387,67 @@ class Guard:
         default = default_branch(self.cwd / (directory or ""))
         return (f"`git {sub}` would rewrite commits that are already pushed, and the next push would be refused. "
                 f"Update with `git merge origin/{default}` instead; undo a pushed commit with `git revert`.")
+
+    def moved_branch_reason(self, call) -> str | None:
+        """Why a git call is refused that points a branch at another commit (moved_branches) and so takes
+        pushed commits off it, or leaves commits that nothing else holds."""
+        moved, directory = moved_branches(call.sub, call.args), call.directory
+        where = self.cwd / expand_home(directory or "")
+        if not (moved and self.sure and self.existing(directory or "") and not self.throwaway(where)
+                and self.judged(["rev-parse", "--show-toplevel"], directory, ok=(0, 128))[0] == 0):
+            return None
+        default = default_branch(where)
+        for name, commit in moved:
+            branch = name if name != "HEAD" else self.switched_to(directory) or self.judged(
+                ["symbolic-ref", "-q", "--short", "HEAD"], directory, ok=(0, 1))[1]
+            if branch in ("", "HEAD") or not self.leaves(branch, commit, directory):
+                continue  # detached, or nothing is left behind
+            if "push" in self.earlier() or branch != default and any(
+                    self.loses(ref, "reset", branch, commit, directory)
+                    for ref in self.counterparts(branch, directory, default)):
+                return (f"`git {call.sub}` would take commits that are already pushed off `{branch}`, and the next push "
+                        f"would be refused. Update with `git merge origin/{default}` instead; undo a pushed commit "
+                        "with `git revert`.")
+            count = self.judged(["rev-list", "--count", f"refs/heads/{branch}", "--not", commit, "--remotes", "--tags",
+                                 f"--exclude={branch}", "--branches"], directory)[1]
+            if count != "0":
+                return (f"`git {call.sub}` would move `{branch}` away from {count} commits that no other branch or remote "
+                        f"holds. Keep them first, as its own call: `git branch {branch}-old {branch}`.")
+        return None
+
+    def leaves(self, branch: str, commit: str, directory: str | None) -> bool:
+        """Whether `commit` is surely one that does not hold all of `branch`."""
+        relative = re.match(r"@|(ORIG_)?HEAD\b", commit)
+        calls = [call for other in self.simples[:self.index] if (call := SH.git_call(other))]
+        if self.moves(commit, branch, self.earlier()) or relative and any(
+                call.sub in ("checkout", "switch") and SH.options(call.args, "bBcC")[2] for call in calls):
+            return False  # HEAD may be another commit by then
+        tip = f"refs/heads/{branch}"
+        return all(self.judged(["rev-parse", "--verify", "-q", f"{ref}^{{commit}}"], directory, ok=(0, 1, 128))[0] == 0
+                   for ref in (tip, commit)) and self.judged(
+                       ["merge-base", "--is-ancestor", tip, commit], directory, ok=(0, 1))[0] == 1
+
+    def whole_tree_reason(self, simple, call) -> str | None:
+        """Why a deletion of everything in a checkout of this project is refused, or of a folder around it."""
+        swept = swept_dirs(simple, call)
+        # a part that may run elsewhere is judged where the command ends up, as in wide_reason
+        if not swept or self.unknown or (not self.sure if self.placed else self.cwd != self.final):
+            return None
+        cwd = self.cwd / expand_home(call.directory or "") if call else self.cwd
+        here, project = worktree_root(cwd) if cwd.is_dir() else None, main_root(self.root)
+        tops = {top.resolve() for top in (self.top, self.main) if top}
+        if here and project and (main_root(here) or here).resolve() == project.resolve():
+            tops.add(here.resolve())
+        for raw in swept:
+            for word in [str(here)] if call and raw in (":/", ":(top)") else braces(raw):
+                folder, slash, last = word.rpartition("/")
+                every = last and not last.strip("*") and (call or raw not in self.literal)  # git reads a quoted `*` too
+                path = (cwd / expand_home(PWD_VARIABLE.sub(".", (folder or slash or ".") if every else word))).resolve()
+                if any(inside(top, path) for top in tops):
+                    return (f"`{call.sub if call else simple.prog}` of `{raw}` deletes everything in this checkout, also what "
+                            "git cannot bring back. Delete what you made by name. `git switch --orphan <name>` starts a "
+                            "branch with an empty tree.")
+        return None
 
     def judged(self, args: list[str], directory: str | None, ok: tuple[int, ...] = (0,)) -> tuple[int, str]:
         """git for judging a rewrite, where a failure or a slow call must not read as "nothing pushed"."""
@@ -3348,6 +3542,8 @@ class Guard:
             for target in slop.write_targets(simple, SH) + target_dirs(simple):
                 if reason := self.path_reason(target):
                     return "path-guard", reason
+        if reason := self.whole_tree_reason(simple, call):
+            return "destructive-git", reason
         if secrets and (reason := self.secret_reason(simple, call)):
             return "secret-read", reason
         return None
@@ -3356,7 +3552,7 @@ class Guard:
         """Why `simple` (its git call `call`, if any) would put a secret into the conversation."""
         base = None if self.unknown or self.lost else self.cwd
         hit = None if self.plain_tee else reader_secret(simple, self.literal, base)
-        if hit := hit or revision_secret(call):
+        if hit := hit or revision_secret(call) or copied_secret(simple, self.literal, base):
             return self.secret_message(hit)
         if call and call.sub == "diff" and "--no-index" in call.args and (
                 hit := next((a for a in call.args if not a.startswith("-") and names_secret(a)), None)):

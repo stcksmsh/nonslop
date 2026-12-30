@@ -61,7 +61,7 @@ func readAll() {
 			continue
 		}
 		why := attempt(func() {
-			simples, docs, scripts := commands(c, time.Now().Add(time.Minute), 0)
+			simples, docs := commands(c, time.Now().Add(time.Minute))
 			all := []any{}
 			for _, s := range simples {
 				env := map[string][2]any{}
@@ -74,7 +74,7 @@ func readAll() {
 			for _, d := range docs {
 				ds = append(ds, [2]any{d.body, d.quoted})
 			}
-			answer = []any{all, ds, append([]string{}, scripts...)}
+			answer = []any{all, ds, []string{}} // a call with a script is handed over
 		})
 		if why != "" {
 			answer = why
@@ -138,8 +138,6 @@ func hook(args []string, input io.Reader) {
 		guardHook(in, plugin)
 	case "tools/slopstop/slop.py hook pre":
 		slopPre(in, began)
-	case "tools/slopstop/slop.py hook post":
-		slopPost(in, began)
 	case "scripts/log_event.py worktree-owner":
 		worktreeOwner(in)
 	case "scripts/session_start.py --late":
@@ -166,8 +164,6 @@ func main() {
 			os.Exit(unsure)
 		}
 		os.Exit(answered)
-	case "version":
-		fmt.Println(version)
 	case "read":
 		readAll()
 	case "toml": // for the differential tester: settings files separated by \x1e, each as JSON or a string with why not

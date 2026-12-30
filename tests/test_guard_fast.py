@@ -103,7 +103,7 @@ def test_installer(plugin: Path) -> None:
             ("the listed file", good, good, True), ("another file", good + b"#", good, False),
             ("a listed file that does not run", b"\x7fELF", b"\x7fELF", False),
             ("a listed file made for other rules", b"#!/bin/sh\nexit 43\n", b"#!/bin/sh\nexit 43\n", False)):
-        install(plugin, f"#!/bin/sh\n[ $1 = version ] && echo {VERSION}\nexit 42\n".encode())
+        install(plugin, b"#!/bin/sh\nexit 42\n")
         (folder / f"v{VERSION}" / name).write_bytes(data)
         sums.write_text(f"{fast_install.hashlib.sha256(listed).hexdigest()}  {name}\n", encoding="utf-8")
         fast_install.main()
@@ -146,8 +146,8 @@ def test_same_rules(plugin: Path) -> None:
     """What the Go side repeats of the Python rules is what they are now."""
     check("the program was compared with these Python rules (if not: python3 tests/guard_fuzz.py record)",
           not build.out_of_date(), build.out_of_date())
-    for name, python in (("protectedDefault", slop.PROTECTED_DEFAULT), ("excludeDefault", slop.DEFAULTS["exclude"]),
-                         ("codeEnds", slop.LANG_BY_EXT), ("manifests", slop.MANIFEST_LINT)):
+    for name, python in (("protectedDefault", slop.PROTECTED_DEFAULT), ("codeEnds", slop.LANG_BY_EXT),
+                          ("manifests", slop.MANIFEST_LINT)):
         check(f"both have the same {name}", sorted(go_names(name)) == sorted(python), set(go_names(name)) ^ set(python))
     marks = re.compile(build.marks().strip())
     lines = [line.partition(" ")[2].replace("~", "") for line in MARKED.strip().splitlines()]
@@ -200,7 +200,7 @@ def test_program(program: Path, plugin: Path, project: Project) -> None:
     check(f"it allows none of {count} fixed calls Python refuses", count > 500 and others and not bad, (count, others, bad[:2]))
     counts, bad = compare_small(str(program), 1, 300)
     check(f"the small hooks do what the Python ones do in {sum(counts.values())} calls", not bad, bad[:2])
-    count, both, bad = compare_toml(str(program), 1, 5000)
+    count, both, bad = compare_toml(str(program), 1, 10_000)
     check(f"it reads {both} of {count} settings files, all as tomllib does", both > 500 and not bad, (both, bad[:2]))
     cases = shell_cases(r, 1500)
     _, bad = compare_reader(str(program), cases)

@@ -118,13 +118,9 @@ var (
 		"--glob", "--iglob", "--replace", "--max-depth", "--threads", "--max-columns", "--encoding", "--sort", "--sortr",
 		"--include", "--exclude", "--exclude-dir", "--file-search-regex", "--label", "--devices",
 		"--directories", "--binary-files", "--colors", "--type-add", "--pre", "--pre-glob")
-	patternOption = regexp.MustCompile(`^--(regexp|expression|file|from-file)(?:=([^\n]*))?$`)
+	patternOption = regexp.MustCompile(`^--(regexp|expression|file|from-file)(?:=[^\n]*)?$`)
 	jqNamed       = set("--arg", "--argjson", "--slurpfile", "--rawfile", "--argfile")
 )
-
-// option is a word of a search that stands where an option does; kind is the letter of one that takes
-// a value, "long" for a long one, "" for a flag.
-type option struct{ word, kind, value string }
 
 func texts(words []word) []string {
 	out := make([]string, len(words))
@@ -134,9 +130,11 @@ func texts(words []word) []string {
 	return out
 }
 
-// searchWords is search_words: the files a program whose first operand is a pattern reads, and its options.
-func searchWords(argv []string) (files []string, options []option) {
+// searchWords is search_words: the files a program whose first operand is a pattern reads, the values of
+// its --include, and whether it may search folders.
+func searchWords(argv []string) (files, includes []string, recursive bool) {
 	prog := lastPart(argv[0])
+	recursive = !greps[prog]
 	valued := shortValued[prog]
 	if valued == "" {
 		valued = "ef"
@@ -161,75 +159,57 @@ func searchWords(argv []string) (files []string, options []option) {
 			operands = append(operands, arg)
 			continue
 		}
-		o := option{word: arg}
-		has := false
+		name, value, has := strings.Cut(arg, "=")
+		kind := "" // the letter of an option that takes a value, "long" for a long one
 		if m := patternOption.FindStringSubmatch(arg); m != nil {
-			o.kind = "e"
+			kind = "e"
 			if strings.Contains(m[1], "file") {
-				o.kind = "f"
+				kind = "f"
 			}
-			o.value, has = m[2], strings.Contains(arg, "=")
 		} else if strings.HasPrefix(arg, "--") {
-			if !(prog == "ag" && agLongOptional[arg]) && (longValued[arg] || prog == "ag" && agLongValued[arg]) {
-				o.kind = "long"
+			if longValued[arg] && !(prog == "ag" && agLongOptional[arg]) || prog == "ag" && agLongValued[arg] {
+				kind = "long"
 			}
 		} else if k := strings.IndexAny(arg[1:], valued) + 1; k > 0 {
-			o.kind, o.value = arg[k:k+1], arg[k+1:]
-			has = o.value != ""
+			kind, value = arg[k:k+1], arg[k+1:]
+			has = value != ""
 		}
-		if o.kind != "" && !has {
+		if kind != "" && !has {
 			following := ""
 			if i < len(argv) {
 				following = argv[i]
 			}
-			if !(prog == "ag" && strings.Contains("ABC", o.kind) && (following == "" || !allDigits(following))) {
-				o.value = following
+			if !(prog == "ag" && strings.Contains("ABC", kind) && (following == "" || !allDigits(following))) {
+				value = following
 				i++
 			}
 		}
-		if o.kind == "f" {
-			files = append(files, o.value)
+		if kind == "f" {
+			files = append(files, value)
 		}
-		given = given || o.kind == "e" || o.kind == "f"
-		options = append(options, o)
+		if name == "--include" {
+			includes = append(includes, value)
+		}
+		given = given || kind == "e" || kind == "f"
+		recursive = recursive || value == "recurse" || strings.Contains(arg, "recurs") ||
+			!strings.HasPrefix(arg, "--") && strings.ContainsAny(arg, "rR")
 	}
 	if !given && len(operands) > 0 {
 		operands = operands[1:]
 	}
-	return append(files, operands...), options
+	return append(files, operands...), includes, recursive
 }
 
-func isRecursive(prog string, options []option) bool {
-	if !greps[prog] {
-		return true
-	}
-	for _, o := range options {
-		if o.word == "--recursive" || o.word == "--dereference-recursive" || o.word == "--directories=recurse" ||
-			o.value == "recurse" && (o.kind == "d" || o.word == "--directories") {
-			return true
-		}
-		if !strings.HasPrefix(o.word, "--") {
-			flags := o.word[1:]
-			if k := strings.IndexAny(flags, shortValued[prog]); k >= 0 {
-				flags = flags[:k]
-			}
-			if strings.ContainsAny(flags, "rR") {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// checkSearch gives up on a recursive search that would read a secret file (recursive_reason). It
-// does not know which files git ignores, nor whether rg reads a pipe: Python may still allow those.
+// checkSearch gives up on a recursive search that would read a secret file (recursive_reason). It does not
+// know which files git ignores, whether rg reads a pipe, nor what options but --include leave out: Python
+// may still allow those.
 func (g *guard) checkSearch(c *simple) {
 	prog := c.prog()
 	if !greps[prog] && prog != "rg" && prog != "ag" {
 		return
 	}
-	operands, options := searchWords(texts(c.argv))
-	if !isRecursive(prog, options) {
+	operands, includes, recursive := searchWords(texts(c.argv))
+	if !recursive {
 		return
 	}
 	for _, place := range g.places {
@@ -253,7 +233,11 @@ func (g *guard) checkSearch(c *simple) {
 		for _, top := range tops {
 			top = strings.TrimRight(top, "/")
 			for _, found := range secretsBelow(top) {
-				if !searchSkips(prog, options, lastPart(found), strings.TrimPrefix(found, top+"/")) {
+				if !greps[prog] || len(includes) == 0 || slices.ContainsFunc(includes, func(pattern string) bool {
+					short := strings.TrimPrefix(pattern, "**/")
+					name, relative := lastPart(found), strings.TrimPrefix(found, top+"/")
+					return globMatch(pattern, name) || globMatch(pattern, relative) || globMatch(short, name) || globMatch(short, relative)
+				}) {
 					giveUp("search over a secret file")
 				}
 			}
@@ -291,50 +275,4 @@ func secretsBelow(top string) (found []string) {
 		}
 	}
 	return found
-}
-
-// searchSkips is search_skips: the search's own options leave the file out.
-func searchSkips(prog string, options []option, name, relative string) bool {
-	hits := func(pattern string) bool {
-		short := strings.TrimPrefix(pattern, "**/")
-		return globMatch(pattern, name) || globMatch(pattern, relative) || globMatch(short, name) || globMatch(short, relative)
-	}
-	values := map[string][]string{}
-	for _, o := range options {
-		key, attached, eq := strings.Cut(o.word, "=")
-		switch {
-		case o.kind == "":
-			if eq {
-				values[key] = append(values[key], attached)
-			}
-		case o.kind == "long":
-			values[key] = append(values[key], o.value)
-		default:
-			values["-"+o.kind] = append(values["-"+o.kind], o.value)
-		}
-	}
-	if greps[prog] {
-		if slices.ContainsFunc(values["--exclude"], hits) {
-			return true
-		}
-		if in := values["--include"]; len(in) > 0 && !slices.ContainsFunc(in, hits) {
-			return true
-		}
-		return slices.ContainsFunc(values["--exclude-dir"], func(d string) bool {
-			return strings.HasPrefix(relative, strings.TrimRight(d, "/")+"/")
-		})
-	}
-	if prog == "rg" && len(values["-t"])+len(values["--type"]) > 0 {
-		return true
-	}
-	globs := slices.Concat(values["-g"], values["--glob"], values["--iglob"])
-	left, wanted, hit := slices.ContainsFunc(values["--ignore"], hits), false, false
-	for _, g := range globs {
-		if out, not := strings.CutPrefix(g, "!"); not {
-			left = left || hits(out)
-		} else {
-			wanted, hit = true, hit || hits(g)
-		}
-	}
-	return left || wanted && !hit
 }
