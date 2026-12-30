@@ -38,7 +38,7 @@ REMOTE = re.compile(r"(modules/.+?/|worktrees/[^/]+/)?((logs/)?refs/remotes/|FET
 # Git's own files whose replaced version is worth a copy; the others follow from these and the objects.
 GIT_TEXT = re.compile(r"(modules/.+?/)?(refs/|config|hooks/|info/|logs/refs/stash$)")
 UNITS = "qpm"           # databases: one unit, never merged
-AGENT = ("ours", "sure")
+AGENT = ("ours", "sure", "back")
 PERHAPS = ("unsure", "background")
 
 
@@ -71,7 +71,7 @@ class Plan:
 @dataclass
 class Rules:
     """What the request allows, and whose a change is."""
-    role: Callable[[Change], tuple[str, int]]   # sure, ours, unsure, background, other or outside; the step it names
+    role: Callable[[Change], tuple[str, int]]   # sure, back, ours, unsure, background, other or outside; the step it names
     unused: Callable[[str], bool]               # a SQLite file that no program has open
     everything: bool = False
     databases: bool = False
@@ -136,7 +136,7 @@ class Planner:
         stay = [item for item in found if item[1] not in AGENT and self.differs(path, item[0])]
         unit = then or now or self.store.entry(rows[-1].old) or self.store.entry(rows[-1].new)
         if unit is not None and unit.kind in UNITS:
-            if not self.unit_goes(path, unit.kind, then, now, stay, all(role == "sure" for _, role, _ in found)):
+            if not self.unit_goes(path, unit.kind, then, now, stay, all(role in ("sure", "back") for _, role, _ in found)):
                 return
             final = then
         elif self.rules.everything or not stay:
@@ -193,6 +193,10 @@ class Planner:
             if entry is None or role == "sure" or entry.same(final):
                 continue
             label = "now" if place == len(found) else "earlier"
+            if role == "back":      # an earlier undo or redo put it there, and it can be a person's from the start
+                if git is None and entry.kind not in UNITS:
+                    self.copy(path, entry, label, maybe=True)
+                continue
             if role == "ours":
                 if git is None or label == "now" and GIT_TEXT.match(git[1]):
                     # What a program writes to a database goes back with it, whoever's it is.

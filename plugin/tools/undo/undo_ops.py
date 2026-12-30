@@ -198,7 +198,9 @@ class Operations:
         ours = numbers & scope
         if others or not ours:
             return "other", max(others or numbers)
-        if who[0] == "=" or any(steps[n].tool in ("undo", "redo") for n in ours):
+        if any(steps[n].tool in ("undo", "redo") for n in ours):
+            return "back", max(ours)
+        if who[0] == "=":
             return "sure", max(ours)
         return "ours" if any(steps[n].state == "done" for n in ours) else "unsure", max(ours)
 
