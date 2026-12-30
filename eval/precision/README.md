@@ -1,12 +1,23 @@
 # How often are the slop checks right?
 
-Measured on public pull requests written by AI agents. "Old" is the checks at commit `fdd1f12`, "new" is commit
-`aff4f73`. Blocking checks are the same in both; only the advice changed.
+Measured on public pull requests written by AI agents.
+
+**This is the record of commit `aff4f73`, not of the version that ships.** That commit added about 70 checks for
+likely defects and cut the advice people leave alone. The new checks were then removed, because these numbers do not
+carry them: of 30 warnings read on ordinary code 5 were useful, 14 wrong and 11 pointless, and on the planted defects
+they found 5 more of 60 while their warnings on the correct twins rose from 11 to 22. Two of them also took quadratic
+time and could run the hook into its time limit, which loses the blocking checks as well. The shorter advice stayed.
+**There is no sealed number for the version that ships**: the sealed data is used up. What is known about it from open
+data is under [The version that ships](#the-version-that-ships).
+
+Below, "old" is the checks at commit `fdd1f12` and "new" is `aff4f73`. Blocking checks are the same in both; only
+the advice changed.
 
 ## Result
 
-The sealed data was opened once, after the last change to a check. Two readers, who did not know the version,
-judged each sampled warning: act on it, pointless, or wrong.
+The sealed data was opened once, after the last change to a check. Two readers, who were not told the version,
+judged each sampled warning: act on it, pointless, or wrong. They did see the name of the check, and a name that only
+the new version has gives the version away.
 
 | Sealed sample | Version | Warnings | Read | Worth acting on, reader 1 / reader 2 | 95% ranges |
 |---|---|---|---|---|---|
@@ -24,7 +35,15 @@ on the unseen repositories (28-37 before, 38-44 now; with ranges this wide that 
 newest months it is 13-20 before and 8-11 now, so useful warnings may have been lost there.
 
 The readers agreed on 437 of 449 warnings. Both are the same AI model, so agreement does not show that they are
-right; no person has checked the labels.
+right; no person has checked the labels. [labels/](labels) holds them, with the check and a number for the repository
+of each warning, so the table can be computed again:
+
+```
+python3 eval/precision/label.py score --key eval/precision/labels/advice.key.json --labels eval/precision/labels/advice.A.jsonl --labels eval/precision/labels/advice.B.jsonl
+```
+
+`blocking` and `newest` are the other two samples; in their keys `final4` is `aff4f73`. The code of each warning, the
+names of the repositories and the readers' reasons are left out, so a label itself cannot be checked from here.
 
 ### Recall, and what people did
 
@@ -65,20 +84,20 @@ The seed that was lost is `let _ = tx.send(msg);` in Rust, which people nearly a
 
 ### Known wrong or pointless advice
 
-Seen in the sealed sample, and left as it is so that the numbers above describe the code that ships:
+Seen in the sealed sample of `aff4f73`:
 
-- `half-await`: 11 of 11 wrong, all in one repository with a synchronous and an asynchronous class that share method names.
-- `ruff:B018`: 9 of 9 wrong, all in marimo notebooks, where the last expression of a cell is shown.
-- `unread-option`: 2 of 2 read as wrong (a parameter of a callback type).
-- `unused-function`: 2 of 3 wrong, hooks that a framework calls by name.
-- `single-impl-trait` 0 of 16, `py-test-no-assert` 0 of 15, `rs-empty-fn` 1 of 19, `versioned-name` 0 of 7: pointless, a few wrong.
-
-A change for these needs new sealed data for the next number: this set is used up.
+- `half-await`: 11 of 11 wrong, all in one repository with a synchronous and an asynchronous class that share method names. Since removed.
+- `ruff:B018`: 9 of 9 wrong, all in marimo notebooks, where the last expression of a cell is shown. Since fixed.
+- `unread-option`: 2 of 2 read as wrong (a parameter of a callback type). Since removed.
+- `unused-function`: 2 of 3 wrong, hooks that a framework calls by name. Since removed.
+- `single-impl-trait` 0 of 16, `py-test-no-assert` 0 of 15, `rs-empty-fn` 1 of 19, `versioned-name` 0 of 7: pointless, a few wrong. Unchanged.
 
 ## Per check, open data
 
-1316 pull requests, 88 repositories, 4264 later fixes. Checks with 30 or more warnings. The advice was measured
-one commit before the last, which joined the new dependencies of one manifest (176 become 88).
+1316 pull requests, 88 repositories, 4264 later fixes. Checks with 30 or more warnings. This covers all open
+repositories, and 60% of them shaped the checks, so the "new" columns look better than they would on code the checks
+have not seen. The advice was measured one commit before `aff4f73`, which joined the new dependencies of one manifest
+(176 become 88).
 
 | Check | Old warnings | Acted on (95% range) | Chance | Recall | New warnings | Acted on (95% range) | Recall |
 |---|---|---|---|---|---|---|---|
@@ -122,7 +141,7 @@ one commit before the last, which joined the new dependencies of one manifest (1
 | `ruff:B008` (blocks) | 33 | 1 of 29 = 3.4% (0.6-17) | 5.9% | 0.0% | 33 | 1 of 29 = 3.4% (0.6-17) | 0.0% |
 | `ruff:PLR1711` | 31 | 0 of 31 = 0.0% (0.0-11) | 0.8% | 0.0% | 0 |  |  |
 
-Advice that is new, with ten or more warnings: `unused-function` 24 (0 of 19 acted on), `weak-test` 23 (4 of 21 =
+Advice that was new in `aff4f73` and is removed again, with ten or more warnings: `unused-function` 24 (0 of 19 acted on), `weak-test` 23 (4 of 21 =
 19%, 7.7-40, chance 14%), `stray-file` 17 (0 of 6), `doc-mismatch` 15 (0 of 12), `unused-import` 15 (0 of 12).
 The other new checks spoke three times or less. They are advice, not blocks, because this is no proof of precision.
 
