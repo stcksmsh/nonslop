@@ -67,6 +67,7 @@ Start here. Pick the group, read the **Covers** and **Read when** cells, and ope
 | [docs/history/audit-2026-12-12.md](history/audit-2026-12-12.md) | the purpose audit of 2026-12-12 that followed the coordinator's context-budget stop, with findings, fixes and status. | you want the reason behind a change made in 0.2.51-0.2.58 or need to check whether a finding was fixed. | - |
 | [docs/history/audit-2026-12-12b.md](history/audit-2026-12-12b.md) | the second, deep-pass audit of 2026-12-12 (hooks, agent texts, slop checks, gates, verify, CLI, guard), with finding IDs and status. | you want the reason behind a change made in 0.2.59-0.2.61 or need to check a finding ID. | - |
 | [docs/history/handover-1.0.md](history/handover-1.0.md) | the 2026-12-11 handover for the 1.0 push: goal, rules for the work, platform facts and phases. | you need the original scope and constraints of the 1.0 work. | - |
+| [docs/history/handover-big-bets.md](history/handover-big-bets.md) | the 2026-12-30 handover of the nine unfinished big-bets branches: goal, state, measurements, open findings and order of work. | you continue any `claude/big-bets-*` branch. | - |
 
 ## Project files
 
