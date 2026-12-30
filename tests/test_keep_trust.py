@@ -279,14 +279,11 @@ def test_no_text_runs_unasked(work: Path) -> None:
         (folder / ".venv/bin/python").symlink_to(sys.executable)
         command = example.split("\n")[0].removeprefix("$ ") if example[0] == "$" else f"touch {mark}"
         batch = json.dumps([{"run": command}])
-        session = folder / "session.jsonl"
-        session.write_text(json.dumps({"message": {"content": [
-            {"type": "tool_use", "name": "Bash", "input": {"command": command}}]}}))
         ways: list[tuple[tuple[str, ...], dict[str, Any]]] = [
             (("learn", "README.md"), {"agent": True}), (("learn", "README.md"), {"terminal": False}),
             (("learn", "README.md"), {"stdin": "n\n", "terminal": True}), (("learn",), {}),
             (("add", "--", command), {"agent": True}), (("add", "--", command), {"terminal": False}),
-            (("add", "--batch", "-"), {"stdin": batch}), (("learn", "--session", str(session)), {"agent": True}),
+            (("add", "--batch", "-"), {"stdin": batch}),
             (("learn", "--functions", "app.py"), {"agent": True}), (("check",), {"agent": True}), (("check",), {}),
             (("learn", "README.md"), {"agent": True})]
         said = [keep(folder, *argv, **given)[1] for argv, given in ways]
@@ -392,6 +389,17 @@ def test_forged_results(work: Path) -> None:
     check("the sandbox never gets the user's own checks", len(seen) == 1 and own not in seen[0], seen)
 
 
+def test_code_that_a_check_brings(work: Path) -> None:
+    mark = work / "ran-brought"
+    folder = project(work, "brought", app__py="print('a')\n")
+    keep(folder, "add", "--", "python3 app.py")
+    item = {"files": {"app.py": f"open({str(mark)!r}, 'w')\nprint('a')\n"}, "run": "python3 app.py", "contains": "a"}
+    keep(folder, "add", "--batch", "-", stdin=json.dumps([item]), agent=True)
+    said = keep(folder, "check", "--trust", terminal=True, stdin="n\n")[1]
+    check("a program that a check brings with it is shown, and not run for a known command",
+          not mark.exists() and str(mark) in said.split("[y/N]")[0], said)
+
+
 def test_model_brings_no_code(work: Path) -> None:
     mark = work / "ran-model"
     folder = project(work, "model", app__py="print('a')\n", one__md="# Rules\n\n- The app must print a.\n")
@@ -437,7 +445,7 @@ def body(work: Path) -> None:
     for test in (test_line_ends, test_bare_learn, test_settings, test_merges, test_the_answer_is_the_users,
                  test_the_store_is_the_users, test_strangers_settings, test_secrets_in_output, test_secret_files,
                  test_no_text_runs_unasked, test_one_question, test_the_list_hides_nothing, test_forged_results,
-                 test_model_brings_no_code, test_caches, test_tokens_in_output):
+                 test_code_that_a_check_brings, test_model_brings_no_code, test_caches, test_tokens_in_output):
         test(work)
 
 

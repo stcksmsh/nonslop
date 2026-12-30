@@ -39,8 +39,9 @@ RULE = re.compile(r"\b(?:must|should|shall|never|always|only|cannot|can't|don't|
 EDGE = re.compile(r"\b(?:empty|missing|invalid|errors?|unknown|duplicates?|negative|zero|not found|no such|fails?|"
                   r"failure|exit (?:code|status)|reject\w*|malformed|too (?:long|large|many|few)|without|already|"
                   r"overflow|unless|except|non-\w+|blank|whitespace|stderr)\b", re.IGNORECASE)
-# Never run from a document: they change the machine or other machines, install, or wait for a person.
-UNSAFE = set("""sudo su doas ssh scp sftp rsync docker docker-compose podman kubectl helm terraform aws gcloud az pip pip3
+# Not the behaviour of a program: they install, act on other machines or wait for a person. This only keeps them out of
+# the record; whether anything may run is the user's answer or the sandbox's matter, never this list's.
+OTHER = set("""sudo su doas ssh scp sftp rsync docker docker-compose podman kubectl helm terraform aws gcloud az pip pip3
 pipx npm npx yarn pnpm apt apt-get yum dnf pacman brew snap choco winget systemctl service launchctl shutdown reboot
 kill killall pkill crontab at vim vi nano emacs less more top htop open xdg-open code gh git wget dd mkfs mount umount
 passwd chown useradd claude""".split())
@@ -150,7 +151,7 @@ def kind_of(command: str) -> str:
             program = True
         elif head in RUNNERS and (rest[:2] in (["-m", "pip"], ["-m", "venv"]) or not rest and len(parts) == 1):
             return f"runs {' '.join(words)}"
-        elif head in UNSAFE:
+        elif head in OTHER:
             return f"runs {head}"
         elif head in ("rm", "mv", "chmod", "cp", "ln") and any(re.match(r"/|~|\.\.", word) for word in rest):
             return "changes files outside the project"

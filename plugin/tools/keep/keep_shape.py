@@ -15,12 +15,12 @@ class Table(NamedTuple):
 
 TEXTS = Table({}, others=str)
 ENTRY = Table({"when": str, "because": str, "request": str}, ("because",))
-RESULT = {name: str for name in ("out", "err", "type", "location", "reply", "raises")} | {"exit": int, "status": int}
+RESULT = {name: str for name in ("out", "err", "location", "reply", "raises")} | {"exit": int, "status": int}
 STEP = Table({**{name: str for name in ("run", "request", "python", "stdin", "body", "order")}, "headers": TEXTS,
               "exit_only": bool, "quiet": bool, **RESULT, "shown": Table(RESULT)})
-CHECK = Table({"title": str, "from": str, "recorded": str, "proves": [str], "timeout": int, "files": TEXTS,
-               "step": [STEP], "wrote": TEXTS, "exact": [str], "shown_files": TEXTS, "changed": [ENTRY],
-               "retired": ENTRY}, ("title", "from", "step"))
+CHECK = Table({"title": str, "from": str, "recorded": str, "proves": [str], "files": TEXTS, "step": [STEP],
+               "wrote": TEXTS, "exact": [str], "shown_files": TEXTS, "changed": [ENTRY], "retired": ENTRY},
+              ("title", "from", "step"))
 REQUEST = Table({"source": str, "learned": str, "requirement": [Table(
     {"id": int, "kind": str, "text": str, "shows": str, "stated": str, "replaced": str, "retired": ENTRY},
     ("id", "kind", "text"))]})
@@ -55,14 +55,8 @@ def check_fault(check: dict) -> str:
             return "each step needs one of run, request and python"
         if not re.fullmatch(r"[A-Z]+ /\S*", step.get("request", "GET /")):
             return "`request` is a method and a path, such as `GET /tasks`"
-    if check.get("timeout", 1) < 1:
-        return "`timeout` must be at least 1"
     try:
         date.fromisoformat(check.get("recorded", "2000-01-01"))
     except ValueError:
         return "`recorded` must be a date, such as 2026-01-31"
     return ""
-
-
-def request_fault(request: dict) -> str:
-    return fault(request, REQUEST, "request")

@@ -18,9 +18,9 @@ CHAIN = 20  # steps of earlier examples that are tried as the preparation of a l
 
 
 def make_check(steps: list[dict], *, origin: str, proves: list[str], files: dict | None = None,
-               shown_files: dict | None = None, timeout: int = 0) -> dict:
-    check = {"from": origin, "recorded": today(), "proves": proves, "timeout": timeout, "files": files or {},
-             "step": steps, "shown_files": shown_files or {}}
+               shown_files: dict | None = None) -> dict:
+    check = {"from": origin, "recorded": today(), "proves": proves, "files": files or {}, "step": steps,
+             "shown_files": shown_files or {}}
     check = {name: item for name, item in check.items() if item or name in ("step", "from", "recorded")}
     return named(check)
 
@@ -186,7 +186,7 @@ def freeze_all(store: Store, checks: list[dict]) -> dict[str, tuple[str, list[st
 def seen_as(check: dict) -> dict:
     """A recorded check as if it had just been replayed, to compare a new example with it."""
     empty = {"run": {"exit": 0, "out": "", "err": ""}, "python": {"out": "", "raises": ""},
-             "request": {"status": 200, "type": "", "location": "", "reply": ""}}
+             "request": {"status": 200, "location": "", "reply": ""}}
     steps = [{**next(blank for kind, blank in empty.items() if kind in step), **step} for step in check["step"]]
     return {"steps": steps, "wrote": check.get("wrote", {}), "files": {}}
 

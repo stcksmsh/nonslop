@@ -28,7 +28,7 @@ from nonslop_config import (BUILDER, git_deadline, handback_report, last_handbac
                             start_dir, tree_state)
 
 sys.path.insert(0, str(PLUGIN_ROOT / "tools" / "keep"))
-from keep_check import count, missing_lines, not_run, notes, problems, replay, stated_mark, unmet_text  # noqa: E402
+from keep_check import count, not_run, notes, problems, replay, stated_mark, unmet_text  # noqa: E402
 from keep_learn import learn_text  # noqa: E402
 from keep_marks import visible  # noqa: E402
 from keep_replay import snapshot  # noqa: E402
@@ -47,7 +47,6 @@ KEPT_S = 14 * 24 * 3600  # how long the state of a session stays
 NO_BUILD = "the project still does not build, so none of its recorded behaviour was checked"
 NO_RECORD = "nothing was checked, as the record cannot be used"
 GOOD = 20  # states of the project in which everything ran and nothing was broken
-ASKED = ("unmet:", "open:")  # what a request asks for and was never there is told once
 MADE_BY_MACHINE = re.compile(r"\s*<(?:task-notification|system-reminder|local-command|command-name|wake\b)")
 FAILURES = (AttributeError, KeepError, LookupError, OSError, RuntimeError, TypeError, ValueError,
             subprocess.SubprocessError)
@@ -200,7 +199,7 @@ def on_stop(hook_input: dict) -> int:
     once += [line for line in seen.once if line not in state.get("said", [])]
     state |= {"said": [*state.get("said", []), *once][-50:], "let_go": {**seen.let_go, **broken}}
     always = list(seen.always)
-    if still := [mark for mark in state["let_go"] if mark not in ("build", "settings") and not mark.startswith(ASKED)]:
+    if still := [mark for mark in state["let_go"] if mark not in ("build", "settings") and not mark.startswith("unmet:")]:
         always.insert(0, f"{count(len(still), 'recorded behaviour')} changed and not repaired or accepted; `nonslop "
                          "keep check` shows them")
     if broken.keys() & {"build", "settings"}:
@@ -262,11 +261,6 @@ def look(store: Store, let_go: dict[str, str], *, new_examples: bool) -> Look:
     report["unmet"] = [one for one in report["unmet"] if one["cannot_run"] or f"unmet:{one['id']}" in fresh]
     if unmet := unmet_text(report):
         text += f"{unmet}Meet them, or say in your report why not. This is said once.\n"
-    if store.settings.get("ask_for_checks") and new_examples:
-        missing = {name: one for name, one in store.unproven().items() if f"open:{name}" not in known}
-        if missing:
-            text += "\n".join(missing_lines(store, missing)) + "\nThis is said once.\n"
-            fresh |= dict.fromkeys((f"open:{name}" for name in missing), "told")
     if fresh:
         store.save_state(ledger, {**known, **fresh})
     return Look(text, marks | fresh, notes({**report, "met": []}), always, let_go, bool(report["late"]))

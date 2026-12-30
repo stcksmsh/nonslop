@@ -72,8 +72,6 @@ def parser() -> argparse.ArgumentParser:
     one.add_argument("--name", help="what to call the request read from standard input")
     one.add_argument("--functions", action="append", default=[], metavar="FILE.py",
                      help="record what the public functions of a Python file return")
-    one.add_argument("--session", nargs="?", const="", metavar="TRANSCRIPT",
-                     help="record the calls of the program made in the latest Claude Code session here")
     one.add_argument("--bugs", nargs="?", const=10, type=int, metavar="N",
                      help="list the last N commits that fixed a bug as requirements (10)")
     one.add_argument("--with-model", action="store_true",
@@ -83,19 +81,13 @@ def parser() -> argparse.ArgumentParser:
     one = command("add", "record what one call of the program does now", ADD, BATCH)
     one.add_argument("--step", action="append", default=[], metavar="CALL", help="run this first; repeatable")
     one.add_argument("--request", metavar="'METHOD /PATH [BODY]'", help="an HTTP call instead of a command")
-    one.add_argument("--header", action="append", default=[], metavar="'NAME: VALUE'")
     one.add_argument("--python", action="append", default=[], metavar="LINE",
                      help="a line at a Python prompt instead of a command; repeatable, the last one counts")
     one.add_argument("--stdin", metavar="TEXT", help="what the command reads")
-    one.add_argument("--file", action="append", default=[], metavar="NAME=PATH",
-                     help="put a copy of PATH beside the program as NAME; files of the project are there already")
     one.add_argument("--proves", action="append", default=[], metavar="REQUIREMENT",
                      help="tie the check to a requirement, such as spec#4")
     one.add_argument("--expect-exit", type=int, metavar="CODE", help="record only if it ends with this exit code")
-    one.add_argument("--expect-out", metavar="TEXT", help="record only if it prints exactly this")
-    one.add_argument("--expect-status", type=int, metavar="CODE", help="record only if it answers with this status")
     one.add_argument("--contains", metavar="TEXT", help="keep only this part of the output")
-    one.add_argument("--exit-only", action="store_true", help="keep only exit code and files, not the output")
     one.add_argument("--bug", metavar="TITLE", help="a fixed bug that this check would have caught")
     one.add_argument("--before", metavar="REVISION", help="the version with the bug, where the check has to fail")
     one.add_argument("--batch", metavar="FILE", help="record many checks from JSON, see below")
@@ -123,11 +115,11 @@ def parser() -> argparse.ArgumentParser:
 
     one = command("retire", "stop checking a behaviour that is wrong or no longer needed")
     one.add_argument("ids", nargs="+", metavar="ID", help="checks or requirements")
-    one.add_argument("--because", required=True, metavar="WHY")
+    one.add_argument("--because", required=True, metavar="WHY",
+                     help="the reason; it is kept in the record, which is committed with the project")
 
     one = command("list", "show requirements and their checks")
     one.add_argument("ids", nargs="*", metavar="ID", help="show these in full")
-    one.add_argument("--open", action="store_true", help="only requirements without a check and examples not met")
     one.add_argument("--retired", action="store_true", help="also what is no longer in force")
     return top
 
@@ -173,7 +165,7 @@ def need_record(store: Store) -> None:
 
 def cmd_learn(store: Store, args: argparse.Namespace) -> int:
     files = [Path(name) for name in args.files]
-    other = args.functions or args.session is not None or args.bugs is not None or args.with_model
+    other = args.functions or args.bugs is not None or args.with_model
     if not files and not other and not store.checks and not store.requests:
         files = sorted(path for path in store.root.iterdir()
                        if re.fullmatch(SPECS, path.name, re.IGNORECASE) and path.name not in NOT_SPECS)
@@ -197,9 +189,8 @@ def cmd_learn(store: Store, args: argparse.Namespace) -> int:
     # all that would run is collected first, so that the user is asked once
     unmet = open_checks(store)
     functions = {name: keep_sources.functions_plan(store, project_file(store, name)) for name in args.functions}
-    calls = session_calls(store, args.session) if args.session is not None else []
+    found = [check for plans, _ in functions.values() for check in plans.values()]
     items, refused, cost = keep_sources.model_plan(store) if args.with_model else ([], [], 0.0)
-    found = [*(check for plans, _ in functions.values() for check in plans.values()), *calls]
     allow(store, [*to_ask(store, unmet), *(item_check(store, checked_item(item)) for item in items), *found])
     if functions:
         data["functions"] = {}
@@ -208,16 +199,10 @@ def cmd_learn(store: Store, args: argparse.Namespace) -> int:
         data["functions"][name] = {"kept": kept, "without": without | failed}
         lines += [f"{name}: recorded {count(len(kept), 'function')}",
                   *(f"  not {function}: {why}" for function, why in (without | failed).items())]
-    if args.session is not None:
-        done = keep_sources.learn_commands(store, calls)
-        data["session"] = outcomes(done)
-        lines += ["calls made in the session:", *outcome_lines(titles(store, calls), done, "not recorded")]
     done = freeze_all(store, unmet)
-    data["examples"] = outcomes(done)
+    data["examples"] = [{"id": name, "why": why, "lines": shown} for name, (why, shown) in done.items()]
     held = untrusted(store, unmet) & {name for name, (why, _) in done.items() if why}
-    tried = {name: one for name, one in done.items() if name not in held}
-    if tried:
-        lines += outcome_lines(titles(store, unmet), tried, "of the requests not met yet (- is what the request says)")
+    lines += outcome_lines(store, {name: one for name, one in done.items() if name not in held})
     if held:
         lines += held_lines([check for check in unmet if check["id"] in held], "example",
                             "`nonslop keep check --trust`: it")
@@ -270,39 +255,24 @@ def project_file(store: Store, name: str) -> str:
     return path.relative_to(store.root).as_posix()
 
 
-def session_calls(store: Store, name: str) -> list[dict]:
-    path = Path(name) if name else keep_sources.newest_transcript(store.root)
-    if not path.is_file():
-        raise KeepError(f"there is no transcript {path}")
-    return keep_sources.session_plan(store, path)
-
-
 def held_lines(checks: list[dict], thing: str, how: str) -> list[str]:
     """What waits for the user's yes, and what to type for it."""
     return [f"{count(len(checks), thing)} not run without a sandbox or the user's yes: {waiting(checks)}",
             f"  {FOR_AGENT}" if inside_agent() else f"  For that, type {how} shows each one and asks, in a terminal"]
 
 
-def titles(store: Store, checks: list[dict]) -> dict[str, str]:
-    return {check["id"]: check["title"] for check in (*checks, *store.checks.values())}
-
-
-def outcomes(done: dict) -> list[dict]:
-    return [{"id": name, "why": why, "lines": lines} for name, (why, lines) in done.items()]
-
-
-def outcome_lines(names: dict[str, str], done: dict, label: str) -> list[str]:
-    kept = [name for name, (why, _) in done.items() if not why]
-    lines = [f"recorded {count(len(kept), 'behaviour')}"] if kept else []
+def outcome_lines(store: Store, done: dict) -> list[str]:
     missed = {name: one for name, one in done.items() if one[0]}
+    kept = len(done) - len(missed)
+    lines = [f"recorded {count(kept, 'behaviour')}"] if kept else []
     if missed:
-        lines.append(f"{count(len(missed), 'example') if 'request' in label else len(missed)} {label}:")
+        lines.append(f"{count(len(missed), 'example')} of the requests not met yet (- is what the request says):")
         alike: dict[tuple, list[str]] = {}
         for name, (why, shown) in missed.items():
-            alike.setdefault((why, *shown), []).append(names[name])
+            alike.setdefault((why, *shown), []).append(store.checks[name]["title"])
         for (why, *shown), which in alike.items():
             lines += [f"  {'; '.join(which)}: {why}", *(f"    {line}" for line in shown)]
-    return lines or ["nothing new to record"]
+    return lines
 
 
 def model_lines(made: list[dict], refused: list[str], cost: float) -> list[str]:
@@ -379,33 +349,12 @@ def described(args: argparse.Namespace) -> dict:
     else:
         last = {"python": args.python[-1]}
     before = [*map(step_of, args.step), *({"python": line} for line in args.python[:-1])]
-    headers = {}
-    for header in args.header:
-        name, colon, text = header.partition(":")
-        if not colon:
-            raise KeepError(f"a header is 'NAME: VALUE', not {header!r}")
-        headers[name.strip()] = text.strip()
-    if headers:
-        for step in (*before, last):
-            if "request" in step:
-                step["headers"] = headers
-    for name, given in (("stdin", args.stdin), ("exit", args.expect_exit), ("out", args.expect_out),
-                        ("status", args.expect_status), ("contains", args.contains)):
+    for name, given in (("stdin", args.stdin), ("exit", args.expect_exit), ("contains", args.contains)):
         if given is not None:
             last[name] = given
-    if args.exit_only:
-        last["exit_only"] = True
-    files = {}
-    for pair in args.file:
-        name, _, path = pair.partition("=")
-        try:
-            files[name] = Path(path or name).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as error:
-            raise KeepError(f"{path or name} cannot be read: {error}") from error
     item: dict = {"step": [*({**step, "quiet": True} for step in before), last]}
-    item |= {name: part for name, part in (("files", files), ("proves", args.proves), ("bug", args.bug),
-                                           ("before", args.before)) if part}
-    return item
+    return item | {name: part for name, part in (("proves", args.proves), ("bug", args.bug), ("before", args.before))
+                   if part}
 
 
 def seen_lines(check: dict) -> list[str]:
@@ -515,8 +464,7 @@ def cmd_list(store: Store, args: argparse.Namespace) -> int:
             name = f"{request['name']}#{one['id']}"
             tied = [check for check, data in checks.items() if name in data.get("proves", [])]
             state = state_of(name, one, tied)
-            if state.startswith(("retired", "replaced")) and not args.retired or args.open and state not in (
-                    "no check", "not met"):
+            if state.startswith(("retired", "replaced")) and not args.retired:
                 continue
             rows.append({"id": name, "kind": one["kind"], "text": one["text"], "state": state, "checks": tied})
             block.append(f"  {requirement_line(store, name).removeprefix(request['name'])}")
@@ -525,7 +473,7 @@ def cmd_list(store: Store, args: argparse.Namespace) -> int:
             source = request.get("source", "")
             lines += [f"{request['name']}{f' ({source})' if source and source != request['name'] else ''}", *block, ""]
     loose = {name: check for name, check in checks.items() if not check.get("proves")}
-    if loose and not args.open:
+    if loose:
         lines += ["seen in the running program", *(
             f"  {check['title']}  ({name}){' retired' if 'retired' in check else ''}" for name, check in loose.items()), ""]
     active = store.active()

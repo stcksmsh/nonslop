@@ -252,7 +252,7 @@ def missing_lines(store: Store, missing: dict[str, dict]) -> list[str]:
     lines = [f"{count(len(missing), 'requirement')} without a check:",
              *(f"  {requirement_line(store, name)}" for name in list(missing)[:SHORT])]
     if len(missing) > SHORT:
-        lines.append(f"  and {len(missing) - SHORT} more: nonslop keep list --open")
+        lines.append(f"  and {len(missing) - SHORT} more: nonslop keep list")
     return [*lines, f"Tie a check to one with `nonslop keep add --proves {next(iter(missing))} -- COMMAND`; one that no "
             "run can show: `nonslop keep retire ID --because WHY`"]
 

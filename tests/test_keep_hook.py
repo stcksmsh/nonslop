@@ -194,7 +194,7 @@ def test_messages(work: Path) -> None:
     done = hook(folder, "stop", session="later")
     check("and a check whose file was deleted", done.returncode == 0 and "by hand" in done.stdout, done)
 
-    folder = project(work, "learning", settings="learn_prompts = true\nask_for_checks = true\n")
+    folder = project(work, "learning", settings="learn_prompts = true\n")
     text = "Add `mul`.\n\n```\n$ python3 calc.py mul 2 3\n6\n```\n\n- `mul` must refuse a word with an error.\n"
     done = hook(folder, "prompt", prompt=text)
     [ledger] = (folder / ".nonslop/keep/requests").glob("*.toml")
@@ -208,7 +208,7 @@ def test_messages(work: Path) -> None:
     done = hook(folder, "stop")
     check("an example that is not met is told",
           done.returncode == 2 and "- 6" in done.stderr and "+ 5" in done.stderr, done)
-    check("and, with ask_for_checks, a rule nothing checks", "refuse a word" in done.stderr, done)
+    check("a rule nothing checks holds no one up", "refuse a word" not in done.stderr, done)
     edit(folder, MUL + SUM, MUL + SUM.replace("+", "*"))
     done = hook(folder, "stop")
     check("each is said once", done.returncode == 0 and done.stderr == "", done)

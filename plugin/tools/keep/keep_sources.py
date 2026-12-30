@@ -1,97 +1,29 @@
-"""Finds behaviours to record where no request states them: commands run in a session, public Python functions, commits
-that fixed a bug, and, when asked for, a model that writes checks for the requirements that have none.
+"""Finds behaviours to record where no request states them: public Python functions, commits that fixed a bug, and, when
+asked for, a model that writes checks for the requirements that have none.
 
 Nothing runs because it was found: each `*_plan` only collects, so that the user can be asked once about all of it.
 """
 import ast
-import json
 import re
-import shlex
 import sys
 from pathlib import Path
 
 from keep_change import add_item, checked_item, item_check
-from keep_learn import freeze, make_check
+from keep_learn import make_check
 from keep_marks import MARK
-from keep_replay import entry_points
 from keep_run import listed_files, record
 from keep_store import KeepError, Store, git, slug, today
 from keep_trust import trust_like
 
-SESSION_LIMIT = 40
 VALUES = {"str": ["", "a b", "Hello, World"], "int": [0, 1, -1, 12], "float": [0.0, 1.5, -2.25], "bool": [False, True],
           "bytes": [b"", b"ab"], "list[str]": [[], ["b", "a", "b"]], "list[int]": [[], [3, 1, 2, 1]],
           "list[float]": [[], [2.5, 1.0]], "list": [[], [3, 1, 2]], "dict": [{}, {"a": 1}], "dict[str,int]": [{}, {"b": 2, "a": 1}],
           "dict[str,str]": [{}, {"k": "v"}], "tuple": [(), (1, 2)], "set[str]": [set(), {"a"}], "set[int]": [set(), {1}]}
 CALLS = 8  # per function
-LAUNCHERS = re.compile(r"(?:python[\d.]*|node|deno|bun|ruby|php|perl|bash|sh|java|dotnet|go|cargo|npx|uv)")
-TESTING = re.compile(r"(?:^|[/_.])tests?(?:$|[/_.])|^pytest$")
 WRONG_CALL = re.compile(r"(?:TypeError|AttributeError|ImportError|ModuleNotFoundError|NameError)\b")
 FIX = re.compile(r"\b(?:fix(?:e[sd])?|bug(?:s|fix)?|regression|hotfix|crash(?:e[sd])?)\b", re.IGNORECASE)
 NO_FIX = re.compile(r"\b(?:typos?|lint\w*|ci|tests?|docs?|readme|format\w*|typing|types?|flaky|build|changelog|merge)\b",
                     re.IGNORECASE)
-
-
-# -- a session's own commands
-
-
-def newest_transcript(root: Path) -> Path:
-    folder = Path.home() / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(root))
-    found = sorted(folder.glob("*.jsonl"), key=lambda path: path.stat().st_mtime)
-    if not found:
-        raise KeepError(f"no Claude Code session of this project was found in {folder}; name a transcript file")
-    return found[-1]
-
-
-def uses_program(command: str, files: set[str], names: set[str]) -> bool:
-    """Whether the command looks like a use of the project's program. It only picks what is worth recording: whether it
-    may run is not decided here."""
-    try:
-        first, *rest = shlex.split(command)
-    except ValueError:
-        return False
-    if any(TESTING.search(word) for word in (first, *rest)):
-        return False
-    module = rest[1].replace(".", "/") if len(rest) > 1 and rest[0] == "-m" else ""
-    return first in names or first.removeprefix("./") in files or bool(LAUNCHERS.fullmatch(first)) and (
-        any(word.removeprefix("./") in files for word in rest[:2]) or bool({f"{module}.py", f"{module}/__main__.py"} & files))
-
-
-def session_plan(store: Store, transcript: Path) -> list[dict]:
-    """A check for each call of the project's program that the session made, for the latest ones when there are many."""
-    files = set(listed_files(store.root, "--cached", "--others"))
-    names = {*entry_points(store.root), *store.settings.get("programs", ())}
-    found: dict[str, None] = {}
-    for line in transcript.read_text(encoding="utf-8", errors="replace").split("\n"):
-        try:
-            content = json.loads(line)["message"]["content"]
-        except (ValueError, KeyError, TypeError):
-            continue
-        for part in content if isinstance(content, list) else []:
-            if not isinstance(part, dict) or part.get("name") != "Bash":
-                continue
-            for command in re.split(r"\s*(?:&&|;|\n)\s*", str(part.get("input", {}).get("command", ""))):
-                command = re.sub(r"\s*(?:2>&1|2>/dev/null|\|\s*(?:head|tail|cat)\b[^|]*)\s*", "", command).strip()
-                if command and uses_program(command, files, names):
-                    found.pop(command, None)
-                    found[command] = None
-    checks = [make_check([{"run": command}], origin="observed", proves=[]) for command in list(found)[-SESSION_LIMIT:]]
-    return [check for check in checks if check["id"] not in store.checks]
-
-
-def learn_commands(store: Store, checks: list[dict]) -> dict[str, tuple[str, list[str]]]:
-    """Records each command as it behaves now. A failing one counts too, unless it crashes."""
-    outcomes: dict[str, tuple[str, list[str]]] = {}
-    expected = []
-    for name, one in (record(store, checks) if checks else {}).items():
-        check = next(check for check in checks if check["id"] == name)
-        code = one["runs"][0]["steps"][0]["exit"] if one["runs"] else 0
-        if one["why"] or code in ("timeout", 126, 127):
-            outcomes[name] = one["why"] or "it cannot run here", []
-            continue
-        check["step"][0]["shown"] = {"exit": code}
-        expected.append(check)
-    return outcomes | freeze(store, expected)
 
 
 # -- Python functions

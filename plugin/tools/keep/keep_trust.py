@@ -19,8 +19,7 @@ from keep_store import KeepError, Local, Store, call_of, digest, git
 from keep_user import inside_agent
 
 # What decides what runs, where, and with which of the user's own values.
-DECIDING = ("build", "serve", "python", "port", "link", "env", "pass_env", "secret_files", "where", "image",
-            "learn_prompts")
+DECIDING = ("build", "serve", "link", "env", "pass_env", "secret_files", "where", "image", "learn_prompts")
 WIDE = 200  # characters of a line of the list; a longer one goes on below, so that a terminal cannot cut it
 
 

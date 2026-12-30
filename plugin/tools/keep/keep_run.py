@@ -112,8 +112,7 @@ def workshop() -> Iterator[Path]:
 
 def job_settings(store: Store, own: bool) -> dict:
     """What the replay needs of the settings. A stranger's check gets none of the user's variables."""
-    names = ("build", "serve", "python", "port", "step_timeout", "serve_timeout", "build_timeout", "ignore")
-    settings = {name: store.settings[name] for name in names if name in store.settings}
+    settings = {name: store.settings[name] for name in ("build", "serve", "step_timeout") if name in store.settings}
     passed = {name: os.environ[name] for name in store.settings.get("pass_env", ()) if own and name in os.environ}
     named = store.settings.get("secret_files", ()) if own else ()
     return {**settings, "env": {**passed, **store.settings.get("env", {})}, "secrets": sorted(passed),
@@ -204,11 +203,11 @@ def fits(check: dict, result: dict) -> bool:
         for run in runs)
 
 
-def verdict(store: Store, check: dict, runs: list[dict]) -> dict:
+def verdict(check: dict, runs: list[dict]) -> dict:
     """`found` with the differences, and `unsteady` with them when a later run had none; `seen` is the run that counts."""
-    first = keep_replay.judged(check, runs[0], store.settings)
+    first = keep_replay.judged(check, runs[0])
     for seen in runs[1:] if first else ():
-        if not keep_replay.judged(check, seen, store.settings):
+        if not keep_replay.judged(check, seen):
             return {"runs": runs, "found": [], "unsteady": first, "seen": seen}
     return {"runs": runs, "found": first, "unsteady": [], "seen": runs[0]}
 
@@ -261,7 +260,7 @@ def run_checks(store: Store, checks: list[dict], *, times: int = 0, budget: floa
             elif name in by_id:
                 done["results"][name] = (
                     {"error": str(result["error"])} if "error" in result else
-                    verdict(store, by_id[name], result["runs"]) if fits(by_id[name], result) else
+                    verdict(by_id[name], result["runs"]) if fits(by_id[name], result) else
                     {"error": "its result cannot be read"})
     return done
 

@@ -13,7 +13,7 @@ from keep_user import QUOTE, inside_agent, messages, plain, tell_user, unvouched
 STATED = ("exit", "out", "status", "reply", "raises", "contains")
 ITEM = {"run": str, "request": str, "python": str, "stdin": str, "headers": dict, "body": str, "exit": int, "out": str,
         "status": int, "reply": str, "raises": str, "contains": str, "exit_only": bool, "quiet": bool}
-CHECK = {"step": list, "files": dict, "shown_files": dict, "proves": list, "bug": str, "before": str, "timeout": int}
+CHECK = {"step": list, "files": dict, "shown_files": dict, "proves": list, "bug": str, "before": str}
 
 
 # -- adding
@@ -53,7 +53,7 @@ def item_check(store: Store, item: dict) -> dict:
         steps.append(kept | ({"shown": shown} if shown else {}))
     origin = "bug" if item.get("bug") else "request" if item.get("proves") else "observed"
     return make_check(steps, origin=origin, proves=[*item.get("proves", [])], files=item.get("files"),
-                      shown_files=item.get("shown_files"), timeout=item.get("timeout", 0))
+                      shown_files=item.get("shown_files"))
 
 
 def add_item(store: Store, item: dict, typed: bool = False) -> dict:

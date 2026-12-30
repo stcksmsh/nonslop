@@ -8,16 +8,14 @@ import tomllib
 from datetime import date
 from pathlib import Path
 
-from keep_shape import TEXTS, check_fault, fault, request_fault
+from keep_shape import REQUEST, TEXTS, check_fault, fault
 
 KEEP = ".nonslop/keep"
 SETTINGS = f"{KEEP}/keep.toml"
 CALL = ("run", "request", "headers", "body", "python", "stdin")
-KNOWN = {"build": str, "serve": str, "python": str, "where": str, "image": str, "link": [str], "pass_env": [str],
-         "secret_files": [str], "ignore": [str], "programs": [str], "env": TEXTS, "port": int, "budget": int, "step_timeout": int,
-         "serve_timeout": int, "build_timeout": int, "learn_prompts": bool, "ask_for_checks": bool}
-ORDER = ("title", "from", "recorded", "proves", "timeout", "files", "step", "wrote", "exact", "shown_files", "changed",
-         "retired")
+KNOWN = {"build": str, "serve": str, "where": str, "image": str, "link": [str], "pass_env": [str], "secret_files": [str],
+         "env": TEXTS, "budget": int, "step_timeout": int, "learn_prompts": bool}
+ORDER = ("title", "from", "recorded", "proves", "files", "step", "wrote", "exact", "shown_files", "changed", "retired")
 
 
 class KeepError(Exception):
@@ -262,7 +260,7 @@ class Store(Local):
 
     def _load_request(self, path: Path) -> None:
         versions = self._read(path)
-        if why := next(filter(None, map(request_fault, versions)), ""):
+        if why := next(filter(None, (fault(one, REQUEST, "request") for one in versions)), ""):
             self.broken.append(f"{path.relative_to(self.root).as_posix()} holds no request: {why}")
             return
         for request in reversed(versions):  # both sides of a conflict number their requirements alike: ours win

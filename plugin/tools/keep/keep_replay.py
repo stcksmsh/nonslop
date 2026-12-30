@@ -38,6 +38,8 @@ FILE_LIMIT = 16_000
 RUNAWAY = 200_000_000  # a program that has printed this many bytes is stopped
 REPLY_LIMIT = 20_000_000  # a reply is held in memory
 LATE_REPLY = "no whole reply in time"
+SERVE_S = 60  # for a server to answer on its port; one that ends is not waited for
+BUILD_S = 300
 SECRET_SIZE = 6  # shorter values stand in too many places that are no secret
 NOISE = ("__pycache__", ".git", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".DS_Store")
 HOME_NOISE = (".cache", ".npm", ".config/go", ".config/configstore", ".node_repl_history", ".python_history",
@@ -269,7 +271,7 @@ class Stage:
     def run_check(self, check: dict, seed: int, patience: float = 1) -> dict:
         """What one run of the check gives: its steps' results, the files written and the files asked about."""
         self.port = 0
-        self.limit = patience * check.get("timeout", self.settings.get("step_timeout", 10))
+        self.limit = patience * self.settings.get("step_timeout", 10)
         self.env = self.environment(seed)
         given = check.get("files", {})
         try:
@@ -351,8 +353,7 @@ class Stage:
         ask, answer = self.tmp.parent / "steps.json", self.tmp.parent / "results.json"
         ask.write_text(json.dumps(sources), encoding="utf-8")
         answer.unlink(missing_ok=True)
-        program = self.settings.get("python") or "python3"
-        done = self.command([*program.split(), str(HERE / "keep_python.py"), str(ask), str(answer)], None)
+        done = self.command(["python3", str(HERE / "keep_python.py"), str(ask), str(answer)], None)
         results = json.loads(answer.read_text(encoding="utf-8")) if answer.exists() else []
         last = done["err"].strip().split("\n")[-1]
         why = "no answer in time" if done["exit"] == "timeout" else f"the process ended with {done['exit']}: {last}"
@@ -363,15 +364,13 @@ class Stage:
         command = self.settings.get("serve")
         if not command:
             return NO_SERVER
-        self.port = self.settings.get("port", 0)
-        if not self.port:
-            with socket.socket() as probe:
-                probe.bind(("127.0.0.1", 0))
-                self.port = probe.getsockname()[1]
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            self.port = probe.getsockname()[1]
         self.env = {**self.env, "PORT": str(self.port)}
         log = self.tmp.parent / "server"
         process = self.start(["/bin/sh", "-c", command], None, log, self.tmp.parent / "server-err")
-        end = time.monotonic() + self.settings.get("serve_timeout", 20)
+        end = time.monotonic() + SERVE_S
         while time.monotonic() < end:
             if time.monotonic() >= self.deadline:
                 raise OutOfTime
@@ -388,7 +387,7 @@ class Stage:
 
     def request(self, step: dict) -> dict:
         trouble = "" if self.port else self.serve()
-        failed = {"status": 0, "type": "", "location": "", "crash": True}
+        failed = {"status": 0, "location": "", "crash": True}
         if trouble:
             self.port = 0
             return {**failed, "reply": trouble}
@@ -415,8 +414,8 @@ class Stage:
             text = data.decode() if len(data) <= TEXT_LIMIT else digest_mark(data)
         except UnicodeDecodeError:
             text = digest_mark(data)
-        return {"status": response.status, "type": (response.getheader("Content-Type") or "").split(";")[0].strip(),
-                "location": response.getheader("Location") or "", "reply": pretty_json(text) or text}
+        return {"status": response.status, "location": response.getheader("Location") or "",
+                "reply": pretty_json(text) or text}
 
     def stop_all(self) -> None:
         for process in self.started:
@@ -502,7 +501,7 @@ def build(job: dict, base: Path, top: Path, deadline: float) -> str:
     if not command:
         return ""
     stage = Stage(top / "build", base, job["settings"], deadline, copy=False)
-    stage.limit = job["settings"].get("build_timeout", 300)
+    stage.limit = BUILD_S
     try:
         done = stage.command(command, None)
     finally:
@@ -511,9 +510,9 @@ def build(job: dict, base: Path, top: Path, deadline: float) -> str:
     return "" if done["exit"] == 0 else f"`{command}` ended with {done['exit']}\n" + "\n".join(said.split("\n")[-15:])
 
 
-def judged(check: dict, seen: dict, settings: dict) -> list[dict]:
+def judged(check: dict, seen: dict) -> list[dict]:
     days = (date.today() - date.fromisoformat(check["recorded"])).days if "recorded" in check else 0
-    return judge(check, seen, days, tuple(settings.get("ignore", ())))
+    return judge(check, seen, days)
 
 
 def replay(job: dict, emit: Callable[[dict], None]) -> None:
@@ -544,7 +543,7 @@ def replay(job: dict, emit: Callable[[dict], None]) -> None:
         tried: list[dict] = []
         while len(tried) <= job.get("retries", 2):
             tried.append(stage.run_check(check, len(tried), patience=2 if tried else 1))
-            if not judged(check, tried[-1], settings) or len(tried) > 1 and any(
+            if not judged(check, tried[-1]) or len(tried) > 1 and any(
                     step.get("exit") == "timeout" or step.get("reply") == LATE_REPLY for step in tried[-1]["steps"]):
                 break  # the same, or not even with the longer wait
         return tried
@@ -580,7 +579,7 @@ def replay(job: dict, emit: Callable[[dict], None]) -> None:
     # each one more needs a copy of the project, which in a large one takes longer than it saves
     files = sum(state is not None for state in snapshot(base, ()).values())
     worth = 1 + waiting.qsize() * FILES_PER_CHECK // max(files, 1)
-    several = 1 if settings.get("port") else min(4, os.cpu_count() or 1, waiting.qsize(), worth)
+    several = min(4, os.cpu_count() or 1, waiting.qsize(), worth)
     with ThreadPoolExecutor(max(1, several)) as pool:
         workers = [pool.submit(work, number) for number in range(several)]
         try:

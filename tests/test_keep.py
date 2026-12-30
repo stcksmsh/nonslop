@@ -89,6 +89,16 @@ def yes(folder: Path, *argv: str, **env: str) -> tuple[int, str]:
     return keep(folder, *argv, stdin="y\n", terminal=True, **env)
 
 
+def batch(folder: Path, *items: dict) -> tuple[int, str]:
+    path = folder.parent / "batch.json"
+    path.write_text(json.dumps(items))
+    return yes(folder, "add", "--batch", str(path))
+
+
+def unchecked(folder: Path) -> list[str]:
+    return [one["id"] for one in data(folder, "list")["requirements"] if one["state"] == "no check"]
+
+
 def data(folder: Path, *argv: str, **more: Any) -> dict:
     return json.loads(yes(folder, *argv, "--json", **more)[1].split("[y/N] ")[-1])
 
@@ -143,7 +153,7 @@ def test_first_use(work: Path) -> None:
     code, said = keep(folder, "check")
     check("a check with nothing changed is one line", code == 0 and said.count("\n") == 1 and "unchanged" in said, said)
     check("strict fails while a rule has no check", keep(folder, "check", "--strict")[0] == 1)
-    missing = [one["id"] for one in data(folder, "list", "--open")["requirements"]]
+    missing = unchecked(folder)
     code, said = keep(folder, "add", "--proves", missing[-1], "--expect-exit", "1", "--contains", "no such",
                       "--", "python3", "todo.py", "done", "9")
     check("add ties a check to a rule", code == 0 and "exit 1" in said, said)
@@ -173,8 +183,9 @@ def test_errors(work: Path) -> None:
         check(f"`keep {' '.join(argv)}` is a usage error in words", code == 2 and words in said and "Traceback" not in said, said)
     code, said = keep(folder, "add", "--", "python3 nothere.py")
     check("a command that crashes or cannot run is not recorded", code == 1 and "not recorded" in said and not ids(folder), said)
-    code, said = keep(folder, "add", "--expect-out", "seven", "--", "python3 todo.py add x")
-    check("a wrong expectation is not recorded, and shows what came", code == 1 and "- seven" in said and "+ 1" in said, said)
+    code, said = keep(folder, "add", "--expect-exit", "3", "--", "python3 todo.py add x")
+    check("a wrong expectation is not recorded, and shows what came",
+          code == 1 and "- exit code 3" in said and "+ exit code 0" in said and not ids(folder), said)
     code, said = keep(folder, "add", "--json", "--proves", "x#1", "--", "ls")
     check("errors are JSON with --json", code == 2 and "error" in json.loads(said), said)
     (folder / ".nonslop/keep").mkdir(parents=True, exist_ok=True)
@@ -450,9 +461,9 @@ def test_accept(work: Path) -> None:
 
     change(folder, "todo.py", '"no such task"', '"there is no task 3"')
     before = record_of(folder, done)
-    for more in ([], ["--exit-only"], ["--contains", "no task"]):
-        code, said = keep(folder, "add", *more, "--expect-exit", "1", "--", "python3 todo.py done 3")
-        check(f"recording a changed call again is no way round accept {' '.join(more)}",
+    for more in ({}, {"exit_only": True}, {"contains": "no task"}):
+        code, said = batch(folder, {"run": "python3 todo.py done 3", "exit": 1, **more})
+        check(f"recording a changed call again is no way round accept {more or ''}",
               code == 1 and "recorded with another result" in said and record_of(folder, done) == before, said)
     code, said = keep(folder, "accept", done, "--old-was-wrong", "it did not name the number", agent=True)
     check("a seen behaviour that was a bug is replaced with a reason", code == 0, said)
@@ -484,7 +495,7 @@ def test_bugs(work: Path) -> None:
     check("the bug is caught when it comes back", code == 1 and "IndexError" in said, said)
 
 
-def test_batch_and_session(work: Path) -> None:
+def test_batch(work: Path) -> None:
     folder = project(work, "batch", todo__py=TODO)
     items = [{"run": "python3 todo.py done 9", "exit": 1, "contains": "no such"},
              {"step": [{"run": "python3 todo.py list"}], "files": {"tasks.json": '[{"text": "given", "done": true}]'}},
@@ -497,14 +508,8 @@ def test_batch_and_session(work: Path) -> None:
     change(folder, "todo.py", '"no such task"', '"no such task, sorry"')
     check("`contains` keeps only that part", keep(folder, "check")[0] == 0, keep(folder, "check"))
 
-    calls = ["cd x && python3 todo.py add seen", "python3 todo.py list | head -3", "python3 todo.py add y > out.txt",
-             "rm -r todo.py", "python3 -c 'print(1)'", "python3 todo.py add /etc/passwd"]
-    path = folder / "session.jsonl"
-    path.write_text("\n".join(json.dumps({"message": {"content": [
-        {"type": "tool_use", "name": "Bash", "input": {"command": call}}]}}) for call in calls))
-    found = data(folder, "learn", "--session", str(path))["session"]
-    check("a session gives the plain calls of the program, nothing else",
-          sorted(one["id"].rsplit("-", 1)[0] for one in found) == ["todo-add-passwd", "todo-add-seen", "todo-add-y-out-txt", "todo-list"], found)
+    code, said = keep(folder, "learn", "--session")
+    check("learn takes nothing from a session's transcript", code == 2 and "unrecognized" in said, said)
 
 
 # -- a record from elsewhere
@@ -559,10 +564,11 @@ def test_given_file_over_a_link(work: Path) -> None:
     outside = work / "outside.txt"
     outside.write_text("mine")
     (folder / "data.txt").symlink_to(outside)
-    (work / "given.txt").write_text("given")
-    code, said = keep(folder, "add", "--file", f"data.txt={work / 'given.txt'}", "--", "python3 show.py")
+    batch(folder, {"run": "python3 show.py", "files": {"data.txt": "given"}})
+    code, said = yes(folder, "check", "--trust")
+    [name] = ids(folder)
     check("a given file replaces a link and leaves what it leads to alone",
-          code == 0 and "given" in said and outside.read_text() == "mine", said)
+          code == 0 and record_of(folder, name)["step"][0]["out"] == "given\n" and outside.read_text() == "mine", said)
     code, said = keep(folder, "add", "--", "python3 show.py")
     check("the link is back for the next check", code == 0 and "mine" in said, said)
 
@@ -664,7 +670,7 @@ def test_model(work: Path) -> None:
     folder = project(work, "model", todo__py=TODO, one__md=SPEC)
     yes(folder, "learn", "one.md")
     before = ids(folder)
-    rules = [one["id"] for one in data(folder, "list", "--open")["requirements"]]
+    rules = unchecked(folder)
     asked: list[str] = []
 
     def ask(prompt: str, **_: object) -> types.SimpleNamespace:
@@ -693,7 +699,7 @@ def test_model(work: Path) -> None:
 def body(work: Path) -> None:
     os.environ["XDG_STATE_HOME"] = str(work / "state")  # not the real one
     for test in (test_first_use, test_errors, test_requests, test_reader, test_noise, test_files, test_http, test_functions,
-                 test_languages, test_accept, test_bugs, test_batch_and_session, test_strangers,
+                 test_languages, test_accept, test_bugs, test_batch, test_strangers,
                  test_given_file_over_a_link, test_merges,
                  test_examples_met_on_another_branch, test_broken_projects, test_slow, test_model):
         test(work)

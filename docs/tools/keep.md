@@ -19,7 +19,7 @@ recorded 1 behaviour
   readme#3 "`--save` keeps the bill in `bills.json`."
 ```
 
-The example in the README was run and recorded, because the program does what the README says. An example the program does not meet yet is listed, and becomes a check on the first run that meets it. The two rules have no example, so give them a check each:
+Without a sandbox it first shows the example and asks whether it may run on this machine. The example was then recorded, because the program does what the README says. An example the program does not meet yet is listed, and becomes a check on the first run that meets it. The two rules have no example, so give them a check each:
 
 ```
 $ nonslop keep add --proves readme#2 --expect-exit 1 -- python3 split.py 10 0
@@ -73,6 +73,8 @@ Your word is taken as it is. For an agent:
 
 A crash or a hang cannot be accepted by anyone.
 
+The words given with `--because` and `--old-was-wrong` are kept in the record, which is committed with your code.
+
 ## Commands
 
 | Command | What it does |
@@ -80,7 +82,6 @@ A crash or a hang cannot be accepted by anyone.
 | `nonslop keep learn FILE...` | records the examples of a request, spec or README and lists its rules; `-` reads standard input |
 | `nonslop keep learn` | tries examples that were not met yet, and lists the requirements without a check |
 | `nonslop keep learn --functions FILE.py` | records what the public functions of a Python file return |
-| `nonslop keep learn --session` | records the calls of your program from the latest Claude Code session here |
 | `nonslop keep learn --bugs` | lists the last commits that fixed a bug as requirements |
 | `nonslop keep learn --with-model` | lets Claude write checks for requirements without one, with your login; a check the program fails is shown as a possible bug and not recorded |
 | `nonslop keep add -- COMMAND` | records one call; `--step CALL` runs something first |
@@ -88,11 +89,21 @@ A crash or a hang cannot be accepted by anyone.
 | `nonslop keep add --python 'from todo import parse' --python 'parse("a, b")'` | records what Python code returns |
 | `nonslop keep add --bug "empty list crashes" -- COMMAND` | records a fixed bug, and checks that the version before the fix fails |
 | `nonslop keep check [ID...]` | runs the record; `--strict` also fails on an example that is not met or a requirement without a check |
-| `nonslop keep check --trust` | shows the commands that wait for your trust and asks whether they may run on this machine; for you, not for an agent |
+| `nonslop keep check --trust` | shows everything that waits for your yes in one list and asks once; for you in a terminal, not for an agent |
 | `nonslop keep accept ID...`, `nonslop keep retire ID...` | see above |
-| `nonslop keep list` | requirements and their checks; with an ID, that file; `--open` for what has no check |
+| `nonslop keep list` | requirements and their checks; with an ID, that file; `--retired` for what is no longer in force |
 
-`nonslop keep add --help` shows the rest: files, standard input, headers, expected results, keeping only a part of the output, and many checks at once from JSON. Every command takes `--json`. Exit codes: 0 all right, 1 something changed or was not recorded, 2 wrong use.
+`nonslop keep add --help` shows the rest: standard input, an expected exit code, keeping only a part of the output, and many checks at once from JSON, with input files, headers and expected results. Every command takes `--json`.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | all right |
+| 1 | something changed or was not recorded |
+| 2 | wrong use |
+| 3 | nothing was checked, because nothing could run |
+| 4 | what ran is unchanged, but some checks did not run |
+
+`learn` ends with 0 when examples are waiting; it lists them.
 
 ## When the agent stops
 
@@ -101,7 +112,8 @@ With the plugin's hooks, the record is replayed each time the agent stops, if th
 - Nothing broke: it says nothing.
 - Something broke: the agent is sent back with the differences, at most twice in a turn for the same break and six times in all. After that it may stop, and you are told what is still broken.
 - Copying, building and running get 20 seconds together (`budget`). The sandbox may take up to 30 seconds more to start and end.
-- Checks that did not get their turn, were not allowed to run, or could not run because the build fails are not counted as passed. You are told at every stop, not only the first, and checks that did not get their turn come first next time.
+- Checks that did not get their turn, were not allowed to run, or could not run because the build fails are not counted as passed. You are told at every stop in one line with their number, and checks that did not get their turn come first next time.
+- What a stop is compared with moves on only from a state whose checks passed or whose changes were accepted. Interrupting the agent, writing "continue" or a notice from a background task does not make a broken program the new normal.
 - A break that was let go is not shown again while it stays the same. If it is repaired and comes back, it is a new break.
 
 It works without git too. In a git repository, a change to a file that git ignores does not start a replay.
@@ -118,24 +130,34 @@ A new behaviour is run five times. What differs between the runs is masked, and 
 
 Each check runs in a fresh throwaway copy of the project, with an empty home directory. One check does not see what another one wrote.
 
-- **Commands you or your agent gave to keep on this machine run on this machine,** not in the sandbox. It is your own program: you and your agent already run it here, it needs the tools installed here, and it has to be quick.
-- **All other checks never run outside the sandbox,** whatever git says about them: checks that came with a clone, a pull or a merge, and commands written into the files by hand. In the sandbox they have no network, none of your environment variables and none of the project's untracked secret files. If there is no sandbox they do not run, and you are told, until you run `nonslop keep check --trust` in a terminal. It shows everything that would run and asks.
-- **An example in a text you learn** runs at once if it only calls the project's own program or ordinary tools such as `sort`, and its input files are plain data. Any other waits for your trust.
+- **What you type yourself** as an argument of `nonslop keep add`, in a terminal and not through an agent, runs on this machine without a question. It is your own program: you already run it here, it needs the tools installed here, and it has to be quick.
+- **Everything else runs in the sandbox, or here after your yes to exactly that text.** That is every example in a README, spec or message, every command an agent or a model gives, and every check that came with a clone, a pull or a merge or was written into the files by hand. keep does not try to tell harmless commands from harmful ones.
+- **Without a sandbox and without your yes it does not run.** It is reported as not run, never as passed.
 
-Trust is a list of hashes in `~/.local/state/nonslop/keep/` (or `$XDG_STATE_HOME`), outside the project, so a repository cannot bring its own. It covers the exact command with its input, and the settings that decide what runs: `build`, `serve`, `port`, `python`, `where`, `image`, `link`, `env`, `pass_env`, `programs` and `learn_prompts`. It does not cover the code of the program: a trusted check runs whatever the program is by then. You are asked:
+`learn` in a terminal shows all commands of the text in one list and asks once. What an agent recorded waits until you run `nonslop keep check --trust`, which does the same for everything that waits. Names the letters that can look like others, breaks long lines so that you see all of them, and prints control characters as text.
 
-- once for a project with a record on each new clone, computer or cloud container, and after moving the folder; worktrees of one clone share their trust;
+In the sandbox a check has no network, none of your environment variables and none of the project's untracked secret files. Checks you let in and checks you did not are never run together, so one that came with a clone cannot fake the result of yours. It could fake that of another one that came with it.
+
+Your yes is a list of hashes in `~/.local/state/nonslop/keep/` (or `$XDG_STATE_HOME`), outside the project, so a repository cannot bring its own. It covers the exact command with its input, and the settings that decide what runs: `build`, `serve`, `where`, `image`, `link`, `env`, `pass_env`, `secret_files` and `learn_prompts`. It does not cover the code of the program: a check you let in runs whatever the program is by then. You are asked:
+
+- when a text or an agent brings new commands;
+- once for a project with a record on each new clone, computer or cloud container, and after moving the folder; worktrees of one clone share the answer;
 - after a pull or merge that brings new or changed commands or settings;
-- after you edit a command or one of those settings by hand. `--serve` and `--build` on the command line need no question.
+- after you edit a command or one of those settings by hand. `--serve` and `--build` that you type yourself need no question.
+
+How often that is, measured on four small practice projects that were built in 25 steps, each with new requirements: 24 questions without a sandbox, which is about one for each step that brings something new, or 5 to 7 for a project. With a sandbox there were none; that was measured with a stand-in for the sandbox. You can answer later and once for everything, but until then the new checks do not run.
 
 A CI job cannot answer the question, so give it `where = "sandbox"` or `NONSLOP_KEEP_WHERE=sandbox`, which sends everything to the sandbox. An agent is refused too, but that is a guard against mistakes: an agent that means to get around it can, as it can run any command here anyway.
 
 On this machine the copy guards against accidents, not against a program that means harm. What a check can still reach:
 
-- **Your environment variables:** only those named in `pass_env`. Their values are replaced by `<<secret>>` in the record and in differences, except values shorter than 6 characters.
+- **Your environment variables:** only those named in `pass_env`. 
+- **Untracked files that usually hold secrets,** such as `.env`, `.npmrc`, `*.pem` or `credentials.json`: not copied, so the program does not find them, unless `secret_files` names them. A file that git tracks is always copied.
 - **The downloads of your toolchains** (Go, pip, uv, rustup, Volta, pyenv, rbenv, Deno, Cargo, Gradle, Bundler, npm): the real folders, and a check can write in them. The logins that Cargo, Gradle, Bundler and npm keep beside them are left out.
 - **`.venv`, `venv`, `node_modules` and `vendor`,** if git ignores them, or what `link` names instead: links to the real folders, so a program that writes there changes yours.
 - **Any absolute path,** and the network.
+
+Values from `pass_env` and `secret_files`, and what looks like a token of a well-known service or a private key, are replaced by `<<secret>>` in the record and in differences. This cannot catch a value shorter than 6 characters, one the program prints changed, encoded or in pieces, a secret from a tracked file or another place, or one that stands in the command itself. Look at the record before you commit it.
 
 ## Settings
 
@@ -145,17 +167,13 @@ All optional, in `.nonslop/keep/keep.toml`. Those that decide what runs take eff
 |---|---|---|
 | `build` | none | command that builds the project before the checks |
 | `serve` | none | command that starts the server, on the port in `$PORT` |
-| `port` | a free one | for a server that cannot take a port |
-| `python` | the project's own | Python for `--python` and `--functions` |
 | `where`, `image` | `"auto"` | `"local"`, `"sandbox"` or `"auto"`, as described above; the sandbox image |
 | `link` | `.venv`, `venv`, `node_modules`, `vendor` | folders that are linked into the copy instead of copied |
 | `env`, `pass_env` | none | variables to set, and names of variables to take from your environment |
-| `ignore` | none | files a program writes that do not matter, such as `"*.log"` |
-| `programs` | found | names that count as your program in examples and sessions |
+| `secret_files` | none | untracked secret files that the program needs in the copy, such as `".env"` |
 | `budget` | 20 | seconds for the replay when the agent stops, 90 at most |
-| `step_timeout`, `serve_timeout`, `build_timeout` | 10, 20, 300 | seconds for one command, for the server to answer, for the build |
-| `learn_prompts` | false | also learn the examples and rules in your messages to the agent |
-| `ask_for_checks` | false | also send the agent back once for requirements without a check |
+| `step_timeout` | 10 | seconds for one command |
+| `learn_prompts` | false | also learn the examples and rules in your messages to the agent. **Sentences from your messages are then written to `.nonslop/keep/requests/`, which is committed with your code** |
 
 ## Limits
 
@@ -165,6 +183,8 @@ All optional, in `.nonslop/keep/keep.toml`. Those that decide what runs take eff
 - A list in random order on one line is masked as a whole.
 - Everything outside the copy is real: a program that writes to a database or calls a service does so on every replay. Point it at a test one with `env`.
 - In a very large repository, making the copies takes most of the time.
-- An HTTP answer may have 20 MB.
+- An HTTP answer may have 20 MB. Its content type is not compared.
+- A server that cannot take its port from `$PORT` cannot be recorded.
+- A build may take 300 seconds and a server 60 to answer, within `budget` when the agent stops.
 - What a check started is stopped when it ends. A program that moves to a session of its own is found on Linux only, and not if it also clears its environment.
 - An agent can edit the files of the record by hand. You are told when it does, but it is not stopped.

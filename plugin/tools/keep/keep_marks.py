@@ -5,7 +5,6 @@ Output is brought into the same form first (see `marked`), so a literal `<<` in 
 Standard library only and no import from the rest of nonslop: this file is also copied into the sandbox.
 """
 import difflib
-import fnmatch
 import json
 import re
 from datetime import UTC, datetime, timedelta
@@ -332,11 +331,11 @@ def _field(expected: str, actual: str, any_order: bool, days: int) -> list[str]:
     return difference(expected, actual)
 
 
-FIELDS = (("out", "output"), ("err", "error output"), ("type", "content type"), ("location", "location"),
-          ("reply", "reply"), ("raises", "raises"))
+FIELDS = (("out", "output"), ("err", "error output"), ("location", "location"), ("reply", "reply"),
+          ("raises", "raises"))
 
 
-def judge(check: dict, seen: dict, days: int = 0, ignore: tuple[str, ...] = ()) -> list[dict]:
+def judge(check: dict, seen: dict, days: int = 0) -> list[dict]:
     """The differences between a check and one replay, each `{"where": ..., "lines": [...]}`. A check whose steps
     hold `shown` has not passed yet, so only what the request states is compared."""
     found = []
@@ -381,8 +380,6 @@ def judge(check: dict, seen: dict, days: int = 0, ignore: tuple[str, ...] = ()) 
         if name is not None:
             written[mask] = written.pop(name)
     for name in sorted({*wrote, *written}):
-        if any(fnmatch.fnmatch(name, glob) for glob in ignore):
-            continue
         if name not in written:
             differs(f"file {name}", ["- written", "+ not written"])
         elif name not in wrote:
