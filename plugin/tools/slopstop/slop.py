@@ -240,6 +240,7 @@ class Finding:
     tool: str = "slop"
     hint: str = ""
     text: str = field(default="", repr=False)
+    parts = ()  # the findings a joined one stands for; no annotation, so no field and not in --json
 
     def fp(self) -> str:
         return hashlib.sha1(f"{self.rule}|{self.file}|{self.text.strip()}".encode()).hexdigest()[:12]
@@ -2172,14 +2173,42 @@ def a_astgrep(root, files, cfg):
             out.append(f)
     return out
 
-RUFF_SELECT = "F,E722,B,BLE,S110,S112,ERA,T10,T20,ARG,PIE,C901,RET504,SIM"
+RUFF_SELECT = "F,E722,B0,BLE,S110,S112,ERA,T10"
+RUFF_TASTE = "T20,ARG,PIE,C901,RET504,SIM,B9"  # people leave these as they are, so the project has to ask for them
 RUFF_BLOCK = re.compile(r"^(F8\d\d|F4\d\d|E722|BLE001|S110|S112|T100|B006|B008)$")
+
+def blocks_on_ruff(cfg: dict) -> bool:
+    """Whether `[slop]` blocks on a ruff code. Such a project keeps every code it had."""
+    return any(b.startswith("ruff:") or b.endswith("*") and "ruff:".startswith(b[:-1]) for b in cfg["block"])
+
+def picks_ruff_codes(root: Path, files: list[str]) -> bool:
+    """Whether a ruff configuration over one of `files` says which codes to check."""
+    if not tomllib:
+        return True
+    for folder in {d for f in files for d in Path(f).parents}:
+        for name in ("ruff.toml", ".ruff.toml", "pyproject.toml"):
+            try:
+                data = tomllib.loads((root / folder / name).read_text())
+                ruff = data if "ruff" in name else data.get("tool", {}).get("ruff", {})
+                if any(k in t for t in (ruff, ruff.get("lint", {})) for k in ("select", "extend-select", "extend")):
+                    return True
+            except OSError:
+                continue
+            except (ValueError, AttributeError, TypeError):  # not readable here: do not guess that it picks none
+                return True
+    return False
 
 def a_ruff(root, files, cfg):
     py = [f for f in files if lang_of(f, root) == "python"]
     if not py or not have("ruff"):
         return []
-    r = sh(["ruff", "check", "--no-fix", "--output-format", "json", "--extend-select", RUFF_SELECT,
+    if blocks_on_ruff(cfg):
+        codes = ["--extend-select", f"{RUFF_SELECT},{RUFF_TASTE}"]
+    elif picks_ruff_codes(root, py):
+        codes = ["--extend-select", RUFF_SELECT]
+    else:  # ruff's own defaults hold some of RUFF_TASTE
+        codes = ["--extend-select", RUFF_SELECT, "--ignore", RUFF_TASTE]
+    r = sh(["ruff", "check", "--no-fix", "--output-format", "json", *codes,
             "--exit-zero", "--no-cache", *py], root, timeout=60)  # no .ruff_cache/ left in the project
     out = []
     for it in json.loads(r.stdout or "[]"):
@@ -2583,7 +2612,9 @@ def run_checks(root: Path, diffs: dict[str, FileDiff], cfg: dict, fast: bool) ->
             if not f.text:
                 f.text = d.added.get(f.line, "")
             kept.append(f)
-    return apply_policy(kept, cfg)
+    sys.path.insert(0, str(KIT))
+    import advice
+    return advice.sorted_out(apply_policy(kept, cfg), root, diffs, cfg["large_file_lines"])
 
 def fmt(fs: list[Finding], cfg: dict, header: str) -> str:
     lim = cfg["max_findings"]
@@ -3280,15 +3311,19 @@ def new_advisories(root: Path, session: str | None, path: str, fs: list[Finding]
         seen = {k: n for k, n in seen.items() if isinstance(n, int)} if isinstance(seen, dict) else {}
         met, new = Counter(), []
         for f in advisories:
-            # the size warning's line and count move with every edit, so the file alone identifies it
-            # and a match of several lines is the same finding after an edit inside it
-            first = replace(f, text=f.text.strip().partition("\n")[0])
-            key = f.rule if f.rule == "file-too-large" else first.fp()
-            met[key] += 1  # a second copy of a line already warned about is a new advisory
-            if met[key] > seen.get(key, 0):
+            due = {}
+            for part in f.parts or [f]:  # a joined line is due again when it stands for something new
+                # the size warning's line and count move with every edit, so the file alone identifies it
+                # and a match of several lines is the same finding after an edit inside it
+                first = replace(part, text=part.text.strip().partition("\n")[0])
+                key = f.rule if f.rule == "file-too-large" else first.fp()
+                met[key] += 1  # a second copy of a line already warned about is a new advisory
+                if met[key] > seen.get(key, 0):
+                    due[key] = met[key]
+            if due:
                 new.append(f)
                 if len(new) <= room:
-                    seen[key] = met[key]
+                    seen.update(due)
         st["files"][path] = seen
         tmp = sf.with_name(f"advised.{os.getpid()}.tmp")
         try:
@@ -3395,7 +3430,7 @@ def stop_verdict(inp: dict, root: Path, cfg: dict) -> tuple[int, list[Finding]]:
     if st.get("session") != sid:
         st = {"session": sid, "strikes": 0, "fps": []}
     blocking = [f for f in fs if f.sev == "block"]
-    fps = sorted(f.fp() for f in fs)
+    fps = sorted(part.fp() for f in fs for part in f.parts or [f])
     active = bool(inp.get("stop_hook_active"))
     due, stopped = growth_state(st, fs)
     if not blocking and not due:
