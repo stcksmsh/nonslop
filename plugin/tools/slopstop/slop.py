@@ -2742,14 +2742,6 @@ RUBY_IN_PLACE = re.compile(r"-[0-9acdlnpsSvwy]*i.*")
 # a module's options that name the config file it reads, not one it writes: `pytest -c pytest.ini`
 CONFIG_FLAG = re.compile(r"-c|--config|--config-file|--rcfile|--settings|--[\w-]*config[\w-]*")
 
-# git commands that run no hook a gate can be in, and take no option that writes a file (`rev-list` takes `--output`)
-HOOKLESS = {"status", "rev-parse", "ls-files"}
-# a `$` that the shell leaves alone, as in the sed expression `s/x$/y/`
-PLAIN_DOLLAR = re.compile(r"\$(?=$|[/|,;:%)}\]\s\\&~+=.^<>])")
-# a sed expression that only substitutes, deletes or prints; `w` would name a file and `e` run a command
-SED_CHANGES = r"(?s)(?:\s*(?:/(?:\\.|[^/\\])*/)?(?:[dp]|s([^\w\s\\])(?:(?:\\.|(?!\1)[^\\])*\1){2}[gIip\d]*)\s*(?:;|$))+"
-# sed options that hold no script and name no file, unlike `-e'w x'` and `-i'dir/*'`
-SED_PLAIN_OPTION = r"-[Ensrz]*(?:e|i[\w.~-]*)?|--(?:in-place(?:=[\w.~-]*)?|expression|quiet|silent|regexp-extended)"
 # the options that may stand beside `--check` and the like: they take no separate value and write no file
 APPLY_PLAIN = r"--(?:check|stat|numstat|summary|reverse|verbose)|-[Rv]|-p\d+"
 PATCH_PLAIN = r"--(?:dry-run|reverse|forward|force|verbose|quiet|silent)|-[RNEfs]+|-p\d+"
@@ -2784,8 +2776,7 @@ def bypass_reason(c, SH) -> str | None:
     g = SH.git_call(c)
     if not g:
         return None
-    if any(k.startswith("core.hookspath") for k in g.config) and not (
-            g.sub in HOOKLESS and set(g.config) == {"core.hookspath=/dev/null"}):
+    if any(k.startswith("core.hookspath") for k in g.config):
         return "`-c core.hooksPath=` moves git away from its hooks"
     if g.sub == "config":
         keys = [a for a in g.args if a.lower().startswith("core.hookspath")]
@@ -2812,15 +2803,8 @@ def target_directory(c) -> str | None:
             return m[1]
     return None
 
-def changes_lines(word: str, cmd: str, SH) -> bool:
-    """Whether `word` is a sed expression that writes no file, also after the shell has read it: `$'` and `$"` open
-    a string whose text the command parser does not decode."""
-    return (not isinstance(word, SH.Expanded) and "\n" not in word and "$" not in PLAIN_DOLLAR.sub("", word)
-            and re.fullmatch(SED_CHANGES, word) is not None and "$'" not in cmd and '$"' not in cmd)
-
-def write_targets(c, SH, cmd: str | None = None) -> list[str]:
-    """Paths this simple command writes, moves or deletes, as far as its arguments show. Without the text `cmd` that it
-    comes from, a sed expression counts as one too."""
+def write_targets(c, SH) -> list[str]:
+    """Paths this simple command writes, moves or deletes, as far as its arguments show."""
     args = [a for a in c.argv[1:] if not a.startswith("-")]
     out = list(c.writes)
     directory = target_directory(c)
@@ -2831,8 +2815,7 @@ def write_targets(c, SH, cmd: str | None = None) -> list[str]:
     elif c.prog in MUTATE_LAST and directory is None:
         out += args[-1:]
     elif c.prog == "sed" and any(a.startswith("--in-place") or re.fullmatch(r"-[A-Za-z]*i.*", a) for a in c.argv[1:]):
-        plain = all(re.fullmatch(SED_PLAIN_OPTION, a) for a in c.argv[1:] if a.startswith("-"))
-        out += [a for a in args if cmd is None or not plain or not changes_lines(a, cmd, SH)]
+        out += args
     elif c.prog == "perl" and any(re.fullmatch(r"-[A-Za-z]*i.*", a) for a in c.argv[1:]):
         out += args
     elif c.prog == "dd":
@@ -2988,23 +2971,30 @@ PY_READS_OTHERWISE = re.compile(r"[\x00-\x08\x0b-\x1f]|\A(?:.*\n)?[ \t]*#.*codin
 READERS = {"cd", "echo", "printf", "cat", "head", "tail", "wc", "ls", "diff", "cmp", "grep", "true"}
 GIT_READERS = {"diff", "log", "show", "status"}
 
-def only_reads(c, SH) -> bool:
-    g = SH.git_call(c)
-    if g:
-        return not c.env and g.sub in GIT_READERS and not g.config and not any(a.startswith("--o") for a in g.args)
+def only_reads(c) -> bool:
+    if c.prog == "git":  # with an option before the subcommand, git may take its settings from elsewhere
+        return not c.env and c.argv[1:2] != [] and c.argv[1] in GIT_READERS and not any(a.startswith("--o") for a in c.argv)
     return not c.env and c.prog in READERS
 
 # Files whose name does not tell whether writing them changes a gate: a manifest may hold lint settings, and git's
-# configuration (`config` in a bare repository) names programs that git runs.
-UNTOLD_BY_NAME = {*MANIFEST_LINT, "config", "config.worktree", ".gitconfig"}
+# configuration (`config` in a bare repository) names programs that git runs. The same goes for the folders.
+UNTOLD_FILES = {*map(str.lower, MANIFEST_LINT), "config", "config.worktree", ".gitconfig", "gitconfig"}
+UNTOLD_FOLDERS = {".git", "etc", "proc"}
 
-def judged_by_name(file: str, bases: list[Path]) -> bool:
-    """Whether the name of a written file tells if it is a gate, which it also does not inside `.git` and `/proc`."""
+def is_no_gate(file: str, root: Path, cfg: dict, bases: list[Path], deadline: float) -> bool:
+    """Whether the name of a written file tells that it is no gate, also on a disk that ignores the case of letters."""
+    low_root = Path(str(root.resolve()).lower())
+    low_cfg = {"protected": [g.lower() for g in cfg.get("protected", [])]}
     try:
-        return all(not UNTOLD_BY_NAME & {path.name, path.resolve().name}
-                   and not {".git", "proc"} & {*path.parts, *path.resolve().parts} for path in (base / file for base in bases))
+        for named in (base / file for base in bases):
+            for path in (Path(str(p).lower()) for p in (named, named.resolve())):
+                if path.name in UNTOLD_FILES or UNTOLD_FOLDERS & {*path.parts}:
+                    return False
+            if gate_path(str(path), low_root, low_cfg, [low_root], deadline):
+                return False
     except (OSError, ValueError, RuntimeError):
         return False
+    return file.isascii()  # such a disk also takes some other letters for ASCII ones
 
 def names_bound(tree: ast.Module, nodes: list[ast.AST]) -> Counter | None:
     """How often a python program binds each name. None when it uses a name, an attribute or an import that is not
@@ -3053,25 +3043,28 @@ def opened_to_write(nodes: list[ast.AST], bound: Counter) -> list[str] | None:
         files.append(target.value)
     return files
 
-def beside_only_reads(c, rest: str, simples: list, SH) -> bool:
-    """Whether the command `rest` around the program `c` only reads, in folders that it names."""
-    if c.env or c.prefix or re.search(r"[(`]", rest) or not all(o is c or only_reads(o, SH) for o in simples):
-        return False
-    return all(o.prog != "cd" or re.fullmatch(r"~(?:/[\w./+@-]*)?|[\w./+@][\w./+@-]*", " ".join(o.argv[1:])) for o in simples)
+# The only ways to start python whose program is followed: an option, a script or another input changes what runs.
+PY_START = re.compile(r"""(?:^|[\n;&|])[ \t]*python3?[ \t]+(?:-[ \t]+)?<<[ \t]*(['"]?)\w+\1[ \t]*(?:$|[\n;&|>]|2>)""")
+PY_ARGV = (["python3"], ["python3", "-"], ["python"], ["python", "-"])
 
 def heredoc_writes(c, cmd: str, simples: list, deadline: float, SH) -> tuple[list[str], str] | None:
     """(files written, the command without the program) for a python program in the command's one heredoc,
     when each file it opens to write is a plain text or a name that is only ever given one, and the rest of the
-    command only reads. Else None."""
+    command only reads, in folders that it names. Else None."""
     docs = SH.heredocs(cmd, deadline)
-    if not re.fullmatch(r"python(3(\.\d+)?)?", c.prog) or len(docs) != 1 or c.heredocs != [docs[0][0]] or c.reads:
+    if c.argv not in PY_ARGV or c.env or c.prefix or len(docs) != 1 or c.heredocs != [docs[0][0]]:
         return None
     body, quoted = docs[0]
-    if "<<-" in cmd or PY_READS_OTHERWISE.search(body):  # the shell takes the leading tabs off a `<<-` text
-        return None
     rest = cmd.replace(body, "")
-    if (not quoted and re.search(r"[$`\\]", body)) or not beside_only_reads(c, rest, simples, SH):
+    if cmd.count(body) != 1 or rest.count("<") != 2 or not PY_START.search(rest) or re.search(r"[(`]", rest):
         return None
+    if PY_READS_OTHERWISE.search(body) or (not quoted and re.search(r"[$`\\]", body)):
+        return None
+    for o in simples:
+        if o is not c and not only_reads(o):
+            return None
+        if o.prog == "cd" and not re.fullmatch(r"~(?:/[\w./+@-]*)?|[\w./+@][\w./+@-]*", " ".join(o.argv[1:])):
+            return None
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -3081,7 +3074,7 @@ def heredoc_writes(c, cmd: str, simples: list, deadline: float, SH) -> tuple[lis
         return None
     bound = names_bound(tree, nodes)
     files = None if bound is None else opened_to_write(nodes, bound)
-    return None if files is None else (files, rest)
+    return None if files is None else (files + [w for o in simples for w in o.writes], rest)
 
 def rewrites(name: str, args: list[str]) -> bool:
     """Whether the script or module `name` run with `args` is visibly a formatter or fixer."""
@@ -3287,7 +3280,7 @@ def command_verdict(cmd: str, root: Path, cfg: dict, cwd: Path | None, subagent:
         restores = g and restores_only(g, root)
         untracks = restores and g.sub == "rm"  # passes only for what was never committed
         checks = only_checks(c, g, cmd, SH)
-        targets = c.writes if checks or (restores and not untracks) else write_targets(c, SH, cmd)
+        targets = c.writes if checks or (restores and not untracks) else write_targets(c, SH)
         for target, tok in ((t, word) for t in targets for word in spellings(t, last, every)):
             if "$" in tok:
                 if t := gate_in(cmd):
@@ -3304,11 +3297,9 @@ def command_verdict(cmd: str, root: Path, cfg: dict, cwd: Path | None, subagent:
                 hit := patch_reason(c, g if c.prog != "patch" else None, root, cfg, bases, subagent)):
             return "gate-tampered", hit[0], hit[1]
         if (text := opaque_text(c, cmd, SH)) is not None and (t := gate_in(text)):
-            if (text is cmd and (followed := heredoc_writes(c, cmd, simples, deadline, SH))
-                    and not gate_in(followed[1]) and all(judged_by_name(f, bases) for f in followed[0])):
-                t = next((g for f in followed[0] if (g := gate_path(f, root, cfg, bases, deadline))), None)
-                if not t:
-                    continue
+            if (text is cmd and (followed := heredoc_writes(c, cmd, simples, deadline, SH)) and not gate_in(followed[1])
+                    and all(is_no_gate(f, root, cfg, bases, deadline) for f in followed[0])):
+                continue
             return "gate-tampered", t, (f"`{c.prog}` here runs code or deletes files that this hook cannot follow, in a "
                                         f"command that names the protected gate file `{t}`")
     return None

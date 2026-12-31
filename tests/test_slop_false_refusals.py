@@ -37,7 +37,7 @@ def git(repo: Path, *args: str) -> None:
 
 
 def commands(repo: Path, allowed: list[str], refused: list[str]) -> None:
-    cfg = slop.load_config(repo)
+    cfg = {**slop.load_config(repo), "protected": ["src/gate.sh"]}
     for wanted, group in (("allowed", allowed), ("refused", refused)):
         for command in group:
             # a subagent, for whom a patch that cannot be read is refused too
@@ -54,6 +54,8 @@ def python_heredocs(repo: Path) -> None:
     commands(repo, [
         heredoc(names),
         heredoc(names, "python3 <<E"),
+        heredoc(names, "python - <<'E'"),
+        heredoc(names, 'python <<"E" 2>&1 | tail -5'),
         heredoc(names, "cd src && python3 - <<'E'"),
         heredoc(names, after="\ngit diff a.py | head -5"),
         heredoc("p = 'a.py'\ns = open(p).read()\ns = s.replace('x', 'ruff.toml')\nopen(p, 'w').write(s)"),
@@ -96,6 +98,35 @@ def python_heredocs(repo: Path) -> None:
         heredoc("import sys\nsys.modules['os'].remove('ruff.toml')"),
         heredoc("open('re.py', 'w').write(\"open('ruff.toml', 'w')\")\nimport re"),
         heredoc("def broken(:\nopen('ruff.toml', 'w')"),
+        # another start of python runs another text, or this one in another way
+        heredoc('"""\nopen("ruff.toml", "w")\n#"""', "python3 -x /dev/stdin <<'E'"),
+        heredoc('"""\nopen("ruff.toml", "w")\n#"""', "python3 -x - <<'E'"),
+        *(heredoc(names, f"python3 {start} <<'E'") for start in (
+            "/dev/stdin", "-i", "-i -", "-S -", "-W ignore -", "-X importtime -", "- a.py", "- 3")),
+        heredoc(names, "cat a.sh | python3 - 3<<'E'"),
+        heredoc(names, "python3 - <<'E' <a.sh"),
+        heredoc(names, "python3 - <<'E' <&3"),
+        heredoc(names, "python3 - <<'E' -x"),
+        heredoc(names, "python3 <<'E' -x"),
+        heredoc(names, "./python3 - <<'E'"),
+        heredoc(names, "X=1 \\\npython3 - <<'E'"),
+        heredoc(names, "env python3 - <<'E'"),
+        heredoc(names, "python3.11 - <<'E'"),
+        # some disks take upper and lower case for the same file
+        heredoc("open('RUFF.TOML', 'w').write('ruff.toml')"),
+        heredoc("open('.GitHub/Workflows/CI.yml', 'w').write('ruff.toml')"),
+        heredoc(f"open({str(repo / '.github/workflows/ci.yml').upper()!r}, 'w').write('ruff.toml')"),
+        heredoc("open('PyProject.toml', 'w').write('ruff.toml')"),
+        heredoc("open('Src/Gate.sh', 'w').write('ruff.toml')"),
+        heredoc("open('.nonſlop.toml', 'w').write('ruff.toml')"),
+        heredoc(names, "python3 - <<'E' > RUFF.TOML"),
+        # what git reads
+        heredoc("open('/etc/gitconfig', 'w').write('ruff.toml')"),
+        heredoc("open('/etc/profile', 'w').write('ruff.toml')"),
+        heredoc("open('/opt/git/etc/GitConfig', 'w').write('ruff.toml')"),
+        heredoc("open('.GIT/info/attributes', 'w').write('ruff.toml')"),
+        heredoc(names, after="\necho x > .git/config"),
+        heredoc(names, after="\ngit --config-env=core.pager=SHELL log"),
         # the shell completes the text, or gives the program its files
         heredoc("p = '$F'\nopen(p, 'w').write('ruff.toml')", "python3 - <<E"),
         heredoc("import sys\nopen(sys.argv[1], 'w').write('')", "python3 - ruff.toml <<'E'"),
@@ -121,12 +152,16 @@ def python_heredocs(repo: Path) -> None:
 
 
 def sed_expressions(repo: Path) -> None:
-    commands(repo, [
+    commands(repo, [], [
         "sed -i 's/^x$/y/' a.py; cat ruff.toml",
-        "sed -i '/x$/d; s|a$|b|g' a.py; cat ruff.toml",
         "sed -i -e 's/^x$/y/' -e 's/a$/b/' a.py; cat ruff.toml",
-        "sed -i 's/\\(a\\|b\\)$/x/' a.py && grep x ruff.toml",
-    ], [
+        "sed -i -e 's/x$/y/' -e 'w ruff.toml' a.py",
+        "sed -i -e 's/x$/y/' -e 'e rm ruff.toml' a.py",
+        "sed -i 's/x$/y/' $(ls ruff.toml)",
+        "sed -i 's/x$/y/' `ls ruff.toml`",
+        "sed -i 's/x$/y/' *.toml; cat ruff.toml",
+        "sed -i.toml 's/x$/y/' ruff; cat ruff.toml",
+        "sed --in-place=.toml 's/x$/y/' ruff; cat ruff.toml",
         "sed -i s/a/b/ ruff.toml",
         "sed -i 's/a$/b/' ruff.toml",
         "sed -i -e s/a/b/ -e s/c/d/ ruff.toml",
@@ -204,11 +239,10 @@ def patches(repo: Path) -> None:
 
 
 def hooks_path(repo: Path) -> None:
-    commands(repo, [
+    commands(repo, [], [
         "git -c core.hooksPath=/dev/null status",
         "git -c core.hooksPath=/dev/null rev-parse HEAD",
-        "git -c core.hooksPath=/dev/null ls-files",
-    ], [
+        "V='cp a ruff.toml' git --config-env=core.fsmonitor=V -c core.hooksPath=/dev/null status",
         "git -c core.hooksPath=/dev/null commit -m x",
         "git -c core.hooksPath=/dev/null push",
         "git -c core.hooksPath=/dev/null merge x",

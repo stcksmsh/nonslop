@@ -1825,8 +1825,11 @@ def main(kit: Path) -> int:
             "git apply --check --apply fix.patch", "patch -p1 -z --dry-run -i fix.patch",
             "patch -p1 --dry-run -o ruff.toml -i fix.patch",
             "patch --dry-run -r ruff.toml -i fix.patch", "POSIXLY_CORRECT=1 patch ruff.toml fix.patch --dry-run",
-            "git apply --check --build-fake-ancestor=ruff.toml fix.patch", "git -c core.hooksPath=/dev/null cherry-pick x",
+            "git apply --check --build-fake-ancestor=ruff.toml fix.patch", "git -c core.hooksPath=/dev/null status",
             "python3 - <<-'EOF'\nopen('\\\n\truff.toml', 'w').write('')\nEOF",
+            "python3 -x - <<'EOF'\nopen('src/a.py', 'w').write('see ruff.toml')\nEOF",
+            "python3 - <<'EOF'\nopen('RUFF.TOML', 'w').write('see ruff.toml')\nEOF",
+            "python3 - <<'EOF'\nopen('/etc/gitconfig', 'w').write('see ruff.toml')\nEOF",
             "python3 - <<'EOF'\n# coding: utf-7\nopen('src/a.py', 'w').write('see ruff.toml')\nEOF",
         ]:
             check(f"pre denies `{command}`", '"deny"' in pre_bash(command), pre_bash(command))
@@ -1865,8 +1868,8 @@ def main(kit: Path) -> int:
             "python3 -m pytest --junitxml=out.xml tests/conftest.py", "deno fmt --check eslint.config.js",
             "python3 -m coverage run -m pytest tests/conftest.py", "ruby bin/rubocop ruff.toml",
             "python3 - <<'EOF'\nopen('src/a.py', 'w').write('see ruff.toml')\nEOF",
-            "sed -i 's/^x$/y/' src/a.py; cat ruff.toml", "git apply --check fix.patch", "git apply --check none.patch",
-            "patch -p1 --dry-run < fix.patch", "git -c core.hooksPath=/dev/null status",
+            "git apply --check fix.patch", "git apply --check none.patch",
+            "patch -p1 --dry-run < fix.patch",
         ]:
             check(f"pre allows `{command}`", pre_bash(command).strip() == "", pre_bash(command))
 
