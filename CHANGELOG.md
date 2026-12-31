@@ -11,11 +11,9 @@ From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:"
 
 ## 0.2.129
 
-The slop hook now also looks for a lint suppression or a test skip that a Bash command adds, and refuses it as it does one from the Write tool, with `suppression-added` and the same `[slop].allow_suppress`. It reads the direct forms, in which the text and the code file both stand in the command: `echo` or `printf` with `>` or `>>` or piped to `tee`, a heredoc given to `cat` or `tee`, `sed -i` and `perl -i`, and a plain Python heredoc that opens the file with `open`. For example, `echo '# noqa' >> a.py` and `sed -i '1i @pytest.mark.skip' tests/test_a.py` are now refused.
+The slop hook now also looks for a lint suppression or a test skip in a literal text that a Bash command writes to a file. It looks at `echo` and `printf` with `>` or `>>` or piped to `tee`, and at `cat` with a heredoc, and gives the content the file would have to the same check as the Write tool, with the same refusal codes and `[slop].allow_suppress`. For example, `echo '# noqa' >> a.py` gets the verdict that a Write with that content gets.
 
-Searching for a marker, printing it, removing it, keeping one that the file has, and writing it to a Markdown file pass as before.
-
-Known gaps: a marker or file name in a variable or a substitution, a script written first and then run, other interpreters, and Python programs the hook does not follow (`python3 -c`, `pathlib`) are not looked into. The diff check at Stop still reports what they add.
+`sed`, `perl`, scripts and anything with variables are not looked into by this hook, nor is a file that one command writes more than once. The diff check looks for the suppressions and skips they add when the agent stops and when the slice is verified.
 
 ## 0.2.128
 

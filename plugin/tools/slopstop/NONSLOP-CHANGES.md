@@ -676,15 +676,16 @@ Not about commands:
 The hook looked for an added suppression or skip in the Write and Edit tools, and in Bash only where a gate file was
 involved. `echo '# noqa' >> a.py` passed.
 
-`slop.py`: `command_verdict` ends with `added_suppression`, for a command that nothing else refused. It reads what the
-command visibly writes (`printed` for `echo`, `printf`, `cat` and `tee`, `in_place` for `sed -i` and `perl -i`,
-`program_change` for a followed Python heredoc) and gives it to `pre_verdict` as the Edit or Write it amounts to, so the
-markers, file kinds and `allow_suppress` are those of the Write check. Only a `suppression-added` verdict is used. An error
-or a timeout in this step keeps the verdict the command had. `heredoc_writes` also returns the program's nodes, and
-follows a program with a marker in it when asked to; for gate files it does not.
+`slop.py`: `command_verdict` ends with `written_verdict`, for a command that nothing else refused. `literal_commands` splits
+the command line and gives up on what it cannot read exactly (a substitution, a parenthesis, `$'...'`). `printed` computes
+what an `echo`, a `printf` or a `cat` heredoc prints, and `literal_writes` which file it goes to, after a `cd` too. The
+content (`>`: the text; `>>`: the file's present content and the text) goes to `pre_verdict` as a Write, and its verdict is
+used as it is, so a `>` over a test file can also get `test-removed`. An error or a timeout in this step keeps the verdict
+the command had.
 
-This narrows the "Known gaps" of the entry before. Still not looked into: a marker or file name in a variable or a
-substitution, here-strings, `sed -f`, `--expression=...`, `perl` with `s{a}{b}`, `pathlib`, compiled patterns, `python3 -c`,
-other interpreters, and scripts written first and then run.
+`sed`, `perl` and Python programs are left out on purpose: what they leave in the file would be a guess, and a wrong refusal is
+worse here than a missed marker. Nor looked into, for example: variables, substitutions, globs, here-strings, `tee` with its
+own heredoc, a file written more than once, and scripts. The diff check reports a marker added with `sed -i` (tried with
+`# noqa` and `@pytest.mark.skip`).
 
 `selftest.py`: `bash_marker_checks`. nonslop's `tests/test_bash_suppress.py` has more refused and allowed commands.
