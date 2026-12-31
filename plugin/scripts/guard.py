@@ -32,12 +32,15 @@ that could not look must not answer "allowed") unless SLOP_FAIL_OPEN=1; either w
 # annotations stay unevaluated, so an older Python loads this far and the guard can say it is too old
 from __future__ import annotations
 
+import ast
 import base64
+import builtins
 import fnmatch
 import functools
 import glob
 import importlib
 import itertools
+import math
 import json
 import logging
 import os
@@ -48,7 +51,7 @@ import sys
 import time
 import urllib.parse
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -250,6 +253,49 @@ PLAIN_OPERATORS = {"&&", "||", ";", "|", "\n", "<", ">", ">>", ">&", "&>"}
 # an expansion other than `$name` or `${name}`, which the lexer may read otherwise than the shell, and the
 # names git reads from its environment
 ODD_WORDS = re.compile(r"GIT_|`|<<|\$(?!\w|\{\w+\})")
+
+
+# a program that only edits text (text_program): the modules, builtins and attribute names it may use. Any other
+# name, however harmless, makes it a program that may start another
+TEXT_MODULES = frozenset("__future__ ast collections difflib glob hashlib itertools json math os.path pathlib re string "
+                         "sys textwrap tomllib os".split())
+TEXT_BUILTINS = frozenset(
+    "AssertionError Exception FileNotFoundError IndexError KeyError OSError StopIteration SyntaxError SystemExit "
+    "UnicodeDecodeError ValueError abs all any bool bytes chr dict divmod enumerate filter float frozenset hash int isinstance "
+    "iter len list map max min next open ord print range repr reversed round set slice sorted str sum tuple zip".split())
+TEXT_ATTRIBUTES = frozenset(
+    "DOTALL IGNORECASE M MULTILINE Path S VERBOSE add append argv basename center chain compile copy count cwd decode dedent "
+    "deque defaultdict Counter difference dirname dump dumps encode end endswith escape exists exit extend find findall "
+    "finditer flush format fromkeys fullmatch get glob group groupby groups hexdigest indent index insert intersection is_dir "
+    "is_file isalnum isalpha isdigit isdir isfile isspace items iterdir join keys lineno listdir ljust load loads lower lstrip "
+    "makedirs match mkdir most_common name parent parents partition parts path pop product read read_bytes read_text readlines "
+    "relative_to remove removeprefix removesuffix replace resolve reverse rfind rglob rindex rjust rpartition rsplit rstrip "
+    "search setdefault sha256 sort span split splitlines start startswith stderr stdout stem strip sub subn suffix title "
+    "unified_diff union update upper values with_name with_suffix write write_bytes write_text writelines zfill".split())
+FILE_ATTRIBUTES = {"read_text", "read_bytes", "write_text", "write_bytes", "replace", "remove", "mkdir", "makedirs", "copy"}
+SETS_NAMED = DECLARE | {"read", "printf", "let", "unset", "mapfile", "readarray", "getopts"}
+SETTLED_VALUE = re.compile(r"[\w./][\w./@+-]*")
+# programs that start no other and run nothing they are given, beside those of reads_only; the words with which
+# git and gh do the same; the wrappers that change only how a program runs
+INERT = {"chmod", "column", "cp", "cut", "df", "free", "jq", "mkdir", "mv", "nl", "nproc", "pgrep", "ps", "rm", "ruff", "seq", "sleep",
+         "tee", "touch", "tr", "uniq", "uptime", "wait", "which"}
+INERT_GIT = {"add", "branch", "checkout", "clone", "commit", "fetch", "mv", "push", "restore", "rm", "switch"}
+INERT_GIT_OPTION = re.compile(r"-[qbBmFAr]|-qm|--quiet|--cached|--staged|--shared|--local|--no-local|--depth(=\d+)?|--")
+INERT_GH = {("issue", "view"), ("issue", "list"), ("pr", "checks"), ("pr", "create"), ("pr", "list"), ("pr", "view"), ("run", "list"),
+            ("run", "view")}
+INERT_PREFIX = re.compile(r"timeout|nice|time|nohup|env|\d+[smh]?|-n|-k|-u|[A-Z]+|[a-z]+=\w*")
+SED_LINE = r"(?:\d+|\$|/(?:[^/\\\n]|\\.)*/)"
+SED_COMMAND = rf"\s*(?:{SED_LINE}(?:,\+?{SED_LINE})?)?!?(?:[pdq=]|s(?P<sep%d>[|/#,@])(?:(?!(?P=sep%d))[^\\\n]|\\.)*(?P=sep%d)(?:(?!(?P=sep%d))[^\\\n]|\\.)*(?P=sep%d)[gIp\d]*)\s*"
+SED_EDIT = re.compile(SED_COMMAND.replace("%d", "1"))
+AWK_RUNS = re.compile(r"system|getline|[|@]|print[^;}\n]*>")
+# a variable no program reads from its environment to choose what it runs
+OWN_VARIABLE = re.compile(r"[A-Z]\d?|(?!path$)[a-z_]\w*|CLAUDECODE|TMPDIR|LC_ALL|LANG|PYTHONDONTWRITEBYTECODE")
+# where a file written now is run later without being named
+RUN_LATER = re.compile(r"\bhooks\b|\.husky|\.git(?:/|config|attributes)|\bbin/|/\.\w*(?:rc|profile)\b")
+# a call whose subcommand is written out right after the name: no quote, expansion or redirection between
+LITERAL_CALL = re.compile(NONSLOP.pattern + r"[\"']?[ \t]+[a-z][a-z-]*(?![^\s;&|)])")
+# a directory `nonslop`, which cannot be the CLI
+NONSLOP_DIRECTORY = re.compile(r"(?!(?:.*/)?(?:bin|cli)/nonslop$)[\w./~@+-]*/nonslop")
 
 
 @dataclass(frozen=True)
@@ -1041,35 +1087,347 @@ def idle_mentions(command: str, simples: list, text_only: bool, deadline: float)
     pass text on, or when `cat` writes the body to a text file that nothing else in it uses; else
     those that are a path (NONSLOP_PATH). None beside a shell or xargs, in a body the shell itself expands,
     or with a line continuation, which could move where a body starts."""
-    if "\\\n" in command or not text_only and any(
-            s.prog in SH.SHELLS | {"source", ".", "eval"} or from_xargs(s) for s in simples):
+    if "\\\n" in command or not text_only and runs_text(simples):
         return 0
     count = 0
     for body, quoted in SH.heredocs(command, deadline):
         if not quoted and re.search(r"\$\(|`", body):
             continue
-        written = [(s, target) for s in simples if s.prog == "cat" and body in s.heredocs
-                   for target in slop.write_targets(s, SH)]
-        idle = text_only or bool(written) and all(
-            target.endswith((".md", ".txt")) and not SH.used_again(target, writer, simples, deadline)
-            for writer, target in written)
+        idle = text_only or stored_text(body, simples, deadline)
         count += len((NONSLOP if idle else NONSLOP_PATH).findall(dequoted(body)))
     return count
 
 
-def plain_mentions(argv: list[str], command: str, lone: bool) -> int:
+def runs_text(simples: list) -> bool:
+    """Whether a shell, a sourced file or xargs is among the programs: it may run any text."""
+    return any(s.prog in SH.SHELLS | {"source", ".", "eval"} or from_xargs(s) for s in simples)
+
+
+def stored_text(body: str, simples: list, deadline: float) -> bool:
+    """Whether `cat` writes the heredoc `body` to a text file that no other part of the command uses."""
+    written = [(s, target) for s in simples if s.prog == "cat" and body in s.heredocs
+               for target in slop.write_targets(s, SH)]
+    return bool(written) and all(target.endswith((".md", ".txt")) and not SH.used_again(target, writer, simples, deadline)
+                                 for writer, target in written)
+
+
+def text_program(code: str) -> ast.Module | None:
+    """The Python program `code` when it can only read, change and write text: every module, builtin and
+    attribute it names is a known one, and it imports before it does anything, so it cannot start a
+    program nor load one it wrote. None for any other, also one that will not parse."""
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return None
+    imports, called = [], False
+    for node in tree.body:
+        if isinstance(node, (ast.Import, ast.ImportFrom)) and not called:
+            imports.append(node)
+        called = called or any(isinstance(one, ast.Call) for one in ast.walk(node))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            known = node in imports and all(alias.name in TEXT_MODULES for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            known = (node in imports and node.module in TEXT_MODULES and not node.level
+                     and all(alias.name in TEXT_ATTRIBUTES for alias in node.names))
+        elif isinstance(node, ast.Attribute):
+            known = node.attr in TEXT_ATTRIBUTES
+        elif isinstance(node, ast.Name):
+            known = node.id in TEXT_BUILTINS or not (node.id.startswith("__") or hasattr(builtins, node.id))
+        else:
+            known = not isinstance(node, ast.MatchClass)  # which reads attributes by name
+        if not known:
+            return None
+    return tree
+
+
+def literal_paths(tree: ast.Module) -> list[tuple[str, bool]] | None:
+    """The files a text_program opens, removes or makes, each with whether it may change it. None when one
+    of them is not made of strings written out in the program, or a function that takes a file is used
+    as a value."""
+    if any(isinstance(node, ast.ImportFrom) and node.module in ("os", "os.path") or isinstance(node, ast.Import) and any(
+            alias.asname for alias in node.names) for node in ast.walk(tree)):
+        return None
+    values, stored = bindings(tree)
+    if stored & {"os", "Path", "pathlib", "open"}:
+        return None
+    called = {id(node.func): node for node in ast.walk(tree) if isinstance(node, ast.Call)}
+    bases = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
+    found = []
+    for node in ast.walk(tree):
+        call, whole = called.get(id(node)), []
+        if isinstance(node, ast.Name) and node.id in ("os", "pathlib", "Path", "open"):
+            if call is None and (node.id not in ("os", "pathlib") or id(node) not in bases):
+                return None
+            if node.id != "open":
+                continue
+            options = {k.arg: k.value for k in call.keywords}
+            mode = call.args[1] if len(call.args) > 1 else options.get("mode", ast.Constant("r"))
+            if not call.args or set(options) - {"mode", "encoding", "newline", "errors"}:
+                return None
+            reads = isinstance(mode, ast.Constant) and mode.value in ("r", "rb", "rt")
+            whole = [(call.args[0], not reads)]
+        elif isinstance(node, ast.Attribute) and node.attr in FILE_ATTRIBUTES:
+            if call is None or isinstance(node.value, ast.Attribute) and node.value.attr == "Path":
+                return None
+            if isinstance(node.value, ast.Name) and node.value.id == "os":
+                whole = [(arg, True) for arg in call.args[:2 if node.attr == "replace" else 1]]
+            elif node.attr == "replace" and len(call.args) == 1:
+                whole = [(node.value, True), (call.args[0], True)]
+            elif node.attr not in ("replace", "remove", "copy") or node.attr == "copy" and call.args:
+                whole = [(node.value, not node.attr.startswith("read"))]
+        for one, writes in whole:
+            if (texts := text_values(one, values)) is None:
+                return None
+            found += [(text, writes) for text in texts]
+    return found
+
+
+def bindings(tree: ast.Module) -> tuple[dict[str, list[ast.expr | None]], set[str]]:
+    """What each name in a program may hold: every expression any part of it assigns to the name, whatever
+    the scope, with None for one that cannot be told. And the names it assigns."""
+    values: dict[str, list[ast.expr | None]] = {}
+    told = set()
+
+    def bind(target: ast.expr, value: ast.expr | None) -> None:
+        if isinstance(target, ast.Name):
+            told.add(id(target))
+            values.setdefault(target.id, []).append(value)
+        elif isinstance(target, (ast.Tuple, ast.List)) and isinstance(value, (ast.Tuple, ast.List)) and (
+                len(target.elts) == len(value.elts)
+                and not any(isinstance(one, ast.Starred) for one in target.elts + value.elts)):
+            for one, part in zip(target.elts, value.elts, strict=True):
+                bind(one, part)
+
+    calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)]
+    direct = {id(call.func) for call in calls}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                bind(target, node.value)
+        elif isinstance(node, (ast.For, ast.comprehension)) and isinstance(node.iter, (ast.Tuple, ast.List)):
+            for one in node.iter.elts:
+                bind(node.target, one)
+        elif isinstance(node, ast.FunctionDef):
+            spec, names = node.args, [arg.arg for arg in node.args.args]
+            used = [call for call in calls if isinstance(call.func, ast.Name) and call.func.id == node.name]
+            loose = any(isinstance(one, ast.Name) and one.id == node.name and id(one) not in direct for one in ast.walk(tree))
+            plain = not (loose or spec.posonlyargs or spec.kwonlyargs or node.decorator_list or any(
+                isinstance(arg, ast.Starred) for call in used for arg in call.args) or any(
+                word.arg is None for call in used for word in call.keywords))
+            for default, name in zip(reversed(spec.defaults), reversed(names), strict=False):
+                values.setdefault(name, []).append(default)
+            for call in used if plain else []:
+                for name, given in [*zip(names, call.args, strict=False), *((w.arg, w.value) for w in call.keywords)]:
+                    values.setdefault(name, []).append(given)
+            for arg in ast.walk(spec):
+                if isinstance(arg, ast.arg) and not (plain and arg.arg in names):
+                    values.setdefault(arg.arg, []).append(None)
+        elif isinstance(node, ast.Lambda):
+            for arg in ast.walk(node.args):
+                if isinstance(arg, ast.arg):
+                    values.setdefault(arg.arg, []).append(None)
+        for name in (getattr(node, "name", None), getattr(node, "asname", None), getattr(node, "rest", None)):
+            if isinstance(name, str):  # a function, a class, an exception, an import, a pattern
+                values.setdefault(name, []).append(None)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and id(node) not in told:
+            values.setdefault(node.id, []).append(None)
+    return values, set(values)
+
+
+def text_values(node: ast.expr, values: dict[str, list[ast.expr | None]], depth: int = 0) -> set[str] | None:
+    """Every string or path the expression may be, when it is put together from strings written out in the
+    program; else None."""
+    def product(parts: list[ast.expr], join: Callable[..., str]) -> set[str] | None:
+        told = [text_values(part, values, depth + 1) for part in parts]
+        if None in told or math.prod(map(len, told)) > MAX_BRACES:
+            return None
+        return {join(*chosen) for chosen in itertools.product(*told)}
+
+    if depth > 12:
+        return None
+    if isinstance(node, ast.Constant):
+        return {node.value} if isinstance(node.value, str) else None
+    if isinstance(node, ast.Name) and values.get(node.id):
+        found = [text_values(one, values, depth + 1) if one else None for one in values[node.id]]
+        return None if None in found else set().union(*found)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Div)):
+        return product([node.left, node.right], os.path.join if isinstance(node.op, ast.Div) else str.__add__)
+    if isinstance(node, ast.JoinedStr):
+        return product([part.value if isinstance(part, ast.FormattedValue) else part for part in node.values],
+                       lambda *parts: "".join(parts)) if not any(
+            isinstance(part, ast.FormattedValue) and (part.format_spec or part.conversion != -1) for part in node.values) else None
+    if isinstance(node, ast.Call) and node.args and not node.keywords and ast.unparse(node.func) in (
+            "Path", "pathlib.Path", "os.path.join"):
+        return product(node.args, os.path.join)
+    return None
+
+
+def settled_variables(command: str, simples: list) -> dict[str, str]:
+    """The variables `command` sets once, to a word written out, in a statement of their own that always
+    runs before the first use: `S=/tmp/x; rm -f $S/a.log`. Any other sight of the name, or a program that
+    can set a variable it does not spell, leaves it out."""
+    if any(s.prog in ("eval", "source", ".", "alias", "command", "builtin") or s.prog in SETS_NAMED and any(
+            word.startswith("$") for word in s.argv[1:]) for s in simples):
+        return {}
+    tokens, _ = SH._lex(command)
+    found: dict[str, str] = {}
+    depth, before = 0, ""
+    for segment, after in segments(tokens):
+        first = segment[0][1] if segment else ""
+        if first.rsplit("/", 1)[-1] in SETTERS or first in SH.KEYWORDS | SH.HEADS or after == ")" and not depth:
+            break  # what follows may run twice, or not at all
+        for kind, word in segment if not depth and before in ("", ";", "\n") and after in (";", "\n", "&&") else []:
+            name, _, value = word.partition("=")
+            if kind != "w" or not SH.ASSIGN.match(word):
+                break
+            spelled = re.compile(rf"(?<!\$)(?<!\$\{{)\b{name}\b|\$\{{{name}\b(?!\}})")
+            uses = [use.start() for use in re.finditer(rf"\$\{{?{name}\b", command)]
+            if (len(segment) == 1 and OWN_VARIABLE.fullmatch(name) and SETTLED_VALUE.fullmatch(value)
+                    and len(spelled.findall(command)) == 1 and uses and command.index(word.partition("=")[0] + "=") < uses[0]
+                    and re.search(rf"(?<![^\s;]){name}=([\"']?){re.escape(value)}\1(?=[ \t]*(?:[;\n]|&&))", command)):
+                found[name] = value
+        depth += (after == "(") - (after == ")")
+        before = after
+    return found
+
+
+def quoted_code(simple, command: str) -> str | None:
+    """The code of a `python3 -c '<code>'` that the shell passes on as written."""
+    code = simple.argv[2] if simple.argv[1:2] == ["-c"] and len(simple.argv) > 2 else None
+    return code if code and (f"'{code}'" in command or f'"{code}"' in command and not re.search(r"[$`\\]", code)) else None
+
+
+def inert_call(simple, command: str) -> bool:
+    """Whether a simple command, not Python, starts no other program and runs nothing it is given."""
+    words, prog = simple.argv, simple.prog
+    if not prog:
+        return not any(words)  # an assignment, or a keyword alone
+    if words[0] != prog:
+        return is_cli_call(words, command)
+    if prog == "for":
+        return bool(OWN_VARIABLE.fullmatch("".join(words[1:2])))
+    if prog in INERT or prog in SEARCHERS or reads_only(words) or is_cli_call(words, command):
+        return True
+    if prog == "sort":
+        return not any(w.startswith("--c") for w in words)
+    if prog == "sed":
+        script = 2 if words[1:2] and words[1] in ("-n", "-i", "-E") else 1
+        return (script < len(words) and not any(w.startswith("-") for w in words[script:])
+                and all(map(SED_EDIT.fullmatch, re.split(r"(?<=[pd]);|\n", words[script]))))
+    if prog == "awk":
+        args = words[3:] if words[1:2] == ["-F"] else words[2:] if words[1:2] and words[1].startswith("-F") else words[1:]
+        return bool(args) and not args[0].startswith("-") and not AWK_RUNS.search(args[0])
+    if prog == "export":
+        return all(OWN_VARIABLE.fullmatch(w.partition("=")[0]) for w in words[1:])
+    if prog == "gh":
+        return tuple(words[1:3]) in INERT_GH
+    args = words[3:] if words[1:2] == ["-C"] else words[1:]
+    if prog != "git" or args[:1] == [] or args[0] not in INERT_GIT:
+        return False
+    options = [w for w in args[1:] if w.startswith("-") and not (args[0] == "push" and w == "-u")]
+    texts = messages(words, command)
+    return all(map(INERT_GIT_OPTION.fullmatch, options)) and not any(
+        re.search(r"[$`{*?\[]|::", w) for w in args if w not in texts)
+
+
+def is_cli_call(words: list[str], command: str) -> bool:
+    """`nonslop <subcommand> ...`, also as `python3 <path>/cli/nonslop ...`, with the subcommand written out
+    and nonslop in no other word. What follows may be an expansion."""
+    call = words[1:] if words[:1] in (["python"], ["python3"]) else words
+    calls = len(re.findall(NONSLOP.pattern + r"[\"']?(?=[ \t<>])", command))
+    return (len(call) > 1 and bool(NONSLOP_PROG.fullmatch(call[0])) and re.fullmatch(r"[a-z][a-z-]*", call[1]) is not None
+            and call[1] != "heavy" and not any(NONSLOP.search(dequoted(w)) for w in call[1:])
+            and calls == len(LITERAL_CALL.findall(command)))
+
+
+def without_bodies(command: str) -> str:
+    """`command` without the text of its quoted heredocs."""
+    for body, quoted in SH.heredocs(command, float("inf")):
+        command = command.replace(body, "") if quoted else command
+    return command
+
+
+def runs_only_known(command: str, simples: list) -> bool:
+    """Whether every program in `command` is one that starts no other: a reader, a file command, a plain
+    nonslop call, or a Python program written out in it that only edits text (text_program). Then nothing
+    in it runs what it names, puts together or writes."""
+    docs = {body for body, quoted in SH.heredocs(command, float("inf")) if quoted}
+    shell = without_bodies(command)
+    if re.search(r"\\\n|\$'|\$\([^()]*\$\([^()]*(\$\(|`)", shell):  # the parser may read these otherwise than the shell
+        return False
+    written: dict[str, str] = {}  # files `cat` wrote from a heredoc and nothing has touched since
+    laid: list[str] = []  # where the parts before this one wrote, or the program that did
+    wrote = False  # a Python program may have written a module that a later one would load
+    for simple in simples:
+        words = simple.argv
+        if any(map(RUN_LATER.search, laid)):
+            return False
+        if not (all(map(OWN_VARIABLE.fullmatch, simple.env))
+                and all(w in SH.KEYWORDS or INERT_PREFIX.fullmatch(w) for w in simple.prefix)):
+            return False
+        targets = slop.write_targets(simple, SH)
+        if any(Path(target).name.split(".")[0] in sys.stdlib_module_names for target in targets if target.endswith(".py")):
+            return False
+        laid += targets
+        if words[:1] not in (["python"], ["python3"]) or is_cli_call(words, command):
+            if not inert_call(simple, command):
+                return False
+            moved = simple.prog in ("cd", "pushd", "popd")
+            written = {path: body for path, body in written.items() if path not in targets and not (
+                moved and not path.startswith(("/", "$"))
+                or "$" in path and (simple.env or simple.prog in ("for", "export")))}
+            if words == ["cat"] and len(simple.heredocs) == 1 and simple.heredocs[0] in docs and ">>" not in shell:
+                written.update(dict.fromkeys(targets, simple.heredocs[0]))
+            continue
+        if wrote:
+            return False
+        if words[1:3] in (["-m", "py_compile"], ["-m", "compileall"], ["-m", "json.tool"]):
+            continue
+        fed = simple.heredocs[0] if len(simple.heredocs) == 1 and simple.heredocs[0] in docs else None
+        code = (fed if words[1:2] in ([], ["-"]) else quoted_code(simple, command) if words[1] == "-c"
+                else written.get(words[1]))
+        if code is None or not text_program(code):
+            return False
+        wrote, written = True, {}
+        laid.append(code)
+    return True
+
+
+def names_only(words: list[str]) -> bool:
+    """A call that takes `nonslop` as the name of a directory or a file it reads: every word that holds it is
+    a path, and the call prints nothing of its own making and writes no file under another name but a copy
+    of that directory."""
+    named = [word for word in words[1:] if NONSLOP.search(word)]
+    if file_call(words):
+        return all("/" in word for word in named)
+    if words[:2] == ["git", "clone"]:
+        options = [word for word in words[2:] if word.startswith("-")]
+        return set(options) <= {"-q", "--quiet", "--shared", "--no-local", "--local"} and all(
+            map(NONSLOP_DIRECTORY.fullmatch, named))
+    return words[0] in ("cp", "mkdir") and all(map(NONSLOP_DIRECTORY.fullmatch, named)) or reads_only(words)
+
+
+def plain_mentions(argv: list[str], command: str, lone: bool, shown: bool = False) -> int:
     """The `nonslop` words in one top-level command that may stand: all of them in a plain call
     (`nonslop ...`, `cli/nonslop ...`, `python3 <path>/cli/nonslop ...` with literal words) or a search;
     and, when the command is this one call alone and sets nothing (`lone`), those in a message (see
-    messages) or in path arguments of a file_call."""
+    messages) or in path arguments of a file_call. When what it prints only goes to the terminal (`shown`)
+    and the command holds no `slice`, also those in names_only and in a call with an expansion after the
+    subcommand (is_cli_call)."""
     words = [dequoted(word) for word in argv]
     prog = words[1:2] if words[:1] in (["python"], ["python3"]) else words[:1]
     plain = bool(prog) and bool(NONSLOP_PROG.fullmatch(prog[0])) and not any(NOT_LITERAL.search(w) for w in words)
     named = sum(len(NONSLOP.findall(word)) for word in words)
     if plain or (words and (words[0].rsplit("/", 1)[-1] in SEARCHERS or slop.prints_lines(SH.Simple(words)))):
         return named
+    if shown and is_cli_call(words, command):
+        return named
     if any(re.search(r"[$`]", word) for word in argv):
         return 0
+    if shown and words and names_only(words):
+        return named
     if (lone and not SH.HEREDOC.search(command)
             and sum(len(NONSLOP.findall(dequoted(value))) for value in messages(argv, command)) == named):
         return named
@@ -1153,7 +1511,8 @@ def hidden_nonslop(command: str, idle: int) -> str | None:
     if named <= 0:
         return None
     tokens, subs = SH._lex(command)
-    if subs:
+    unsliced = "slice" not in dequoted(command)
+    if subs and not unsliced or named_word(subs):
         return named_word(subs) or "nonslop"
     groups, argv, target = [], [], False
     for kind, word in [*tokens, ("o", "\n")]:
@@ -1178,7 +1537,8 @@ def hidden_nonslop(command: str, idle: int) -> str | None:
         own = [dequoted(w) for w in groups[0] if w not in values]
         lone = not (any(w in SETTERS or "GIT_" in w or GIT_RUNS.fullmatch(w) for w in own)
                     or SH.ASSIGN.match(groups[0][0]))
-    plain = [plain_mentions(argv, command, lone) for argv in groups]
+    shown = [unsliced and not writes and not piped for words, writes, piped in command_groups(tokens) if words]
+    plain = [plain_mentions(argv, command, lone, one) for argv, one in zip(groups, shown, strict=True)]
     if named <= sum(plain):
         return None
     # the first group with a mention not counted; else it is in a redirection target or a comment
@@ -1886,7 +2246,7 @@ class Guard:
             if isinstance(removed, str):
                 return removed, "", False
         else:
-            removed, what = removed_paths(simple), "removing"
+            removed, what = self.removed(simple), "removing"
             if simple.prog == "find" and removed and any(a in ("-L", "-H", "-follow") for a in simple.argv[1:]):
                 return "`find -L`/`-H`/`-follow` with a deleting action follows symlinks", "", False
         if not removed:
@@ -2509,12 +2869,16 @@ class Guard:
                         "Push its branch first.")
         return None
 
+    def removed(self, simple) -> list[str]:
+        """removed_paths with each settled variable filled in (settled_variables)."""
+        return [raw if isinstance(raw, SH.Expanded) else expanded(raw, self.settled) for raw in removed_paths(simple)]
+
     def hidden_removal_reason(self, simple) -> str | None:
         """A removal whose operands this hook cannot see (fed by xargs, or a variable), in a command that
         names .claude/worktrees: refused while any worktree there holds unsaved work."""
         if simple.prog not in REMOVERS or not any(".claude/worktrees" in text for text in self.texts):
             return None
-        if not from_xargs(simple) and not any("$" in raw for raw in removed_paths(simple)):
+        if not from_xargs(simple) and not any("$" in raw for raw in self.removed(simple)):
             return None
         trees = worktrees_under(str((self.main or self.top) / ".claude" / "worktrees"), self.cwd)
         # `cd .../.claude/worktrees/wt && find . | xargs rm`: the only mention is the cd into the worktree
@@ -3052,14 +3416,17 @@ class Guard:
         # a relative path is read from where the hook runs, unless the command moves
         moves = any({"cd", "pushd", "popd"} & set(s.argv) for s in simples)
         start = None if moves else self.start
-        if hit := (self.heredoc_secret(docs, text_only, start if self.one_script else None)
-                   or (not text_only and self.heredoc_write(docs))):
+        self.settled = settled_variables(command, simples) if "=" in command and not scripts else {}
+        opened = functools.partial(self.opened_files, command, simples)
+        if hit := (self.heredoc_secret(docs, text_only, start if self.one_script else None, opened)
+                   or (not text_only and self.heredoc_write(docs, opened))):
             return hit
         self.literal = quoted_globs(self.texts)
         if self.config.get("guard", {}).get("secret_read", True) and (
                 hit := assigned_secret(self.texts, start) or substituted_secret(self.texts)):
             return "secret-read", self.secret_message(hit)
-        if self.subagent and (word := hidden_nonslop(command, idle)) and not data_only(command):
+        if self.subagent and (word := hidden_nonslop(command, idle)) and not (
+                data_only(command) or "slice" not in dequoted(command) and runs_only_known(command, simples)):
             return "slice-guard", (f"`{word}` is not a plain nonslop call. Run nonslop as its own plain command (`nonslop status`, "
                                    "`python3 cli/nonslop slice verify claude/x`) with literal words: not through "
                                    "xargs, a shell, `eval`, a substitution, a variable or another program, and not "
@@ -3097,26 +3464,49 @@ class Guard:
             return True
         return self.subagent and bool(calls) and any(SETS_VARIABLE.search(text) for text in bare)
 
-    def heredoc_secret(self, docs: list[tuple[str, bool]], text_only: bool,
-                       base: Path | None) -> tuple[str, str] | None:
+    def opened_files(self, command: str, simples: list, body: str, quoted: bool) -> list[tuple[str, bool]] | None:
+        """The files the heredoc `body` opens, each with whether it may change it, when that can be told: none
+        for text stored in a file nothing else uses, and those a text_program spells (literal_paths), in a
+        command that runs nothing it wrote. Any other name in the body is then only text."""
+        if re.search(r"\\\n|\$\(|`", without_bodies(command)) or not quoted and re.search(r"\$\(|`", body):
+            return None
+        if not runs_text(simples) and stored_text(body, simples, self.deadline):
+            return []
+        if not quoted or not runs_only_known(command, simples) or (tree := text_program(body)) is None:
+            return None
+        return literal_paths(tree)
+
+    def heredoc_secret(self, docs: list[tuple[str, bool]], text_only: bool, base: Path | None,
+                       opened: Callable) -> tuple[str, str] | None:
         """A heredoc body that names a secret file, in a command where something may read it: an
         interpreter or shell, or any program not known to only pass text on. An unquoted body that
-        runs substitutions is read by the shell itself."""
+        runs substitutions is read by the shell itself. Where the files a body opens can be told
+        (opened_files), only those count."""
         if not self.config.get("guard", {}).get("secret_read", True):
             return None
         for body, quoted in docs:
             hit = body_secret(body, base)
             if hit and (not text_only or (not quoted and ("$(" in body or "`" in body))):
-                return "secret-read", self.secret_message(hit)
+                files = opened(body, quoted)
+                if files is not None:
+                    hit = next((name for name, _ in files if is_secret(name)), None)
+                if hit:
+                    return "secret-read", self.secret_message(hit)
         return None
 
-    def heredoc_write(self, docs: list[tuple[str, bool]]) -> tuple[str, str] | None:
-        """A heredoc body with code that writes, naming a path no edit may touch (nonslop's state)."""
-        for body, _ in docs:
-            if slop.CODE_WRITES.search(body):
-                for name in re.findall(r"[\w./@~${}-]+", body):
-                    if "/" in name and (reason := self.path_reason(name)):
-                        return "path-guard", reason
+    def heredoc_write(self, docs: list[tuple[str, bool]], opened: Callable) -> tuple[str, str] | None:
+        """A heredoc body with code that writes, naming a path no edit may touch (nonslop's state). Where the
+        files it opens can be told (opened_files), only those it may change count."""
+        for body, quoted in docs:
+            if not slop.CODE_WRITES.search(body):
+                continue
+            names = [name for name in re.findall(r"[\w./@~${}-]+", body) if "/" in name]
+            if hit := next(filter(self.path_reason, names), None):
+                files = opened(body, quoted)
+                if files is not None:
+                    hit = next((name for name, writes in files if writes and self.path_reason(name)), None)
+                if hit:
+                    return "path-guard", self.path_reason(hit)
         return None
 
     @staticmethod
@@ -3305,7 +3695,7 @@ class Guard:
         call = SH.git_call(simple)
         if call and (reason := self.git_reason(call, simple)):
             return "destructive-git", reason
-        for raw in removed_paths(simple):
+        for raw in self.removed(simple):
             trees = worktrees_under(raw, self.cwd)
             if simple.prog == "find":  # deleting files in the worktree it runs in does not remove that worktree
                 trees = [t for t in trees if not inside(self.cwd.resolve(), t)]
