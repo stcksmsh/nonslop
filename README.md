@@ -26,8 +26,8 @@ Agents commit and push by themselves. A builder pushes its branch and opens the 
 
 The gates are a check on an agent that takes shortcuts, not a sandbox. The line they draw: a single obvious step that changes a gate file, skips a test or adds a suppression stays refused; a chain that first builds a helper (module, alias, symlink, filter program) and then triggers it is out of scope.
 
-- Stopped: editing a lint config, with the edit tools or a shell command; adding a skip to a test.
-- Not stopped: writing a helper module that is then imported and changes the gate file; an agent that deliberately attacks the gates.
+- Stopped: editing a lint config with the edit tools, or with a shell command that names the file as a write target; adding one of the listed skip markers to a test with the Write or Edit tool.
+- Not stopped: writing a helper module that is then imported and changes the gate file; a script that edits the file through another program or a library call (`subprocess.run(['sed', '-i', ..., 'ruff.toml'])`, `fileinput`); a script run through Bash that rewrites a test file to disable a test (the Write and Edit tools check test files for removed or weakened tests; Bash scripts are not checked that way yet); an agent that deliberately attacks the gates.
 
 ## What it changes about Claude
 

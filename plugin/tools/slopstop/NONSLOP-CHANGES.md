@@ -660,6 +660,8 @@ These three forms are all that is newly allowed. Two gaps are older and stay: a 
 calls `subprocess.run([...])`, with no word in it that visibly writes, and `sed -i ... -e'w ruff.toml' a.py`, a script
 glued to `-e`. Neither is refused.
 
+Known gap: a heredoc that rewrites a test file to disable a test by renaming it, or by a marker not in the list, is not refused for that, and neither is a script that edits a gate file through `fileinput`.
+
 Not about commands:
 
 - `picks_ruff_codes` also looks above the project, as ruff does.
