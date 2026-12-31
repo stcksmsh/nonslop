@@ -1,5 +1,5 @@
 """Commands the guard refused although they only mention nonslop, or a word that looks like a secret file,
-each beside the neighbours that do run a reserved subcommand or read a secret, which stay refused.
+beside neighbours that run a reserved subcommand or name a secret file, which the guard refuses.
 Run: python3 tests/test_guard_false_refusals.py"""
 import sys
 from pathlib import Path
@@ -32,20 +32,29 @@ ALLOWED = (
     "rg -n nonslop src && python3 check.py",
     "python3 check.py # the nonslop checks",
     "# nonslop checks\npython3 check.py",
-    "cat > src/b.py <<'E'\n\"\"\"Imports nothing from nonslop.\"\"\"\nE",
-    "cat > src/b.py <<'E'\n\"\"\"Imports nothing from nonslop.\"\"\"\nE\npython3 src/b.py",
     "python3 - <<'E'\nprint('nonslop: x')\nE",
     f"python3 - <<'E'\np = '{CLI}'\nprint(len(open(p).read()))\nE",
     "cat >> notes.py <<'E'\n# nonslop reads this\nE\npython3 check.py",
     # a word that only looks like a secret file
-    "python3 - <<'E'\ns = 'self.key'\nE",
-    "node -e \"console.log(x['item.key'])\"",
-    "python3 -c \"print('row.key')\"",
-    "cd src && python3 -c 'x = row.key'",
     "cd src && python3 - <<'E'\nx = row.key\nE",
-    "cat > src/a.js <<'E'\nit('reads e.key', f)\nE\nnode --check src/a.js",
-    "python3 - <<'E'\nfor e in d:\n    print(e.key)\nE\npython3 check.py",
+    "cd src && python3 - <<'E'\nfor item in d:\n    print('a', item.key , \"b\")\nE",
+    "cd src && python3 <<'E'\n# it's the property\ny = self.key\nE",
+    "python3 -c 'for e in d: x = e.key' > scratch/out.txt",
+    "node -e 'const x = item.key' > scratch/out.txt",
     "grep -rn foo locales",
+)
+
+# allowed before this file was added too: kept so a later change to these rules does not refuse them
+UNCHANGED = (
+    "cat > src/b.py <<'E'\n\"\"\"Imports nothing from nonslop.\"\"\"\nE",
+    "cat > src/b.py <<'E'\n\"\"\"Imports nothing from nonslop.\"\"\"\nE\npython3 src/b.py",
+    "cd src && python3 -c 'x = row.key'",
+    "python3 - <<'E'\nfor e in d:\n    print(e.key)\nE\npython3 check.py",
+    "python3 -c 'for e in d: print(e.key)'",
+    "node -e 'console.log(item.key)'",
+    "grep -n \"e.key\" src/",
+    "rg 'x\\.key' src",
+    "git grep -n 'e.key' src",
 )
 
 REFUSED = (
@@ -107,6 +116,22 @@ REFUSED = (
     "bash -c 'cat e.key'",
     "bash <<'E'\nless e.key\nE",
     "grep -rn foo secrets",
+    # a name in quotes is a file's, whatever stands before it
+    "python3 -c \"import os; print(open(os.path.join('certs', 'e.key')).read())\"",
+    "python3 -c \"print(open('certs/' + 'e.key').read())\"",
+    "cd certs && python3 - <<'E'\nimport shutil\nshutil.copy('e.key', '/tmp/a')\nE",
+    "python3 -c \"print(open('x.key').read())\"",
+    "python3 - <<'E'\ns = 'self.key'\nE",
+    "python3 -c \"print('row.key')\"",
+    "node -e \"console.log(x['item.key'])\"",
+    "node -e \"s.replace(/'/g, ''); fs.readFileSync('x.key')\" > scratch/out.txt",
+    # code in a language that also quotes without a quote character, and text that is not python's program
+    "perl -e 'open F, q( e.key ); print <F>' > scratch/out.txt",
+    "cat > src/a.js <<'E'\nit('reads e.key', f)\nE\nnode --check src/a.js",
+    "ssh host <<'E'\nhead e.key\nE",
+    "docker exec -i web sh <<'E'\nhead e.key\nE",
+    "cd certs && python3 read.py <<'E'\ne.key\nE",
+    "python3 - <<'E'\nprint(1)\nE\nssh host <<'E'\nhead e.key\nE",
 )
 
 
@@ -115,11 +140,12 @@ def body(work: Path) -> None:
     (repo / "plugin" / "cli").mkdir(parents=True)
     (repo / CLI).write_text("# the CLI\n", encoding="utf-8")
     (repo / "k.key").write_text("x\n", encoding="utf-8")  # a file with the name of a property
-    for folder, name in (("locales", "credentials_en.json"), ("secrets", "credentials.json")):
+    for folder, name in (("locales", "credentials_en.json"), ("secrets", "credentials.json"), ("certs", "e.key")):
         (repo / folder).mkdir()
         (repo / folder / name).write_text("{}\n", encoding="utf-8")
     counts = []
-    for label, commands, refused in (("allowed", ALLOWED, False), ("refused", REFUSED, True)):
+    for label, commands, refused in (("allowed", ALLOWED, False), ("unchanged", UNCHANGED, False),
+                                     ("refused", REFUSED, True)):
         good = 0
         for command in commands:
             out = t.guard(repo, "Bash", {"command": command}, "a1")

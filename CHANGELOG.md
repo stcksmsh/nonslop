@@ -15,9 +15,9 @@ The guard refuses fewer harmless shell commands, for two causes.
 
 A subagent's command that only mentions nonslop. The guard still looks for the name in the whole command, and now also lets it stand in: a lookup (`which`, `type`, `command -v`, `pgrep`), an `rg` search, `sed -n` with a script that only prints lines, a path given to `python3 -m py_compile` or `git add`, and `git clone` of a local folder by its absolute path, each also in a list of commands that holds no shell, `xargs`, variable setting or redirection to a file and pipes only into programs that print; a plain nonslop call after `timeout <n>`; a comment in a command without quotes or expansions; and a quoted heredoc that holds no word that starts a process, when the command nowhere says `slice`. A name in a commit message or an `echo` that is one part of a longer command keeps the old verdict.
 
-A word that only looks like a secret file. In code given to an interpreter, `.key` after a usual variable name (`e.key`, `item.key`, `self.key`) is read as a property, unless a file of that name is in the directory or the word is given straight to a call such as `open(`. A recursive search no longer stops at a translation file such as `credentials_en.json`.
+A word that only looks like a secret file. In a quoted heredoc that is python's program, and in code given to `python3 -c` or to `node`, `deno` or `bun` with `-e`, the guard now looks at where a word such as `e.key`, `item.key` or `self.key` stands: outside every string it is read as a property, unless a file of that name is in the directory. Inside quotes, or beside one, it is judged as a file name as before, and so is such a word in the heredoc of another program (`ssh`, `docker exec`, `cat > file`). A recursive search no longer stops at a translation file such as `credentials_en.json`.
 
-Known gap: code that puts such a name in a variable first (`p = 'e.key'`) and opens it is not looked for, unless the file is in the directory the command starts in.
+Known gap: the guard looks for names written out in the command. Code that reaches a key file through a variable, such as a name put together from parts or taken from a directory listing, is not looked for.
 
 ## 0.2.127
 

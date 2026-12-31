@@ -111,9 +111,10 @@ PUBLIC_PEM = re.compile(rb" (?:(?:X509 |TRUSTED )?CERTIFICATE|(?:NEW )?CERTIFICA
                         rb"|PGP PUBLIC KEY BLOCK)-----[ \t]*")
 PEM_ENDS = (".pem", ".key")
 PEM_MAX = 1 << 20
-# `e.key` in code: a property of a variable with a usual name; and what stands before it when it is a file read
-CODE_KEY = re.compile(r"(?<![\w./~-])(?:[a-z]|self|this|item|row|obj|event|entry|node|props|args)(\.key)(?![\w./-])")
-OPENS_NEXT = re.compile(r"(?:(?:open|Path|File|read\w*|load\w*)\(\s*(?:\w+=)?\w?['\"]?|\bcat\s+)$", re.IGNORECASE)
+# `e.key` in code: a property of a variable with a usual name; beside a quote it may be the end of a string
+CODE_KEY = re.compile(r"""(?<![\w./~'"`-])(?:[a-z]|self|this|item|row|obj|event|entry|node|props|args)(\.key)(?![\w./'"`-])""")
+# the inline code read that way; perl, php and ruby are not, as their `q(...)` or `%q(...)` quotes a name without a quote
+CODE_OPTION = re.compile(r"python(3(\.\d+)?)? -c|(node|deno|bun) -e")
 # a translation file such as `credentials_en.json`, met by a recursive search
 TRANSLATION = re.compile(r"credentials[_-](?:en|de|fr|es|it|pt|nl|pl|sv|ru|tr|ja|ko|zh)(?:[_-][A-Za-z]{2})?\.json")
 # cleared for a Bash call that can change files (only_reads): its public files are then judged by name
@@ -950,9 +951,13 @@ def interpreter_secret(args: list[str], base: Path | None = None, quoted: bool =
 
 
 def without_code_keys(code: str, here: Path) -> str:
-    """`code` with `.key` dropped from each CODE_KEY that is no file in `here` and is not opened on the spot."""
-    return CODE_KEY.sub(lambda m: m[0] if (here / m[0]).exists() or OPENS_NEXT.search(code[:m.start()][-20:])
-                        else m[0].removesuffix(m[1]), code)
+    """`code` with `.key` dropped from each CODE_KEY that stands in no string and is no file in `here`."""
+    parts, at = [], 0
+    for start, end in [*string_spans(code), (len(code), len(code))]:
+        parts += [CODE_KEY.sub(lambda m: m[0] if (here / m[0]).exists() else m[0].removesuffix(m[1]), code[at:start]),
+                  code[start:end]]
+        at = end
+    return "".join(parts)
 
 
 def body_secret(body: str, base: Path | None = None) -> str | None:
@@ -963,8 +968,12 @@ def body_secret(body: str, base: Path | None = None) -> str | None:
 
 
 def string_literals(code: str) -> list[str]:
-    """The strings in source code; only a backtick or triple-quoted one runs over lines. An unterminated
-    one opens none, and a later quote it holds may still open one. In linear time: a quote of the same
+    return [code[start:end] for start, end in string_spans(code)]
+
+
+def string_spans(code: str) -> list[tuple[int, int]]:
+    """Where the inside of each string in source code starts and ends. Only a backtick or triple-quoted one
+    runs over lines. An unterminated one opens none, and a later quote it holds may still open one. In linear time: a quote of the same
     kind before the end of an unterminated string is an escaped one, so it opens none either."""
     found, dead, at = [], dict.fromkeys(STRING_INSIDE, 0), 0
     while opening := STRING_OPEN.search(code, at):
@@ -979,7 +988,7 @@ def string_literals(code: str) -> list[str]:
         elif (end := code.find(quote, at)) < 0:
             at = opening.start() + (2 if len(quote) == 3 else 1)  # `""` is an empty string
             continue
-        found.append(code[at:end])
+        found.append((at, end))
         at = end + len(quote)
     return found
 
@@ -3114,8 +3123,10 @@ class Guard:
         # a relative path is read from where the hook runs, unless the command moves
         moves = any({"cd", "pushd", "popd"} & set(s.argv) for s in simples)
         start = None if moves else self.start
-        code = docs if any(s.prog in SH.SHELLS or from_xargs(s) for s in simples) else [
-            (without_code_keys(body, self.start), quoted) for body, quoted in docs]
+        # a quoted body is read as code only when it is the program of python and the input of nothing else
+        fed = {body: [s.argv for s in simples if body in s.heredocs] for body, quoted in docs if quoted}
+        code = [(without_code_keys(body, self.start) if fed.get(body) and all(argv in slop.PY_ARGV for argv in fed[body])
+                 else body, quoted) for body, quoted in docs]
         if hit := (self.heredoc_secret(code, text_only, start if self.one_script else None)
                    or (not text_only and self.heredoc_write(docs))):
             return hit
@@ -3407,10 +3418,8 @@ class Guard:
                     "enter the conversation. `gh auth status` shows who is logged in without it.")
         if reason := self.recursive_reason(simple):
             return reason
-        args = simple.argv[1:]
-        if INTERPRETER.fullmatch(simple.prog) and simple.prog not in SH.SHELLS:
-            args = [without_code_keys(a, self.cwd) if before in ("-c", "-e") else a
-                    for before, a in zip(["", *args], args, strict=False)]
+        args = [without_code_keys(word, self.cwd) if CODE_OPTION.fullmatch(f"{simple.prog} {before}") else word
+                for before, word in itertools.pairwise(simple.argv)]
         if (INTERPRETER.fullmatch(simple.prog) or SH.shell_argv(simple)) and (
                 hit := interpreter_secret(args, base if self.one_script else None)):
             return self.secret_message(hit)
