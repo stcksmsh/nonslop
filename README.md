@@ -16,11 +16,18 @@ How the pieces fit: [docs/reference/workflow.md](docs/reference/workflow.md). A 
 
 ## Enforced and asked
 
-Hooks enforce these, whatever the model says: the guard's denials above, the slop checks on edits and at finish, a slice's finish checks (scope, clean tree, pushed, pull request, gates) and the merge guard (verify, review, CI, as `[merge]` sets them). A finish check that keeps failing lets the agent go after a few tries and records the slice as `released`, not done. The guard protects against slips and is no sandbox ([SECURITY.md](SECURITY.md)).
+Hooks check these, without relying on the model to follow a rule: the guard's denials above, the slop checks on edits and at finish, a slice's finish checks (scope, clean tree, pushed, pull request, gates) and the merge guard (verify, review, CI, as `[merge]` sets them). A finish check that keeps failing lets the agent go after a few tries and records the slice as `released`, not done. The guard protects against slips and is no sandbox ([SECURITY.md](SECURITY.md)).
 
 These are only asked of the model, in rules and prompts: that the coordinator implements nothing beyond a few small edits, that a report states only results the agent saw, that a slice makes no unasked changes inside its scope, that product and taste decisions come to you, and that merges wait for your word under `[merge] coordinator = "ask"`. The rules reach main sessions, builders and reviewers; other subagent types get none, though the guard still applies to them.
 
 Agents commit and push by themselves. A builder pushes its branch and opens the pull request without asking, and under the default `[merge] coordinator = "auto"` the coordinator merges.
+
+## What the gates stop, and what they do not
+
+The gates are a check on an agent that takes shortcuts, not a sandbox. The line they draw: they aim at a single obvious step that changes a gate file, skips a test or adds a suppression, and the known gaps are listed below; a chain that first builds a helper (module, alias, symlink, filter program) and then triggers it is out of scope.
+
+- Checked: the hooks look for edits to a lint config made with the edit tools or with the usual shell forms (redirect, `cp`, `mv`, `rm`, `sed -i` on the file), and for skip markers such as `@pytest.mark.skip`, `it.skip`, `t.Skip(` and similar markers the hook knows, added to a test with the Write or Edit tool. The checks are not exhaustive.
+- Not stopped, for example: writing a helper module that is then imported and changes the gate file; a script that edits the file through another program or a library call (`subprocess.run(['sed', '-i', ..., 'ruff.toml'])`, `fileinput`), or `sed -i -e'w ruff.toml' a.py`; a Bash command or script that adds a skip or suppression to a file without naming a gate file, or that disables a test some other way (the Write and Edit tools are checked for the removed or weakened test patterns the hook knows; Bash scripts are not checked that way yet); an agent that deliberately attacks the gates.
 
 ## What it changes about Claude
 
