@@ -20,7 +20,7 @@ The verdicts are one reader's judgement of the reason against the command. The f
 
 ## Causes, by real occurrences
 
-Share is of all 5611 Bash calls, over all occurrences of the cause. F/D/C = false, doubtful, correct. The fixes are proposals; none was written or tested. The minimal inputs were asked as written (`minimal.py`, with `ruff.toml` for the gate file in 3 and 7), except 11 and `--check` on an existing patch, which are in `claims2.txt` and the live refusals. Cause 4 also needs a worktree with unsaved or unpushed work.
+Share is of all 5611 Bash calls, over all occurrences of the cause. F/D/C = false, doubtful, correct. The fixes are proposals; none was written or tested. The minimal inputs were asked as written (by a script that is not included, with `ruff.toml` for the gate file in 3 and 7), except 11 and `--check` on an existing patch, which come from `claims2.py` and the live refusals. Cause 4 also needs a worktree with unsaved or unpushed work.
 
 | # | Cause | Count (F/D/C) | Share | Minimal input | Where | Smallest fix | Must stay refused |
 |---|---|---|---|---|---|---|---|
@@ -33,7 +33,7 @@ Share is of all 5611 Bash calls, over all occurrences of the cause. F/D/C = fals
 | 7 | A `sed -i` expression, or a variable, taken as a write target beside a gate name | 5 (3/2/0) | 0.09% | `sed -i 's/^x$/y/' a.py; cat .nonslop.toml` | S:2794-2795 (adds all arguments), message S:3139 | Leave out the expression: the first operand, or the value of `-e` | `sed -i s/a/b/ .nonslop.toml`; `sed -i s/a/b/ $F` |
 | 8 | Writing a gate file of a throwaway project outside the repository | 4 (2/2/0) | 0.07% | `cat > /tmp/p/.nonslop.toml <<'E'` … | S:3145 | Do not protect a target outside the project root and all its worktrees | The same write inside the project, or through a symlink into it |
 | 9 | Suppression added with Write | 3 (0/0/3) | 0.05% | (correct: real `# noqa`, `# type: ignore`) | S:3235 | None | Real suppressions |
-| 10 | `git add .` in a repository made in the session's scratchpad | 3 (2/1/0) | 0.05% | `git init /tmp/s/r && cd /tmp/s/r && git add .` | G:2144, `throwaway` G:2169 | `throwaway` accepts only the project's scratch directory; accept a repository outside the project too | `git add .` in the project or a worktree |
+| 10 | `git add .` in a repository made in the session's temporary directory | 3 (2/1/0) | 0.05% | `git init /tmp/s/r && cd /tmp/s/r && git add .` | G:2144, `throwaway` G:2169 | `throwaway` accepts only the project's scratch directory; accept a repository outside the project too | `git add .` in the project or a worktree |
 | 11 | `rm`/`mv` with a glob or a variable while a symlink exists anywhere in the project | 3 (3/0/0) | 0.05% | `S=/tmp/x; rm -f $S/*.log` with `.venv/lib64` present | G:1901, `reach`/`project_link` G:1955 | Resolve literal assignments, then look for links only under the glob's literal parent | `rm -rf .venv/lib64/*`; `rm -r $UNKNOWN/*` |
 | 12 | `git apply --check` of a patch that touches a gate | 2 (2/0/0) | 0.04% | `git apply --check p.patch` | S:3041 `patch_reason` | Return early for `--check`, `--stat`, `--numstat`, `patch --dry-run` | `git apply p.patch`; `--check` together with `--apply` |
 | 13 | A patch the hook cannot read | 2 (0/2/0) | 0.04% | `git apply missing.patch` | S:3063 | As 12 for `--check` | A real apply |
@@ -98,4 +98,4 @@ Numbers are the index `n` in `ref.pkl`.
 - The replay runs with `CLAUDE_CODE_REMOTE=true`, so a gate write is denied where a local session would be asked.
 - The replay does not reproduce the files and branches of each moment. A call allowed in the replay may have been refused with the right file present.
 
-Scripts and raw results are beside this file: `replay.py`, `summary.py`, `latest.py`, `claims.py`, `claims2.py`, `claims.txt`, `claims2.txt`. The `.pkl` files hold unredacted transcript input; delete them when done.
+Beside this file are the scripts `replay.py`, `summary.py`, `claims.py` and `claims2.py`. The other scripts, the raw results and the `.pkl` inputs (unredacted transcript text) are not included.

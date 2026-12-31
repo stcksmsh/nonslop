@@ -1,7 +1,7 @@
 # The slop checks stop refusing harmless edits and commands
 
 ## Task
-A replay of 6,528 real commands found 192 false refusals. About 35 come from the slop pre hook, nearly all from one cause: a python heredoc that writes an ordinary file while its text mentions a gate file (32). The owner: "remove false positives". Fix the slop-side causes so the harmless forms run, while real gate edits, skips and suppressions stay refused. Also close the four minors accepted at the review of #232.
+A replay of 6,528 real commands found 192 false refusals. About 35 come from the slop pre hook, nearly all from one cause: a python heredoc that writes an ordinary file while its text mentions a gate file (32). Fix the slop-side causes so the harmless forms run, while real gate edits, skips and suppressions stay refused. Also close the four minors accepted at the review of #232.
 
 ## Branch
 claude/slop-false-refusals, from origin/main

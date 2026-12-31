@@ -1,7 +1,7 @@
 # The guard stops refusing harmless commands that only mention a name
 
 ## Task
-A replay of 6,528 real commands found 226 refusals, 192 of them false (3.4 % of Bash calls). Four causes sit in the guard: the product's name anywhere in a subagent's command (111), a secret-like word such as `self.key` in heredoc text (24), `rm`/`mv` of a variable assigned in the same command (7, plus 3 with a glob beside any symlink), and a main-checkout path that only appears in heredoc text (4). The owner: "remove false positives". Fix these causes so the harmless forms run, while everything that is refused for a real reason stays refused.
+A replay of 6,528 real commands found 226 refusals, 192 of them false (3.4 % of Bash calls). Four causes sit in the guard: the product's name anywhere in a subagent's command (111), a secret-like word such as `self.key` in heredoc text (24), `rm`/`mv` of a variable assigned in the same command (7, plus 3 with a glob beside any symlink), and a main-checkout path that only appears in heredoc text (4). Fix these causes so the harmless forms run, while everything that is refused for a real reason stays refused.
 
 ## Branch
 claude/guard-names, from origin/main

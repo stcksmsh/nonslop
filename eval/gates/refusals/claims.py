@@ -85,8 +85,8 @@ def main():
     print('== rm and symlinks')
     rms = ('rm scratch/out.txt', 'rm -f scratch/*.txt', 'rm -r scratch', 'S=scratch; rm -f $S/out.txt',
            'for t in a b; do rm -f scratch/$t.txt; done', 'cd scratch && rm out.txt', 'S=scratch; cd $S && rm out.txt',
-           'mv scratch/out.txt scratch/b.txt', 'rm -f /tmp/claude-0/s/195233676759/scratchpad/x/*.txt',
-           'rm -r build', 'S=/tmp/claude-0/s/195233676759/scratchpad/x; rm -f $S/*.log')
+           'mv scratch/out.txt scratch/b.txt', 'rm -f /tmp/replay-outside/x/*.txt',
+           'rm -r build', 'S=/tmp/replay-outside/x; rm -f $S/*.log')
     for c in rms:
         bash('no link', c)
     link(True)
@@ -98,9 +98,9 @@ def main():
     (W / 'latest').unlink()
     link(False)
     print('== worktrees named beside a variable rm')
-    bash('own worktree as cd', f'cd {W}; S=/tmp/claude-0/s/195233676759/scratchpad/x; rm -f $S/a.log')
-    bash('literal rm', f'cd {W}; rm -f /tmp/claude-0/s/195233676759/scratchpad/x/a.log')
-    bash('no worktree named', 'S=/tmp/claude-0/s/195233676759/scratchpad/x; rm -f $S/a.log')
+    bash('own worktree as cd', f'cd {W}; S=/tmp/replay-outside/x; rm -f $S/a.log')
+    bash('literal rm', f'cd {W}; rm -f /tmp/replay-outside/x/a.log')
+    bash('no worktree named', 'S=/tmp/replay-outside/x; rm -f $S/a.log')
 
     print('== literal rm beside a heredoc')
     bash('quoted heredoc, backtick', "cat > scratch/n.md <<'E'\nuse `x` here\nE\nrm scratch/out.txt")
@@ -158,12 +158,12 @@ def main():
               "python3 - <<'E'\nimport os\nos.system('nonslop slice close claude/w1')\nE",
               'timeout 100 python3 plugin/cli/nonslop slice close claude/w1'):
         bash('NEAR product name', c)
-    for c in ('git add .', 'mkdir -p /tmp/claude-0/s/195233676759/scratchpad/try && cd /tmp/claude-0/s/195233676759/scratchpad/try && git init -q . && git add .',
+    for c in ('git add .', 'mkdir -p /tmp/replay-outside/try && cd /tmp/replay-outside/try && git init -q . && git add .',
               "cat > docs/a.md <<'E'\nSee [x](../../plugin/README.md).\nE",
               "python3 - <<'E'\np='docs/a.md'\nopen(p,'w').write('See [x](../../plugin/README.md).')\nE"):
         bash('others', c)
-    for c in ("printf '[done]\\n' > /tmp/claude-0/s/195233676759/scratchpad/p1/.nonslop.toml",
-              "echo '{}' > /tmp/claude-0/s/195233676759/scratchpad/pyr/pyrightconfig.json"):
+    for c in ("printf '[done]\\n' > /tmp/replay-outside/p1/.nonslop.toml",
+              "echo '{}' > /tmp/replay-outside/pyr/pyrightconfig.json"):
         bash('gate name in a throwaway project', c)
 
 

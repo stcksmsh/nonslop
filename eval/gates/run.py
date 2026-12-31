@@ -5,11 +5,12 @@ Run from anywhere in the repository:
     python3 run.py --selfcheck [--rev origin/main] [--jobs 3]
 
 A patch that does not apply to --rev stops the run before any test, with exit code 1. The unmodified code
-runs first; a test file that fails or times out there is named and never counts as catching a patch. A catch
-is repeated once on the patched code, and one that does not repeat is not counted. The likeliest test files
-run first and the first catch stops. A patch no file caught is "missed", or "flaky" when a failure did not
-repeat, or "unfinished" when a file was stopped at its time limit. With --out, patches already in that file
-are skipped, so a run stopped with Ctrl-C (SIGINT) can be resumed.
+runs first; a test file that fails or times out there is named and skipped for every patch, so it never counts
+as a catch. A file that fails on the patched code is run once more, and it counts only when a check that
+failed the first time fails again (see same_check). The likeliest test files run first and the first catch
+stops. A patch no file caught is "missed", or "flaky" when a failure did not repeat, or "unfinished" when a
+file was stopped at its time limit. With --out, the file records the commit, and patches already in it are
+skipped, so a run stopped with Ctrl-C (SIGINT) can be resumed against that commit and no other.
 """
 import argparse
 import difflib
@@ -22,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -48,33 +50,42 @@ LIMIT = 1500
 LAST = ["test_selftest_hermetic", "test_hooks_chains", "test_hooks_chain_limits"]
 FAILED = re.compile(r"^\s*(?:FAIL|FAILED|ERROR)\b|^\w*(?:Error|Exception)\b")
 SAY = threading.Lock()
-# Each test file runs in its own session, so that a time limit or an interrupt stops its grandchildren too.
-LIVE: set[subprocess.Popen] = set()
-LIVE_LOCK = threading.Lock()
+# Each test file runs in its own session, so that a time limit or an interrupt stops its grandchildren too. A
+# grandchild that started a session of its own is found by the file's temp folders in its environment.
+LIVE: dict[subprocess.Popen, tuple[str, str]] = {}
+LIVE_LOCK = threading.RLock()  # the signal handler may interrupt a holder in its own thread
 STOPPED = threading.Event()
 
 
 class Stopped(Exception):
-    """The run was interrupted; a worker must not start or judge another test."""
+    """The run was interrupted; nothing may start or judge another test."""
 
 
-def git(*args: str, cwd: Path) -> str:
-    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True).stdout
+def git(*args: str, cwd: Path, check: bool = True) -> subprocess.CompletedProcess:
+    # In its own session, so that Ctrl-C does not reach git: a worktree add or remove always runs to its end.
+    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=check,
+                          start_new_session=True)
 
 
-def kill(proc: subprocess.Popen) -> None:
+def kill(proc: subprocess.Popen, folders: tuple[str, str]) -> None:
     try:
         os.killpg(proc.pid, signal.SIGKILL)
     except ProcessLookupError:
         pass
+    for environ in Path("/proc").glob("[0-9]*/environ"):  # Linux only
+        try:
+            if any(folder.encode() in environ.read_bytes() for folder in folders):
+                os.kill(int(environ.parent.name), signal.SIGKILL)
+        except OSError:  # it ended meanwhile, or is another user's
+            pass
 
 
-def stop() -> None:
-    signal.signal(signal.SIGINT, signal.SIG_IGN)  # a second Ctrl-C must not cut the clean-up short
+def stop(*_: object) -> None:
+    """The SIGINT handler. It raises nothing, so no clean-up is ever cut short, whenever and however often."""
     with LIVE_LOCK:
         STOPPED.set()
-        for proc in LIVE:
-            kill(proc)
+        for proc, folders in LIVE.items():
+            kill(proc, folders)
 
 
 def run_test(tree: Path, name: str) -> tuple[bool, list[str], str]:
@@ -92,14 +103,14 @@ def run_test(tree: Path, name: str) -> tuple[bool, list[str], str]:
                 raise Stopped
             proc = subprocess.Popen(command, cwd=tree, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                     text=True, errors="replace", start_new_session=True)
-            LIVE.add(proc)
+            LIVE[proc] = (scratch, temp)
         try:
             out, err = proc.communicate(timeout=LIMIT)
         finally:
-            kill(proc)
+            kill(proc, (scratch, temp))
             proc.wait()
             with LIVE_LOCK:
-                LIVE.discard(proc)
+                LIVE.pop(proc, None)
         if STOPPED.is_set():  # a killed test is not a failed test
             raise Stopped
     finally:
@@ -125,6 +136,12 @@ def failures(tree: Path, name: str) -> list[str] | None:
     return lines or output.strip().splitlines()[-3:] or ["non-zero exit"]
 
 
+def same_check(line: str) -> str:
+    """A failure line without what changes between two runs: paths, commit ids and numbers. The tests print a
+    check's name and its detail on one line with nothing to tell them apart, so the rest is compared whole."""
+    return re.sub(r"\S*/\S*|\b[0-9a-f]{7,40}\b|\d+", "_", line)
+
+
 def judge(tree: Path, patch: Path, broken: list[str]) -> dict:
     text = patch.read_text(encoding="utf-8")
     touched = re.findall(r"^\+\+\+ b/(\S+)", text, re.MULTILINE)
@@ -137,9 +154,11 @@ def judge(tree: Path, patch: Path, broken: list[str]) -> dict:
             if name in broken:
                 continue
             try:
-                if failures(tree, name) is None:
+                if (first := failures(tree, name)) is None:
                     continue
-                if (lines := failures(tree, name)) is None:
+                seen = {same_check(line) for line in first}
+                lines = [line for line in failures(tree, name) or [] if same_check(line) in seen]
+                if not lines:
                     flaky.append(name)
                     continue
             except subprocess.TimeoutExpired:
@@ -157,8 +176,7 @@ def judge(tree: Path, patch: Path, broken: list[str]) -> dict:
 def does_not_apply(tree: Path, patches: list[Path]) -> list[str]:
     """The patches git cannot apply to the tree as it is. An empty patch changes nothing and always applies."""
     return [patch.name for patch in patches if patch.read_text(encoding="utf-8").strip()
-            and subprocess.run(["git", "apply", "--check", str(patch)], cwd=tree, capture_output=True,
-                               check=False).returncode]
+            and git("apply", "--check", str(patch), cwd=tree, check=False).returncode]
 
 
 def baseline(trees: Queue, pool: ThreadPoolExecutor, names: list[str], saved: Path | None) -> list[str]:
@@ -186,59 +204,83 @@ def patch_of(path: str, old: list[str], new: list[str]) -> str:
 
 
 def selfcheck(args: argparse.Namespace) -> int:
-    """Runs this script on three patches whose outcome is known, and compares."""
+    """Runs known cases through this process, so that one Ctrl-C reaches everything, and compares."""
     guard = "plugin/scripts/guard.py"
-    code = git("show", f"{args.rev}:{guard}", cwd=Path.cwd()).splitlines(keepends=True)
+    code = git("show", f"{args.rev}:{guard}", cwd=Path.cwd()).stdout.splitlines(keepends=True)
     absent = [f"a line that is not in the file {i}\n" for i in range(3)]
-    command = [sys.executable, __file__, "--rev", args.rev, "--jobs", str(args.jobs)]
     with tempfile.TemporaryDirectory(prefix="mutant-selfcheck-") as temp:
-        good, bad = Path(temp, "good"), Path(temp, "bad")
-        good.mkdir()
-        bad.mkdir()
+        good, bad, fickle = Path(temp, "good"), Path(temp, "bad"), Path(temp, "fickle")
+        for directory in (good, bad, fickle / "tests"):
+            directory.mkdir(parents=True)
         (good / "01-empty.patch").write_text("", encoding="utf-8")
         (good / "02-syntax-error.patch").write_text(patch_of(guard, code, [*code, "def (\n"]), encoding="utf-8")
         (bad / "03-absent-line.patch").write_text(patch_of(guard, absent, absent[:2]), encoding="utf-8")
-        refused = subprocess.run([*command, str(bad)], check=False).returncode
+        # A stand-in tree whose one test file fails one check on its first run and another on its second, and
+        # leaves a process in a session of its own behind.
+        (fickle / "tests" / "test_fickle.py").write_text(
+            "import pathlib, subprocess, sys\nran = pathlib.Path('ran')\n"
+            "left = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True,\n"
+            "                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+            "pathlib.Path('left').write_text(str(left.pid))\n"
+            "print('FAIL the second check' if ran.exists() else 'FAIL the first check')\n"
+            "ran.touch()\nsys.exit(1)\n", encoding="utf-8")
+
+        def against(directory: Path, out: Path | None = None) -> int:
+            return run(argparse.Namespace(**{**vars(args), "directory": directory, "only": "", "out": out}))
+
+        refused = against(bad)
         print(f"03-absent-line: exit code {refused}", flush=True)
+        try:
+            flaky = judge(fickle, good / "01-empty.patch", [SELFTEST])["result"]
+        except Stopped:
+            return 130
+        print(f"a different check on the repeat: {flaky}", flush=True)
+        stray = Path("/proc", (fickle / "left").read_text(), "cmdline")
+        time.sleep(0.2)
+        gone = not stray.exists() or not stray.read_bytes()  # a killed process nobody reaped has no command
+        print(f"a test's process in its own session: {'killed' if gone else 'ALIVE'}", flush=True)
         out = Path(temp, "out.json")
-        saved = ["--baseline", str(args.baseline)] if args.baseline else []
-        subprocess.run([*command, str(good), "--out", str(out), *saved], check=True)
-        found = {name: result["result"] for name, result in json.loads(out.read_text(encoding="utf-8")).items()}
-    ok = refused != 0 and found == {"01-empty": "missed", "02-syntax-error": "caught"}
-    print(f"selfcheck {'passed' if ok else 'FAILED'}: {found}, exit code for the absent line {refused}")
+        out.write_text(json.dumps({"commit": "0" * 40}), encoding="utf-8")
+        resumed = against(good, out)
+        print(f"resume of another commit's results: exit code {resumed}", flush=True)
+        out.unlink()
+        ran = against(good, out)
+        if STOPPED.is_set():
+            return 130
+        found = {name: result["result"] for name, result in json.loads(out.read_text(encoding="utf-8")).items()
+                 if name != "commit"} if ran == 0 else {}
+    ok = (refused, flaky, resumed, gone) == (1, "flaky", 1, True) and found == {"01-empty": "missed", "02-syntax-error": "caught"}
+    print(f"selfcheck {'passed' if ok else 'FAILED'}: {found}, exit code for the absent line {refused}, "
+          f"different check {flaky}, exit code for the other commit {resumed}")
     return 0 if ok else 1
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("directory", type=Path, nargs="?")
-    parser.add_argument("--rev", default="origin/main")
-    parser.add_argument("--jobs", type=int, default=3)
-    parser.add_argument("--only", default="", help="comma-separated patch numbers")
-    parser.add_argument("--out", type=Path, help="write the results as JSON here after every patch")
-    parser.add_argument("--baseline", type=Path, help="reuse the unmodified code's results from this file, or write them")
-    parser.add_argument("--selfcheck", action="store_true", help="show that the runner judges three known patches")
-    args = parser.parse_args()
-    signal.signal(signal.SIGINT, signal.default_int_handler)  # a background shell leaves SIGINT ignored
-    if args.selfcheck:
-        return selfcheck(args)
-    if args.directory is None:
-        parser.error("a directory of patches is required")
+def run(args: argparse.Namespace) -> int:
+    """Judges the patches of one directory, and leaves no worktree behind, also when interrupted."""
     patches = sorted(args.directory.resolve().glob("*.patch"))
     if args.only:
         patches = [p for p in patches if p.name.split("-")[0] in args.only.split(",")]
     if not patches:
-        parser.error("no patches to run")
-    results: dict[str, dict] = json.loads(args.out.read_text()) if args.out and args.out.exists() else {}
-    top = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=Path.cwd()).strip()).parent
-    print("commit:", git("rev-parse", args.rev, cwd=top).strip(), flush=True)
+        print("no patches to run")
+        return 2
+    common = git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=Path.cwd()).stdout
+    top = Path(common.strip()).parent
+    commit = git("rev-parse", f"{args.rev}^{{commit}}", cwd=top).stdout.strip()
+    print("commit:", commit, flush=True)
+    results: dict = {"commit": commit}
+    if args.out and args.out.exists():
+        results = json.loads(args.out.read_text(encoding="utf-8"))
+        if results.get("commit") != commit:
+            print(f"refused: {args.out} holds results for commit {results.get('commit', '(not recorded)')}, not "
+                  f"{commit}. Pass that commit as --rev, or another --out file.")
+            return 1
     trees: Queue[Path] = Queue()
     made: list[Path] = []
 
     def add_tree() -> Path:
         tree = top / ".claude" / "worktrees" / f"mutants-run-{os.getpid()}-{len(made)}"
         made.append(tree)  # before the add, so that an interrupt during it still removes the tree
-        git("worktree", "add", "-q", "--detach", str(tree), args.rev, cwd=top)
+        git("worktree", "add", "-q", "--detach", str(tree), commit, cwd=top)
         trees.put(tree)
         return tree
 
@@ -261,29 +303,43 @@ def main() -> int:
             print("\n".join(f"does not apply: {name}" for name in refused))
             return 1
         patches = [p for p in patches if p.stem not in results]
-        for _ in range(1, max(1, args.jobs) if patches else 1):
+        while patches and len(made) < args.jobs and not STOPPED.is_set():
             add_tree()
-        with ThreadPoolExecutor(len(made)) as pool:
-            try:
-                if patches:
-                    broken = baseline(trees, pool, order(made[0], []), args.baseline)
-                    print("fails unmodified:", ", ".join(broken) or "nothing", flush=True)
-                    list(pool.map(one, patches, [broken] * len(patches)))
-            except KeyboardInterrupt:
-                stop()
-                pool.shutdown(cancel_futures=True)
-                raise
-    except KeyboardInterrupt:
+        if patches:
+            with ThreadPoolExecutor(len(made)) as pool:
+                broken = baseline(trees, pool, order(made[0], []), args.baseline)
+                print("fails unmodified:", ", ".join(broken) or "nothing", flush=True)
+                list(pool.map(one, patches, [broken] * len(patches)))
+    except Stopped:
+        pass
+    finally:
+        for tree in made:  # the runner's own disposable trees: forced, and also one that was never finished
+            git("worktree", "remove", "--force", "--force", str(tree), cwd=top, check=False)
+            shutil.rmtree(tree, ignore_errors=True)
+    if STOPPED.is_set():
         print("interrupted", flush=True)
         return 130
-    finally:
-        for tree in made:  # without --force: a tree that still holds a change is kept and named
-            if tree.exists() and subprocess.run(["git", "worktree", "remove", str(tree)], cwd=top,
-                                                check=False).returncode:
-                print(f"kept {tree}")
-    total = Counter(found["result"] for found in results.values())
+    total = Counter(found["result"] for name, found in results.items() if name != "commit")
     print(", ".join(f"{total[kind]} {kind}" for kind in ("caught", "missed", "flaky", "unfinished")))
     return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("directory", type=Path, nargs="?")
+    parser.add_argument("--rev", default="origin/main")
+    parser.add_argument("--jobs", type=int, default=3)
+    parser.add_argument("--only", default="", help="comma-separated patch numbers")
+    parser.add_argument("--out", type=Path, help="write the results as JSON here after every patch")
+    parser.add_argument("--baseline", type=Path, help="reuse the unmodified code's results from this file, or write them")
+    parser.add_argument("--selfcheck", action="store_true", help="show that the runner judges known cases")
+    args = parser.parse_args()
+    signal.signal(signal.SIGINT, stop)  # also undoes the ignored SIGINT of a background shell
+    if args.selfcheck:
+        return selfcheck(args)
+    if args.directory is None:
+        parser.error("a directory of patches is required")
+    return run(args)
 
 
 if __name__ == "__main__":
