@@ -612,3 +612,14 @@ match of each window per file. Both were quadratic in the length of the file. Th
 `selftest.py`: `advice_checks`, each kind of advice beside a twin that is still reported. `README.md`: which advice is
 shown and which ruff codes are checked. nonslop's `tests/test_checks_rules.py` compares the blocking findings with 0.2.124,
 and checks that each finding that stops the agent passes `advice.py` unchanged.
+
+## 2026-12-31: messages that were silent or pointed nowhere
+
+`slop.py`, texts only; no finding, severity, exit code or hook decision changes.
+
+- `check` prints one line when `ast-grep` is not installed and a changed file is in a language its rules cover
+  (`astgrep_missing_notice`), naming the blocking rules that did not run. With `--json` the line goes to stderr.
+- The `suppression-added` refusal names `[slop] allow_suppress` in the project config as the owner's way to allow one.
+- `doctor` names `install.sh` and `README.md` by their path in this copy of the tool.
+
+nonslop's `tests/test_first_use_texts.py` covers all three.
