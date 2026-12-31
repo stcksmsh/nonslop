@@ -6,7 +6,6 @@ import json
 import subprocess
 import sys
 import tarfile
-import time
 from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
@@ -168,7 +167,7 @@ def functions(n: int, code: str) -> str:
 
 
 def linear(work: Path) -> None:
-    """Twice the input may take about twice the work. Where the work is in Python it is counted, not timed."""
+    """Twice the input may take about twice the work. The work is counted, not timed: a shared CI runner's speed varies."""
     def documented(n: int) -> int:
         lines = functions(n, "    return rows").splitlines()
         return lines_run(lambda: semantic.semantic_checks("a.py", "python", dict(enumerate(lines, 1)), lines,
@@ -183,23 +182,19 @@ def linear(work: Path) -> None:
         added = {"a.py": set(range(1, text.count("\n") + 1))}
         return lines_run(lambda: semantic.clone_checks(root, added, ["a.py"], {}, root / "cache"))
 
-    def one_line_added(n: int) -> float:
-        """Processor time, which other programs change little, of the full check of a JavaScript file."""
+    def one_line_added(n: int) -> int:
+        """The full check of a JavaScript file."""
         text = "".join(f"function part{i}(rows) {{\n  const kept{i} = rows.filter((r) => r.age < {i} && r.name !== 'x{i}');\n"
                        f"  return kept{i}.map((r) => r.id + {i});\n}}\n" for i in range(n // 4))
         root = repository(work / f"js{n}", {"big.js": text},
                           {"big.js": text.replace("  return kept7.", "  rows.sort();\n  return kept7.", 1)})
-        times = []
-        for _ in range(3):
-            start = time.process_time()
-            slop.run_checks(root, slop.collect_diff(root, "base", "HEAD"), slop.load_config(root), fast=False)
-            times.append(time.process_time() - start)
-        return min(times)
+        return lines_run(lambda: slop.run_checks(root, slop.collect_diff(root, "base", "HEAD"), slop.load_config(root),
+                                                 fast=False))
 
     for name, cost, n in (("functions with a docstring", documented, 200), ("functions that are alike", alike, 60),
                           ("lines of JavaScript around one added line", one_line_added, 12000)):
         one, two = cost(n), cost(2 * n)
-        check(f"twice the {name} take about twice the work", 0 < two < 2.8 * one, f"{one}, then {two}")
+        check(f"twice the {name} take about twice the work ({one}, then {two} lines run)", 0 < two < 2.8 * one)
 
 
 def body(work: Path) -> None:
