@@ -28,7 +28,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import tokenize
 import warnings
 from collections import Counter
 from dataclasses import dataclass, field, asdict, replace
@@ -447,9 +446,6 @@ BARE_MARK = re.compile(r"^\s*(?:" + BARE_WORDS + r")(?!_|\s*=)")
 # Some are also ordinary names (a model's fit method, a Skip method): they skip a test only as a statement
 # of a JS/TS test file, or in a Go test file.
 FOCUS = re.compile(r"[xf](it|describe|context)\(|it\.only\(")
-# `fit(points) {` defines a method and `fit(points);` fits a model: a focused test has a name and a callback.
-FIT_METHOD = r"fit\((?:[\w$\s,:?.\[\]]*\)\s*(?::\s*[\w$.<>\[\]]+\s*)?\{|\s*[\w$][\w$.]*\s*\)\s*(?:;|$))"
-GO_SKIP_COUNT = re.compile(r"t\.Skip\(\s*\d\w*\s*\)")  # a reader's method: skip two tokens
 JS_LANGS = {"javascript", "typescript", "tsx"}
 JS_TEST = re.compile(r"(\.(test|spec|cy)|Spec)\.[cm]?[jt]sx?$|(^|/)cypress/.*\.[cm]?[jt]sx?$")
 # Test files that `is_test_path` and `JS_TEST` do not name: type tests, RSpec and Minitest, JUnit.
@@ -1315,14 +1311,14 @@ def acts(m: re.Match, code: str, line: str, path: str, lang: str | None) -> bool
             return lang in FAMILY_LANGS[family] and in_test_file(path)
     if FOCUS.match(code, m.start()):
         before = code[:m.start()].rstrip()
-        return (lang in JS_LANGS and in_test_file(path) and not re.match(FIT_METHOD, code[m.start():])
+        return (lang in JS_LANGS and in_test_file(path)
                 and (not before or before[-1] in ";{})" or before.endswith(("*/", "else"))))
     if DIRECTIVE.match(mark):
         before = code[:m.start()]
         # where one line does not tell comment from code, `code` is the line: no comment may open before it
         return not before.strip() or (code == line and code_part(before, lang) == before)
     if mark.startswith("t.Skip"):
-        return lang == "go" and is_test_path(path) and not GO_SKIP_COUNT.match(code, m.start())
+        return lang == "go" and is_test_path(path)
     if MEMBER_MARK.match(code, m.start()):
         before = code[:m.start()]
         return not before.endswith(".") or before.endswith("test.") or in_test_file(path)
@@ -1374,72 +1370,6 @@ def without_conditional_skips(lines: list[str], path: str, lang: str | None) -> 
         return lines
     direct = opening_skips([split_line(t, lang)[0] for t in lines])
     return [t if n in direct else NODE_SKIP.sub("t.maybe(", t) for n, t in enumerate(lines)]
-
-# Patterns that few hook calls need stay text, which costs no compile when the hook starts.
-# Comments and strings, with the ones that may span lines as `lines`. `unsure` is what may open something else: a
-# quote or comment that is never closed and, in JS, a regex literal, a tag or code inside a template.
-GO_TEXT = r"""(?s)//[^\n]*|/\*.*?\*/|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|(?P<lines>`[^`]*`)|(?P<unsure>['"`]|/\*)"""
-JS_TEXT = (r"""(?s)//[^\n]*|/\*.*?\*/|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*\""""
-           r"""|(?P<lines>`(?:\\.|\$\{[^{}`'"/\n]*\}|\$(?!\{)|[^`\\$])*`)|(?P<unsure>['"`/])""")
-
-def heredoc_lines(lines: list[str]) -> set[int]:
-    """Indexes of the heredoc lines of a shell script, without a body that runs commands (`$(`). None are
-    returned when the end of one cannot be told, or when hundreds of them take too long."""
-    import shellcmd as SH
-    out, n, deadline = set(), 0, time.monotonic() + 2
-    while n < len(lines):
-        if time.monotonic() > deadline:
-            return set()
-        opens = [m for m in SH.HEREDOC.finditer(lines[n])
-                 if SH.heredoc_operator("\n".join([*lines[:n], lines[n][:m.start()]]))]
-        n += 1
-        for m in opens:
-            word = re.fullmatch(r"(['\"]?)([\w.-]+)\1", m[2])
-            if word is None:
-                return set()
-            ends = (i for i in range(n, len(lines)) if (lines[i].lstrip("\t") if m[1] else lines[i]) == word[2])
-            if (end := next(ends, None)) is None:
-                return set()
-            if word[1] or not any("$(" in t or "`" in t for t in lines[n:end]):
-                out.update(range(n, end))
-            n = end + 1
-    return out
-
-def string_lines(lines: list[str], lang: str | None) -> set[int]:
-    """Indexes of the lines of a whole file that lie inside a string of several lines, between the line that
-    opens it and the one that closes it. Empty when the file cannot be read for certain. A Python line with a comment
-    marker is left out: flake8, coverage and mypy look for theirs in every line, also in one inside a string."""
-    spans: list[tuple[int, int]] = []
-    if lang == "bash":
-        import shellcmd as SH
-        try:
-            return heredoc_lines(lines)
-        except SH.OutOfTime:
-            return set()
-    if lang == "python":
-        try:
-            for token in tokenize.generate_tokens(iter([t + "\n" for t in lines]).__next__):
-                # before Python 3.12 an f-string is one token too, with code in it
-                if token.type == tokenize.STRING and "f" not in token.string[:2].lower():
-                    spans.append((token.start[0], token.end[0] - 1))
-        except (tokenize.TokenError, SyntaxError):
-            return set()
-    elif lang == "go" or lang in JS_LANGS:
-        text = "\n".join(lines)
-        row = at = 0
-        for m in re.finditer(GO_TEXT if lang == "go" else JS_TEXT, text):
-            if m["unsure"]:
-                return set()
-            if m["lines"]:
-                row, at = row + text.count("\n", at, m.start()), m.start()
-                spans.append((row + 1, row + m["lines"].count("\n")))
-    return {n for first, last in spans for n in range(first, last)
-            if not (COMMENT_MARK.search(lines[n]) if lang == "python" else "${" in lines[n])}
-
-def outside_strings(acted: list[str], lines: list[str], lang: str | None) -> list[str]:
-    """`acted`, made from the whole file `lines`, with what stands inside a string of several lines emptied."""
-    inside = string_lines(lines, lang)
-    return ["" if n in inside else t for n, t in enumerate(acted)]
 
 def has_skip(line: str, path: str, lang: str | None) -> bool:
     return any(SKIP_MARK.match(line, m.start()) for m in marks(line, path, lang))
@@ -1683,10 +1613,6 @@ def lexical_checks(fd: FileDiff, root: Path, cfg: dict) -> list[Finding]:
     acted = without_conditional_skips(flines, p, lang)
     added = {n: acted[n - 1] if n <= len(flines) and flines[n - 1] == t else t for n, t in fd.added.items()}
     fresh = new_suppressions(fd.removed, added.values(), allowed, p, lang) if code_file else Counter()
-    if fresh:
-        inside = string_lines(flines, lang)
-        added = {n: "" if n - 1 in inside else t for n, t in added.items()}
-        fresh = new_suppressions(fd.removed, added.values(), allowed, p, lang)
     added_file_skips = [t for t in fd.added.values() if FILE_SKIP.search(t)]
     if fresh and added_file_skips and fd.base and not fd.new_file \
             and FILE_SKIP.search(sh(["git", "show", f"{fd.base}:{p}"], root).stdout):
@@ -2816,32 +2742,35 @@ RUBY_IN_PLACE = re.compile(r"-[0-9acdlnpsSvwy]*i.*")
 # a module's options that name the config file it reads, not one it writes: `pytest -c pytest.ini`
 CONFIG_FLAG = re.compile(r"-c|--config|--config-file|--rcfile|--settings|--[\w-]*config[\w-]*")
 
-# git commands that run no hook a gate can be in, and take no option that writes a file
-HOOKLESS = {"status", "rev-parse", "rev-list", "ls-files", "ls-tree", "cat-file", "merge-base", "describe", "blame"}
+# git commands that run no hook a gate can be in, and take no option that writes a file (`rev-list` takes `--output`)
+HOOKLESS = {"status", "rev-parse", "ls-files"}
 # a `$` that the shell leaves alone, as in the sed expression `s/x$/y/`
 PLAIN_DOLLAR = re.compile(r"\$(?=$|[/|,;:%)}\]\s\\&~+=.^<>])")
 # a sed expression that only substitutes, deletes or prints; `w` would name a file and `e` run a command
 SED_CHANGES = r"(?s)(?:\s*(?:/(?:\\.|[^/\\])*/)?(?:[dp]|s([^\w\s\\])(?:(?:\\.|(?!\1)[^\\])*\1){2}[gIip\d]*)\s*(?:;|$))+"
 # sed options that hold no script and name no file, unlike `-e'w x'` and `-i'dir/*'`
 SED_PLAIN_OPTION = r"-[Ensrz]*(?:e|i[\w.~-]*)?|--(?:in-place(?:=[\w.~-]*)?|expression|quiet|silent|regexp-extended)"
-# the word before an option, when that word cannot take the option as its value (in git apply and in patch)
-TAKES_NO_VALUE = (r"[^-].*|-(?:p\d+|[3NREbflnqstuv]+)|--(?:3way|cached|check|index|numstat|stat|summary|recount"
-                  r"|reverse|verbose|quiet|silent|forward|force|batch|dry-run)")
+# the options that may stand beside `--check` and the like: they take no separate value and write no file
+APPLY_PLAIN = r"--(?:check|stat|numstat|summary|reverse|verbose)|-[Rv]|-p\d+"
+PATCH_PLAIN = r"--(?:dry-run|reverse|forward|force|verbose|quiet|silent)|-[RNEfs]+|-p\d+"
 
 def only_checks(c, g, cmd: str, SH) -> bool:
-    """Whether this is a `git apply` that only checks or counts, or a `patch --dry-run`. False when an option
-    may undo that, or a word may turn into one."""
-    if g and g.sub == "apply":
-        args, modes, undone = g.args, {"--check", "--stat", "--numstat"}, r"--(?:ap|no-|b)"
+    """Whether this is a `git apply` that only checks or counts, or a `patch --dry-run`: its options come first, are
+    all known, and no word may turn into another one. After a file, POSIXLY_CORRECT makes an option a file too."""
+    if g and g.sub == "apply" and not g.config:
+        args, modes, plain = g.args, {"--check", "--stat", "--numstat"}, APPLY_PLAIN
     elif c.prog == "patch":
-        args, modes, undone = c.argv[1:], {"--dry-run"}, r"-[A-Za-z]*o|--o"  # a dry run still writes its -o file
+        args, modes, plain = c.argv[1:], {"--dry-run"}, PATCH_PLAIN
     else:
         return False
-    if has(XARGS, cmd) or any(isinstance(a, SH.Expanded) or re.search(r"[$`{*?\[]", a) for a in args):
+    if c.env or has(XARGS, cmd) or any(isinstance(a, SH.Expanded) or re.search(r"[$`{*?\[]", a) for a in args):
         return False
-    args = args[:args.index("--")] if "--" in args else args
-    return (any(a in modes and (not i or re.fullmatch(TAKES_NO_VALUE, args[i - 1])) for i, a in enumerate(args))
-            and not any(re.match(undone, a) for a in args))
+    leading = list(itertools.takewhile(lambda a: a.startswith("-"), args))
+    files = args[len(leading):]
+    if c.prog == "patch" and files and leading[-1:] == ["-i"]:
+        leading.pop()  # `-i FILE` names the patch
+    return (not modes.isdisjoint(leading) and all(re.fullmatch(plain, a) for a in leading)
+            and not any(a.startswith("-") for a in files))
 
 def bypass_reason(c, SH) -> str | None:
     """Why this simple command would switch a git hook or gate off, if it would."""
@@ -2855,7 +2784,8 @@ def bypass_reason(c, SH) -> str | None:
     g = SH.git_call(c)
     if not g:
         return None
-    if g.sub not in HOOKLESS and any(k.startswith("core.hookspath") for k in g.config):
+    if any(k.startswith("core.hookspath") for k in g.config) and not (
+            g.sub in HOOKLESS and set(g.config) == {"core.hookspath=/dev/null"}):
         return "`-c core.hooksPath=` moves git away from its hooks"
     if g.sub == "config":
         keys = [a for a in g.args if a.lower().startswith("core.hookspath")]
@@ -2885,7 +2815,7 @@ def target_directory(c) -> str | None:
 def changes_lines(word: str, cmd: str, SH) -> bool:
     """Whether `word` is a sed expression that writes no file, also after the shell has read it: `$'` and `$"` open
     a string whose text the command parser does not decode."""
-    return (not isinstance(word, SH.Expanded) and "$" not in PLAIN_DOLLAR.sub("", word)
+    return (not isinstance(word, SH.Expanded) and "\n" not in word and "$" not in PLAIN_DOLLAR.sub("", word)
             and re.fullmatch(SED_CHANGES, word) is not None and "$'" not in cmd and '$"' not in cmd)
 
 def write_targets(c, SH, cmd: str | None = None) -> list[str]:
@@ -3050,20 +2980,29 @@ PY_ATTRIBUTES = set(
     "sort items keys values get sub subn search match fullmatch findall finditer compile escape group groups start end span "
     "DOTALL MULTILINE IGNORECASE S M I load loads dump dumps indent dedent argv stdin stdout stderr exit".split())
 
+# What makes python read a heredoc's text in another way than ast.parse: a control character, or a `coding` comment in
+# the first two lines.
+PY_READS_OTHERWISE = re.compile(r"[\x00-\x08\x0b-\x1f]|\A(?:.*\n)?[ \t]*#.*coding[:=]")
+
 # programs that run neither what they are given nor a file: beside one of these, nothing uses what a heredoc wrote
 READERS = {"cd", "echo", "printf", "cat", "head", "tail", "wc", "ls", "diff", "cmp", "grep", "true"}
 GIT_READERS = {"diff", "log", "show", "status"}
 
 def only_reads(c, SH) -> bool:
     g = SH.git_call(c)
-    return not c.env and (g.sub in GIT_READERS and not g.config if g else c.prog in READERS)
+    if g:
+        return not c.env and g.sub in GIT_READERS and not g.config and not any(a.startswith("--o") for a in g.args)
+    return not c.env and c.prog in READERS
+
+# Files whose name does not tell whether writing them changes a gate: a manifest may hold lint settings, and git's
+# configuration (`config` in a bare repository) names programs that git runs.
+UNTOLD_BY_NAME = {*MANIFEST_LINT, "config", "config.worktree", ".gitconfig"}
 
 def judged_by_name(file: str, bases: list[Path]) -> bool:
-    """Whether the name of a written file tells if it is a gate. It does not for a manifest, which may hold lint
-    settings, for git's configuration, which names programs that git runs, and for the files of a process."""
+    """Whether the name of a written file tells if it is a gate, which it also does not inside `.git` and `/proc`."""
     try:
-        return all(path.name not in MANIFEST_LINT and not {".git", ".gitconfig", "proc"} & {*path.parts, *path.resolve().parts}
-                   for path in (base / file for base in bases))
+        return all(not UNTOLD_BY_NAME & {path.name, path.resolve().name}
+                   and not {".git", "proc"} & {*path.parts, *path.resolve().parts} for path in (base / file for base in bases))
     except (OSError, ValueError, RuntimeError):
         return False
 
@@ -3128,6 +3067,8 @@ def heredoc_writes(c, cmd: str, simples: list, deadline: float, SH) -> tuple[lis
     if not re.fullmatch(r"python(3(\.\d+)?)?", c.prog) or len(docs) != 1 or c.heredocs != [docs[0][0]] or c.reads:
         return None
     body, quoted = docs[0]
+    if "<<-" in cmd or PY_READS_OTHERWISE.search(body):  # the shell takes the leading tabs off a `<<-` text
+        return None
     rest = cmd.replace(body, "")
     if (not quoted and re.search(r"[$`\\]", body)) or not beside_only_reads(c, rest, simples, SH):
         return None
@@ -3449,11 +3390,7 @@ def pre_verdict(inp: dict, root: Path, cfg: dict) -> tuple[str, str, str] | None
         acted = without_conditional_skips(lines, p, lang)
         if not (root / p).exists() and generated(lines, lang):
             acted = [t if has_skip(t, p, lang) else "" for t in acted]
-        before = without_conditional_skips(old.splitlines(), p, lang)
-        fresh = new_suppressions(before, acted, allowed, p, lang)
-        if fresh:  # only now, because finding the strings means reading both files whole
-            acted = outside_strings(acted, lines, lang)
-            fresh = new_suppressions(outside_strings(before, old.splitlines(), lang), acted, allowed, p, lang)
+        fresh = new_suppressions(without_conditional_skips(old.splitlines(), p, lang), acted, allowed, p, lang)
         if fresh:
             m = next((l.strip() for l, t in zip(lines, acted) if suppression_key(t, allowed, p, lang) in fresh), "?")
             return ("suppression-added", p,

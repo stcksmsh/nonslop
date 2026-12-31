@@ -1351,25 +1351,18 @@ def advice_checks(check, slop) -> None:
           got[0] == got[1] and ("file-too-large", "a.py") in {g[:2] for g in got[0]}, got)
 
 def marker_checks(check, slop) -> None:
-    """Text that looks like a suppression, each beside one that is."""
+    """A marker counts wherever it stands: which text runs cannot be told without a parser."""
     go = "package a\n\nfunc TestA(t *testing.T) {\n\tLINE\n\tcheck(t)\n}\n"
-    for name, path, text, found in (
-            ("a reader that passes over two tokens", "a_test.go", go.replace("LINE", "t.Sk~ip(2)"), False),
-            ("a skip with a reason", "a_test.go", go.replace("LINE", 't.Sk~ip("later")'), True),
-            ("a marker in a raw string", "a_test.go", go.replace("LINE", 'use(`\nt.Sk~ip("later")\n`)'), False),
-            ("a method named fit", "a.test.js", "class M {\n  fi~t(points) {\n  }\n}\n", False),
-            ("a call that fits a model", "a.test.js", "fi~t(points);\n", False),
-            ("a focused test", "a.test.js", "fi~t('b', () => {\n  run();\n});\n", True),
-            ("a marker in a template", "a.test.js", "const a = `\ntest.sk~ip('b', f);\n`;\n", False),
-            ("a marker after a template", "a.test.js", "const a = `\n`;\ntest.sk~ip('b', f);\n", True),
-            ("a skip in a string", "tests/test_a.py", 'A = """\n@pytest.mark.sk~ip\n"""\n', False),
-            ("a comment marker in a string, which flake8 obeys", "a.py", 'A = """\nx = 1  # no~qa\n"""\n', True),
-            ("a marker after a string", "a.py", 'A = """\n"""\nx = 1  # no~qa\n', True),
-            ("a marker in a string that is never closed", "a.py", 'A = """\nx = 1  # no~qa\n', True),
-            ("a marker in a heredoc", "a.sh", "cat <<'E'\n# shellcheck dis~able=SC2086\nE\n", False),
-            ("a marker after a heredoc", "a.sh", "cat <<'E'\nE\n# shellcheck dis~able=SC2086\n", True)):
+    for name, path, text in (
+            ("a Go skip with a number", "a_test.go", go.replace("LINE", "t.Sk~ip(2)")),
+            ("a Go skip in a raw string", "a_test.go", go.replace("LINE", 'use(`\nt.Sk~ip("later")\n`)')),
+            ("a skip in a template", "a.test.js", "eval(`\ntest.sk~ip('b', f);\n`);\n"),
+            ("a skip in a Python string", "tests/test_a.py", 'exec("""\n@pytest.mark.sk~ip\ndef test_a(): assert 1\n""")\n'),
+            ("a comment marker in a Python string", "a.py", 'A = """\nx = 1  # no~qa\n"""\n'),
+            ("a marker after a shift that looks like a heredoc", "a.sh",
+             "mask=$((1<<FOO))\n# shellcheck dis~able=SC2086\necho $x\nnames=(\nFOO\n)\n")):
         got = [f.rule for f in findings_after(slop, {}, {path: unmask(text)}) if f.rule == "suppression-added"]
-        check(f"{name}: {'a' if found else 'no'} suppression", bool(got) == found, got)
+        check(f"{name} is a suppression", bool(got), got)
     with tempfile.TemporaryDirectory() as td:
         (Path(td) / "ruff.toml").write_text('[lint]\nselect = ["T20"]\n')
         check("ruff configuration above the project counts", slop.picks_ruff_codes(Path(td) / "project", ["a.py"]), "")
@@ -1831,6 +1824,10 @@ def main(kit: Path) -> int:
             "sed -i 's/a$/b/' ruff.toml", "sed -i 's/a$/b/w ruff.toml' src/a.py", "sed -i s/a/b/ $F; cat ruff.toml",
             "git apply --check --apply fix.patch", "patch -p1 -z --dry-run -i fix.patch",
             "patch -p1 --dry-run -o ruff.toml -i fix.patch",
+            "patch --dry-run -r ruff.toml -i fix.patch", "POSIXLY_CORRECT=1 patch ruff.toml fix.patch --dry-run",
+            "git apply --check --build-fake-ancestor=ruff.toml fix.patch", "git -c core.hooksPath=/dev/null cherry-pick x",
+            "python3 - <<-'EOF'\nopen('\\\n\truff.toml', 'w').write('')\nEOF",
+            "python3 - <<'EOF'\n# coding: utf-7\nopen('src/a.py', 'w').write('see ruff.toml')\nEOF",
         ]:
             check(f"pre denies `{command}`", '"deny"' in pre_bash(command), pre_bash(command))
         for command in [

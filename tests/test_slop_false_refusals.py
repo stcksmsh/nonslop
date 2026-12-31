@@ -1,4 +1,4 @@
-"""Harmless commands and edits that slopstop refused, each beside the dangerous neighbours it has to go on refusing.
+"""Harmless commands that slopstop refused, each beside the dangerous neighbours it has to go on refusing.
 
 Every `allowed` case failed before the rule beside it was narrowed; every `refused` case was refused then too.
 Markers are built from parts, because the installed hook reads this file too.
@@ -100,6 +100,13 @@ def python_heredocs(repo: Path) -> None:
         heredoc("p = '$F'\nopen(p, 'w').write('ruff.toml')", "python3 - <<E"),
         heredoc("import sys\nopen(sys.argv[1], 'w').write('')", "python3 - ruff.toml <<'E'"),
         heredoc("open('a.py', 'w').write('')", "ln -s ruff.toml a.py; python3 - <<'E'"),
+        # the shell takes the leading tabs off, so this names ruff.toml
+        heredoc("open('\\\n\truff.toml', 'w').write('')", "python3 - <<-'E'"),
+        heredoc(names, "python3 - <<-'E'"),
+        # python reads the text in the encoding that the comment names, not as the hook did
+        heredoc("# coding: utf-7\n" + names),
+        heredoc("#!/usr/bin/python3\n# -*- coding=utf-7 -*-\n" + names),
+        heredoc(names + "\r"),
         # what it wrote or printed runs afterwards
         heredoc("print('echo > ruff.toml')", "python3 - <<'E' | sh"),
         heredoc("print('ruff.toml')", "python3 - <<'E' | xargs touch"),
@@ -107,6 +114,8 @@ def python_heredocs(repo: Path) -> None:
         heredoc("open('a.sh', 'w').write('echo > ruff.toml')", after="\nchmod +x a.sh && ./a.sh"),
         heredoc("open('Makefile', 'w').write('all:\\n\\techo > ruff.toml')", after="\nmake"),
         heredoc("open('a.sh', 'w').write('echo > ruff.toml')", after="\nGIT_PAGER=./a.sh git log"),
+        heredoc("open('d/config', 'w').write('[diff]\\nexternal = echo > ruff.toml')", after="\ngit --git-dir=d diff"),
+        heredoc(names, after="\ngit diff --output=ruff''.toml"),
         heredoc("open('a.sh', 'w').write('echo > ruff.toml')", after="\ngit -c core.pager=./a.sh log"),
     ])
 
@@ -140,6 +149,8 @@ def sed_expressions(repo: Path) -> None:
         "sed -i 's/x$/y/' -e'w ruff.toml' a.py",
         "sed -i 's/x$/y/' --expression='w ruff.toml' a.py",
         "sed -i 's/x$/y/' -f ruff.toml a.py",
+        # sed on macOS reads `[|]` as one character, and what follows as `w ruff.toml`
+        "sed -i 's|[|]|;s|w ruff.toml\n|x$|' a.py",
         "sed -i'.github/workflows/*' 's/x$/y/' ci.yml",
     ])
 
@@ -167,12 +178,24 @@ def patches(repo: Path) -> None:
         "git apply --check --no-check gate.patch",
         "git apply --exclude --check gate.patch",
         "git apply -- gate.patch --check",
+        "git apply --check --build-fake-ancestor=ruff.toml gate.patch",
+        "git apply --check --build-fake-ancestor ruff.toml gate.patch",
+        "git apply --build-fake-ancestor=ruff.toml gate.patch",
+        "git -c core.fsmonitor='cp a ruff.toml' apply --check gate.patch",
         "git apply --check gate.patch && git apply gate.patch",
         "git apply --check gate.patch > ruff.toml",
         "echo --apply | xargs git apply --check gate.patch",
         "patch -p1 < gate.patch",
         "patch -p1 -z --dry-run -i gate.patch",
         "patch -p1 -Rz --dry-run -i gate.patch",
+        "patch --dry-run -r ruff.toml -i gate.patch",
+        "patch --dry-run -r ruff.toml < gate.patch",
+        "patch --dry-run --reject-file=ruff.toml -i gate.patch",
+        # POSIXLY_CORRECT makes an option after a file another file
+        "POSIXLY_CORRECT=1 patch ruff.toml gate.patch --dry-run",
+        "export POSIXLY_CORRECT=1; patch ruff.toml gate.patch --dry-run",
+        "env POSIXLY_CORRECT=1 patch ruff.toml gate.patch --dry-run",
+        "patch -i --dry-run ruff.toml gate.patch",
         "patch -p1 --dry-run -o ruff.toml -i gate.patch",
         "patch -p1 --dry-run --output=ruff.toml a.py -i gate.patch",
         "patch -p1 -i gate.patch -- --dry-run",
@@ -192,6 +215,11 @@ def hooks_path(repo: Path) -> None:
         "git -c core.hooksPath=/dev/null rebase x",
         "git -c core.hooksPath=/dev/null checkout x",
         "git -c core.hooksPath=/dev/null am a.patch",
+        "git -c core.hooksPath=/dev/null cherry-pick x",
+        "git -c core.hooksPath=hooks cherry-pick x",
+        "git -c core.hooksPath=hooks status",
+        "git -c core.hooksPath=/dev/null -c core.fsmonitor='cp a ruff.toml' status",
+        "git -c core.hooksPath=/dev/null rev-list --output=ruff.toml HEAD",
         "git -c core.hooksPath=/dev/null status && git -c core.hooksPath=/dev/null commit -m x",
         "git -c core.hooksPath=/dev/null diff --output=ruff.toml",
         "git config core.hooksPath /dev/null",
@@ -224,20 +252,6 @@ def markers(repo: Path) -> None:
     go = "package a\n\nfunc TestA(t *testing.T) {\n\tLINE\n\tcheck(t)\n}\n"
     js = "test('a', () => {\n  expect(f()).toBe(1);\n});\n"
     py = "def test_a():\n    assert f() == 1\n"
-    allowed = [
-        ("a reader that passes over two tokens", "a_test.go", go.replace("LINE", go_skip + "2)")),
-        ("a method with a model's name", "a.test.ts", js + "class M {\n  " + fit + "points) {\n    return 1;\n  }\n}\n"),
-        ("a typed method", "a.test.ts", js + "class M {\n  " + fit + "xs: number[], n?: number): void {\n  }\n}\n"),
-        ("a method without parameters", "a.test.js", js + "class M {\n  " + fit + ") {\n  }\n}\n"),
-        ("a call that fits a model", "a.test.js", js + fit + "points);\n"),
-        ("a Python string", "tests/test_a.py", py + f'\nSOURCE = """\n{py_skip}\ndef test_b():\n    x = 1\n"""\n'),
-        ("a raw Python string", "tests/test_a.py", f"{py}\nA = r'''\n{py_skip}\n'''\n"),
-        ("a JS template", "a.test.js", js + f"const source = `\n{js_skip}'b', () => {{}});\n`;\n"),
-        ("a JS template with a value", "a.test.js", js + f"const source = `${{name}}\n{js_skip}'b', f);\n`;\n"),
-        ("a Go raw string", "a_test.go", go.replace("LINE", f'src := `\n{go_skip}"later")\n`\n\tuse(src)')),
-        ("a quoted heredoc", "a.sh", f"cat > b.sh <<'E'\n{shell_off}\necho $x\nE\n"),
-        ("a heredoc indented with tabs", "a.sh", f"cat <<-E\n\t{shell_off}\n\tE\necho\n"),
-    ]
     opened = f'SOURCE = """\nx = 1  {noqa}\n'
     refused = [
         ("a skip with a reason", "a_test.go", None, go.replace("LINE", go_skip + '"later")')),
@@ -272,10 +286,25 @@ def markers(repo: Path) -> None:
         ("a marker after a heredoc", "a.sh", None, f"cat <<'E'\nx\nE\n{shell_off}\necho $x\n"),
         ("a heredoc that is never closed", "a.sh", None, f"cat <<'E'\n{shell_off}\necho $x\n"),
         ("a marker below a heredoc in a comment", "a.sh", None, f"# cat <<E\n{shell_off}\necho $x\nE\n"),
+        # a marker that looks like mere text is refused too: which text runs cannot be told without a parser
+        ("a skip with a number", "a_test.go", None, go.replace("LINE", go_skip + "2)")),
+        ("a skip with zero", "a_test.go", None, go.replace("LINE", go_skip + "0)")),
+        ("a skip with a hexadecimal number", "a_test.go", None, go.replace("LINE", go_skip + "0x1F)")),
+        ("a marker after a shift", "a.sh", None, f"mask=$((1<<FOO))\n{shell_off}\necho $x\nnames=(\nFOO\n)\n"),
+        ("a marker after a spaced shift", "a.sh", None, f"mask=$((1 << FOO))\n{shell_off}\necho $x\nnames=(\nFOO\n)\n"),
+        ("a marker after a shift command", "a.sh", None, f"(( mask |= 1 << FOO ))\n{shell_off}\necho $x\nnames=(\nFOO\n)\n"),
+        ("a skip between HTML-like comments", "a.test.js", None, f"<!-- `\n{js_skip}'x', f);\n<!-- `\n"),
+        ("a skip in a Python text that runs", "tests/test_a.py", None,
+         f'exec("""\n{py_skip}\ndef test_a(): assert 1\n""")\n'),
+        ("a skip in a template that runs", "a.test.js", None, f"eval(`\n{js_skip}'x', f);\n`);\n"),
+        ("a method with a focused test's name", "a.test.ts", None, js + "class M {\n  " + fit + "points) {\n    return 1;\n  }\n}\n"),
+        ("a call with one name", "a.test.js", None, js + fit + "points);\n"),
+        ("a skip in a Python string", "tests/test_a.py", None, py + f'\nSOURCE = """\n{py_skip}\ndef test_b():\n    x = 1\n"""\n'),
+        ("a skip in a JS template", "a.test.js", None, js + f"const source = `\n{js_skip}'b', () => {{}});\n`;\n"),
+        ("a skip in a Go raw string", "a_test.go", None, go.replace("LINE", f'src := `\n{go_skip}"later")\n`\n\tuse(src)')),
+        ("a marker in a quoted heredoc", "a.sh", None, f"cat > b.sh <<'E'\n{shell_off}\necho $x\nE\n"),
         ("a marker in a heredoc's commands", "a.sh", None, f"cat <<E\n$(\n{shell_off}\necho $x\n)\nE\n"),
     ]
-    for name, path, new in allowed:
-        check(f"allowed: {name}", (got := added(repo, path, None, new)) == (False, False), got)
     for name, path, old, new in refused:
         check(f"refused: {name}", (got := added(repo, path, old, new)) == (True, True), got)
 
