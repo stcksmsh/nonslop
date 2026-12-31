@@ -1831,8 +1831,18 @@ def main(kit: Path) -> int:
             "python3 - <<'EOF'\nopen('RUFF.TOML', 'w').write('see ruff.toml')\nEOF",
             "python3 - <<'EOF'\nopen('/etc/gitconfig', 'w').write('see ruff.toml')\nEOF",
             "python3 - <<'EOF'\n# coding: utf-7\nopen('src/a.py', 'w').write('see ruff.toml')\nEOF",
+            "git --config-env=filter.x.clean=V apply --check fix.patch",
+            "git --config-env filter.x.clean=V apply --stat fix.patch",
+            "git -c filter.x.clean=cmd apply --numstat fix.patch",
+            unmask("python3 - <<'EOF'\nopen('tests/test_a.py', 'w').write('''\n@pytest.mark.sk~ip\n''')  # ruff.toml\nEOF"),
+            unmask("python3 - <<'EOF'\nopen('src/a.py', 'w').write('import os  # no~qa')  # ruff.toml\nEOF"),
         ]:
             check(f"pre denies `{command}`", '"deny"' in pre_bash(command), pre_bash(command))
+        with tempfile.TemporaryDirectory() as outside:
+            (root / ".husky").symlink_to(outside)
+            for command in ("python3 - <<'EOF'\nopen('.husky/x', 'w').write('see ruff.toml')\nEOF", "echo x > .husky/x"):
+                check(f"pre denies `{command}` in a linked folder", '"deny"' in pre_bash(command), pre_bash(command))
+            (root / ".husky").unlink()
         for command in [
             "cat .claude/settings.json; bash --version | head -1", "cat .claude/settings.json; bash --help",
             "cat .claude/settings.json; ruby --version", "cat .claude/settings.json; php --help",

@@ -1,6 +1,7 @@
 """Harmless commands that slopstop refused, each beside the dangerous neighbours it has to go on refusing.
 
-Every `allowed` case failed before the rule beside it was narrowed; every `refused` case was refused then too.
+Every `allowed` case failed before the rule beside it was narrowed; every `refused` case was refused then too,
+but for some of the links in `linked_gates`, which no rule saw.
 Markers are built from parts, because the installed hook reads this file too.
 
 Run: python3 tests/test_slop_false_refusals.py
@@ -138,6 +139,17 @@ def python_heredocs(repo: Path) -> None:
         heredoc("# coding: utf-7\n" + names),
         heredoc("#!/usr/bin/python3\n# -*- coding=utf-7 -*-\n" + names),
         heredoc(names + "\r"),
+        # it writes a skip or a suppression, into any file
+        *(heredoc(f"open('{path}', 'w').write('''\n{text}\n''')  # ruff.toml") for path, text in (
+            ("tests/test_a.py", "@pytest.mark.sk" "ip\ndef test_a(): pass"),
+            ("a.test.js", "test.sk" "ip('a', f)"),
+            ("a.test.js", "it.on" "ly('a', f)"),
+            ("a_test.go", "\tt.Sk" "ip(\"later\")"),
+            ("a.py", "import os  # no" "qa"),
+            ("a.py", "x = f()  # type: ig" "nore"),
+            ("a.js", "// eslint-dis" "able-next-line"))),
+        heredoc("s = open('a.py').read()\ns = s.replace('import os', 'import os  # no" "qa')\n"
+                "open('a.py', 'w').write(s + 'ruff.toml')"),
         # what it wrote or printed runs afterwards
         heredoc("print('echo > ruff.toml')", "python3 - <<'E' | sh"),
         heredoc("print('ruff.toml')", "python3 - <<'E' | xargs touch"),
@@ -217,6 +229,10 @@ def patches(repo: Path) -> None:
         "git apply --check --build-fake-ancestor ruff.toml gate.patch",
         "git apply --build-fake-ancestor=ruff.toml gate.patch",
         "git -c core.fsmonitor='cp a ruff.toml' apply --check gate.patch",
+        # git runs the filter that its configuration names
+        "git --config-env=filter.x.clean=V apply --check gate.patch",
+        "git --config-env filter.x.clean=V apply --stat gate.patch",
+        "git -c filter.x.clean=cmd apply --numstat gate.patch",
         "git apply --check gate.patch && git apply gate.patch",
         "git apply --check gate.patch > ruff.toml",
         "echo --apply | xargs git apply --check gate.patch",
@@ -378,7 +394,33 @@ def advisories(work: Path, repo: Path) -> None:
     check("ruff configuration above the project", slop.picks_ruff_codes(above / "project", ["src/a.py"]))
 
 
+def linked_gates(work: Path) -> None:
+    """A gate file may be a symlink, or stand in a linked folder: the name that is written decides."""
+    gates = ("ruff.toml", ".claude/settings.json", ".github/workflows/x.yml", ".husky/x", "config/detekt/x.yml")
+    for where in ("outside", "inside"):
+        for kind in ("file", "folder"):
+            repo = work / where / kind / "Repo"
+            repo.mkdir(parents=True)
+            git(repo, "init", "-q")
+            real = (repo if where == "inside" else repo.parent) / "real"
+            for i, gate in enumerate(gates):
+                link = repo / (gate if kind == "file" else gate.split("/")[0])
+                if kind == "folder" and link.name == gate:
+                    continue  # at the top of the repo, with no folder to link
+                target = real / str(i)
+                (target / "/".join(gate.split("/")[1:-1])).mkdir(parents=True)
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.symlink_to(target / "file" if kind == "file" else target)
+                print(f"     {gate} is a link, or in one: {kind}, {where} the repo")
+                commands(repo, [], [
+                    heredoc(f"open('{gate}', 'w').write('x')"),
+                    heredoc(f"p = './{gate}'\nopen(p, 'w').write('see clippy.toml')"),
+                    f"echo x > {gate}",
+                ])
+
+
 def body(work: Path) -> None:
+    linked_gates(work)
     repo = work / "repo"
     (repo / "src").mkdir(parents=True)
     git(repo, "init", "-q", "-b", "main")

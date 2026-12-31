@@ -627,7 +627,8 @@ nonslop's `tests/test_first_use_texts.py` covers all three.
 
 ## 2026-12-31: harmless commands that were refused
 
-Each rule is narrowed to what can be told for certain; everything else gets the verdict it had. `sed`, `git -c` and
+Each rule is narrowed to what can be told for certain; everything else gets the verdict it had, but for symlinked gate
+files (`gate_path` below), which are judged more strictly. `sed`, `git -c` and
 skip markers and suppressions in files are judged as before.
 
 `slop.py`:
@@ -642,7 +643,18 @@ skip markers and suppressions in files are judged as before.
 - `is_no_gate` compares those paths with the gate names without regard to the case of letters. It clears no manifest, no
   configuration of git, nothing below a folder named `.git`, `etc` or `proc`, and no path with a letter outside ASCII.
 - `only_checks`: `git apply --check`, `--stat` and `--numstat` and `patch --dry-run` write nothing, when the options come
-  before the file names, are all in `APPLY_PLAIN` or `PATCH_PLAIN`, and no variable or `-c` is set for the command.
+  before the file names, are all in `APPLY_PLAIN` or `PATCH_PLAIN`, and no variable is set for the command. Before
+  `apply` only `-C DIR` may stand: `-c` and `--config-env`, in both spellings, can name a filter that git runs.
+- `heredoc_writes` does not follow a program that holds a skip or a suppression in a text (`SUPPRESS`, `FOCUS`), so
+  it is judged as before.
+- `gate_path` also judges the name as written, not only the file it leads to, and `is_no_gate` asks it for both. A gate
+  file that is a symlink, or stands in a symlinked folder, was cleared by where the link leads. This also refuses some
+  plain writes (`echo x > .husky/x` with `.husky` a link) that passed before.
+
+The model behind this: a single obvious step that changes a gate file, skips a test or adds a suppression stays refused;
+a chain that first builds a helper (module, alias, symlink, filter program) and then triggers it is out of scope. So a
+heredoc that writes a module which a later command imports, or `alias patch=...` before `patch --dry-run`, is known and
+not stopped.
 
 These three forms are all that is newly allowed. Two gaps are older and stay: a Python heredoc that names a gate file and
 calls `subprocess.run([...])`, with no word in it that visibly writes, and `sed -i ... -e'w ruff.toml' a.py`, a script

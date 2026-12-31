@@ -2748,8 +2748,9 @@ PATCH_PLAIN = r"--(?:dry-run|reverse|forward|force|verbose|quiet|silent)|-[RNEfs
 
 def only_checks(c, g, cmd: str, SH) -> bool:
     """Whether this is a `git apply` that only checks or counts, or a `patch --dry-run`: its options come first, are
-    all known, and no word may turn into another one. After a file, POSIXLY_CORRECT makes an option a file too."""
-    if g and g.sub == "apply" and not g.config:
+    all known, and no word may turn into another one. After a file, POSIXLY_CORRECT makes an option a file too.
+    Before `apply` only `-C DIR` may stand: git runs filters that a setting given there (`-c`, `--config-env`) names."""
+    if g and g.sub == "apply" and {*c.argv[1:-len(g.args) - 1:2]} <= {"-C"}:
         args, modes, plain = g.args, {"--check", "--stat", "--numstat"}, APPLY_PLAIN
     elif c.prog == "patch":
         args, modes, plain = c.argv[1:], {"--dry-run"}, PATCH_PLAIN
@@ -2833,14 +2834,16 @@ def write_targets(c, SH) -> list[str]:
 def gate_path(tok: str, root: Path, cfg: dict, bases: list[Path], deadline: float = math.inf) -> str | None:
     """The protected path `tok` names, resolved from each directory the command may run in, or None.
     A directory that holds protected files (`.github`, `.github/workflows`) counts: deleting it deletes them.
+    The name as written counts beside the file it leads to: a gate file may be a link, or stand in a linked folder.
     TimeoutError past `deadline`."""
     for base in bases:
         if time.monotonic() > deadline:
             raise TimeoutError
-        t = rel(root, os.path.normpath(base / os.path.expanduser(tok)))
-        if t and ("/" in t or "." in t) and (is_protected(t, cfg) or is_protected(t + "/_", cfg)
-                                             or any(g.startswith(t + "/") for g in PROTECTED_DEFAULT + list(cfg.get("protected", [])))):
-            return t
+        path = os.path.normpath(base / os.path.expanduser(tok))
+        for t in dict.fromkeys((rel(root, path), path.removeprefix(f"{root}/"))):
+            if t and ("/" in t or "." in t) and (is_protected(t, cfg) or is_protected(t + "/_", cfg)
+                                                 or any(g.startswith(t + "/") for g in PROTECTED_DEFAULT + list(cfg.get("protected", [])))):
+                return t
     return None
 
 def named_gate(text: str, root: Path, cfg: dict, bases: list[Path], deadline: float = math.inf) -> str | None:
@@ -2990,8 +2993,8 @@ def is_no_gate(file: str, root: Path, cfg: dict, bases: list[Path], deadline: fl
             for path in (Path(str(p).lower()) for p in (named, named.resolve())):
                 if path.name in UNTOLD_FILES or UNTOLD_FOLDERS & {*path.parts}:
                     return False
-            if gate_path(str(path), low_root, low_cfg, [low_root], deadline):
-                return False
+                if gate_path(str(path), low_root, low_cfg, [low_root], deadline):
+                    return False
     except (OSError, ValueError, RuntimeError):
         return False
     return file.isascii()  # such a disk also takes some other letters for ASCII ones
@@ -3049,8 +3052,8 @@ PY_ARGV = (["python3"], ["python3", "-"], ["python"], ["python", "-"])
 
 def heredoc_writes(c, cmd: str, simples: list, deadline: float, SH) -> tuple[list[str], str] | None:
     """(files written, the command without the program) for a python program in the command's one heredoc,
-    when each file it opens to write is a plain text or a name that is only ever given one, and the rest of the
-    command only reads, in folders that it names. Else None."""
+    when each file it opens to write is a plain text or a name that is only ever given one, no text in it holds a
+    skip or a suppression, and the rest of the command only reads, in folders that it names. Else None."""
     docs = SH.heredocs(cmd, deadline)
     if c.argv not in PY_ARGV or c.env or c.prefix or len(docs) != 1 or c.heredocs != [docs[0][0]]:
         return None
@@ -3071,6 +3074,10 @@ def heredoc_writes(c, cmd: str, simples: list, deadline: float, SH) -> tuple[lis
             tree = ast.parse(body)
         nodes = list(ast.walk(tree))
     except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return None
+    texts = (n.value if isinstance(n.value, str) else n.value.decode("latin-1") for n in nodes
+             if isinstance(n, ast.Constant) and isinstance(n.value, (str, bytes)))
+    if any(SUPPRESS.search(line) or FOCUS.search(line) for text in texts for line in text.split("\n")):
         return None
     bound = names_bound(tree, nodes)
     files = None if bound is None else opened_to_write(nodes, bound)
