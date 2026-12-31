@@ -87,6 +87,7 @@ def doctor_pointers(work: Path, home: Path) -> None:
     result = run([str(installed / "cli" / "nonslop"), "doctor"], repo, env)
     out = result.stdout
     assert result.returncode == 0 and "NOT installed" in out and "[--] ast-grep" in out, out + result.stderr
+    assert "`check` names a missing ast-grep" in out and "\nmissing tools are skipped silently" not in out, out
     assert "README 'Install'" not in out and "https://github.com/stcksmsh/nonslop#install" in out, out
     named = re.findall(r"[\w./-]+\.(?:md|sh)\b", re.sub(r"https://\S+", "", out))
     assert named, out
@@ -117,8 +118,16 @@ def init_output(work: Path, home: Path) -> None:
     folder.mkdir()
     result = run([cli, "init"], folder, env)
     assert result.returncode == 0 and f"wiring  {repo}\n" in result.stdout, result.stdout + result.stderr
-    assert f"{folder} is not that root: init wires the enclosing repository" in result.stdout, result.stdout
+    assert f"{folder} is not that root: init writes at {repo}" in result.stdout, result.stdout
     assert f"{repo / '.claude' / 'settings.local.json'}" in result.stdout and not list(folder.iterdir()), result.stdout
+
+    package = repository(work / "mono", {}).resolve() / "pkg"  # the root is the package, not the repository
+    (package / "src").mkdir(parents=True)
+    (package / ".nonslop.toml").write_text("", encoding="utf-8")
+    result = run([cli, "init"], package / "src", env)
+    assert result.returncode == 0 and result.stdout.startswith(f"wiring  {package}\n"), result.stdout + result.stderr
+    assert f"{package / 'src'} is not that root: init writes at {package}" in result.stdout, result.stdout
+    assert "enclosing" not in result.stdout, result.stdout
 
 
 def readme_texts() -> None:
@@ -129,6 +138,9 @@ def readme_texts() -> None:
     section = before_install.split("## What it changes about Claude", 1)[1].split("\n## ", 1)[0]
     for word in ("Replies are terse", "attribution lines are forbidden", "`nonslop rules`"):
         assert word in section, (word, section)
+    # the key stops the enforcement only; rules/core.md is printed whatever it says
+    assert "turns off the second of these" not in README and "still forbid attribution" in section, section
+    assert "skipped silently otherwise" not in README and "`nonslop check` names a missing `ast-grep`" in README
 
 
 def main() -> None:

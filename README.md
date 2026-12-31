@@ -24,7 +24,7 @@ Agents commit and push by themselves. A builder pushes its branch and opens the 
 
 ## What it changes about Claude
 
-Besides checking code, the plugin's rules change how Claude writes in a wired project. Replies are terse: no filler, pleasantries or narration (commits, pull requests, comments and docs stay normal English). Claude attribution lines are forbidden: no `Co-Authored-By` trailer naming Claude, no session link and no "Generated with Claude Code" line in commits, pull requests, tags, release notes or comments. `[rules] no_attribution = false` in `.nonslop.toml` turns off the second of these, not the first. Read the full rules before installing in [core.md](plugin/rules/core.md) and [roles.md](plugin/rules/roles.md); in a wired project `nonslop rules` prints them.
+Besides checking code, the plugin's rules change how Claude writes in a wired project. Replies are terse: no filler, pleasantries or narration (commits, pull requests, comments and docs stay normal English). Claude attribution lines are forbidden: no `Co-Authored-By` trailer naming Claude, no session link and no "Generated with Claude Code" line in commits, pull requests, tags, release notes or comments. `[rules] no_attribution = false` in `.nonslop.toml` turns off only the enforcement of the attribution ban (the guard's refusal and the checks in `nonslop slice verify` and the merge guard): the rules Claude is given still forbid attribution. Read the full rules before installing in [core.md](plugin/rules/core.md) and [roles.md](plugin/rules/roles.md); in a wired project `nonslop rules` prints them.
 
 ## Requirements
 
@@ -33,7 +33,7 @@ Besides checking code, the plugin's rules change how Claude writes in a wired pr
 - Developed and tested on Linux; `heavy`, `machine` and `gate` limit nothing elsewhere, and macOS and Windows are untested.
 - `gh`, authenticated, for anything that reads pull requests or CI: the PR and CI columns of `nonslop status`, the `pr` finish check, the merge guard, `nonslop clean`.
 - A GitHub repository, for the coordinator workflow. With another `origin` (GitLab, Bitbucket, Codeberg, a local path) use the rules, the guard, the slop checks and your gates: the finish checks skip the pull request check, and `nonslop doctor` says so. All remotes count: the check is skipped only when every remote and push URL, as configured, shows it is not on GitHub. A URL it does not recognise is checked as GitHub (Enterprise); on such a self-hosted forge set `[done] require = ["clean_tree", "pushed"]`.
-- Optional checkers, used when present and skipped silently otherwise: `ast-grep` (`pip install ast-grep-cli`), `ruff`, `jscpd`, `gitleaks`, `shellcheck`, and each language's own linter. `nonslop doctor` lists which ones it found. Without `ast-grep` some rules do not run, among them the blocking empty-handler rules for TypeScript, Go and Rust; `nonslop check` says so when a changed file needed them.
+- Optional checkers, used when present: `ast-grep` (`pip install ast-grep-cli`), `ruff`, `jscpd`, `gitleaks`, `shellcheck`, and each language's own linter. `nonslop doctor` lists which ones it found. A missing one is skipped silently, except that `nonslop check` names a missing `ast-grep` when a changed file needs its rules. Without `ast-grep` some rules do not run, among them the blocking empty-handler rules for TypeScript, Go and Rust.
 
 ## Install
 

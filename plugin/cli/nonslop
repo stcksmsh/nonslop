@@ -263,10 +263,11 @@ def ignore_own_settings(root: Path) -> None:
 
 
 def announce_root(root: Path) -> None:
-    """`init` walks up to the enclosing repository (a monorepo needs that), so say which one it writes into."""
+    """`init` walks up to the project root (a monorepo needs that), so say which folder it writes into."""
     print(f"wiring  {root}")
     if Path.cwd().resolve() != root.resolve():
-        print(f"  note    {Path.cwd()} is not that root: init wires the enclosing repository, not this folder")
+        print(f"  note    {Path.cwd()} is not that root: init writes at {root} (the folder of the nearest "
+              ".nonslop.toml, else the git top level), not in this folder")
 
 
 def cmd_init(args: list[str]) -> int:

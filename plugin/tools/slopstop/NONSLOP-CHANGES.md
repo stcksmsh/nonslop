@@ -620,6 +620,7 @@ and checks that each finding that stops the agent passes `advice.py` unchanged.
 - `check` prints one line when `ast-grep` is not installed and a changed file is in a language its rules cover
   (`astgrep_missing_notice`), naming the blocking rules that did not run. With `--json` the line goes to stderr.
 - The `suppression-added` refusal names `[slop] allow_suppress` in the project config as the owner's way to allow one.
-- `doctor` names `install.sh` and `README.md` by their path in this copy of the tool.
+- `doctor` names `install.sh` and `README.md` by their path in this copy of the tool, and no longer says that every
+  missing tool is skipped silently: `check` names a missing `ast-grep`.
 
 nonslop's `tests/test_first_use_texts.py` covers all three.

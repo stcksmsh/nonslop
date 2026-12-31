@@ -3530,7 +3530,8 @@ def cmd_doctor(args: list[str]) -> int:
         if not ok:
             missing.append(t)
     if missing:
-        print(f"\nmissing tools are skipped silently; the install commands are in {KIT / 'install.sh'}\n"
+        print("\n`check` names a missing ast-grep when a changed file needs it; other missing tools are skipped silently.\n"
+              f"The install commands are in {KIT / 'install.sh'}\n"
               f"and what each tool checks is in {KIT / 'README.md'}")
     return 0
 

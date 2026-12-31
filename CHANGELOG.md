@@ -11,7 +11,7 @@ From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:"
 
 ## 0.2.126
 
-Messages a new user meets now say what happened and where to go. Without `ast-grep`, `slop check` says which of its rules did not run on the change; the exit code is as before. The refusal of a new suppression names `[slop] allow_suppress` as the owner's way to allow one. `doctor` points to files inside the installed plugin and to a full URL. `init` prints the repository root it wires, says when that is an enclosing repository, and names the `.gitignore` it writes. The README says that the wiring must be merged before `gate-tampered` stops, and that the plugin makes replies terse and forbids Claude attribution lines.
+Messages a new user meets now say what happened and where to go. Without `ast-grep`, `slop check` says which of its rules did not run on the change; the exit code is as before. The refusal of a new suppression names `[slop] allow_suppress` as the owner's way to allow one. `doctor` points to files inside the installed plugin and to a full URL. `init` prints the repository root it wires, says when that is not the current folder, and names the `.gitignore` it writes. The README says that the wiring must be merged before `gate-tampered` stops, and that the plugin makes replies terse and forbids Claude attribution lines.
 
 ## 0.2.125
 
