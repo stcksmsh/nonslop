@@ -3136,8 +3136,8 @@ def printed(c, SH) -> str | None:
     if c.prog not in ("echo", "printf") or any(isinstance(a, SH.Expanded) for a in c.argv):
         return None
     if c.prog == "echo":
-        flags = re.match(r"(?:-[neE]+ )*", text)[0]
-        return unescaped(text[len(flags):]) if "e" in flags else text[len(flags):]
+        shown = re.sub(r"^(?:-[neE]+ )*", "", text)
+        return unescaped(shown) if "e" in text.removesuffix(shown) else shown
     form, *values = c.argv[1 + (c.argv[1:2] == ["--"]):] or [""]
     slot, given = re.compile(r"%[-+ #\d.]*[a-zA-Z]"), iter(values)
     rounds = math.ceil(len(values) / max(1, len(slot.findall(form)))) or 1  # printf uses its format again for more values
