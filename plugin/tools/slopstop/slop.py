@@ -12,6 +12,7 @@ Stdlib only. External tools are optional; each is used when installed.
 from __future__ import annotations
 
 import ast
+import contextlib
 import builtins
 import fnmatch
 import functools
@@ -3050,10 +3051,10 @@ def opened_to_write(nodes: list[ast.AST], bound: Counter) -> list[str] | None:
 PY_START = re.compile(r"""(?:^|[\n;&|])[ \t]*python3?[ \t]+(?:-[ \t]+)?<<[ \t]*(['"]?)\w+\1[ \t]*(?:$|[\n;&|>]|2>)""")
 PY_ARGV = (["python3"], ["python3", "-"], ["python"], ["python", "-"])
 
-def heredoc_writes(c, cmd: str, simples: list, deadline: float, SH) -> tuple[list[str], str] | None:
-    """(files written, the command without the program) for a python program in the command's one heredoc,
+def heredoc_writes(c, cmd: str, simples: list, deadline: float, SH, marked: bool = False) -> tuple[list, str, list] | None:
+    """(files written, the command without the program, the program's nodes) for a python program in the command's one heredoc,
     when each file it opens to write is a plain text or a name that is only ever given one, no text in it holds a
-    skip or a suppression, and the rest of the command only reads, in folders that it names. Else None."""
+    skip or a suppression (unless `marked`), and the rest of the command only reads, in folders that it names. Else None."""
     docs = SH.heredocs(cmd, deadline)
     if c.argv not in PY_ARGV or c.env or c.prefix or len(docs) != 1 or c.heredocs != [docs[0][0]]:
         return None
@@ -3077,11 +3078,97 @@ def heredoc_writes(c, cmd: str, simples: list, deadline: float, SH) -> tuple[lis
         return None
     texts = (n.value if isinstance(n.value, str) else n.value.decode("latin-1") for n in nodes
              if isinstance(n, ast.Constant) and isinstance(n.value, (str, bytes)))
-    if any(SUPPRESS.search(line) or FOCUS.search(line) for text in texts for line in text.split("\n")):
+    if not marked and any(SUPPRESS.search(line) or FOCUS.search(line) for text in texts for line in text.split("\n")):
         return None
     bound = names_bound(tree, nodes)
     files = None if bound is None else opened_to_write(nodes, bound)
-    return None if files is None else (files + [w for o in simples for w in o.writes], rest)
+    return None if files is None else (files + [w for o in simples for w in o.writes], rest, nodes)
+
+def program_change(nodes: list[ast.AST]) -> dict:
+    """The tool input of the Edit, or for a program that reads nothing the Write, that a python program amounts to."""
+    given = [(n.targets[0], n.value) for n in nodes if isinstance(n, ast.Assign) and isinstance(n.value, ast.Constant)]
+    def text(node: ast.AST) -> str:
+        found = [node]
+        for n in found:  # what a comparison or another method is given is looked for, not written
+            if not isinstance(n, ast.Compare) and getattr(getattr(n, "func", None), "attr", "join") in ("join", "format"):
+                found += [v for k, v in given if getattr(k, "id", "") == n.id] if isinstance(n, ast.Name) else ast.iter_child_nodes(n)
+        return "\n".join(n.value for n in found if isinstance(n, ast.Constant) and isinstance(n.value, str))
+    edits = []
+    for n in nodes:
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.args:
+            of, name = n.func.value, n.func.attr
+            if len(n.args) > 1 and (name == "replace" or (name in ("sub", "subn") and getattr(of, "id", "") == "re")):
+                edits.append({"old_string": text(n.args[0]), "new_string": text(n.args[1])})
+            elif name in ("write", "writelines", "append", "insert") and not isinstance(of, ast.Attribute):
+                edits.append({"new_string": text(n.args[-1])})
+        elif isinstance(n, ast.AugAssign) or (isinstance(n, ast.Assign) and not isinstance(n.targets[0], ast.Name)):
+            edits.append({"new_string": text(n.value)})
+    reads = any(getattr(n, "attr", "").startswith("read") for n in nodes)
+    return {"edits": edits} if reads else {"content": "\n".join(e["new_string"] for e in edits)}
+
+# a command of a sed or perl program: `s`, one that adds lines, or one without a text; nothing is read past any other
+SED_COMMAND = re.compile(
+    r"[\s;{}]*+(?:[\d$,~+]|/(?:\\.|[^/\\])*/I?)*+[\s!]*+(?:s([^\w\s\\])((?:\\.|(?!\1)[^\\])*)\1"
+    r"((?:\\.|(?!\1)[^\\])*)\1\w*|[aic]\\*\s*((?:\\.|[^\\\n])*)|[dDgGhHnNpPqx=](?=[\s;}]|$))", re.DOTALL)
+
+def unescaped(text: str) -> str:
+    return re.sub(r"\\(\W)", r"\1", re.sub(r"\\+([nt])", lambda m: {"n": "\n", "t": "\t"}[m[1]], text))
+
+def in_place(c) -> list[tuple[list[str], dict]]:
+    """([file], the tool input of the Edit it amounts to) for each file of a `sed -i` or `perl -i`."""
+    args = [a for a in c.argv[1:] if a]
+    if c.prog not in ("sed", "perl") or not any(re.fullmatch(r"--in-place.*|-[a-zE0-9]*i.*", a) for a in args):
+        return []
+    words = [a for a in args if not a.startswith("-")]
+    programs = ([a for flag, a in itertools.pairwise(args) if re.fullmatch(r"-[^-i]*e|--expression", flag)]
+                or words[:c.prog == "sed"])
+    at, edits = 0, []
+    while m := SED_COMMAND.match("\n".join(programs), at):
+        at = m.end()
+        edits.append({"old_string": unescaped(m[2] or ""), "new_string": unescaped(m[3] or m[4] or "")})
+    return [([w], {"edits": edits}) for w in words if w not in programs]
+
+def printed(c, SH) -> str | None:
+    """What echo, printf, or `cat` or `tee` with a heredoc prints. None for another command."""
+    text = " ".join(c.argv[1:])
+    if c.heredocs and (c.prog == "tee" or (c.prog == "cat" and text in ("", "-"))):
+        return c.heredocs[-1]
+    if c.prog not in ("echo", "printf") or any(isinstance(a, SH.Expanded) for a in c.argv):
+        return None
+    if c.prog == "echo":
+        flags = re.match(r"(?:-[neE]+ )*", text)[0]
+        return unescaped(text[len(flags):]) if "e" in flags else text[len(flags):]
+    form, *values = c.argv[1 + (c.argv[1:2] == ["--"]):] or [""]
+    slot, given = re.compile(r"%[-+ #\d.]*[a-zA-Z]"), iter(values)
+    rounds = math.ceil(len(values) / max(1, len(slot.findall(form)))) or 1  # printf uses its format again for more values
+    return unescaped(slot.sub(lambda _: next(given, ""), form * rounds))
+
+def added_suppression(cmd: str, simples: list, start: Path, root: Path, cfg: dict, SH, deadline: float):
+    """The Write check's verdict on a suppression or skip that the command visibly writes to a file."""
+    changes = []  # (index of the command, files, tool input)
+    for i, c in enumerate(simples):
+        if c.heredocs and c.argv in PY_ARGV and (found := heredoc_writes(c, cmd, simples, deadline, SH, marked=True)):
+            changes.append((i, [f for f in found[0] if all(f not in o.writes for o in simples)], program_change(found[2])))
+    if "\\" in cmd:  # the parser drops the backslash of a `\n` in double quotes
+        simples = SH.commands(re.sub(r"\\([nt])", r"\\\\\1", cmd), deadline)[0]
+    for i, c in enumerate(simples):
+        changes += [(i, *change) for change in in_place(c)]
+        text, files = printed(c, SH), c.writes + [a for a in c.argv[1:] if c.prog == "tee" and not a.startswith("-")]
+        if c.prog == "tee" and text is None and i and not simples[i - 1].writes and re.search(r"\|&?\s*(?:sudo\s+)?tee\b", cmd):
+            text = printed(simples[i - 1], SH)
+        for f in files if text is not None else []:
+            adds = {"-a", "--append"} & {*c.argv} or re.search(r">>\s*['\"]?" + re.escape(f), cmd)
+            changes.append((i, [f], {"new_string": text} if adds else {"content": text}))
+    for i, files, change in itertools.takewhile(lambda _: time.monotonic() < deadline, changes):
+        hits = []
+        for file in files:
+            paths = [base / os.path.expanduser(file) for base in reversed(cd_bases(simples[:i], start))]
+            path = str(next((p for p in paths if p.is_file()), paths[0]))
+            known = not isinstance(file, SH.Expanded) and not re.search(r"[$*?\[{]", file) and lang_of(rel(root, path), root)
+            hits.append(known and pre_verdict({"tool_input": {"file_path": path, **change}}, root, cfg))
+        if hits and all(hit and hit[0] == "suppression-added" for hit in hits):  # a program's text may go to any file
+            return hits[0]
+    return None
 
 def rewrites(name: str, args: list[str]) -> bool:
     """Whether the script or module `name` run with `args` is visibly a formatter or fixer."""
@@ -3309,6 +3396,8 @@ def command_verdict(cmd: str, root: Path, cfg: dict, cwd: Path | None, subagent:
                 continue
             return "gate-tampered", t, (f"`{c.prog}` here runs code or deletes files that this hook cannot follow, in a "
                                         f"command that names the protected gate file `{t}`")
+    with contextlib.suppress(Exception):  # what this check cannot read, or not in time, keeps the verdict it had
+        return added_suppression(cmd, simples, cwd or root, root, cfg, SH, deadline)
     return None
 
 def opted_in(root: Path) -> bool:

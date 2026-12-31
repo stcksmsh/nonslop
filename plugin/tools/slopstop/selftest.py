@@ -1367,6 +1367,27 @@ def marker_checks(check, slop) -> None:
         (Path(td) / "ruff.toml").write_text('[lint]\nselect = ["T20"]\n')
         check("ruff configuration above the project counts", slop.picks_ruff_codes(Path(td) / "project", ["a.py"]), "")
 
+def bash_marker_checks(check, slop) -> None:
+    """A suppression or skip that a Bash command visibly writes to a file is judged as one from the Write tool."""
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "a.py").write_text("import os\n")
+        (root / "kept.py").write_text(unmask("import os  # no~qa\n"))
+        cfg = slop.load_config(root)
+        for command, refused in (("echo '# no~qa' >> a.py", True), ("printf '%s\\n' '# no~qa' | tee -a a.py", True),
+                                 ("cat > test_b.py <<'E'\n@pytest.mark.sk~ip\ndef test_b(): pass\nE", True),
+                                 ("sed -i '1s/$/  # no~qa/' a.py", True), ("perl -pi -e 's/$/  # no~qa/' a.py", True),
+                                 ("sed -i '1i it.on~ly(1);' a.test.js", True),
+                                 ("python3 - <<'E'\nopen('a_test.go', 'a').write('t.Sk~ip()')\nE", True),
+                                 ("grep -rn 'no~qa' .", False), ("echo 'found # no~qa'", False),
+                                 ("echo '# no~qa' >> notes.md", False), ("sed -i 's/  # no~qa//' kept.py", False),
+                                 ("sed -n '/no~qa/p' kept.py", False),
+                                 ("cat > kept.py <<'E'\nimport re  # no~qa\nimport os  # no~qa\nE", True),
+                                 ("cat > kept.py <<'E'\nimport os  # no~qa\nx = 1\nE", False)):
+            hit = slop.bash_verdict(unmask(command), root, cfg)
+            check(f"{'refuses' if refused else 'passes'} the marker in `{command}`",
+                  (hit or [None])[0] == ("suppression-added" if refused else None), hit)
+
 # Each is a standard name, not a variant of something the repository has.
 PLAIN_NAMES = (("py", "def lastUpdated"), ("py", "def isUpdated"), ("py", "def isFixed"), ("py", "def onUpdated"),
                ("py", "def on_updated"), ("py", "class OrderUpdated"), ("py", "class PriceFixed"),
@@ -1692,6 +1713,7 @@ def main(kit: Path) -> int:
         name_checks(check_edit, slop)
         advice_checks(check_edit, slop)
         marker_checks(check_edit, slop)
+        bash_marker_checks(check_edit, slop)
         original_checks(check_edit, slop)
         moved_test_checks(check_edit, slop)
         wording_checks(check_edit, slop)

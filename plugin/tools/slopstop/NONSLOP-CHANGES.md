@@ -670,3 +670,21 @@ Not about commands:
 
 `selftest.py`: `marker_checks`, and more commands that the hook denies or allows. nonslop's
 `tests/test_slop_false_refusals.py` has each harmless form beside the dangerous ones that stay refused.
+
+## 2026-12-31: suppressions and skips written from Bash
+
+The hook looked for an added suppression or skip in the Write and Edit tools, and in Bash only where a gate file was
+involved. `echo '# noqa' >> a.py` passed.
+
+`slop.py`: `command_verdict` ends with `added_suppression`, for a command that nothing else refused. It reads what the
+command visibly writes (`printed` for `echo`, `printf`, `cat` and `tee`, `in_place` for `sed -i` and `perl -i`,
+`program_change` for a followed Python heredoc) and gives it to `pre_verdict` as the Edit or Write it amounts to, so the
+markers, file kinds and `allow_suppress` are those of the Write check. Only a `suppression-added` verdict is used. An error
+or a timeout in this step keeps the verdict the command had. `heredoc_writes` also returns the program's nodes, and
+follows a program with a marker in it when asked to; for gate files it does not.
+
+This narrows the "Known gaps" of the entry before. Still not looked into: a marker or file name in a variable or a
+substitution, here-strings, `sed -f`, `--expression=...`, `perl` with `s{a}{b}`, `pathlib`, compiled patterns, `python3 -c`,
+other interpreters, and scripts written first and then run.
+
+`selftest.py`: `bash_marker_checks`. nonslop's `tests/test_bash_suppress.py` has more refused and allowed commands.
