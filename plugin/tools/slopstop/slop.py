@@ -12,6 +12,7 @@ Stdlib only. External tools are optional; each is used when installed.
 from __future__ import annotations
 
 import ast
+import builtins
 import fnmatch
 import functools
 import hashlib
@@ -2185,10 +2186,10 @@ def picks_ruff_codes(root: Path, files: list[str]) -> bool:
     """Whether a ruff configuration over one of `files` says which codes to check."""
     if not tomllib:
         return True
-    for folder in {d for f in files for d in Path(f).parents}:
+    for folder in {d for f in files for d in (root.resolve() / f).parents}:  # ruff also looks above the project
         for name in ("ruff.toml", ".ruff.toml", "pyproject.toml"):
             try:
-                data = tomllib.loads((root / folder / name).read_text())
+                data = tomllib.loads((folder / name).read_text())
                 ruff = data if "ruff" in name else data.get("tool", {}).get("ruff", {})
                 if any(k in t for t in (ruff, ruff.get("lint", {})) for k in ("select", "extend-select", "extend")):
                     return True
@@ -2741,6 +2742,28 @@ RUBY_IN_PLACE = re.compile(r"-[0-9acdlnpsSvwy]*i.*")
 # a module's options that name the config file it reads, not one it writes: `pytest -c pytest.ini`
 CONFIG_FLAG = re.compile(r"-c|--config|--config-file|--rcfile|--settings|--[\w-]*config[\w-]*")
 
+# the options that may stand beside `--check` and the like: they take no separate value and write no file
+APPLY_PLAIN = r"--(?:check|stat|numstat|summary|reverse|verbose)|-[Rv]|-p\d+"
+PATCH_PLAIN = r"--(?:dry-run|reverse|forward|force|verbose|quiet|silent)|-[RNEfs]+|-p\d+"
+
+def only_checks(c, g, cmd: str, SH) -> bool:
+    """Whether this is a `git apply` that only checks or counts, or a `patch --dry-run`: its options come first, are
+    all known, and no word may turn into another one. After a file, POSIXLY_CORRECT makes an option a file too."""
+    if g and g.sub == "apply" and not g.config:
+        args, modes, plain = g.args, {"--check", "--stat", "--numstat"}, APPLY_PLAIN
+    elif c.prog == "patch":
+        args, modes, plain = c.argv[1:], {"--dry-run"}, PATCH_PLAIN
+    else:
+        return False
+    if c.env or has(XARGS, cmd) or any(isinstance(a, SH.Expanded) or re.search(r"[$`{*?\[]", a) for a in args):
+        return False
+    leading = list(itertools.takewhile(lambda a: a.startswith("-"), args))
+    files = args[len(leading):]
+    if c.prog == "patch" and files and leading[-1:] == ["-i"]:
+        leading.pop()  # `-i FILE` names the patch
+    return (not modes.isdisjoint(leading) and all(re.fullmatch(plain, a) for a in leading)
+            and not any(a.startswith("-") for a in files))
+
 def bypass_reason(c, SH) -> str | None:
     """Why this simple command would switch a git hook or gate off, if it would."""
     named = [k for k in c.env if k in HOOK_SKIP_ENV]
@@ -2928,6 +2951,130 @@ def opaque_text(c, cmd: str, SH) -> str | None:
     if not code and c.prog not in SH.SHELLS:
         return None
     return interpreter_text(c.prog, args, cmd, bool(code))
+
+# What a python program may use for heredoc_writes to follow it. With these it reaches no file but through `open(...)`,
+# and nothing runs code or another program. Every other name, attribute or import means it cannot be followed.
+PY_MODULES = {"re", "json", "sys", "textwrap"}
+PY_BUILTINS = set("open print len str int float bool range sorted repr enumerate zip any all set list dict tuple min max "
+                  "sum reversed isinstance Exception ValueError AssertionError SystemExit".split())
+PY_ATTRIBUTES = set(
+    "read readlines readline write writelines close strip lstrip rstrip split rsplit splitlines partition rpartition join "
+    "replace format startswith endswith find rfind index rindex count lower upper title encode decode append extend insert "
+    "sort items keys values get sub subn search match fullmatch findall finditer compile escape group groups start end span "
+    "DOTALL MULTILINE IGNORECASE S M I load loads dump dumps indent dedent argv stdin stdout stderr exit".split())
+
+# What makes python read a heredoc's text in another way than ast.parse: a control character, or a `coding` comment in
+# the first two lines.
+PY_READS_OTHERWISE = re.compile(r"[\x00-\x08\x0b-\x1f]|\A(?:.*\n)?[ \t]*#.*coding[:=]")
+
+# programs that run neither what they are given nor a file: beside one of these, nothing uses what a heredoc wrote
+READERS = {"cd", "echo", "printf", "cat", "head", "tail", "wc", "ls", "diff", "cmp", "grep", "true"}
+GIT_READERS = {"diff", "log", "show", "status"}
+
+def only_reads(c) -> bool:
+    if c.prog == "git":  # with an option before the subcommand, git may take its settings from elsewhere
+        return not c.env and c.argv[1:2] != [] and c.argv[1] in GIT_READERS and not any(a.startswith("--o") for a in c.argv)
+    return not c.env and c.prog in READERS
+
+# Files whose name does not tell whether writing them changes a gate: a manifest may hold lint settings, and git's
+# configuration (`config` in a bare repository) names programs that git runs. The same goes for the folders.
+UNTOLD_FILES = {*map(str.lower, MANIFEST_LINT), "config", "config.worktree", ".gitconfig", "gitconfig"}
+UNTOLD_FOLDERS = {".git", "etc", "proc"}
+
+def is_no_gate(file: str, root: Path, cfg: dict, bases: list[Path], deadline: float) -> bool:
+    """Whether the name of a written file tells that it is no gate, also on a disk that ignores the case of letters."""
+    low_root = Path(str(root.resolve()).lower())
+    low_cfg = {"protected": [g.lower() for g in cfg.get("protected", [])]}
+    try:
+        for named in (base / file for base in bases):
+            for path in (Path(str(p).lower()) for p in (named, named.resolve())):
+                if path.name in UNTOLD_FILES or UNTOLD_FOLDERS & {*path.parts}:
+                    return False
+            if gate_path(str(path), low_root, low_cfg, [low_root], deadline):
+                return False
+    except (OSError, ValueError, RuntimeError):
+        return False
+    return file.isascii()  # such a disk also takes some other letters for ASCII ones
+
+def names_bound(tree: ast.Module, nodes: list[ast.AST]) -> Counter | None:
+    """How often a python program binds each name. None when it uses a name, an attribute or an import that is not
+    listed above."""
+    # an import after the first write could load what was written
+    leading = list(itertools.takewhile(lambda n: isinstance(n, ast.Import), tree.body))
+    if sum(isinstance(n, ast.Import) for n in nodes) != len(leading):
+        return None
+    bound: Counter = Counter()
+    called = {id(n.func) for n in nodes if isinstance(n, ast.Call)}
+    for n in nodes:
+        if isinstance(n, (ast.ImportFrom, ast.ClassDef, ast.Match)):
+            return None
+        if isinstance(n, ast.Import) and any(a.name not in PY_MODULES for a in n.names):
+            return None
+        if isinstance(n, ast.Attribute) and n.attr not in PY_ATTRIBUTES:
+            return None
+        if isinstance(n, ast.Name) and (n.id.startswith("__") or (hasattr(builtins, n.id) and n.id not in PY_BUILTINS)
+                                        or (n.id == "open" and id(n) not in called)):
+            return None
+        bound.update([n.id] if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load) else
+                     [n.asname or n.name] if isinstance(n, ast.alias) else [n.arg] if isinstance(n, ast.arg) else
+                     [n.name] if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ExceptHandler)) else [])
+    return bound
+
+def opened_to_write(nodes: list[ast.AST], bound: Counter) -> list[str] | None:
+    """The files that the program's `open` calls may write. None when one is neither a plain text nor a name that is
+    only ever given one."""
+    texts = {n.targets[0].id: n.value for n in nodes
+             if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)}
+    files = []
+    for n in nodes:
+        if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "open"):
+            continue
+        named = {k.arg: k.value for k in n.keywords}
+        if not n.args or any(isinstance(a, ast.Starred) for a in n.args) or named.keys() - {"mode", "encoding", "newline", "errors"}:
+            return None
+        mode = n.args[1] if len(n.args) > 1 else named.get("mode", ast.Constant("r"))
+        if isinstance(mode, ast.Constant) and re.fullmatch(r"[rbt]+", str(mode.value)):
+            continue
+        target = n.args[0]
+        if isinstance(target, ast.Name) and bound[target.id] == 1:
+            target = texts.get(target.id)
+        if not (isinstance(target, ast.Constant) and isinstance(target.value, str)):
+            return None
+        files.append(target.value)
+    return files
+
+# The only ways to start python whose program is followed: an option, a script or another input changes what runs.
+PY_START = re.compile(r"""(?:^|[\n;&|])[ \t]*python3?[ \t]+(?:-[ \t]+)?<<[ \t]*(['"]?)\w+\1[ \t]*(?:$|[\n;&|>]|2>)""")
+PY_ARGV = (["python3"], ["python3", "-"], ["python"], ["python", "-"])
+
+def heredoc_writes(c, cmd: str, simples: list, deadline: float, SH) -> tuple[list[str], str] | None:
+    """(files written, the command without the program) for a python program in the command's one heredoc,
+    when each file it opens to write is a plain text or a name that is only ever given one, and the rest of the
+    command only reads, in folders that it names. Else None."""
+    docs = SH.heredocs(cmd, deadline)
+    if c.argv not in PY_ARGV or c.env or c.prefix or len(docs) != 1 or c.heredocs != [docs[0][0]]:
+        return None
+    body, quoted = docs[0]
+    rest = cmd.replace(body, "")
+    if cmd.count(body) != 1 or rest.count("<") != 2 or not PY_START.search(rest) or re.search(r"[(`]", rest):
+        return None
+    if PY_READS_OTHERWISE.search(body) or (not quoted and re.search(r"[$`\\]", body)):
+        return None
+    for o in simples:
+        if o is not c and not only_reads(o):
+            return None
+        if o.prog == "cd" and not re.fullmatch(r"~(?:/[\w./+@-]*)?|[\w./+@][\w./+@-]*", " ".join(o.argv[1:])):
+            return None
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            tree = ast.parse(body)
+        nodes = list(ast.walk(tree))
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return None
+    bound = names_bound(tree, nodes)
+    files = None if bound is None else opened_to_write(nodes, bound)
+    return None if files is None else (files + [w for o in simples for w in o.writes], rest)
 
 def rewrites(name: str, args: list[str]) -> bool:
     """Whether the script or module `name` run with `args` is visibly a formatter or fixer."""
@@ -3132,7 +3279,8 @@ def command_verdict(cmd: str, root: Path, cfg: dict, cwd: Path | None, subagent:
         g = SH.git_call(c)
         restores = g and restores_only(g, root)
         untracks = restores and g.sub == "rm"  # passes only for what was never committed
-        targets = c.writes if restores and not untracks else write_targets(c, SH)
+        checks = only_checks(c, g, cmd, SH)
+        targets = c.writes if checks or (restores and not untracks) else write_targets(c, SH)
         for target, tok in ((t, word) for t in targets for word in spellings(t, last, every)):
             if "$" in tok:
                 if t := gate_in(cmd):
@@ -3143,10 +3291,15 @@ def command_verdict(cmd: str, root: Path, cfg: dict, cwd: Path | None, subagent:
                 continue
             if t := gate_path(tok, root, cfg, bases, deadline):
                 return "gate-tampered", t, f"shell write touching protected gate file `{t}`"
+        if checks:
+            continue
         if ((g and g.sub in ("apply", "am")) or c.prog == "patch") and (
                 hit := patch_reason(c, g if c.prog != "patch" else None, root, cfg, bases, subagent)):
             return "gate-tampered", hit[0], hit[1]
         if (text := opaque_text(c, cmd, SH)) is not None and (t := gate_in(text)):
+            if (text is cmd and (followed := heredoc_writes(c, cmd, simples, deadline, SH)) and not gate_in(followed[1])
+                    and all(is_no_gate(f, root, cfg, bases, deadline) for f in followed[0])):
+                continue
             return "gate-tampered", t, (f"`{c.prog}` here runs code or deletes files that this hook cannot follow, in a "
                                         f"command that names the protected gate file `{t}`")
     return None
