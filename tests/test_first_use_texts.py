@@ -78,7 +78,9 @@ def doctor_pointers(work: Path, home: Path) -> None:
     subprocess.run(["git", "-C", str(repo), "add", "a.ts"], check=True)
     bin_dir = work / "bin"  # git, and a `claude` that lists no plugin
     bin_dir.mkdir()
-    (bin_dir / "git").symlink_to(shutil.which("git"))
+    git = shutil.which("git")
+    assert git, "git is not on PATH"
+    (bin_dir / "git").symlink_to(git)
     (bin_dir / "claude").write_text("#!/bin/sh\necho '[]'\n", encoding="utf-8")
     (bin_dir / "claude").chmod(0o755)
     env = environment(home, PATH=str(bin_dir), SLOP_ONLY_TOOLS="git")
