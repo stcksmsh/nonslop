@@ -9,6 +9,16 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.128
+
+The guard refuses fewer harmless shell commands, for two causes.
+
+A subagent's command that only mentions nonslop. The guard still looks for the name in the whole command, and now also lets it stand in: a lookup (`which`, `type`, `command -v`, `pgrep`), an `rg` search, `sed -n` with a script that only prints lines, a path given to `python3 -m py_compile` or `git add`, and `git clone` of a local folder by its absolute path, each also in a list of commands that holds no shell, `xargs`, variable setting or redirection to a file and pipes only into programs that print; a plain nonslop call after `timeout <n>`; a comment in a command without quotes or expansions; and a quoted heredoc that holds no word that starts a process, when the command nowhere says `slice`. A name in a commit message or an `echo` that is one part of a longer command keeps the old verdict.
+
+A word that only looks like a secret file. In a quoted heredoc that is python's program, and in code given to `python3 -c` or to `node`, `deno` or `bun` with `-e`, the guard now looks at where a word such as `e.key`, `item.key` or `self.key` stands: outside every string it is read as a property, unless a file of that name is in the directory. The guard looks for string literals with a simple quote pairing and judges such a word inside or beside one as a file name; in the heredoc of another program (`ssh`, `docker exec`, `cat > file`) it judges the word as before. A recursive search no longer stops at a translation file such as `credentials_en.json`.
+
+Known gaps: the guard looks for names written out in the command. Code that reaches a key file through a variable, such as a name put together from parts or taken from a directory listing, is not looked for. An f-string nested in one with the same quote character, and escaped quotes, can fool the quote pairing, so that a file name in them is read as a property.
+
 ## 0.2.127
 
 The slop hook refuses fewer harmless shell commands. Three forms now pass. A Python heredoc that only mentions a gate file, started as `python3 - <<TAG`, `python3 <<TAG` or the same with `python`, passes when every file it writes is a plain name in the text and the rest of the command only reads; any other option, argument or input, a `<<-` heredoc, a `coding` comment in the first two lines, and a write to a manifest, to git's configuration or below `/etc` get no new allowance. `git apply --check`, `--stat` and `--numstat`, and `patch --dry-run`, pass for a patch of a gate file when they stand before the file names and beside none but plain options; a setting given to git before `apply` (`-c`, `--config-env`) keeps the old verdict. No other allowance is added, and a heredoc that holds a listed skip or suppression marker does not get the first one.

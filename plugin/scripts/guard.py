@@ -23,7 +23,8 @@ Denies, in a project wired with .nonslop.toml:
     `find -L`/`-H`/`-follow` with a deleting action, `rsync --delete` with `-L` or `-K` or into a link;
   - reading secret files (`.env`, `.secrets`, private keys) into the conversation -- [guard];
   - a subagent running `nonslop slice new|review|close`, or naming nonslop in a command anywhere but
-    as a plain top-level call with literal words (or a word to search for).
+    as a plain top-level call with literal words, a word to search for or look up, a path given to a call
+    that only reads or stages it, or text in a quoted heredoc that starts no process.
 
 Every denial names what it matched and what to do instead. An internal error denies too (a guard
 that could not look must not answer "allowed") unless SLOP_FAIL_OPEN=1; either way it is logged.
@@ -110,6 +111,12 @@ PUBLIC_PEM = re.compile(rb" (?:(?:X509 |TRUSTED )?CERTIFICATE|(?:NEW )?CERTIFICA
                         rb"|PGP PUBLIC KEY BLOCK)-----[ \t]*")
 PEM_ENDS = (".pem", ".key")
 PEM_MAX = 1 << 20
+# `e.key` in code: a property of a variable with a usual name; beside a quote it may be the end of a string
+CODE_KEY = re.compile(r"""(?<![\w./~'"`-])(?:[a-z]|self|this|item|row|obj|event|entry|node|props|args)(\.key)(?![\w./'"`-])""")
+# the inline code read that way; perl, php and ruby are not, as their `q(...)` or `%q(...)` quotes a name without a quote
+CODE_OPTION = re.compile(r"python(3(\.\d+)?)? -c|(node|deno|bun) -e")
+# a translation file such as `credentials_en.json`, met by a recursive search
+TRANSLATION = re.compile(r"credentials[_-](?:en|de|fr|es|it|pt|nl|pl|sv|ru|tr|ja|ko|zh)(?:[_-][A-Za-z]{2})?\.json")
 # cleared for a Bash call that can change files (only_reads): its public files are then judged by name
 PUBLIC_OK = True
 # programs that only read and print (only_reads); not `sort`, `uniq`, `xxd` or `diff`, which can write
@@ -202,6 +209,15 @@ REPO_CALLS = {"gh": {"pr", "issue", "api", "run", "workflow", "search", "label"}
               "git": {"clone", "fetch", "ls-remote", "pull", "remote"}}
 # the programs a subagent may name nonslop to: they only read, and run nothing they are given
 SEARCHERS = {"grep", "egrep", "fgrep", "cat", "head", "tail", "wc", "diff"}
+# and those that only look a name up
+LOOKUPS = {"which", "type", "pgrep"}
+# a `sed -n` script that prints lines or a range of them: no `w` or `e`, which write and run
+SED_PRINTS = re.compile(r"(?:(?:\d+|\$|/(?:[^/\\]|\\.)*/),?){1,2}p")
+# code that may start a process or build a word: a heredoc with it is not read as text that only names nonslop
+STARTS = re.compile(r"process|system|popen|exec|eval|spawn|import_|getattr|\b(?:run|call|check_\w+)|[`$]", re.IGNORECASE)
+# a comment, in a command without quotes, expansions or heredocs, where a `#` could be something else
+COMMENT = re.compile(r"(?:^|(?<=[\s;]))#[^\n]*")
+COMMENT_UNSURE = re.compile(r"['\"\\`$(]|<<")
 NOT_LITERAL = re.compile(r"[$`*?\[{]")  # a word the shell may expand into other words
 # folders of installed packages, full of links: walked only for a removal that may reach into them
 DEPENDENCIES = {"node_modules", ".venv", "venv"}
@@ -934,6 +950,16 @@ def interpreter_secret(args: list[str], base: Path | None = None, quoted: bool =
     return None
 
 
+def without_code_keys(code: str, here: Path) -> str:
+    """`code` with `.key` dropped from each CODE_KEY that stands in no string and is no file in `here`."""
+    parts, at = [], 0
+    for start, end in [*string_spans(code), (len(code), len(code))]:
+        parts += [CODE_KEY.sub(lambda m: m[0] if (here / m[0]).exists() else m[0].removesuffix(m[1]), code[at:start]),
+                  code[start:end]]
+        at = end
+    return "".join(parts)
+
+
 def body_secret(body: str, base: Path | None = None) -> str | None:
     """A secret file named in a heredoc body: also when an apostrophe in a comment pairs with one
     on another line, as in `# it's`."""
@@ -942,8 +968,12 @@ def body_secret(body: str, base: Path | None = None) -> str | None:
 
 
 def string_literals(code: str) -> list[str]:
-    """The strings in source code; only a backtick or triple-quoted one runs over lines. An unterminated
-    one opens none, and a later quote it holds may still open one. In linear time: a quote of the same
+    return [code[start:end] for start, end in string_spans(code)]
+
+
+def string_spans(code: str) -> list[tuple[int, int]]:
+    """Where the inside of each string in source code starts and ends. Only a backtick or triple-quoted one
+    runs over lines. An unterminated one opens none, and a later quote it holds may still open one. In linear time: a quote of the same
     kind before the end of an unterminated string is an escaped one, so it opens none either."""
     found, dead, at = [], dict.fromkeys(STRING_INSIDE, 0), 0
     while opening := STRING_OPEN.search(code, at):
@@ -958,7 +988,7 @@ def string_literals(code: str) -> list[str]:
         elif (end := code.find(quote, at)) < 0:
             at = opening.start() + (2 if len(quote) == 3 else 1)  # `""` is an empty string
             continue
-        found.append(code[at:end])
+        found.append((at, end))
         at = end + len(quote)
     return found
 
@@ -1039,12 +1069,13 @@ def file_call(argv: list[str]) -> bool:
 def idle_mentions(command: str, simples: list, text_only: bool, deadline: float) -> int:
     """How many `nonslop` words in the heredoc bodies of `command` nothing runs: all when its programs only
     pass text on, or when `cat` writes the body to a text file that nothing else in it uses; else
-    those that are a path (NONSLOP_PATH). None beside a shell or xargs, in a body the shell itself expands,
+    those that are a path (NONSLOP_PATH), or all in a quoted body without STARTS when the command nowhere says
+    `slice`, the one subcommand a subagent may not run freely. None beside a shell or xargs, in a body the shell itself expands,
     or with a line continuation, which could move where a body starts."""
     if "\\\n" in command or not text_only and any(
             s.prog in SH.SHELLS | {"source", ".", "eval"} or from_xargs(s) for s in simples):
         return 0
-    count = 0
+    count, no_slice = 0, "slice" not in dequoted(command)
     for body, quoted in SH.heredocs(command, deadline):
         if not quoted and re.search(r"\$\(|`", body):
             continue
@@ -1052,21 +1083,58 @@ def idle_mentions(command: str, simples: list, text_only: bool, deadline: float)
                    for target in slop.write_targets(s, SH)]
         idle = text_only or bool(written) and all(
             target.endswith((".md", ".txt")) and not SH.used_again(target, writer, simples, deadline)
-            for writer, target in written)
+            for writer, target in written) or quoted and no_slice and not STARTS.search(body)
         count += len((NONSLOP if idle else NONSLOP_PATH).findall(dequoted(body)))
     return count
 
 
-def plain_mentions(argv: list[str], command: str, lone: bool) -> int:
+def quiet_mentions(words: list[str]) -> bool:
+    """A call that runs none of its literal words, wherever it stands in a list (see quiet_list): a lookup, `rg`,
+    `sed -n` that prints, `py_compile`, `git add` or a clone of a local folder, with nonslop only in a path."""
+    if any(NOT_LITERAL.search(word) for word in words if words[0] not in ("sed", "rg")):
+        return False
+    if words[0] in LOOKUPS or words[:2] == ["command", "-v"]:
+        return True
+    if words[0] == "rg":
+        return not any(word.startswith(("--pre", "--hostname-bin")) for word in words)
+    if words[:2] == ["sed", "-n"]:
+        return bool(SED_PRINTS.fullmatch("".join(words[2:3]))) and not any(w.startswith("-") for w in words[3:])
+    if words[:2] == ["git", "clone"]:
+        rest = [word for word in words[2:] if word not in ("-q", "--quiet")]
+        return (len(rest) == 2 and os.path.isabs(rest[0]) and not NONSLOP_PROG.fullmatch(rest[0])
+                and not any(NONSLOP.search(word) for word in rest[1:]) and not rest[1].startswith("-"))
+    return ((words[:2] == ["git", "add"] or words[1:3] == ["-m", "py_compile"] and words[0] in ("python", "python3"))
+            and all("/" in word for word in words if NONSLOP.search(word)))
+
+
+def quiet_list(tokens: list[tuple[str, str]]) -> bool:
+    """Whether no part of a command can run what another prints: it writes no file, pipes only into
+    PLAIN_READERS, and has no shell, `xargs` or setter."""
+    piped = False
+    for words, writes, pipes in command_groups(tokens):
+        prog = words[0].rsplit("/", 1)[-1] if words else ""
+        if (writes or prog in SH.SHELLS | SETTERS | {"xargs", "parallel"} or SH.ASSIGN.match(prog)
+                or piped and prog not in PLAIN_READERS):
+            return False
+        piped = pipes
+    return all(word in PLAIN_OPERATORS for kind, word in tokens if kind == "o")
+
+
+def plain_mentions(argv: list[str], command: str, lone: bool, quiet: bool = False) -> int:
     """The `nonslop` words in one top-level command that may stand: all of them in a plain call
     (`nonslop ...`, `cli/nonslop ...`, `python3 <path>/cli/nonslop ...` with literal words) or a search;
     and, when the command is this one call alone and sets nothing (`lone`), those in a message (see
-    messages) or in path arguments of a file_call."""
+    messages) or in path arguments of a file_call. In a quiet_list also those of quiet_mentions. `timeout <n>`
+    before a call changes nothing."""
     words = [dequoted(word) for word in argv]
+    if words[:1] == ["timeout"] and re.fullmatch(r"\d+[smh]?", "".join(words[1:2])):
+        argv, words = argv[2:], words[2:]
     prog = words[1:2] if words[:1] in (["python"], ["python3"]) else words[:1]
     plain = bool(prog) and bool(NONSLOP_PROG.fullmatch(prog[0])) and not any(NOT_LITERAL.search(w) for w in words)
     named = sum(len(NONSLOP.findall(word)) for word in words)
     if plain or (words and (words[0].rsplit("/", 1)[-1] in SEARCHERS or slop.prints_lines(SH.Simple(words)))):
+        return named
+    if words and quiet and quiet_mentions(words):
         return named
     if any(re.search(r"[$`]", word) for word in argv):
         return 0
@@ -1148,6 +1216,8 @@ def hidden_nonslop(command: str, idle: int) -> str | None:
     """The word where `command` names nonslop anywhere but in plain_mentions: in a substitution, a
     script, a wrapper's or another program's words, a redirection, a comment; None if it does not.
     `idle` of its mentions are in heredoc bodies as text that nothing runs (see idle_mentions)."""
+    if not COMMENT_UNSURE.search(command):
+        command = COMMENT.sub("", command)
     command = without_directories(command)
     named = len(NONSLOP.findall(dequoted(command))) - idle
     if named <= 0:
@@ -1178,7 +1248,8 @@ def hidden_nonslop(command: str, idle: int) -> str | None:
         own = [dequoted(w) for w in groups[0] if w not in values]
         lone = not (any(w in SETTERS or "GIT_" in w or GIT_RUNS.fullmatch(w) for w in own)
                     or SH.ASSIGN.match(groups[0][0]))
-    plain = [plain_mentions(argv, command, lone) for argv in groups]
+    quiet = quiet_list(tokens)
+    plain = [plain_mentions(argv, command, lone, quiet) for argv in groups]
     if named <= sum(plain):
         return None
     # the first group with a mention not counted; else it is in a redirection target or a comment
@@ -3052,7 +3123,11 @@ class Guard:
         # a relative path is read from where the hook runs, unless the command moves
         moves = any({"cd", "pushd", "popd"} & set(s.argv) for s in simples)
         start = None if moves else self.start
-        if hit := (self.heredoc_secret(docs, text_only, start if self.one_script else None)
+        # a quoted body is read as code only when it is the program of python and the input of nothing else
+        fed = {body: [s.argv for s in simples if body in s.heredocs] for body, quoted in docs if quoted}
+        code = [(without_code_keys(body, self.start) if fed.get(body) and all(argv in slop.PY_ARGV for argv in fed[body])
+                 else body, quoted) for body, quoted in docs]
+        if hit := (self.heredoc_secret(code, text_only, start if self.one_script else None)
                    or (not text_only and self.heredoc_write(docs))):
             return hit
         self.literal = quoted_globs(self.texts)
@@ -3343,8 +3418,10 @@ class Guard:
                     "enter the conversation. `gh auth status` shows who is logged in without it.")
         if reason := self.recursive_reason(simple):
             return reason
+        args = [without_code_keys(word, self.cwd) if CODE_OPTION.fullmatch(f"{simple.prog} {before}") else word
+                for before, word in itertools.pairwise(simple.argv)]
         if (INTERPRETER.fullmatch(simple.prog) or SH.shell_argv(simple)) and (
-                hit := interpreter_secret(simple.argv[1:], base if self.one_script else None)):
+                hit := interpreter_secret(args, base if self.one_script else None)):
             return self.secret_message(hit)
         return None
 
@@ -3369,7 +3446,7 @@ class Guard:
             base = self.cwd / os.path.expanduser(top)
             for path in secrets_below(base):
                 relative = os.path.relpath(path, base)
-                if search_skips(simple, path.name, relative):
+                if TRANSLATION.fullmatch(path.name) or search_skips(simple, path.name, relative):
                     continue
                 if ignores and self.run(["git", "-C", str(path.parent), "check-ignore", "-q", path.name])[0] == 0:
                     continue
