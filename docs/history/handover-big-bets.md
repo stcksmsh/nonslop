@@ -2,6 +2,8 @@
 
 > **Covers:** the 2026-12-30 handover of the nine unfinished big-bets branches: goal, state, measurements, open findings and order of work. **Read when:** you continue any `claude/big-bets-*` branch.
 
+Then read [the follow-up of 2026-12-31](handover-big-bets-followup.md): benchmarks, CI results and corrections.
+
 You are taking over nonslop, a Claude Code plugin (hooks, a slop checker, builder and reviewer agents, a CLI) in `stcksmsh/nonslop`. Released: 0.2.124 (`main` at fdd1f12). About 77,000 added lines of new work sit on nine branches. **All of it is unfinished: no branch has passed a review in its present state, and none is on `main`.** Your job is to turn it into released improvements, one small pull request at a time.
 
 ## The goal
@@ -46,7 +48,7 @@ Do the first four, one pull request each. Then show the owner what was gained be
 1. **Fewer false alarms in slop suggestions** (`checks`). On 38 unseen public repositories, suggestions fell from 1,311 to 309, and those worth acting on rose from 2-3% to 12-14%. That is two AI readers, 140 read per version, range 4-33%. Judged by what people later changed in their code, there was no gain. All this was measured with a set of new likely-defect checks still in; they have since been deleted, so measure again. What must hold: blocking findings identical to 0.2.124, and a 12,000-line JavaScript file no slower than now. Consider whether `eval/precision/` needs to be merged at all.
 2. **Tests that notice broken gates** (new branch from `main`). Unnoticed so far: 5 of 9 planted bugs in `shellcmd.py`, 3 of 12 in `guard.py`, 2 of 3 in `slices.py`. The list was not kept, so plant a fresh set, commit it first, then add tests until they are caught. This comes before any guard change.
 3. **Count and cut the guard's false refusals.** Use commands from the repository's own test material. The owner's real sessions are on their laptop, so ask for a count from there. Then fix the known ones listed in `docs/STATE.md`: 4f A (`model.fit(`, `def fit(`, `t.Skip(2)`, marker words in strings), then 4f B.
-4. **The bug finder** (`prove`). It found 22 of 27 known bugs in 10 hand-picked pull requests. That is two runs added together, at $2.31-3.24 per pull request, on an older version, with no rival compared. Split it: sandbox, then model caller, then reviewer.
+4. **The bug finder** (`prove`). It found 22 of 27 known bugs in 10 randomly drawn pull requests. That is two runs added together, at $2.31-3.24 per pull request, on an older version, with no rival compared. Split it: sandbox, then model caller, then reviewer.
 
 Then, with the owner:
 

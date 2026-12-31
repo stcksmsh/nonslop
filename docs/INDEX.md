@@ -68,6 +68,7 @@ Start here. Pick the group, read the **Covers** and **Read when** cells, and ope
 | [docs/history/audit-2026-12-12b.md](history/audit-2026-12-12b.md) | the second, deep-pass audit of 2026-12-12 (hooks, agent texts, slop checks, gates, verify, CLI, guard), with finding IDs and status. | you want the reason behind a change made in 0.2.59-0.2.61 or need to check a finding ID. | - |
 | [docs/history/handover-1.0.md](history/handover-1.0.md) | the 2026-12-11 handover for the 1.0 push: goal, rules for the work, platform facts and phases. | you need the original scope and constraints of the 1.0 work. | - |
 | [docs/history/handover-big-bets.md](history/handover-big-bets.md) | the 2026-12-30 handover of the nine unfinished big-bets branches: goal, state, measurements, open findings and order of work. | you continue any `claude/big-bets-*` branch. | - |
+| [docs/history/handover-big-bets-followup.md](history/handover-big-bets-followup.md) | the 2026-12-31 additions to the big-bets handover: which public benchmarks fit nonslop, what was measured on them, CI results of the nine branches and corrections. | you continue any `claude/big-bets-*` branch or plan a benchmark run. | - |
 
 ## Project files
 
