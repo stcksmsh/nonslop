@@ -14,6 +14,7 @@ and grep the repo for context.
 """
 from __future__ import annotations
 
+import bisect
 import hashlib
 import json
 import re
@@ -172,16 +173,27 @@ DOC_KEEP = re.compile(r"\b(panics?|errors?|safety|unsafe|undefined|invariant|bec
                       r"must|should|may|cannot|fails?|returns? (an? )?(error|none|err)|\d)\b", re.I)
 
 
-def enclosing_impl_words(lines: list[str], idx: int) -> set[str]:
-    for j in range(idx, -1, -1):
-        m = re.match(r"^\s*impl(?:<[^>]*>)?\s+(?:[\w:<>]+\s+for\s+)?([\w:]+)", lines[j]) or \
-            re.match(r"^\s*class\s+(\w+)", lines[j])
-        if m:
-            return stems(m.group(1))
-    return set()
+TYPE_NAME = re.compile(r"^\s*(?:impl(?:<[^>]*>)?\s+(?:[\w:<>]+\s+for\s+)?([\w:]+)|class\s+(\w+))")
+OPENS = re.compile(r"^\s*(impl|trait)\b")
 
 
-def doc_restates(lines: list[str], idx: int, lang: str):
+def owners(lines: list[str]) -> list[tuple[str, str]]:
+    """For each line, the name of the last impl or class up to it, and the impl or trait line it is indented
+    under. One pass for the file: looking back from each function is quadratic in a long one."""
+    out: list[tuple[str, str]] = []
+    opened: list[tuple[int, str]] = []  # deeper and deeper
+    name = ""
+    for line in lines:
+        if m := TYPE_NAME.match(line):
+            name = m.group(1) or m.group(2)
+        indent = len(line) - len(line.lstrip())
+        out.append((name, next((s for ind, s in reversed(opened) if ind < indent), "")))
+        if OPENS.match(line):
+            opened = [(ind, s) for ind, s in opened if ind < indent] + [(indent, line)]
+    return out
+
+
+def doc_restates(lines: list[str], idx: int, lang: str, held: list[tuple[str, str]]):
     """idx = a one-line doc comment / docstring. Return msg if it adds nothing to the signature below/above."""
     if lang == "rust":
         code, com, is_doc = split_comment(lines[idx], lang)
@@ -201,7 +213,7 @@ def doc_restates(lines: list[str], idx: int, lang: str):
         if not m:
             return None
         name, params = m.group(1), m.group(2)
-        sig_ws = stems(name) | stems(re.sub(r"\bself\b|&|mut", " ", params)) | enclosing_impl_words(lines, j)
+        sig_ws = stems(name) | stems(re.sub(r"\bself\b|&|mut", " ", params)) | stems(held[j][0])
         ret = re.search(r"->\s*([\w:<>&\[\]\s,()]+)", lines[j])
         if ret:
             sig_ws |= stems(ret.group(1))
@@ -215,7 +227,7 @@ def doc_restates(lines: list[str], idx: int, lang: str):
             return None
         text = dm.group(1)
         name, params = m.group(1), m.group(2)
-        sig_ws = stems(name) | stems(params) | enclosing_impl_words(lines, idx)
+        sig_ws = stems(name) | stems(params) | stems(held[idx][0])
     else:
         return None
     if DOC_KEEP.search(text) or re.search(r"[\[\](){}<>=≤≥/*^%]", re.sub(r"`[^`]*`", "", text)):
@@ -276,14 +288,13 @@ def _param_names(params: str) -> list[str]:
     return out
 
 
-def thin_wrapper(lines: list[str], idx: int, lang: str):
+def thin_wrapper(lines: list[str], idx: int, lang: str, held: list[tuple[str, str]]):
     """Return (name, callee) if the fn starting at idx only forwards its params to a same-file fn."""
     if lang == "rust":
         m = RS_FN.match(lines[idx])
         if not m or "{" not in lines[idx] or lines[idx].rstrip().endswith("}"):
             return None
-        impl = enclosing_impl_line(lines, idx)
-        if impl and re.search(r"\bfor\b", impl):
+        if re.search(r"\bfor\b", held[idx][1]):
             return None  # trait impls must forward
         body = []
         for j in range(idx + 1, min(len(lines), idx + 5)):
@@ -319,17 +330,6 @@ def thin_wrapper(lines: list[str], idx: int, lang: str):
     return name, callee
 
 
-def enclosing_impl_line(lines: list[str], idx: int) -> str | None:
-    base = len(lines[idx]) - len(lines[idx].lstrip())
-    for j in range(idx - 1, -1, -1):
-        s = lines[j]
-        ind = len(s) - len(s.lstrip())
-        if s.strip() and ind < base and re.match(r"^\s*(impl|trait)\b", s):
-            return s
-        if s.strip() and ind == 0 and base == 0:
-            return None
-    return None
-
 # --------------------------------------------------------------------------- traits
 
 RS_TRAIT = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?trait\s+(\w+)")
@@ -342,6 +342,7 @@ def semantic_checks(p: str, lang: str | None, added: dict[int, str], file_lines:
     out: list[Finding] = []
     if lang not in LINE_COMMENT:
         return out
+    held = owners(file_lines) if lang in ("rust", "python") else []
     for n in sorted(added):
         idx = n - 1
         if idx >= len(file_lines):
@@ -351,7 +352,7 @@ def semantic_checks(p: str, lang: str | None, added: dict[int, str], file_lines:
         if m:
             out.append(("narrating-comment", n, m, "block", "delete the comment, or say WHY, not what"))
         if lang in ("rust", "python"):
-            r = doc_restates(file_lines, idx, lang)
+            r = doc_restates(file_lines, idx, lang, held)
             if r:
                 out.append(("doc-restates-sig", n, r, "block", "delete it, or document what the name and types do not say"))
         sf = silent_fallback(line, lang)
@@ -366,7 +367,7 @@ def semantic_checks(p: str, lang: str | None, added: dict[int, str], file_lines:
                             "block" if ERRISH.match(lm.group(1)) else "warn",
                             "handle the Result/value, or delete the statement"))
         if lang in ("rust", "python"):
-            tw = thin_wrapper(file_lines, idx, lang)
+            tw = thin_wrapper(file_lines, idx, lang, held)
             if tw:
                 name, callee = tw
                 scope = "*.py"
@@ -487,7 +488,7 @@ def clone_checks(root: Path, added_by_file: dict[str, set[int]], tracked: list[s
         cache = json.loads(cf.read_text())
     except (OSError, json.JSONDecodeError):
         cache = {}
-    index: dict[int, list[tuple[str, int, int]]] = {}
+    index: dict[int, dict[str, list[int]]] = {}  # per hash and file, the start lines in rising order
     fresh = {}
     for rp in tracked:
         pth = root / rp
@@ -506,8 +507,8 @@ def clone_checks(root: Path, added_by_file: dict[str, set[int]], tracked: list[s
                 continue
             ent = [key, fp]
         fresh[rp] = ent
-        for h, a, b, ctl in ent[1]:
-            index.setdefault(h, []).append((rp, a, b))
+        for h, a, _b, _ctl in ent[1]:
+            index.setdefault(h, {}).setdefault(rp, []).append(a)
     try:
         cf.write_text(json.dumps(fresh))
     except OSError:
@@ -517,32 +518,34 @@ def clone_checks(root: Path, added_by_file: dict[str, set[int]], tracked: list[s
         ent = fresh.get(rp)
         if not ent:
             continue
-        # per other file: list of (my_start, my_end, their_start, their_end, ctl)
+        try:
+            src = (root / rp).read_text(errors="replace").splitlines()
+        except OSError:
+            continue
+        # per other file: list of (my_start, my_end, their_start), with only their first match of each window:
+        # the message names one place, and all pairs of n like functions in a file are n * n
         runs: dict[str, list] = {}
-        for h, a, b, ctl in ent[1]:
+        for h, a, b, _ctl in ent[1]:
             if a not in added:
                 continue
-            for orp, oa, ob in index.get(h, ()):
-                if orp == rp and abs(oa - a) < WIN:  # same region of same file
-                    continue
-                runs.setdefault(orp, []).append((a, b, oa, ob, ctl))
+            for orp, starts in index.get(h, {}).items():
+                k = 0
+                if orp == rp and starts[0] > a - WIN:  # not the same region of the same file
+                    k = bisect.bisect_left(starts, a + WIN)
+                if k < len(starts):
+                    runs.setdefault(orp, []).append((a, b, starts[k]))
         for orp, ms in runs.items():
             ms.sort()
-            start, end, o_start, ctl = ms[0][0], ms[0][1], ms[0][2], ms[0][4]
+            start, end, o_start = ms[0]
             groups = []
-            for a, b, oa, ob, c in ms[1:]:
+            for a, b, oa in ms[1:]:
                 if a <= end + 3:
                     end = max(end, b)
-                    ctl += c
                 else:
-                    groups.append((start, end, o_start, ctl))
-                    start, end, o_start, ctl = a, b, oa, c
-            groups.append((start, end, o_start, ctl))
-            try:
-                src = (root / rp).read_text(errors="replace").splitlines()
-            except OSError:
-                continue
-            for s, e, os_, _c in groups:
+                    groups.append((start, end, o_start))
+                    start, end, o_start = a, b, oa
+            groups.append((start, end, o_start))
+            for s, e, os_ in groups:
                 if e - s + 1 < min_lines:
                     continue
                 body = "\n".join(l for l in src[s - 1:e] if not l.strip().startswith(("//", "#")))

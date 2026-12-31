@@ -9,6 +9,16 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.125
+
+The slop checks show fewer advisories. They hold back advice people nearly always leave alone: a smoke test without an assertion, `|| true` after `grep`, a change of under 200 lines and under a tenth of a file that was already over `large_file_lines`, and advice in a file whose first 20 lines say a tool wrote it. Such a header does not hold back `function-growth`, `dependency-added`, `gate-tampered` or `suppression-added`. A ruff code that repeats in a file is one line that names the other lines, and the new dependencies of one manifest are one line. Advice about a likely mistake comes first and advice about style last. Nothing that stops the agent changed: blocking findings are the same as before, `function-growth` still stops it once per function, and advice a project puts in `[slop] block` is never held back or joined.
+
+The checks no longer ask ruff for `T20`, `ARG`, `PIE`, `C901`, `RET504`, `SIM` and `B9`. A project still gets them when its ruff configuration selects them, or when its `[slop] block` names a ruff code.
+
+Checking a long Python or Rust file, or a change with many functions alike, now takes time in proportion to its length.
+
+What the checks report and how to change it is on a new page, `docs/tools/checks.md`.
+
 ## 0.2.124
 
 A main session that does the owner's task itself now starts with only the rules for that. The rules for coordinating, building and reviewing slices moved to `rules/roles.md`. Builders and reviewers still get all of them, and so does `nonslop rules`, which the coordinator skill now runs first. A coordinator whose start text arrives late, as in a cloud session, gets all of them too. `nonslop rules` names the state file instead of printing it. The main session is told its scratch directory, which already exists, and that it need not open `.nonslop.toml`. Two new rules for every agent: writing the least code is no reason to refuse input with one obvious meaning, unless the spec says to reject it or it crosses a trust boundary, and the last test run, `git add`, commit and push go in one call.

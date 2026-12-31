@@ -48,6 +48,21 @@ and shows you the list instead of looping forever. Advisory-only findings get a 
 - `near-duplicate-code` (Stop/`check` only): added block that matches existing code after renaming identifiers, numbers and strings (40-token windows, cached per git blob under `.git/slopstop/`). Needs >= 8 lines and >= 4 control-flow keywords, so declarative tables and builder-call runs are not clones.
 - `rs-empty-fn` (ast-grep) now actually fires (the old rule could never match) and skips trait impls, trait defaults and `extern` fns.
 
+**Which advice is shown (`advice.py`).** Blocking findings, your own `block` list included, are never held back,
+joined or reordered. Of the advisories, it holds back:
+- `py-test-no-assert` on a test whose name, docstring or comment says it only checks for a crash ("smoke", "does not raise", `test_import`)
+- `sh-or-true` where each `|| true` follows a `grep`
+- `file-too-large` on a file that was over the limit before, unless the change adds 200 lines or a tenth of the file
+- all others in a file whose first 20 lines say a tool wrote it, except `function-growth` (it stops the agent once per
+  function), `dependency-added`, `gate-tampered` and `suppression-added`
+
+A ruff code that repeats in a file is one line that names the other places, and the new dependencies of one manifest
+are one line. Likely mistakes (`assert-swallowed`, `py-test-no-assert`, `ruff:ERA001`) come first, matters of style last.
+
+**Which ruff codes.** `F`, `E722`, `B0`, `BLE`, `S110`, `S112`, `ERA` and `T10`, plus what your ruff configuration
+selects. Where it selects nothing, ruff's own defaults count, without `T20`, `ARG`, `PIE`, `C901`, `RET504`, `SIM` and
+`B9`. A project whose `block` names a ruff code gets all of these.
+
 **Tools (used if installed, skipped silently if not; `slop doctor` shows which):**
 
 | Language | Fast (per edit) | Stop |
