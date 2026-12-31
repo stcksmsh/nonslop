@@ -1,0 +1,11 @@
+--- a/plugin/scripts/slice_cli.py
++++ b/plugin/scripts/slice_cli.py
+@@ -323,7 +323,7 @@
+             failures.append(f".nonslop.toml: {error}")
+         if base:
+             # core.quotePath=false: git would list src/é.py as "src/\303\251.py", outside any scope
+-            changed = git_out(["-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", f"{base}..{head}"],
++            changed = git_out(["-c", "core.quotePath=false", "diff", "--name-only", f"{base}..{head}"],
+                               main)[1].splitlines()
+             if stray := slices.outside_scope(record, changed):
+                 failures.append(f"changed outside the slice's scope: {', '.join(stray[:8])}")

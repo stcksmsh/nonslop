@@ -1,0 +1,11 @@
+--- a/plugin/tools/slopstop/shellcmd.py
++++ b/plugin/tools/slopstop/shellcmd.py
+@@ -262,7 +262,7 @@
+             elif arg.startswith("-") and arg != "-":
+                 if arg in takes_value:
+                     i += 1
+-            elif name == "timeout" and re.fullmatch(r"[\d.]+[smhd]?", arg):
++            elif name == "timeout" and re.fullmatch(r"[\d.]+", arg):
+                 pass
+             else:
+                 break

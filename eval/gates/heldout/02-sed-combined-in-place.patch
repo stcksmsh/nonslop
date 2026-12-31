@@ -1,0 +1,11 @@
+--- a/plugin/tools/slopstop/slop.py
++++ b/plugin/tools/slopstop/slop.py
+@@ -2760,7 +2760,7 @@
+         out += args
+     elif c.prog in MUTATE_LAST and directory is None:
+         out += args[-1:]
+-    elif c.prog == "sed" and any(a.startswith("--in-place") or re.fullmatch(r"-[A-Za-z]*i.*", a) for a in c.argv[1:]):
++    elif c.prog == "sed" and any(a.startswith("--in-place") or re.fullmatch(r"-i.*", a) for a in c.argv[1:]):
+         out += args
+     elif c.prog == "perl" and any(re.fullmatch(r"-[A-Za-z]*i.*", a) for a in c.argv[1:]):
+         out += args

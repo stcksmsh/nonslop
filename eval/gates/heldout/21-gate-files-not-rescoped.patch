@@ -1,0 +1,11 @@
+--- a/plugin/scripts/slices.py
++++ b/plugin/scripts/slices.py
+@@ -128,7 +128,7 @@
+ 
+ def rescoped(before: dict, after: dict) -> bool:
+     """Whether what a verify judges a slice by differs between two records of it."""
+-    return any((before.get(key) or []) != (after.get(key) or []) for key in ("scope_in", "gate_files", "base"))
++    return any((before.get(key) or []) != (after.get(key) or []) for key in ("scope_in", "base"))
+ 
+ 
+ def base_of(record: dict, cwd: Path) -> str:

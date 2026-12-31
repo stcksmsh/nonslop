@@ -1,0 +1,12 @@
+--- a/plugin/scripts/guard.py
++++ b/plugin/scripts/guard.py
+@@ -2143,8 +2143,7 @@
+                 (p for p in told if p == "*" or (path := self.pathspec(p, where)) is None or inside(where, path)), None)
+             why = f"`git {sub} {wide}` adds everything, also what is not yours. Add the files you changed by name."
+         else:
+-            if sub == "restore" and ("S" in shorts or SH.has_long(longs, "--staged", 4)) and not (
+-                    "W" in shorts or SH.has_long(longs, "--worktree", 3)):
++            if sub == "restore" and ("S" in shorts or SH.has_long(longs, "--staged", 4)):
+                 return None
+             if sub == "checkout" and "--" not in args:
+                 if shorts & {"b", "B"} or SH.has_long(longs, "--orphan", 4):

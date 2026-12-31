@@ -1,0 +1,11 @@
+--- a/plugin/tools/slopstop/slop.py
++++ b/plugin/tools/slopstop/slop.py
+@@ -2773,7 +2773,7 @@
+     g = SH.git_call(c)
+     if g and g.sub in ("checkout", "restore", "rm", "mv"):
+         # git takes its paths from its -C directory
+-        out += [os.path.join(g.directory or "", a) for a in g.args if not a.startswith("-")]
++        out += [a for a in g.args if not a.startswith("-")]
+     return out
+ 
+ def gate_path(tok: str, root: Path, cfg: dict, bases: list[Path], deadline: float = math.inf) -> str | None:

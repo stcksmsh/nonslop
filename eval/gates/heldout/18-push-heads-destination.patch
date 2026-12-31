@@ -1,0 +1,11 @@
+--- a/plugin/scripts/guard.py
++++ b/plugin/scripts/guard.py
+@@ -2397,7 +2397,7 @@
+             dst = full if code == 0 and full.startswith("refs/heads/") else src
+         if dst.startswith("refs/heads/"):
+             return dst.removeprefix("refs/heads/")
+-        return dst.removeprefix("heads/")
++        return dst
+ 
+     def scratch_repo(self, call, simple, positional: list[str], longs: list[str]) -> bool:
+         """True when a push runs in a throwaway repo under the scratch dir (a test fixture made with

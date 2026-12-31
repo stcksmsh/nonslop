@@ -1,0 +1,11 @@
+--- a/plugin/scripts/guard.py
++++ b/plugin/scripts/guard.py
+@@ -2305,7 +2305,7 @@
+         return holds(name) and not holds(kept)
+ 
+     def push_reason(self, call, simple, shorts: set[str], longs: list[str], positional: list[str]) -> str | None:
+-        if "f" in shorts or any(name.startswith("--force") for name in longs) or any(p.startswith("+") for p in positional):
++        if "f" in shorts or "--force" in longs or any(p.startswith("+") for p in positional):
+             return "force push rewrites a pushed branch. Add a new commit instead; never force-push."
+         directory = call.directory
+         default = default_branch(self.cwd / directory if directory else self.cwd)

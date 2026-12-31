@@ -1,0 +1,11 @@
+--- a/plugin/scripts/slop_stop.py
++++ b/plugin/scripts/slop_stop.py
+@@ -220,7 +220,7 @@
+         mine, others = committed_files(top, f"{began}..{head}" if began else head, start["since"])
+         changed |= mine
+     before = start["files"]
+-    return base, {name for name in changed if name not in before or before[name] != file_mark(top / name)}, others
++    return base, {name for name in changed if name not in before}, others
+ 
+ 
+ def committed_files(top: Path, span: str, since: int) -> tuple[set[str], set[str]]:

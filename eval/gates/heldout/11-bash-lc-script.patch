@@ -1,0 +1,11 @@
+--- a/plugin/tools/slopstop/shellcmd.py
++++ b/plugin/tools/slopstop/shellcmd.py
+@@ -368,7 +368,7 @@
+         return marked(" ".join(simple.argv[1:]), *simple.argv)
+     if (argv := shell_argv(simple)) is not None:
+         for i, arg in enumerate(argv[1:-1], start=1):
+-            if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", arg):
++            if arg == "-c":
+                 script = i + 1
+                 if argv[script] == "--" and script + 1 < len(argv):
+                     script += 1

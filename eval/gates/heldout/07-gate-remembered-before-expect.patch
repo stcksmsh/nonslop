@@ -1,0 +1,18 @@
+--- a/plugin/scripts/gates.py
++++ b/plugin/scripts/gates.py
+@@ -211,6 +211,7 @@
+         return f"gate '{name}' could not start: `{command}`: {error}"
+     if code != 0:
+         return f"gate '{name}' failed (exit {code}): `{command}`\n{_report(log)}\n      full log: {log}"
++    _remember(cache, key)
+     if expect:
+         try:
+             shown = re.search(expect, log.read_text(encoding="utf-8", errors="replace"))
+@@ -219,7 +220,6 @@
+         if not shown:
+             return (f"gate '{name}' exited 0 but its output does not show `{expect}`: `{command}` may have run "
+                     f"nothing\n{_report(log)}\n      full log: {log}")
+-    _remember(cache, key)
+     return None
+ 
+ 

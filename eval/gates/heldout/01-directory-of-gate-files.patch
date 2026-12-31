@@ -1,0 +1,12 @@
+--- a/plugin/tools/slopstop/slop.py
++++ b/plugin/tools/slopstop/slop.py
+@@ -2784,8 +2784,7 @@
+         if time.monotonic() > deadline:
+             raise TimeoutError
+         t = rel(root, os.path.normpath(base / os.path.expanduser(tok)))
+-        if t and ("/" in t or "." in t) and (is_protected(t, cfg) or is_protected(t + "/_", cfg)
+-                                             or any(g.startswith(t + "/") for g in PROTECTED_DEFAULT + list(cfg.get("protected", [])))):
++        if t and ("/" in t or "." in t) and (is_protected(t, cfg) or is_protected(t + "/_", cfg)):
+             return t
+     return None
+ 

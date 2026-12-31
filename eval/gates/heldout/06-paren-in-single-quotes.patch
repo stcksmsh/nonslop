@@ -1,0 +1,11 @@
+--- a/plugin/tools/slopstop/shellcmd.py
++++ b/plugin/tools/slopstop/shellcmd.py
+@@ -100,7 +100,7 @@
+                 j += 1
+             elif c == quote:
+                 quote = ""
+-        elif c in "'\"":
++        elif c == '"':
+             quote = c
+         elif c == "\\":
+             j += 1

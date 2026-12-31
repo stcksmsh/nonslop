@@ -1,0 +1,11 @@
+--- a/plugin/scripts/guard.py
++++ b/plugin/scripts/guard.py
+@@ -2110,7 +2110,7 @@
+         """Why a call that discards work is refused where other agents share the stash and files."""
+         if sub == "reset" and "--hard" in longs:
+             return "`git reset --hard` discards work. Revert the specific change, or report BLOCKED."
+-        if sub == "clean" and ("f" in shorts or "--force" in longs) and "n" not in shorts:
++        if sub == "clean" and "f" in shorts and "n" not in shorts:
+             return "`git clean` deletes untracked files, yours or another agent's. Delete the files you made by name."
+         if sub == "stash" and positional[:1] not in (["list"], ["show"]):
+             return "the stash is shared between worktrees: another agent can pop yours. Commit to your branch instead."

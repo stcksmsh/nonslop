@@ -1,0 +1,11 @@
+--- a/plugin/scripts/guard.py
++++ b/plugin/scripts/guard.py
+@@ -1757,7 +1757,7 @@
+                         "cd to a literal path.")
+         if main is not None and self.linked and inside(path, main) and not inside(path, top):
+             within = path.relative_to(main).as_posix() + "/"
+-            if within.startswith((".claude/worktrees/", f"{self.scratch}/")):
++            if within.startswith(".claude/worktrees/"):
+                 return None  # another worktree is not the main checkout; scratch is shared on purpose
+             return self.main_checkout_message(raw)
+         return None

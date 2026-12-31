@@ -1,0 +1,11 @@
+--- a/plugin/tools/slopstop/shellcmd.py
++++ b/plugin/tools/slopstop/shellcmd.py
+@@ -27,7 +27,7 @@
+ STDIN = {"/dev/stdin", "/dev/fd/0", "-"}
+ # runner prefixes: name -> options that take a value
+ WRAPPERS = {
+-    "sudo": {"-u", "-g", "-C", "-h", "-p", "-U"}, "env": {"-u", "-C", "-S"}, "nice": {"-n"},
++    "sudo": {"-g", "-C", "-h", "-p", "-U"}, "env": {"-u", "-C", "-S"}, "nice": {"-n"},
+     "ionice": {"-c", "-n", "-p"}, "timeout": {"-s", "-k"}, "nohup": set(), "time": set(),
+     "command": set(), "exec": {"-a"}, "builtin": set(), "stdbuf": {"-i", "-o", "-e"},
+     "xargs": {"-I", "-n", "-P", "-d", "-L", "-s", "-a", "-E"}, "setsid": set(), "chronic": set(),

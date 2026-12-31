@@ -1,0 +1,11 @@
+--- a/plugin/scripts/slop_stop.py
++++ b/plugin/scripts/slop_stop.py
+@@ -445,7 +445,7 @@
+ def only_advisories(text: str) -> bool:
+     """Whether `text` lists findings and every one of them is advisory, whatever else was printed with it."""
+     found = [match for line in text.splitlines() if (match := FINDING.match(line))]
+-    return bool(found) and all(match[1] for match in found)
++    return any(match[1] for match in found)
+ 
+ 
+ def slop_release(stdout: str) -> str:

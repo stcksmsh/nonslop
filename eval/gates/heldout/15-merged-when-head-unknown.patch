@@ -1,0 +1,11 @@
+--- a/plugin/scripts/done_check.py
++++ b/plugin/scripts/done_check.py
+@@ -203,7 +203,7 @@
+ 
+ def merged_already(cwd: Path, head: str) -> bool:
+     """True when HEAD is the merged PR's head commit or an ancestor of it."""
+-    return bool(head) and git_out(["merge-base", "--is-ancestor", "HEAD", head], cwd)[0] == 0
++    return bool(head) and git_out(["merge-base", "--is-ancestor", "HEAD", head], cwd)[0] != 1
+ 
+ 
+ def remote_slice_tips(cwd: Path, prefix: str) -> list[str]:

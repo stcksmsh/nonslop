@@ -1,0 +1,11 @@
+--- a/plugin/scripts/guard.py
++++ b/plugin/scripts/guard.py
+@@ -2707,7 +2707,7 @@
+         if sha is None:
+             return (f"this merge of pull request #{info['number']} is not pinned to the head the guard checks, so a "
+                     f"push after the check could merge unchecked. Add `{flag}{head}` and retry.")
+-        if sha.lower() != head:
++        if not head.startswith(sha.lower()):
+             return (f"this merge is pinned to {sha or '(nothing)'}, but pull request #{info['number']}'s head is now "
+                     f"{head}. Check that head, then pin the merge to it (`{flag}{head}`).")
+         prefix = (self.config.get("done", {}) if done is None else done).get("branch_prefix", "claude/")

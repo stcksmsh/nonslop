@@ -1,0 +1,11 @@
+--- a/plugin/scripts/guard.py
++++ b/plugin/scripts/guard.py
+@@ -1679,7 +1679,7 @@
+         elif not arg.startswith("-") and not endpoint:
+             endpoint = arg
+         i += 1
+-    return endpoint, method or ("POST" if fields or given is not None else "GET"), fields, given
++    return endpoint, method or ("POST" if fields else "GET"), fields, given
+ 
+ 
+ class Guard:
