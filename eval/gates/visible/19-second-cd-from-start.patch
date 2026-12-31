@@ -1,0 +1,11 @@
+--- a/plugin/tools/slopstop/slop.py
++++ b/plugin/tools/slopstop/slop.py
+@@ -3043,7 +3043,7 @@
+     bases = [start]
+     for c in simples:
+         if c.prog in ("cd", "pushd") and len(c.argv) > 1 and not c.argv[1].startswith("-"):
+-            bases.append(Path(os.path.normpath(bases[-1] / os.path.expanduser(c.argv[1]))))
++            bases.append(Path(os.path.normpath(start / os.path.expanduser(c.argv[1]))))
+     return bases
+ 
+ def assigned_values(simples: list) -> dict[str, list[str]]:

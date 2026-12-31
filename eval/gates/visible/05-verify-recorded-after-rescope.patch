@@ -1,0 +1,12 @@
+--- a/plugin/scripts/slice_cli.py
++++ b/plugin/scripts/slice_cli.py
+@@ -381,9 +381,6 @@
+         if not current:
+             verdict["failures"].append("the slice record is missing: nothing was recorded")
+             return None
+-        if slices.rescoped(judged, current):
+-            verdict["failures"].append("the slice was rescoped while verify ran: verify again")
+-            return current
+         current["verify"] = verdict
+         if verdict["ok"] and current.get("status") == "released":
+             current["status"] = "open"  # what was let go unresolved has since been proven

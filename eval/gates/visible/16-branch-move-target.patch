@@ -1,0 +1,11 @@
+--- a/plugin/scripts/guard.py
++++ b/plugin/scripts/guard.py
+@@ -1519,7 +1519,7 @@
+     if "D" in shorts or force and ("d" in shorts or SH.has_long(longs, "--delete", 5)):
+         return positional
+     if {"M", "C"} & shorts or force and ({"m", "c"} & shorts or {"--move", "--copy"} & set(longs)):
+-        return positional[-1:]  # the name renamed or copied onto
++        return positional[:1]  # the name renamed or copied onto
+     return positional[:1] if force else []
+ 
+ 

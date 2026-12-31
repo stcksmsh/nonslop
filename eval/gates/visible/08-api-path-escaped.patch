@@ -1,0 +1,11 @@
+--- a/plugin/scripts/guard.py
++++ b/plugin/scripts/guard.py
+@@ -2742,7 +2742,7 @@
+         """Why a `gh api` call is refused: for everyone, a merge or a write to the default branch that
+         the merge guard does not see; for a subagent, any write but those its slice flow makes."""
+         endpoint, method, fields, given = gh_api_parts(simple.argv)
+-        path = urllib.parse.unquote(endpoint.split("?", 1)[0])
++        path = endpoint.split("?", 1)[0]
+         if URL_SCHEME.match(path):
+             path = URL_SCHEME.sub("", path, count=1).partition("/")[2]  # drop the host of a full URL
+         path = path.strip("/")

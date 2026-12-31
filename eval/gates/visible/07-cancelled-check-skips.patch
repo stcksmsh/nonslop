@@ -1,0 +1,11 @@
+--- a/plugin/scripts/guard.py
++++ b/plugin/scripts/guard.py
+@@ -2894,7 +2894,7 @@
+             return unreadable
+         checks = [(r.get("name"), "pending" if r.get("status") != "completed" else
+                    "pass" if r.get("conclusion") == "success" else
+-                   "skip" if r.get("conclusion") in ("neutral", "skipped") else "fail")
++                   "skip" if r.get("conclusion") in ("neutral", "skipped", "cancelled") else "fail")
+                   for r in runs if isinstance(r, dict)]
+         checks += [(s.get("context"), {"success": "pass", "pending": "pending"}.get(str(s.get("state")), "fail"))
+                    for s in statuses if isinstance(s, dict)]

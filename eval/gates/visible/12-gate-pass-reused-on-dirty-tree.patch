@@ -1,0 +1,11 @@
+--- a/plugin/scripts/gates.py
++++ b/plugin/scripts/gates.py
+@@ -70,7 +70,7 @@
+         dirty = subprocess.run(["git", "status", "--porcelain"], cwd=cwd, capture_output=True, text=True, check=False)
+     except OSError:
+         return None
+-    if head.returncode != 0 or dirty.returncode != 0 or dirty.stdout.strip():
++    if head.returncode != 0 or dirty.returncode != 0:
+         return None
+     return hashlib.sha256(f"{name}\0{command}\0{expect}\0{timeout}\0{head.stdout.strip()}".encode()).hexdigest()
+ 

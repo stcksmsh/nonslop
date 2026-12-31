@@ -1,0 +1,11 @@
+--- a/plugin/scripts/guard.py
++++ b/plugin/scripts/guard.py
+@@ -2869,7 +2869,7 @@
+             return [f"could not compare this head with {named} over the GitHub REST API, so it is not "
+                     "proven to contain that branch's head"]
+         problems = []
+-        if behind > 0:
++        if behind > 1:
+             problems.append(f"this head is {behind} commit(s) behind {into}: have the builder merge origin/{into} "
+                             "into the branch and push, then re-run `slice verify` at the new head")
+         # a verify recorded before records named a base compared with the default branch

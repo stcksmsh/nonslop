@@ -1,0 +1,11 @@
+--- a/plugin/scripts/done_check.py
++++ b/plugin/scripts/done_check.py
+@@ -308,7 +308,7 @@
+     counts[digest] = counts.get(digest, 0) + 1
+     state[key] = {"agents": agents, "failures": failures}
+     write_json(state_file, state)
+-    return counts[digest] > limit
++    return counts[digest] >= limit
+ 
+ 
+ def load_state(state_file: Path) -> dict:

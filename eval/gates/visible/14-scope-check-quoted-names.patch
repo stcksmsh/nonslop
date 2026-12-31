@@ -1,0 +1,11 @@
+--- a/plugin/scripts/done_check.py
++++ b/plugin/scripts/done_check.py
+@@ -228,7 +228,7 @@
+     if code != 0:
+         return []
+     # core.quotePath=false: git would list é.py as "\303\251.py", outside any scope
+-    code, out = git_out(["-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", f"{base}..HEAD"], cwd)
++    code, out = git_out(["diff", "--name-only", "--no-renames", f"{base}..HEAD"], cwd)
+     return out.splitlines() if code == 0 else []
+ 
+ 
