@@ -585,3 +585,27 @@ multi-line match does not repeat it.
 
 `README.md`: the hook table. The cases are in nonslop's `tests/test_quiet_warnings.py`; `selftest.py` is
 unchanged, as no rule changed.
+
+
+## 2026-12-31: fewer, better sorted advisories
+
+No blocking rule changed. `advice.py` (new) gets every finding after `[slop]` was applied and returns the blocking
+ones as they are. It holds back four kinds of advice: a smoke test without an assertion, `|| true` after `grep`,
+`file-too-large` on a file that was too large before and grew by less than a tenth and 200 lines, and advice in a file
+whose header says a tool wrote it (not `gate-tampered` and `suppression-added`). It joins a repeated ruff code of a file
+and the new dependencies of a manifest into one finding each, and sorts likely mistakes first and style last.
+
+`slop.py`:
+
+- `run_checks` ends with `advice.sorted_out`. `Finding.parts` holds the findings a joined one stands for. It is not
+  a field, so `--json` is unchanged. The once-per-session memory of the `PostToolUse` hook and the loop breaker of
+  Stop count the parts, so a joined line comes back only when it stands for something new.
+- ruff is no longer asked for `T20`, `ARG`, `PIE`, `C901`, `RET504`, `SIM` and `B9`, and where the project's ruff
+  configuration selects nothing, those among ruff's own defaults are left out. A project whose `block` names a ruff
+  code keeps the old list.
+
+`semantic.py`: what a function belongs to is found in one pass over the file (`owners`), and a clone keeps only the first
+match of each window per file. Both were quadratic in the length of the file. The findings are the same.
+
+`selftest.py`: `advice_checks`, each kind of advice beside a twin that is still reported. `README.md`: which advice is
+shown and which ruff codes are checked. nonslop's `tests/test_checks_rules.py` compares the blocking findings with 0.2.124.
