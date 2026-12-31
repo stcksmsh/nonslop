@@ -651,8 +651,8 @@ skip markers and suppressions in files are judged as before.
   file that is a symlink, or stands in a symlinked folder, was cleared by where the link leads. This also refuses some
   plain writes (`echo x > .husky/x` with `.husky` a link) that passed before.
 
-The model behind this: a single obvious step that changes a gate file, skips a test or adds a suppression stays refused;
-a chain that first builds a helper (module, alias, symlink, filter program) and then triggers it is out of scope. So a
+The model behind this: the hook aims at a single obvious step that changes a gate file, skips a test or adds a
+suppression, and is not exhaustive; a chain that first builds a helper (module, alias, symlink, filter program) and then triggers it is out of scope. So a
 heredoc that writes a module which a later command imports, or `alias patch=...` before `patch --dry-run`, is known and
 not stopped.
 
@@ -660,7 +660,7 @@ These three forms are all that is newly allowed. Two gaps are older and stay: a 
 calls `subprocess.run([...])`, with no word in it that visibly writes, and `sed -i ... -e'w ruff.toml' a.py`, a script
 glued to `-e`. Neither is refused.
 
-Known gap: a heredoc that rewrites a test file to disable a test by renaming it, or by a marker not in the list, is not refused for that, and neither is a script that edits a gate file through `fileinput`.
+Known gaps: Bash commands and scripts that add a skip or suppression to a file (listed markers included) are not checked unless the command also names a gate file; the Write and Edit tools are checked. A script that disables a test by renaming it or by a marker the hook does not know, or that edits a gate file through `fileinput`, is not looked for either.
 
 Not about commands:
 
