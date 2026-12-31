@@ -13,7 +13,7 @@ from pathlib import Path
 
 # A test's name, docstring and comments.
 SAID = re.compile(r'\bdef\s+(\w+)|:[ \t]*\n\s*(?:"""|\'\'\')(.*?)(?:"""|\'\'\')|#([^\n]*)', re.S)
-SMOKE = re.compile(r"\bsmoke\b|\bbenchmark\b|\bimportable\b|\bimports?$|\b(?:no|without) (?:an? |any )?(?:errors?|crash|crashing|exceptions?|raising)\b|"
+SMOKE = re.compile(r"\bsmoke\b|\bbenchmark\b|\bimportable\b|^test imports?$|\b(?:no|without) (?:an? |any )?(?:errors?|crash|crashing|exceptions?|raising)\b|"
                    r"\b(?:not|n't|doesnt|never) (?:raise|crash|throw|error|panic)\b", re.I)
 
 
@@ -44,8 +44,9 @@ BY_A_TOOL = re.compile(r"^\s*(?:[#*;]|//|/\*|<!--|--)\W*(?:@generated\b|.*\bgene
                        r"auto(?:matically)?[- ]?generated(?: (?:file|code|by|from|with)\b|\W*$))", re.I)
 
 
-# A header must not hide these: they are about the checks themselves.
-GUARDS = ("gate-tampered", "suppression-added")
+# A header, which anyone can type, must not hide these: `function-growth` stops the agent although it is advice, two are
+# about the checks themselves, and a person chose a new dependency even where a tool wrote the file.
+DESPITE_HEADER = ("function-growth", "gate-tampered", "suppression-added", "dependency-added")
 
 
 def written_by_a_tool(lines: list[str]) -> bool:
@@ -61,7 +62,7 @@ def left_alone(f, lines: list[str], diffs: dict, limit: int) -> bool:
         change = diffs[f.file]
         if was_large_before(len(lines), len(change.added) - len(change.removed), limit):
             return True
-    return f.rule not in GUARDS and written_by_a_tool(lines)
+    return f.rule not in DESPITE_HEADER and written_by_a_tool(lines)
 
 
 # --------------------------------------------------------------------------- one decision, one line

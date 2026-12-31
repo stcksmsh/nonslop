@@ -22,7 +22,9 @@ In Claude Code the checks also run by themselves: on the edited file after each 
 - **Blocking**: the agent cannot stop until it is dealt with, or until the same findings have stopped it a few times. Lost tests, silenced linters, changed gate files, swallowed errors, copied code, unfinished stubs.
 - **Advisory**: for you to judge, shown once per file and session after an edit. Everything else.
 
-Some advice is held back, because people nearly always leave such lines as they are: a smoke test without an assertion, `|| true` after `grep`, a small change to a file that was already large, a file that a tool wrote. A ruff code that repeats in a file is one line, and so are the new dependencies of one manifest. Blocking findings are never held back or joined.
+One advisory also stops the agent: `function-growth`, a Python function that became much more complex or was added far too complex. It does so once per function and then lets go, because a function may rightly be long.
+
+Some advice is held back, because people nearly always leave such lines as they are: a smoke test without an assertion, `|| true` after `grep`, a small change to a file that was already large, a file whose first lines say a tool wrote it. Such a header does not hide `function-growth`, new dependencies, changed gate files or silenced linters. A ruff code that repeats in a file is one line, and so are the new dependencies of one manifest. Blocking findings and `function-growth` are never held back or joined.
 
 The full list is in [the slopstop README](../../plugin/tools/slopstop/README.md#checks).
 

@@ -589,11 +589,13 @@ unchanged, as no rule changed.
 
 ## 2026-12-31: fewer, better sorted advisories
 
-No blocking rule changed. `advice.py` (new) gets every finding after `[slop]` was applied and returns the blocking
-ones as they are. It holds back four kinds of advice: a smoke test without an assertion, `|| true` after `grep`,
-`file-too-large` on a file that was too large before and grew by less than a tenth and 200 lines, and advice in a file
-whose header says a tool wrote it (not `gate-tampered` and `suppression-added`). It joins a repeated ruff code of a file
-and the new dependencies of a manifest into one finding each, and sorts likely mistakes first and style last.
+Nothing that stops the agent changed: no blocking rule, and not `function-growth`, the one advisory for which Stop
+exits 2. `advice.py` (new) gets every finding after `[slop]` was applied and returns those as they are. It holds back
+four kinds of advice: a smoke test without an assertion (`test_import` counts, `test_rewrites_imports` does not),
+`|| true` after `grep`, `file-too-large` on a file that was too large before and grew by less than a tenth and 200
+lines, and advice in a file whose first 20 lines say a tool wrote it, except `function-growth`, `dependency-added`,
+`gate-tampered` and `suppression-added`. It joins a repeated ruff code of a file and the new dependencies of a manifest
+into one finding each, and sorts likely mistakes first and style last.
 
 `slop.py`:
 
@@ -608,4 +610,5 @@ and the new dependencies of a manifest into one finding each, and sorts likely m
 match of each window per file. Both were quadratic in the length of the file. The findings are the same.
 
 `selftest.py`: `advice_checks`, each kind of advice beside a twin that is still reported. `README.md`: which advice is
-shown and which ruff codes are checked. nonslop's `tests/test_checks_rules.py` compares the blocking findings with 0.2.124.
+shown and which ruff codes are checked. nonslop's `tests/test_checks_rules.py` compares the blocking findings with 0.2.124,
+and checks that each finding that stops the agent passes `advice.py` unchanged.

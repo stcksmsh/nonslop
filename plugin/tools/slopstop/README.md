@@ -50,10 +50,11 @@ and shows you the list instead of looping forever. Advisory-only findings get a 
 
 **Which advice is shown (`advice.py`).** Blocking findings, your own `block` list included, are never held back,
 joined or reordered. Of the advisories, it holds back:
-- `py-test-no-assert` on a test whose name, docstring or comment says it only checks for a crash ("smoke", "does not raise")
+- `py-test-no-assert` on a test whose name, docstring or comment says it only checks for a crash ("smoke", "does not raise", `test_import`)
 - `sh-or-true` where each `|| true` follows a `grep`
 - `file-too-large` on a file that was over the limit before, unless the change adds 200 lines or a tenth of the file
-- all others in a file whose first 20 lines say a tool wrote it, except `gate-tampered` and `suppression-added`
+- all others in a file whose first 20 lines say a tool wrote it, except `function-growth` (it stops the agent once per
+  function), `dependency-added`, `gate-tampered` and `suppression-added`
 
 A ruff code that repeats in a file is one line that names the other places, and the new dependencies of one manifest
 are one line. Likely mistakes (`assert-swallowed`, `py-test-no-assert`, `ruff:ERA001`) come first, matters of style last.

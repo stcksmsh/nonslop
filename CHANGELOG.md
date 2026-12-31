@@ -11,7 +11,7 @@ From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:"
 
 ## 0.2.125
 
-The slop checks show fewer advisories. They hold back advice people nearly always leave alone: a smoke test without an assertion, `|| true` after `grep`, a small change to a file that was already over `large_file_lines`, and advice in a file whose first lines say a tool wrote it. A ruff code that repeats in a file is one line that names the other lines, and the new dependencies of one manifest are one line. Advice about a likely mistake comes first and advice about style last. Blocking findings are the same as before, and advice a project puts in `[slop] block` is never held back or joined.
+The slop checks show fewer advisories. They hold back advice people nearly always leave alone: a smoke test without an assertion, `|| true` after `grep`, a change of under 200 lines and under a tenth of a file that was already over `large_file_lines`, and advice in a file whose first 20 lines say a tool wrote it. Such a header does not hold back `function-growth`, `dependency-added`, `gate-tampered` or `suppression-added`. A ruff code that repeats in a file is one line that names the other lines, and the new dependencies of one manifest are one line. Advice about a likely mistake comes first and advice about style last. Nothing that stops the agent changed: blocking findings are the same as before, `function-growth` still stops it once per function, and advice a project puts in `[slop] block` is never held back or joined.
 
 The checks no longer ask ruff for `T20`, `ARG`, `PIE`, `C901`, `RET504`, `SIM` and `B9`. A project still gets them when its ruff configuration selects them, or when its `[slop] block` names a ruff code.
 
