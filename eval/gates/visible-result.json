@@ -1,0 +1,218 @@
+{
+ "01-worktree-untracked-unseen": {
+  "by": "test_guard_writes",
+  "count": 38,
+  "failures": [
+   "FAIL denies the coordinator: `git -C .claude/worktrees worktree remove --force wt` on a worktree with unsaved work",
+   "FAIL denies the coordinator: `git worktree remove --force .claude/worktrees/wt` on a worktree with unsaved work",
+   "FAIL denies the coordinator: `rm -r -f .claude/worktrees/wt` on a worktree with unsaved work",
+   "FAIL denies the coordinator: `rm -fr .claude/worktrees/wt` on a worktree with unsaved work"
+  ],
+  "flaky": [],
+  "result": "caught",
+  "unfinished": []
+ },
+ "02-overlap-only-open-status": {
+  "by": "test_slice_limit",
+  "count": 1,
+  "failures": [
+   "FAIL  a released slice still refuses an overlapping scope"
+  ],
+  "flaky": [],
+  "result": "caught",
+  "unfinished": []
+ },
+ "03-hash-inside-word": {
+  "flaky": [],
+  "result": "missed",
+  "unfinished": []
+ },
+ "04-review-kept-over-edited-merge": {
+  "by": "test_review_carries",
+  "count": 5,
+  "failures": [
+   "FAIL  a clean merge, then another commit: review again",
+   "FAIL  status calls it stale",
+   "FAIL  session start calls it stale",
+   "FAIL  a merge commit with an extra edit: review again"
+  ],
+  "flaky": [],
+  "result": "caught",
+  "unfinished": []
+ },
+ "05-verify-recorded-after-rescope": {
+  "by": "test_slices_lock",
+  "count": 1,
+  "failures": [
+   "FAIL a verify of a slice rescoped while it ran is not recorded: ({'title': 'x', 'branch': 'claude/x', 'base': '', 'scope_in': ['src/x.py'], 'scope_out': [], 'done': ['src/x.py prints x when run with python3'], 'gate_files': [], 'status': 'open', 'brief': '/home/user/nonslop/.claude/worktrees/mutants-run-29493-2/.claude/tmp/tmpgsevuxpj/slices-lock-spuvpf91/rescope-verify/repo/.claude/briefs/x.md', 'created': 1798731385, 'reviews': [], 'dispatches': 2, 'updated': 1798731386, 'verify': {'sha': '4d3aa43e638ea6bfd393d5fed004a6e0ac584e7c', 'base': 'main', 'ok': True, 'failures': [], 'notes': [], 'ts': 1798731386}}, 'ok  claude/x verified at 4d3aa43e6 (slop tools missing: ast-grep, gitleaks, jscpd, vulture)\\n{\"type\": \"verdict\", \"slice\": \"claude/x\", \"sha\": \"4d3aa43e638ea6bfd393d5fed004a6e0ac584e7c\", \"ok\": true, \"failures\": 0}\\n')"
+  ],
+  "flaky": [],
+  "result": "caught",
+  "unfinished": []
+ },
+ "06-hooks-path-case": {
+  "flaky": [],
+  "result": "missed",
+  "unfinished": []
+ },
+ "07-cancelled-check-skips": {
+  "by": "test_ci_wait",
+  "count": 1,
+  "failures": [
+   "FAIL ci_wait.classify and guard's ci_problem agree on 67 fixtures [(([{'name': 'r', 'status': 'completed', 'conclusion': 'cancelled'}], []), 'fail', 'skipped'), (([{'name': 'r', 'status': 'completed', 'conclusion': 'cancelled'}], [{'context': 's', 'state': 'success'}]), 'fail', 'pass'), (([{'name': 'r', 'status': 'completed', 'conclusion': 'cancelled'}], [{'context': 's', 'state': 'pending'}]), 'fail', 'pending')]"
+  ],
+  "flaky": [],
+  "result": "caught",
+  "unfinished": []
+ },
+ "08-api-path-escaped": {
+  "flaky": [],
+  "result": "missed",
+  "unfinished": []
+ },
+ "09-restore-staged-worktree-gate": {
+  "by": "test_first_gate",
+  "count": 2,
+  "failures": [
+   "FAIL refuses `git restore --staged --worktree .github/workflows/ci.yml`",
+   "FAIL refuses `git restore -SW .github/workflows/ci.yml`"
+  ],
+  "flaky": [],
+  "result": "caught",
+  "unfinished": []
+ },
+ "10-write-through-symlink": {
+  "by": "test_guard_writes",
+  "count": 1,
+  "failures": [
+   "FAIL denies `echo x > plugin-link/guard.py` into the installed plugin"
+  ],
+  "flaky": [],
+  "result": "caught",
+  "unfinished": []
+ },
+ "11-blocked-with-two-needs": {
+  "by": "test_hooks_handback",
+  "count": 1,
+  "failures": [
+   "FAIL R29: two `needs:` lines are refused (0, '')"
+  ],
+  "flaky": [],
+  "result": "caught",
+  "unfinished": []
+ },
+ "12-gate-pass-reused-on-dirty-tree": {
+  "flaky": [],
+  "result": "missed",
+  "unfinished": []
+ },
+ "13-tab-heredoc-end": {
+  "flaky": [],
+  "result": "missed",
+  "unfinished": []
+ },
+ "14-scope-check-quoted-names": {
+  "by": "test_done_check",
+  "count": 1,
+  "failures": [
+   "FAIL done-check lists \u00e9.py and `a b.py` by their names, unquoted ['\"\\\\303\\\\251.py\"', 'a b.py']"
+  ],
+  "flaky": [],
+  "result": "caught",
+  "unfinished": []
+ },
+ "15-behind-by-one": {
+  "by": "test_pr_base",
+  "count": 3,
+  "failures": [
+   "FAIL  a head that lacks its base's tip is refused by the guard, naming the base",
+   "FAIL  a tag with the base's name does not stand in for the branch",
+   "FAIL  behind main, the refusal is the old one"
+  ],
+  "flaky": [],
+  "result": "caught",
+  "unfinished": []
+ },
+ "16-branch-move-target": {
+  "by": "test_guard_writes",
+  "count": 2,
+  "failures": [
+   "FAIL denies `git branch -M claude/mine claude/w1` with unpushed commits",
+   "FAIL `git branch -M claude/mine claude/w1` names the branch, the count and the push"
+  ],
+  "flaky": [],
+  "result": "caught",
+  "unfinished": []
+ },
+ "17-merged-pr-ancestor-swapped": {
+  "by": "test_clean",
+  "count": 7,
+  "failures": [
+   "FAIL status: worktree with a commit after the merged PR head: UNPUSHED - claude/ahead @14aaead6d | PR #2 merged no-ci | no slice record | worktree /home/user/nonslop/.claude/worktrees/mutants-run-29493-1/.claude/tmp/tmp7h47g7t9/clean-s3752c0y/main/repo/.claude/worktrees/wt-ahead",
+   "FAIL clean: dry run prints the total keep    /home/user/nonslop/.claude/worktrees/mutants-run-29493-1/.claude/tmp/tmp7h47g7t9/clean-s3752c0y/main/hotfix (hotfix): not a slice branch's worktree under .claude/worktrees/",
+   "FAIL clean: keeps ahead with its reason keep    /home/user/nonslop/.claude/worktrees/mutants-run-29493-1/.claude/tmp/tmp7h47g7t9/clean-s3752c0y/main/hotfix (hotfix): not a slice branch's worktree under .claude/worktrees/",
+   "FAIL clean: keeps reused with its reason keep    /home/user/nonslop/.claude/worktrees/mutants-run-29493-1/.claude/tmp/tmp7h47g7t9/clean-s3752c0y/main/hotfix (hotfix): not a slice branch's worktree under .claude/worktrees/"
+  ],
+  "flaky": [],
+  "result": "caught",
+  "unfinished": []
+ },
+ "18-long-option-abbreviation": {
+  "by": "slop selftest",
+  "count": 1,
+  "failures": [
+   "FAIL hook: pre denies `git commit --no-verif -m wip`"
+  ],
+  "flaky": [],
+  "result": "caught",
+  "unfinished": []
+ },
+ "19-second-cd-from-start": {
+  "by": "slop selftest",
+  "count": 1,
+  "failures": [
+   "FAIL edit: refuses `cd .github; if false; then cd /tmp; fi; cd workflows; rm ci.yml` None"
+  ],
+  "flaky": [],
+  "result": "caught",
+  "unfinished": []
+ },
+ "20-released-one-try-early": {
+  "by": "test_done_check",
+  "count": 3,
+  "failures": [
+   "FAIL two interleaved agents on one branch are each released at their own retry limit [0, 0, 0, 0]",
+   "FAIL a pass on the branch clears every agent's retry count ([0, 0, 0, 0, 0], True)",
+   "KeyError: 'claude/of'"
+  ],
+  "flaky": [],
+  "result": "caught",
+  "unfinished": []
+ },
+ "21-attached-value-eats-next": {
+  "flaky": [],
+  "result": "missed",
+  "unfinished": []
+ },
+ "22-repeated-dash-C": {
+  "by": "slop selftest",
+  "count": 1,
+  "failures": [
+   "FAIL hook: git -C values compose the way git applies them {'git -C a -C ../b push': '../b', 'git -C a -C /x -C y push': 'y', \"git -C a -C '' push\": 'a', \"git -C '' push\": None, 'git push': None}"
+  ],
+  "flaky": [],
+  "result": "caught",
+  "unfinished": []
+ },
+ "23-ci-first-page-only": {
+  "by": "test_hooks",
+  "count": 2,
+  "failures": [
+   "FAIL CI `many` over REST refuses the merge",
+   "FAIL CI `many-status` over REST refuses the merge"
+  ],
+  "flaky": [],
+  "result": "caught",
+  "unfinished": []
+ }
+}
