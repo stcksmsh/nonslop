@@ -9,6 +9,10 @@ Which commands, exit codes, output lines, `.nonslop.toml` keys and slice record 
 stable surface, and the semantic versioning policy for them, are in [docs/reference/compatibility.md](docs/reference/compatibility.md).
 From 1.0.0, a breaking change to that surface is a major bump with an "Upgrade:" line.
 
+## 0.2.126
+
+Messages a new user meets now say what happened and where to go. Without `ast-grep`, `slop check` says which of its rules did not run on the change; the exit code is as before. The refusal of a new suppression names `[slop] allow_suppress` as the owner's way to allow one. `doctor` points to files inside the installed plugin and to a full URL. `init` prints the repository root it wires, says when that is not the current folder, and names the `.gitignore` it writes. The README says that the wiring must be merged before `gate-tampered` stops, and that the plugin makes replies terse and forbids Claude attribution lines.
+
 ## 0.2.125
 
 The slop checks show fewer advisories. They hold back advice people nearly always leave alone: a smoke test without an assertion, `|| true` after `grep`, a change of under 200 lines and under a tenth of a file that was already over `large_file_lines`, and advice in a file whose first 20 lines say a tool wrote it. Such a header does not hold back `function-growth`, `dependency-added`, `gate-tampered` or `suppression-added`. A ruff code that repeats in a file is one line that names the other lines, and the new dependencies of one manifest are one line. Advice about a likely mistake comes first and advice about style last. Nothing that stops the agent changed: blocking findings are the same as before, `function-growth` still stops it once per function, and advice a project puts in `[slop] block` is never held back or joined.
