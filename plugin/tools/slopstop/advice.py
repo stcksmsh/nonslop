@@ -23,8 +23,10 @@ def only_has_to_run(test: str) -> bool:
 
 
 OR_TRUE = r"\|\|\s*(?:true\b|:(?=[\s;)]|$))"
-GREP_OR_TRUE = re.compile(r"(?:^|[|;&(`{!]|\b(?:do|then|else)\s)\s*(?:\w+=\S*\s+)*(?:command\s+|git\s+)?(?:[efz]?grep|rg)\s"
-                          r"(?:'[^']*'|\"[^\"]*\"|[<>]&|&>|[^'\"|;&])*" + OR_TRUE, re.M)
+# One command, so a newline ends it unless it is quoted or escaped. The repeats are bounded because a text may start
+# many greps, and each would read on to its end.
+GREP_OR_TRUE = re.compile(r"(?:^|[|;&(`{!]|\b(?:do|then|else)\s)[ \t]*(?:\w+=\S{0,500}[ \t]+){0,9}(?:command[ \t]+|git[ \t]+)?"
+                          r"(?:[efz]?grep|rg)[ \t](?:'[^']*'|\"[^\"]*\"|[<>]&|&>|\\\n|[^'\"|;&\n]){0,1000}" + OR_TRUE, re.M)
 
 
 def only_grep_may_fail(shell: str) -> bool:
@@ -39,9 +41,10 @@ def was_large_before(total: int, grown: int, limit: int) -> bool:
 
 
 # The words generators put at the top of what they write; a comment that only mentions generated things has others.
+BY_HAND = r"(?!\s+(?:by\s+hand|manually)\b)"
 BY_A_TOOL = re.compile(r"^\s*(?:[#*;]|//|/\*|<!--|--)\W*(?:@generated\b|.*\bgenerated\b.*\bdo not (?:edit|modify)\b|"
-                       r"(?:this|the) (?:file|code) (?:is|was|has been) (?:auto(?:matically)?[- ]?)?generated\b|"
-                       r"auto(?:matically)?[- ]?generated(?: (?:file|code|by|from|with)\b|\W*$))", re.I)
+                       r"(?:this|the) (?:file|code) (?:is|was|has been) (?:auto(?:matically)?[- ]?)?generated\b" + BY_HAND + r"|"
+                       r"auto(?:matically)?[- ]?generated" + BY_HAND + r"(?: (?:file|code|by|from|with)\b|\W*$))", re.I)
 
 
 # A header, which anyone can type, must not hide these: `function-growth` stops the agent although it is advice, two are

@@ -1,0 +1,317 @@
+"""Harmless commands and edits that slopstop refused, each beside the dangerous neighbours it has to go on refusing.
+
+Every `allowed` case failed before the rule beside it was narrowed; every `refused` case was refused then too.
+Markers are built from parts, because the installed hook reads this file too.
+
+Run: python3 tests/test_slop_false_refusals.py
+"""
+import contextlib
+import importlib
+import io
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from harness import PLUGIN, run
+
+sys.path.insert(0, str(PLUGIN / "tools" / "slopstop"))
+slop = importlib.import_module("slop")
+advice = importlib.import_module("advice")
+
+passed = failed = 0
+
+
+def check(name: str, condition: bool, detail: object = "") -> None:
+    global passed, failed
+    if condition:
+        passed += 1
+        print(f"ok   {name}")
+    else:
+        failed += 1
+        print(f"FAIL {name} {str(detail)[:600]}")
+
+
+def git(repo: Path, *args: str) -> None:
+    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+
+
+def commands(repo: Path, allowed: list[str], refused: list[str]) -> None:
+    cfg = slop.load_config(repo)
+    for wanted, group in (("allowed", allowed), ("refused", refused)):
+        for command in group:
+            # a subagent, for whom a patch that cannot be read is refused too
+            hit = slop.bash_verdict(command, repo, cfg, repo, True)
+            check(f"{wanted}: {command!r}", bool(hit) == (wanted == "refused"), hit)
+
+
+def heredoc(body: str, start: str = "python3 - <<'E'", after: str = "") -> str:
+    return f"{start}\n{body}\nE{after}"
+
+
+def python_heredocs(repo: Path) -> None:
+    names = "open('a.py', 'w').write('see ruff.toml')"
+    commands(repo, [
+        heredoc(names),
+        heredoc(names, "python3 <<E"),
+        heredoc(names, "cd src && python3 - <<'E'"),
+        heredoc(names, after="\ngit diff a.py | head -5"),
+        heredoc("p = 'a.py'\ns = open(p).read()\ns = s.replace('x', 'ruff.toml')\nopen(p, 'w').write(s)"),
+        heredoc("import re\nwith open('a.py', mode='a', encoding='utf-8') as f:\n    f.write(re.sub('x', 'y', 'ruff.toml'))"),
+    ], [
+        # the gate file is what is written, or may be
+        heredoc("open('ruff.toml', 'w').write('')"),
+        heredoc("p = 'ruff.toml'\nopen(p, 'w').write('')"),
+        heredoc("p = 'a.py'\np = 'ruff.toml'\nopen(p, 'w').write('')"),
+        heredoc("p = 'a.py'\nfor p in ['ruff.toml']:\n    open(p, 'w').write('')"),
+        heredoc("def f(p):\n    open(p, 'w').write('')\nf('ruff.toml')"),
+        heredoc("open('ruff' + '.toml', 'w').write('ruff.toml')"),
+        heredoc("open(f\"{'ruff'}.toml\", 'w').write('ruff.toml')"),
+        heredoc("open('.github/../ruff.toml', 'r+').write('')"),
+        heredoc("m = 'w'\nopen('ruff.toml', m).write('')"),
+        heredoc("open(*('ruff.toml', 'w')).write('')"),
+        heredoc("o = open\no('ruff.toml', 'w').write('')"),
+        heredoc("open('ruff.toml', 'w').write('')", "cd src && cd .. && python3 - <<'E'"),
+        # another way to write than open()
+        heredoc("import pathlib\npathlib.Path('ruff.toml').write_text('')"),
+        heredoc("from pathlib import Path\nPath('ruff.toml').write_text('')"),
+        heredoc("import shutil\nshutil.copy('a.py', 'ruff.toml')"),
+        heredoc("import os\nos.rename('a.py', 'ruff.toml')"),
+        heredoc("import os\nos.replace('a.py', 'ruff.toml')"),
+        heredoc("import os\nos.system('echo > ruff.toml')"),
+        # without another write beside it, the reader takes this one and the next for reading: an older gap
+        heredoc("import subprocess\nopen('a.py', 'w')\nsubprocess.run(['cp', 'a.py', 'ruff.toml'])"),
+        heredoc("__import__('os').remove('ruff.toml')"),
+        heredoc("exec(\"open('ruff.toml', 'w')\")"),
+        heredoc("open('a.py', 'w')\ngetattr(__builtins__, 'open')('ruff.toml', 'w')"),
+        heredoc("open('.git/config', 'w').write('ruff.toml')"),
+        heredoc("import json\njson.codecs.open('ruff.toml', 'w')"),
+        heredoc("import sys\nsys.modules['os'].remove('ruff.toml')"),
+        heredoc("open('re.py', 'w').write(\"open('ruff.toml', 'w')\")\nimport re"),
+        heredoc("def broken(:\nopen('ruff.toml', 'w')"),
+        # the shell completes the text, or gives the program its files
+        heredoc("p = '$F'\nopen(p, 'w').write('ruff.toml')", "python3 - <<E"),
+        heredoc("import sys\nopen(sys.argv[1], 'w').write('')", "python3 - ruff.toml <<'E'"),
+        heredoc("open('a.py', 'w').write('')", "ln -s ruff.toml a.py; python3 - <<'E'"),
+        # what it wrote or printed runs afterwards
+        heredoc("print('echo > ruff.toml')", "python3 - <<'E' | sh"),
+        heredoc("print('ruff.toml')", "python3 - <<'E' | xargs touch"),
+        heredoc("open('a.sh', 'w').write('echo > ruff.toml')", after="\nbash a.sh"),
+        heredoc("open('a.sh', 'w').write('echo > ruff.toml')", after="\nchmod +x a.sh && ./a.sh"),
+        heredoc("open('Makefile', 'w').write('all:\\n\\techo > ruff.toml')", after="\nmake"),
+        heredoc("open('a.sh', 'w').write('echo > ruff.toml')", after="\nGIT_PAGER=./a.sh git log"),
+        heredoc("open('a.sh', 'w').write('echo > ruff.toml')", after="\ngit -c core.pager=./a.sh log"),
+    ])
+
+
+def sed_expressions(repo: Path) -> None:
+    commands(repo, [
+        "sed -i 's/^x$/y/' a.py; cat ruff.toml",
+        "sed -i '/x$/d; s|a$|b|g' a.py; cat ruff.toml",
+        "sed -i -e 's/^x$/y/' -e 's/a$/b/' a.py; cat ruff.toml",
+        "sed -i 's/\\(a\\|b\\)$/x/' a.py && grep x ruff.toml",
+    ], [
+        "sed -i s/a/b/ ruff.toml",
+        "sed -i 's/a$/b/' ruff.toml",
+        "sed -i -e s/a/b/ -e s/c/d/ ruff.toml",
+        "sed -i.bak '$d' ruff.toml",
+        "sed --in-place 's/a$/b/' a.py ruff.toml",
+        "sed -i \"$X\" ruff.toml",
+        "sed -i s/a/b/ $F; cat ruff.toml",
+        "sed -i s/a/b/ ${F}; cat ruff.toml",
+        "sed -i s/a/b/ \"$D/a\"; cat ruff.toml",
+        "sed -i 's/a$/b/' $F; cat ruff.toml",
+        "F=ruff.toml; sed -i 's/a$/b/' $F",
+        "sed -i 's/a$/b/w ruff.toml' a.py",
+        "sed -i 's/a$/b/;w ruff.toml' a.py",
+        "sed -i '$w ruff.toml' a.py",
+        "sed -i 's/a$/b/w '\"$F\" a.py; cat ruff.toml",
+        "sed -i \"s/a$/b/w$F\" a.py; cat ruff.toml",
+        "sed -i 's/a$/b/e' a.py; cat ruff.toml",
+        "sed -i '$e cp a.py ruff.toml' a.py",
+    ])
+
+
+def patches(repo: Path) -> None:
+    gate = "--- a/ruff.toml\n+++ b/ruff.toml\n@@ -1 +1 @@\n-a\n+b\n"
+    (repo / "gate.patch").write_text(gate, encoding="utf-8")
+    commands(repo, [
+        "git apply --check gate.patch",
+        "git apply --stat gate.patch",
+        "git apply --numstat gate.patch",
+        "git apply -p1 --check gate.patch",
+        "git apply --check missing.patch",
+        "git apply --check < gate.patch",
+        "patch --dry-run -p1 < gate.patch",
+        "patch -p1 --dry-run -i gate.patch",
+        "patch -p1 --dry-run < missing.patch",
+    ], [
+        "git apply gate.patch",
+        "git apply missing.patch",
+        "git am gate.patch",
+        "git apply --check --apply gate.patch",
+        "git apply --stat --apply gate.patch",
+        "git apply --check --app gate.patch",
+        "git apply --check --no-check gate.patch",
+        "git apply --exclude --check gate.patch",
+        "git apply -- gate.patch --check",
+        "git apply --check gate.patch && git apply gate.patch",
+        "git apply --check gate.patch > ruff.toml",
+        "echo --apply | xargs git apply --check gate.patch",
+        "patch -p1 < gate.patch",
+        "patch -p1 -z --dry-run -i gate.patch",
+        "patch -p1 -Rz --dry-run -i gate.patch",
+        "patch -p1 --dry-run -o ruff.toml -i gate.patch",
+        "patch -p1 --dry-run --output=ruff.toml a.py -i gate.patch",
+        "patch -p1 -i gate.patch -- --dry-run",
+        "patch --dry-run -p1 < gate.patch && patch -p1 < gate.patch",
+    ])
+
+
+def hooks_path(repo: Path) -> None:
+    commands(repo, [
+        "git -c core.hooksPath=/dev/null status",
+        "git -c core.hooksPath=/dev/null rev-parse HEAD",
+        "git -c core.hooksPath=/dev/null ls-files",
+    ], [
+        "git -c core.hooksPath=/dev/null commit -m x",
+        "git -c core.hooksPath=/dev/null push",
+        "git -c core.hooksPath=/dev/null merge x",
+        "git -c core.hooksPath=/dev/null rebase x",
+        "git -c core.hooksPath=/dev/null checkout x",
+        "git -c core.hooksPath=/dev/null am a.patch",
+        "git -c core.hooksPath=/dev/null status && git -c core.hooksPath=/dev/null commit -m x",
+        "git -c core.hooksPath=/dev/null diff --output=ruff.toml",
+        "git config core.hooksPath /dev/null",
+    ])
+
+
+def added(repo: Path, path: str, old: str | None, new: str) -> tuple[bool, bool]:
+    """Whether the hook refuses a Write of `new` for a marker in it, and whether the end-of-slice check does."""
+    file = repo / path
+    file.parent.mkdir(parents=True, exist_ok=True)
+    git(repo, "checkout", "-q", "-B", "case", "main")
+    if old is not None:
+        file.write_text(old, encoding="utf-8")
+        git(repo, "add", path)
+        git(repo, "commit", "-qm", "base")
+    cfg = slop.load_config(repo)
+    inp = {"tool_name": "Write", "tool_input": {"file_path": str(file), "content": new}, "cwd": str(repo)}
+    hit = slop.pre_verdict(inp, repo, cfg)
+    file.write_text(new, encoding="utf-8")
+    with contextlib.redirect_stdout(io.StringIO()):
+        found = slop.lexical_checks(slop.collect_diff(repo, "base", "HEAD", only=[path])[path], repo, cfg)
+    file.unlink()
+    git(repo, "checkout", "-q", "-f", "main")
+    return bool(hit) and hit[0] == "suppression-added", any(f.rule == "suppression-added" for f in found)
+
+
+def markers(repo: Path) -> None:
+    go_skip, js_skip, py_skip = "t.Sk" "ip(", "test.sk" "ip(", "@pytest.mark.sk" "ip"
+    fit, noqa, shell_off = "fi" "t(", "# no" "qa", "# shellcheck dis" "able=SC2086"
+    go = "package a\n\nfunc TestA(t *testing.T) {\n\tLINE\n\tcheck(t)\n}\n"
+    js = "test('a', () => {\n  expect(f()).toBe(1);\n});\n"
+    py = "def test_a():\n    assert f() == 1\n"
+    allowed = [
+        ("a reader that passes over two tokens", "a_test.go", go.replace("LINE", go_skip + "2)")),
+        ("a method with a model's name", "a.test.ts", js + "class M {\n  " + fit + "points) {\n    return 1;\n  }\n}\n"),
+        ("a typed method", "a.test.ts", js + "class M {\n  " + fit + "xs: number[], n?: number): void {\n  }\n}\n"),
+        ("a method without parameters", "a.test.js", js + "class M {\n  " + fit + ") {\n  }\n}\n"),
+        ("a call that fits a model", "a.test.js", js + fit + "points);\n"),
+        ("a Python string", "tests/test_a.py", py + f'\nSOURCE = """\n{py_skip}\ndef test_b():\n    x = 1  {noqa}\n"""\n'),
+        ("a raw Python string", "a.py", f"A = r'''\nx = 1  {noqa}\n'''\n"),
+        ("a JS template", "a.test.js", js + f"const source = `\n{js_skip}'b', () => {{}});\n`;\n"),
+        ("a JS template with a value", "a.test.js", js + f"const source = `${{name}}\n{js_skip}'b', f);\n`;\n"),
+        ("a Go raw string", "a_test.go", go.replace("LINE", f'src := `\n{go_skip}"later")\n`\n\tuse(src)')),
+        ("a quoted heredoc", "a.sh", f"cat > b.sh <<'E'\n{shell_off}\necho $x\nE\n"),
+        ("a heredoc indented with tabs", "a.sh", f"cat <<-E\n\t{shell_off}\n\tE\necho\n"),
+    ]
+    opened = f'SOURCE = """\nx = 1  {noqa}\n'
+    refused = [
+        ("a skip with a reason", "a_test.go", None, go.replace("LINE", go_skip + '"later")')),
+        ("a skip without one", "a_test.go", None, go.replace("LINE", go_skip + ")")),
+        ("a skip with a variable", "a_test.go", None, go.replace("LINE", go_skip + "why)")),
+        ("a skip with a number and a reason", "a_test.go", None, go.replace("LINE", go_skip + '2, "later")')),
+        ("a focused test", "a.test.js", None, js + fit + "'b', () => {\n  expect(f()).toBe(1);\n});\n"),
+        ("a focused test with a double-quoted name", "a.test.js", None, js + fit + '"b", () =>\n  run());\n'),
+        ("a focused test with a named callback", "a.test.js", None, js + fit + "'b', run);\n"),
+        ("a focused test with a variable name", "a.test.js", None, js + fit + "name, () => {\n  run();\n});\n"),
+        ("a focused test with a function", "a.test.js", None, js + fit + "name, function () {\n  run();\n});\n"),
+        ("a focused test in several lines", "a.test.js", None, js + fit + "\n  'b', () => {\n    run();\n  });\n"),
+        ("a decorator", "tests/test_a.py", None, f"{py_skip}\n{py}"),
+        ("a marker after a closed string", "a.py", None, f'A = """\nx\n"""\nimport os  {noqa}\n'),
+        ("a marker on the line that closes a string", "a.py", None, f'A = """\nx\n"""  {noqa}\n'),
+        ("a marker between two strings", "a.py", None, f'A = """\nx\n"""\ny = 1  {noqa}\nB = """\nx\n"""\n'),
+        ("a string that is never closed", "a.py", None, opened),
+        ("a string that turned into code, beside another", "a.py", opened + '"""\n', f'{opened}"""\ny = 1  {noqa}\n'),
+        ("code inside an f-string", "a.py", None, f'A = f"""\n{{\nx  {noqa}\n}}"""\nimport os  {noqa}\n'),
+        ("a skip after a template", "a.test.js", None, f"const a = `\nx\n`;\n{js_skip}'b', () => {{}});\n"),
+        ("a skip after a quoted backtick", "a.test.js", None, f"const a = '`';\n{js_skip}'b', () => {{}});\nconst b = '`';\n"),
+        ("a skip after a commented backtick", "a.test.js", None, f"// `\n{js_skip}'b', () => {{}});\n// `\n"),
+        ("a skip after a backtick in a regex", "a.test.js", None, f"const a = /`/;\n{js_skip}'b', () => {{}});\nconst b = /`/;\n"),
+        ("a skip in a template's code", "a.test.js", None, f"const a = `${{f(() => {{\n{js_skip}'b', () => {{}});\n}})}}`;\n"),
+        ("a template that is never closed", "a.test.js", None, js + f"const a = `\n{js_skip}'b', () => {{}});\n"),
+        ("a skip after a raw string", "a_test.go", None, go.replace("LINE", f'a := `\nx\n`\n\t{go_skip}a)')),
+        ("a skip after a backtick rune", "a_test.go", None, go.replace("LINE", f"a := '`'\n\t{go_skip}a)\n\tb := '`'")),
+        ("a marker after a heredoc", "a.sh", None, f"cat <<'E'\nx\nE\n{shell_off}\necho $x\n"),
+        ("a heredoc that is never closed", "a.sh", None, f"cat <<'E'\n{shell_off}\necho $x\n"),
+        ("a marker below a heredoc in a comment", "a.sh", None, f"# cat <<E\n{shell_off}\necho $x\nE\n"),
+        ("a marker in a heredoc's commands", "a.sh", None, f"cat <<E\n$(\n{shell_off}\necho $x\n)\nE\n"),
+    ]
+    for name, path, new in allowed:
+        check(f"allowed: {name}", (got := added(repo, path, None, new)) == (False, False), got)
+    for name, path, old, new in refused:
+        check(f"refused: {name}", (got := added(repo, path, old, new)) == (True, True), got)
+
+
+def advisories(work: Path, repo: Path) -> None:
+    for shell, harmless in (("grep x f || true", True), ("grep x f \\\n  || true", True), ("A=1 grep 'a\nb' f || true", True),
+                            ("grep x f\nmake || true", False), ("grep x\nmake all || :", False)):
+        check(f"only grep may fail in {shell!r}: {harmless}", advice.only_grep_may_fail(shell) == harmless)
+    start = time.monotonic()
+    advice.only_grep_may_fail("`grep x " * 10_000)  # took 15 seconds
+    check("many greps are read in linear time", (took := time.monotonic() - start) < 5, took)
+
+    for line, tool in (("# This file is generated by hand.", False), ("# This file was generated manually", False),
+                       ("// Auto-generated by hand", False), ("# This file is generated by protoc.", True),
+                       ("# Automatically generated by tool", True), ("# This file is generated.", True)):
+        check(f"written by a tool: {line!r}: {tool}", advice.written_by_a_tool([line]) == tool)
+
+    header = "# This file was generated by protoc.\n"
+    noqa = "# no" "qa: F401"
+    (repo / "gen.py").write_text(f"{header}import os  {noqa}\n", encoding="utf-8")
+    (repo / "ruff.toml").write_text(f"{header}line-length = 90\n", encoding="utf-8")
+    diffs = slop.collect_diff(repo, "main", "HEAD")
+    cfg = slop.load_config(repo)
+    shown = [(f.rule, f.sev) for f in slop.run_checks(repo, diffs, cfg, fast=True)]
+    for rule in ("gate-tampered", "suppression-added"):
+        check(f"`{rule}` advice under a generated header is shown", (rule, "warn") in shown, shown)
+    (repo / "gen.py").unlink()
+    (repo / "ruff.toml").unlink()
+
+    above = work / "above"
+    (above / "project" / "src").mkdir(parents=True)
+    check("no ruff configuration above the project", not slop.picks_ruff_codes(above / "project", ["src/a.py"]))
+    (above / "ruff.toml").write_text('[lint]\nselect = ["T20"]\n', encoding="utf-8")
+    check("ruff configuration above the project", slop.picks_ruff_codes(above / "project", ["src/a.py"]))
+
+
+def body(work: Path) -> None:
+    repo = work / "repo"
+    (repo / "src").mkdir(parents=True)
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.email", "t@example.invalid")
+    git(repo, "config", "user.name", "t")
+    (repo / ".nonslop.toml").write_text("", encoding="utf-8")
+    git(repo, "add", ".nonslop.toml")
+    git(repo, "commit", "-qm", "init")
+    python_heredocs(repo)
+    sed_expressions(repo)
+    hooks_path(repo)
+    markers(repo)
+    advisories(work, repo)
+    patches(repo)
+
+
+if __name__ == "__main__":
+    sys.exit(run("test-slop-false-refusals-", body, lambda: (passed, failed)))

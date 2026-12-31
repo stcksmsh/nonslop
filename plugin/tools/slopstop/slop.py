@@ -12,6 +12,7 @@ Stdlib only. External tools are optional; each is used when installed.
 from __future__ import annotations
 
 import ast
+import builtins
 import fnmatch
 import functools
 import hashlib
@@ -27,6 +28,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tokenize
 import warnings
 from collections import Counter
 from dataclasses import dataclass, field, asdict, replace
@@ -445,6 +447,9 @@ BARE_MARK = re.compile(r"^\s*(?:" + BARE_WORDS + r")(?!_|\s*=)")
 # Some are also ordinary names (a model's fit method, a Skip method): they skip a test only as a statement
 # of a JS/TS test file, or in a Go test file.
 FOCUS = re.compile(r"[xf](it|describe|context)\(|it\.only\(")
+# `fit(points) {` defines a method and `fit(points);` fits a model: a focused test has a name and a callback.
+FIT_METHOD = re.compile(r"fit\((?:[\w$\s,:?.\[\]]*\)\s*(?::\s*[\w$.<>\[\]]+\s*)?\{|\s*[\w$.]+\s*\)\s*(?:;|$))")
+GO_SKIP_COUNT = re.compile(r"t\.Skip\(\s*\d\w*\s*\)")  # a reader's method: skip two tokens
 JS_LANGS = {"javascript", "typescript", "tsx"}
 JS_TEST = re.compile(r"(\.(test|spec|cy)|Spec)\.[cm]?[jt]sx?$|(^|/)cypress/.*\.[cm]?[jt]sx?$")
 # Test files that `is_test_path` and `JS_TEST` do not name: type tests, RSpec and Minitest, JUnit.
@@ -1310,14 +1315,14 @@ def acts(m: re.Match, code: str, line: str, path: str, lang: str | None) -> bool
             return lang in FAMILY_LANGS[family] and in_test_file(path)
     if FOCUS.match(code, m.start()):
         before = code[:m.start()].rstrip()
-        return (lang in JS_LANGS and in_test_file(path)
+        return (lang in JS_LANGS and in_test_file(path) and not FIT_METHOD.match(code, m.start())
                 and (not before or before[-1] in ";{})" or before.endswith(("*/", "else"))))
     if DIRECTIVE.match(mark):
         before = code[:m.start()]
         # where one line does not tell comment from code, `code` is the line: no comment may open before it
         return not before.strip() or (code == line and code_part(before, lang) == before)
     if mark.startswith("t.Skip"):
-        return lang == "go" and is_test_path(path)
+        return lang == "go" and is_test_path(path) and not GO_SKIP_COUNT.match(code, m.start())
     if MEMBER_MARK.match(code, m.start()):
         before = code[:m.start()]
         return not before.endswith(".") or before.endswith("test.") or in_test_file(path)
@@ -1369,6 +1374,65 @@ def without_conditional_skips(lines: list[str], path: str, lang: str | None) -> 
         return lines
     direct = opening_skips([split_line(t, lang)[0] for t in lines])
     return [t if n in direct else NODE_SKIP.sub("t.maybe(", t) for n, t in enumerate(lines)]
+
+# Comments and strings, with the ones that may span lines as `lines`. `unsure` is what may open something else: a
+# quote or comment that is never closed and, in JS, a regex literal, a tag or code inside a template.
+GO_TEXT = re.compile(r"""//[^\n]*|/\*.*?\*/|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|(?P<lines>`[^`]*`)|(?P<unsure>['"`]|/\*)""", re.S)
+JS_TEXT = re.compile(r"""//[^\n]*|/\*.*?\*/|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*\""""
+                     r"""|(?P<lines>`(?:\\.|\$\{[^{}`'"/\n]*\}|\$(?!\{)|[^`\\$])*`)|(?P<unsure>['"`/])""", re.S)
+
+def heredoc_lines(lines: list[str]) -> set[int]:
+    """Indexes of the heredoc lines of a shell script, without a body that runs commands (`$(`). None are
+    returned when the end of one cannot be told."""
+    import shellcmd as SH
+    out, n = set(), 0
+    while n < len(lines):
+        opens = [m for m in SH.HEREDOC.finditer(lines[n])
+                 if SH.heredoc_operator("\n".join([*lines[:n], lines[n][:m.start()]]))]
+        n += 1
+        for m in opens:
+            word = re.fullmatch(r"(['\"]?)([\w.-]+)\1", m[2])
+            ends = (i for i in range(n, len(lines)) if word and (lines[i].lstrip("\t") if m[1] else lines[i]) == word[2])
+            if (end := next(ends, None)) is None:
+                return set()
+            if word[1] or not any("$(" in t or "`" in t for t in lines[n:end]):
+                out.update(range(n, end))
+            n = end + 1
+    return out
+
+def string_lines(lines: list[str], lang: str | None) -> set[int]:
+    """Indexes of the lines of a whole file that lie inside a string of several lines, between the line that
+    opens it and the one that closes it. None when the file cannot be read for certain."""
+    spans: list[tuple[int, int]] = []
+    if lang == "bash":
+        import shellcmd as SH
+        try:
+            return heredoc_lines(lines)
+        except SH.OutOfTime:
+            return set()
+    if lang == "python":
+        try:
+            for token in tokenize.generate_tokens(iter([t + "\n" for t in lines]).__next__):
+                # before Python 3.12 an f-string is one token too, with code in it
+                if token.type == tokenize.STRING and "f" not in token.string[:2].lower():
+                    spans.append((token.start[0], token.end[0] - 1))
+        except (tokenize.TokenError, SyntaxError):
+            return set()
+    elif lang == "go" or lang in JS_LANGS:
+        text = "\n".join(lines)
+        row = at = 0
+        for m in (GO_TEXT if lang == "go" else JS_TEXT).finditer(text):
+            if m["unsure"]:
+                return set()
+            if m["lines"]:
+                row, at = row + text.count("\n", at, m.start()), m.start()
+                spans.append((row + 1, row + m["lines"].count("\n")))
+    return {n for first, last in spans for n in range(first, last) if "${" not in lines[n]}
+
+def outside_strings(acted: list[str], lines: list[str], lang: str | None) -> list[str]:
+    """`acted`, made from the whole file `lines`, with what stands inside a string of several lines emptied."""
+    inside = string_lines(lines, lang)
+    return ["" if n in inside else t for n, t in enumerate(acted)]
 
 def has_skip(line: str, path: str, lang: str | None) -> bool:
     return any(SKIP_MARK.match(line, m.start()) for m in marks(line, path, lang))
@@ -1612,6 +1676,10 @@ def lexical_checks(fd: FileDiff, root: Path, cfg: dict) -> list[Finding]:
     acted = without_conditional_skips(flines, p, lang)
     added = {n: acted[n - 1] if n <= len(flines) and flines[n - 1] == t else t for n, t in fd.added.items()}
     fresh = new_suppressions(fd.removed, added.values(), allowed, p, lang) if code_file else Counter()
+    if fresh:
+        inside = string_lines(flines, lang)
+        added = {n: "" if n - 1 in inside else t for n, t in added.items()}
+        fresh = new_suppressions(fd.removed, added.values(), allowed, p, lang)
     added_file_skips = [t for t in fd.added.values() if FILE_SKIP.search(t)]
     if fresh and added_file_skips and fd.base and not fd.new_file \
             and FILE_SKIP.search(sh(["git", "show", f"{fd.base}:{p}"], root).stdout):
@@ -2185,10 +2253,10 @@ def picks_ruff_codes(root: Path, files: list[str]) -> bool:
     """Whether a ruff configuration over one of `files` says which codes to check."""
     if not tomllib:
         return True
-    for folder in {d for f in files for d in Path(f).parents}:
+    for folder in {d for f in files for d in (root.resolve() / f).parents}:  # ruff also looks above the project
         for name in ("ruff.toml", ".ruff.toml", "pyproject.toml"):
             try:
-                data = tomllib.loads((root / folder / name).read_text())
+                data = tomllib.loads((folder / name).read_text())
                 ruff = data if "ruff" in name else data.get("tool", {}).get("ruff", {})
                 if any(k in t for t in (ruff, ruff.get("lint", {})) for k in ("select", "extend-select", "extend")):
                     return True
@@ -2741,6 +2809,31 @@ RUBY_IN_PLACE = re.compile(r"-[0-9acdlnpsSvwy]*i.*")
 # a module's options that name the config file it reads, not one it writes: `pytest -c pytest.ini`
 CONFIG_FLAG = re.compile(r"-c|--config|--config-file|--rcfile|--settings|--[\w-]*config[\w-]*")
 
+# git commands that run no hook a gate can be in, and take no option that writes a file
+HOOKLESS = {"status", "rev-parse", "rev-list", "ls-files", "ls-tree", "cat-file", "merge-base", "describe", "blame"}
+# a `$` that the shell leaves alone, as in the sed expression `s/x$/y/`
+PLAIN_DOLLAR = re.compile(r"\$(?=$|[/|,;:%)}\]\s\\&~+=.^<>])")
+# a sed expression that only substitutes, deletes or prints; `w` would name a file and `e` run a command
+SED_CHANGES = re.compile(r"(?:\s*(?:/(?:\\.|[^/\\])*/)?(?:[dp]|s([^\w\s\\])(?:(?:\\.|(?!\1)[^\\])*\1){2}[gIip\d]*)\s*(?:;|$))+", re.S)
+# the word before an option, when that word cannot take the option as its value (in git apply and in patch)
+TAKES_NO_VALUE = re.compile(r"[^-].*|-(?:p\d+|[3NREbflnqstuv]+)|--(?:3way|cached|check|index|numstat|stat|summary|recount"
+                            r"|reverse|verbose|quiet|silent|forward|force|batch|dry-run)")
+
+def only_checks(c, g, cmd: str, SH) -> bool:
+    """Whether this is a `git apply` that only checks or counts, or a `patch --dry-run`. False when an option
+    may undo that, or a word may turn into one."""
+    if g and g.sub == "apply":
+        args, modes, undone = g.args, {"--check", "--stat", "--numstat"}, r"--(?:ap|no-|b)"
+    elif c.prog == "patch":
+        args, modes, undone = c.argv[1:], {"--dry-run"}, r"-[A-Za-z]*o|--o"  # a dry run still writes its -o file
+    else:
+        return False
+    if has(XARGS, cmd) or any(isinstance(a, SH.Expanded) or re.search(r"[$`{*?\[]", a) for a in args):
+        return False
+    args = args[:args.index("--")] if "--" in args else args
+    return (any(a in modes and (not i or TAKES_NO_VALUE.fullmatch(args[i - 1])) for i, a in enumerate(args))
+            and not any(re.match(undone, a) for a in args))
+
 def bypass_reason(c, SH) -> str | None:
     """Why this simple command would switch a git hook or gate off, if it would."""
     named = [k for k in c.env if k in HOOK_SKIP_ENV]
@@ -2753,7 +2846,7 @@ def bypass_reason(c, SH) -> str | None:
     g = SH.git_call(c)
     if not g:
         return None
-    if any(k.startswith("core.hookspath") for k in g.config):
+    if g.sub not in HOOKLESS and any(k.startswith("core.hookspath") for k in g.config):
         return "`-c core.hooksPath=` moves git away from its hooks"
     if g.sub == "config":
         keys = [a for a in g.args if a.lower().startswith("core.hookspath")]
@@ -2792,7 +2885,7 @@ def write_targets(c, SH) -> list[str]:
     elif c.prog in MUTATE_LAST and directory is None:
         out += args[-1:]
     elif c.prog == "sed" and any(a.startswith("--in-place") or re.fullmatch(r"-[A-Za-z]*i.*", a) for a in c.argv[1:]):
-        out += args
+        out += [a for a in args if isinstance(a, SH.Expanded) or "$" in PLAIN_DOLLAR.sub("", a) or not SED_CHANGES.fullmatch(a)]
     elif c.prog == "perl" and any(re.fullmatch(r"-[A-Za-z]*i.*", a) for a in c.argv[1:]):
         out += args
     elif c.prog == "dd":
@@ -2928,6 +3021,83 @@ def opaque_text(c, cmd: str, SH) -> str | None:
     if not code and c.prog not in SH.SHELLS:
         return None
     return interpreter_text(c.prog, args, cmd, bool(code))
+
+# What a python program may use for heredoc_writes to follow it. With these it reaches no file but through `open(...)`,
+# and nothing runs code or another program. Every other name, attribute or import means it cannot be followed.
+PY_MODULES = {"re", "json", "sys", "textwrap"}
+PY_BUILTINS = set("open print len str int float bool range sorted repr enumerate zip any all set list dict tuple min max "
+                  "sum reversed isinstance Exception ValueError AssertionError SystemExit".split())
+PY_ATTRIBUTES = set(
+    "read readlines readline write writelines close strip lstrip rstrip split rsplit splitlines partition rpartition join "
+    "replace format startswith endswith find rfind index rindex count lower upper title encode decode append extend insert "
+    "sort items keys values get sub subn search match fullmatch findall finditer compile escape group groups start end span "
+    "DOTALL MULTILINE IGNORECASE S M I load loads dump dumps indent dedent argv stdin stdout stderr exit".split())
+
+# programs that run neither what they are given nor a file: beside one of these, nothing uses what a heredoc wrote
+READERS = {"cd", "echo", "printf", "cat", "head", "tail", "wc", "ls", "diff", "cmp", "grep", "true"}
+GIT_READERS = {"diff", "log", "show", "status"}
+
+def only_reads(c, SH) -> bool:
+    g = SH.git_call(c)
+    return not c.env and (g.sub in GIT_READERS and not g.config if g else c.prog in READERS)
+
+def heredoc_writes(c, cmd: str, simples: list, deadline: float, SH) -> tuple[list[str], str] | None:
+    """(files written, the command without the program) for a python program in the command's one heredoc,
+    when each file it opens to write is a plain text or a name that is only ever given one, and the rest of the
+    command only reads. Else None."""
+    docs = SH.heredocs(cmd, deadline)
+    if not re.fullmatch(r"python(3(\.\d+)?)?", c.prog) or len(docs) != 1 or c.heredocs != [docs[0][0]] or c.reads:
+        return None
+    body, quoted = docs[0]
+    rest = cmd.replace(body, "")
+    if (not quoted and re.search(r"[$`\\]", body)) or c.env or c.prefix or re.search(r"[(`]", rest) or not all(
+            o is c or only_reads(o, SH) for o in simples):
+        return None
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            tree = ast.parse(body)
+        nodes = list(ast.walk(tree))
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return None
+    # an import after the first write could load what was written
+    leading = list(itertools.takewhile(lambda n: isinstance(n, ast.Import), tree.body))
+    if sum(isinstance(n, ast.Import) for n in nodes) != len(leading):
+        return None
+    bound: Counter = Counter()
+    called = {id(n.func) for n in nodes if isinstance(n, ast.Call)}
+    for n in nodes:
+        if isinstance(n, (ast.ImportFrom, ast.ClassDef, ast.Match)):
+            return None
+        if isinstance(n, ast.Import) and any(a.name not in PY_MODULES for a in n.names):
+            return None
+        if isinstance(n, ast.Attribute) and n.attr not in PY_ATTRIBUTES:
+            return None
+        if isinstance(n, ast.Name) and (n.id.startswith("__") or (hasattr(builtins, n.id) and n.id not in PY_BUILTINS)
+                                        or (n.id == "open" and id(n) not in called)):
+            return None
+        bound.update([n.id] if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load) else
+                     [n.asname or n.name] if isinstance(n, ast.alias) else [n.arg] if isinstance(n, ast.arg) else
+                     [n.name] if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ExceptHandler)) else [])
+    texts = {n.targets[0].id: n.value for n in nodes
+             if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)}
+    files = []
+    for n in nodes:
+        if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "open"):
+            continue
+        named = {k.arg: k.value for k in n.keywords}
+        if not n.args or any(isinstance(a, ast.Starred) for a in n.args) or named.keys() - {"mode", "encoding", "newline", "errors"}:
+            return None
+        mode = n.args[1] if len(n.args) > 1 else named.get("mode", ast.Constant("r"))
+        if isinstance(mode, ast.Constant) and re.fullmatch(r"[rbt]+", str(mode.value)):
+            continue
+        target = n.args[0]
+        if isinstance(target, ast.Name) and bound[target.id] == 1:
+            target = texts.get(target.id)
+        if not (isinstance(target, ast.Constant) and isinstance(target.value, str)) or ".git" in Path(target.value).parts:
+            return None  # git's own configuration names programs that it runs
+        files.append(target.value)
+    return files, rest
 
 def rewrites(name: str, args: list[str]) -> bool:
     """Whether the script or module `name` run with `args` is visibly a formatter or fixer."""
@@ -3132,7 +3302,8 @@ def command_verdict(cmd: str, root: Path, cfg: dict, cwd: Path | None, subagent:
         g = SH.git_call(c)
         restores = g and restores_only(g, root)
         untracks = restores and g.sub == "rm"  # passes only for what was never committed
-        targets = c.writes if restores and not untracks else write_targets(c, SH)
+        checks = only_checks(c, g, cmd, SH)
+        targets = c.writes if checks or (restores and not untracks) else write_targets(c, SH)
         for target, tok in ((t, word) for t in targets for word in spellings(t, last, every)):
             if "$" in tok:
                 if t := gate_in(cmd):
@@ -3143,10 +3314,16 @@ def command_verdict(cmd: str, root: Path, cfg: dict, cwd: Path | None, subagent:
                 continue
             if t := gate_path(tok, root, cfg, bases, deadline):
                 return "gate-tampered", t, f"shell write touching protected gate file `{t}`"
+        if checks:
+            continue
         if ((g and g.sub in ("apply", "am")) or c.prog == "patch") and (
                 hit := patch_reason(c, g if c.prog != "patch" else None, root, cfg, bases, subagent)):
             return "gate-tampered", hit[0], hit[1]
         if (text := opaque_text(c, cmd, SH)) is not None and (t := gate_in(text)):
+            if text is cmd and (followed := heredoc_writes(c, cmd, simples, deadline, SH)) and not gate_in(followed[1]):
+                t = next((g for f in followed[0] if (g := gate_path(f, root, cfg, bases, deadline))), None)
+                if not t:
+                    continue
             return "gate-tampered", t, (f"`{c.prog}` here runs code or deletes files that this hook cannot follow, in a "
                                         f"command that names the protected gate file `{t}`")
     return None
@@ -3228,7 +3405,11 @@ def pre_verdict(inp: dict, root: Path, cfg: dict) -> tuple[str, str, str] | None
         acted = without_conditional_skips(lines, p, lang)
         if not (root / p).exists() and generated(lines, lang):
             acted = [t if has_skip(t, p, lang) else "" for t in acted]
-        fresh = new_suppressions(without_conditional_skips(old.splitlines(), p, lang), acted, allowed, p, lang)
+        before = without_conditional_skips(old.splitlines(), p, lang)
+        fresh = new_suppressions(before, acted, allowed, p, lang)
+        if fresh:  # only now, because finding the strings means reading both files whole
+            acted = outside_strings(acted, lines, lang)
+            fresh = new_suppressions(outside_strings(before, old.splitlines(), lang), acted, allowed, p, lang)
         if fresh:
             m = next((l.strip() for l, t in zip(lines, acted) if suppression_key(t, allowed, p, lang) in fresh), "?")
             return ("suppression-added", p,
