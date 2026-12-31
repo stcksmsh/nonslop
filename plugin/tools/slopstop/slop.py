@@ -1395,7 +1395,9 @@ def heredoc_lines(lines: list[str]) -> set[int]:
         n += 1
         for m in opens:
             word = re.fullmatch(r"(['\"]?)([\w.-]+)\1", m[2])
-            ends = (i for i in range(n, len(lines)) if word and (lines[i].lstrip("\t") if m[1] else lines[i]) == word[2])
+            if word is None:
+                return set()
+            ends = (i for i in range(n, len(lines)) if (lines[i].lstrip("\t") if m[1] else lines[i]) == word[2])
             if (end := next(ends, None)) is None:
                 return set()
             if word[1] or not any("$(" in t or "`" in t for t in lines[n:end]):
@@ -2899,8 +2901,8 @@ def write_targets(c, SH, cmd: str | None = None) -> list[str]:
     elif c.prog in MUTATE_LAST and directory is None:
         out += args[-1:]
     elif c.prog == "sed" and any(a.startswith("--in-place") or re.fullmatch(r"-[A-Za-z]*i.*", a) for a in c.argv[1:]):
-        plain = cmd is not None and all(re.fullmatch(SED_PLAIN_OPTION, a) for a in c.argv[1:] if a.startswith("-"))
-        out += [a for a in args if not (plain and changes_lines(a, cmd, SH))]
+        plain = all(re.fullmatch(SED_PLAIN_OPTION, a) for a in c.argv[1:] if a.startswith("-"))
+        out += [a for a in args if cmd is None or not plain or not changes_lines(a, cmd, SH)]
     elif c.prog == "perl" and any(re.fullmatch(r"-[A-Za-z]*i.*", a) for a in c.argv[1:]):
         out += args
     elif c.prog == "dd":
@@ -3065,27 +3067,9 @@ def judged_by_name(file: str, bases: list[Path]) -> bool:
     except (OSError, ValueError, RuntimeError):
         return False
 
-def heredoc_writes(c, cmd: str, simples: list, deadline: float, SH) -> tuple[list[str], str] | None:
-    """(files written, the command without the program) for a python program in the command's one heredoc,
-    when each file it opens to write is a plain text or a name that is only ever given one, and the rest of the
-    command only reads. Else None."""
-    docs = SH.heredocs(cmd, deadline)
-    if not re.fullmatch(r"python(3(\.\d+)?)?", c.prog) or len(docs) != 1 or c.heredocs != [docs[0][0]] or c.reads:
-        return None
-    body, quoted = docs[0]
-    rest = cmd.replace(body, "")
-    if (not quoted and re.search(r"[$`\\]", body)) or c.env or c.prefix or re.search(r"[(`]", rest) or not all(
-            o is c or only_reads(o, SH) for o in simples):
-        return None
-    if any(o.prog == "cd" and not re.fullmatch(r"~(?:/[\w./+@-]*)?|[\w./+@][\w./+@-]*", " ".join(o.argv[1:])) for o in simples):
-        return None  # a folder that the shell works out
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            tree = ast.parse(body)
-        nodes = list(ast.walk(tree))
-    except (SyntaxError, ValueError, RecursionError, MemoryError):
-        return None
+def names_bound(tree: ast.Module, nodes: list[ast.AST]) -> Counter | None:
+    """How often a python program binds each name. None when it uses a name, an attribute or an import that is not
+    listed above."""
     # an import after the first write could load what was written
     leading = list(itertools.takewhile(lambda n: isinstance(n, ast.Import), tree.body))
     if sum(isinstance(n, ast.Import) for n in nodes) != len(leading):
@@ -3105,6 +3089,11 @@ def heredoc_writes(c, cmd: str, simples: list, deadline: float, SH) -> tuple[lis
         bound.update([n.id] if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load) else
                      [n.asname or n.name] if isinstance(n, ast.alias) else [n.arg] if isinstance(n, ast.arg) else
                      [n.name] if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ExceptHandler)) else [])
+    return bound
+
+def opened_to_write(nodes: list[ast.AST], bound: Counter) -> list[str] | None:
+    """The files that the program's `open` calls may write. None when one is neither a plain text nor a name that is
+    only ever given one."""
     texts = {n.targets[0].id: n.value for n in nodes
              if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)}
     files = []
@@ -3123,7 +3112,35 @@ def heredoc_writes(c, cmd: str, simples: list, deadline: float, SH) -> tuple[lis
         if not (isinstance(target, ast.Constant) and isinstance(target.value, str)):
             return None
         files.append(target.value)
-    return files, rest
+    return files
+
+def beside_only_reads(c, rest: str, simples: list, SH) -> bool:
+    """Whether the command `rest` around the program `c` only reads, in folders that it names."""
+    if c.env or c.prefix or re.search(r"[(`]", rest) or not all(o is c or only_reads(o, SH) for o in simples):
+        return False
+    return all(o.prog != "cd" or re.fullmatch(r"~(?:/[\w./+@-]*)?|[\w./+@][\w./+@-]*", " ".join(o.argv[1:])) for o in simples)
+
+def heredoc_writes(c, cmd: str, simples: list, deadline: float, SH) -> tuple[list[str], str] | None:
+    """(files written, the command without the program) for a python program in the command's one heredoc,
+    when each file it opens to write is a plain text or a name that is only ever given one, and the rest of the
+    command only reads. Else None."""
+    docs = SH.heredocs(cmd, deadline)
+    if not re.fullmatch(r"python(3(\.\d+)?)?", c.prog) or len(docs) != 1 or c.heredocs != [docs[0][0]] or c.reads:
+        return None
+    body, quoted = docs[0]
+    rest = cmd.replace(body, "")
+    if (not quoted and re.search(r"[$`\\]", body)) or not beside_only_reads(c, rest, simples, SH):
+        return None
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            tree = ast.parse(body)
+        nodes = list(ast.walk(tree))
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return None
+    bound = names_bound(tree, nodes)
+    files = None if bound is None else opened_to_write(nodes, bound)
+    return None if files is None else (files, rest)
 
 def rewrites(name: str, args: list[str]) -> bool:
     """Whether the script or module `name` run with `args` is visibly a formatter or fixer."""

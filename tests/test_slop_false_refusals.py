@@ -219,8 +219,8 @@ def added(repo: Path, path: str, old: str | None, new: str) -> tuple[bool, bool]
 
 
 def markers(repo: Path) -> None:
-    go_skip, js_skip, py_skip = "t.Sk" "ip(", "test.sk" "ip(", "@pytest.mark.sk" "ip"
-    fit, noqa, shell_off = "fi" "t(", "# no" "qa", "# shellcheck dis" "able=SC2086"
+    go_skip, js_skip, py_skip = ("t.Sk" "ip("), ("test.sk" "ip("), ("@pytest.mark.sk" "ip")
+    fit, noqa, shell_off = ("fi" "t("), ("# no" "qa"), ("# shellcheck dis" "able=SC2086")
     go = "package a\n\nfunc TestA(t *testing.T) {\n\tLINE\n\tcheck(t)\n}\n"
     js = "test('a', () => {\n  expect(f()).toBe(1);\n});\n"
     py = "def test_a():\n    assert f() == 1\n"

@@ -26,7 +26,7 @@ OR_TRUE = r"\|\|\s*(?:true\b|:(?=[\s;)]|$))"
 # One command, so a newline ends it unless it is quoted or escaped. The repeats are bounded because a text may start
 # many greps, and each would read on to its end.
 GREP_OR_TRUE = re.compile(r"(?:^|[|;&(`{!]|\b(?:do|then|else)\s)[ \t]*(?:\w+=\S{0,500}[ \t]+){0,9}(?:command[ \t]+|git[ \t]+)?"
-                          r"(?:[efz]?grep|rg)[ \t](?:'[^']*'|\"[^\"]*\"|[<>]&|&>|\\\n|[^'\"|;&\n]){0,1000}" + OR_TRUE, re.M)
+                          r"(?:[efz]?grep|rg)[ \t](?:'[^']*'|\"[^\"]*\"|[<>]&|&>|\\\n|[^'\"|;&\n]){0,1000}" + OR_TRUE, re.MULTILINE)
 
 
 def only_grep_may_fail(shell: str) -> bool:
