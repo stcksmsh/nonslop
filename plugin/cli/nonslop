@@ -238,7 +238,7 @@ def ensure_ignored(root: Path, entry: str) -> None:
         if data and not data.endswith(b"\n"):
             handle.write(b"\n")
         handle.write(line + b"\n")
-    print(f"  ignore  {entry}")
+    print(f"  ignore  {entry} in {gitignore}")
 
 
 def git_ignores(root: Path, path: str) -> bool:
@@ -262,6 +262,14 @@ def ignore_own_settings(root: Path) -> None:
               "person's allow rules, so keep it out of commits")
 
 
+def announce_root(root: Path) -> None:
+    """`init` walks up to the project root (a monorepo needs that), so say which folder it writes into."""
+    print(f"wiring  {root}")
+    if Path.cwd().resolve() != root.resolve():
+        print(f"  note    {Path.cwd()} is not that root: init writes at {root} (the folder of the nearest "
+              ".nonslop.toml, else the git top level), not in this folder")
+
+
 def cmd_init(args: list[str]) -> int:
     source = TEMPLATES / "nonslop.toml"
     if args[:1] == ["--from"] and len(args) == 2:
@@ -274,6 +282,7 @@ def cmd_init(args: list[str]) -> int:
     elif args:
         usage_error("usage: nonslop init [--from <file.toml>]")
     root = project_root()
+    announce_root(root)
     check_targets(root)
     config = root / ".nonslop.toml"
     if config.exists():
@@ -321,7 +330,7 @@ def plugin_status() -> str:
         if plugin.get("id", "").startswith("nonslop@"):
             return (f"{plugin['id']} {plugin.get('version')} scope={plugin.get('scope')} "
                     f"enabled={plugin.get('enabled')}; {here}")
-    return f"NOT installed (see README 'Install'); {here}"
+    return f"NOT installed (see https://github.com/stcksmsh/nonslop#install); {here}"
 
 
 def cmd_doctor(args: list[str]) -> int:

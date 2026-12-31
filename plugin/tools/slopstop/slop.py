@@ -3232,7 +3232,9 @@ def pre_verdict(inp: dict, root: Path, cfg: dict) -> tuple[str, str, str] | None
         if fresh:
             m = next((l.strip() for l, t in zip(lines, acted) if suppression_key(t, allowed, p, lang) in fresh), "?")
             return ("suppression-added", p,
-                    f"adding a suppression/skip (`{m[:60]}`) needs user approval. Fix the cause, or stop and ask.")
+                    (f"adding a suppression/skip (`{m[:60]}`) needs user approval. Fix the cause, or stop and ask. "
+                     f"Only the owner can allow one, with `[slop] allow_suppress` in "
+                     f"`{(config_file(root) or root / CONFIG_FILES[0]).name}`."))
     if is_test_path(p) and lang_of(p, root):
         lang = lang_of(p, root)
         asserts_kept, tests_kept = checks_kept(old, new, lang)
@@ -3469,6 +3471,26 @@ def stop_verdict(inp: dict, root: Path, cfg: dict) -> tuple[int, list[Finding]]:
 
 # --------------------------------------------------------------------------- CLI commands
 
+def astgrep_missing_notice(root: Path, diffs: dict[str, FileDiff], cfg: dict) -> str:
+    """One line naming what did not run when ast-grep is absent, "" when it is there or has no rule for any
+    changed file. Without it a clean result would read as if the empty-handler rules had passed."""
+    if have("ast-grep"):
+        return ""
+    rules: dict[str, list[str]] = {}  # language -> its blocking rule ids
+    for path in RULES.glob("*/*.yml"):
+        keys = dict(re.findall(r"^(id|language|severity):\s*(\S+)", path.read_text(encoding="utf-8"), re.MULTILINE))
+        blocking = rules.setdefault(keys["language"], [])
+        if keys["severity"] == "error":
+            blocking.append(keys["id"])
+    langs = rules.keys() & {lang_of(p) for p, d in diffs.items()
+                            if not excluded(p, cfg) and not d.deleted and d.added and (root / p).is_file()}
+    if not langs:
+        return ""
+    ids = sorted(i for lang in langs for i in rules[lang])
+    named = f", including the blocking {', '.join(ids)}" if ids else ""
+    return (f"slopstop: ast-grep is not installed, so its rules for {', '.join(sorted(langs))} did not run on this "
+            f"change{named}. Install it: pip install ast-grep-cli")
+
 def cmd_check(args: list[str]) -> int:
     root = git_root(Path.cwd()) or Path.cwd()
     cfg = load_config(root, args[args.index("--config-ref") + 1] if "--config-ref" in args else None)
@@ -3489,6 +3511,8 @@ def cmd_check(args: list[str]) -> int:
                            f"{sum(f.sev == 'warn' for f in fs)} advisory"))
     else:
         print("slopstop: clean")
+    if notice := astgrep_missing_notice(root, diffs, cfg):
+        print(notice, file=sys.stderr if "--json" in args else sys.stdout)
     return 1 if any(f.sev == "block" for f in fs) else 0
 
 def cmd_doctor(args: list[str]) -> int:
@@ -3506,7 +3530,9 @@ def cmd_doctor(args: list[str]) -> int:
         if not ok:
             missing.append(t)
     if missing:
-        print("\nmissing tools are skipped silently; install one-liners are in tools/slopstop/README.md.")
+        print("\n`check` names a missing ast-grep when a changed file needs it; other missing tools are skipped silently.\n"
+              f"The install commands are in {KIT / 'install.sh'}\n"
+              f"and what each tool checks is in {KIT / 'README.md'}")
     return 0
 
 CLAUDE_MD = """

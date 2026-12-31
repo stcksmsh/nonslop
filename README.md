@@ -22,6 +22,10 @@ These are only asked of the model, in rules and prompts: that the coordinator im
 
 Agents commit and push by themselves. A builder pushes its branch and opens the pull request without asking, and under the default `[merge] coordinator = "auto"` the coordinator merges.
 
+## What it changes about Claude
+
+Besides checking code, the plugin's rules change how Claude writes in a wired project. Replies are terse: no filler, pleasantries or narration (commits, pull requests, comments and docs stay normal English). Claude attribution lines are forbidden: no `Co-Authored-By` trailer naming Claude, no session link and no "Generated with Claude Code" line in commits, pull requests, tags, release notes or comments. `[rules] no_attribution = false` in `.nonslop.toml` turns off only the enforcement of the attribution ban (the guard's refusal and the checks in `nonslop slice verify` and the merge guard): the rules Claude is given still forbid attribution. Read the full rules before installing in [core.md](plugin/rules/core.md) and [roles.md](plugin/rules/roles.md); in a wired project `nonslop rules` prints them.
+
 ## Requirements
 
 - Claude Code 2.1.328 or newer (the plugin's `engines` setting).
@@ -29,7 +33,7 @@ Agents commit and push by themselves. A builder pushes its branch and opens the 
 - Developed and tested on Linux; `heavy`, `machine` and `gate` limit nothing elsewhere, and macOS and Windows are untested.
 - `gh`, authenticated, for anything that reads pull requests or CI: the PR and CI columns of `nonslop status`, the `pr` finish check, the merge guard, `nonslop clean`.
 - A GitHub repository, for the coordinator workflow. With another `origin` (GitLab, Bitbucket, Codeberg, a local path) use the rules, the guard, the slop checks and your gates: the finish checks skip the pull request check, and `nonslop doctor` says so. All remotes count: the check is skipped only when every remote and push URL, as configured, shows it is not on GitHub. A URL it does not recognise is checked as GitHub (Enterprise); on such a self-hosted forge set `[done] require = ["clean_tree", "pushed"]`.
-- Optional checkers, used when present and skipped silently otherwise: `ast-grep` (`pip install ast-grep-cli`), `ruff`, `jscpd`, `gitleaks`, `shellcheck`, and each language's own linter. `nonslop doctor` lists which ones it found. Without `ast-grep` some rules do not run; for example a test with no assertion is not flagged.
+- Optional checkers, used when present: `ast-grep` (`pip install ast-grep-cli`), `ruff`, `jscpd`, `gitleaks`, `shellcheck`, and each language's own linter. `nonslop doctor` lists which ones it found. A missing one is skipped silently, except that `nonslop check` names a missing `ast-grep` when a changed file needs its rules. Without `ast-grep` some rules do not run, among them the blocking empty-handler rules for TypeScript, Go and Rust.
 
 ## Install
 
@@ -82,7 +86,7 @@ git add .nonslop.toml .claude/settings.json .gitignore
 git commit -m "Wire nonslop" && git push -u origin wire-nonslop   # then open a pull request with the wiring
 nonslop doctor                  # what is wired, which checkers are present
 nonslop gates                   # your gates pass on the clean tree
-nonslop check                   # what an agent would be told about the current diff
+nonslop check                   # what an agent would be told about the current diff (see below)
 ```
 
 Then start Claude Code in the repository, run `/nonslop:coordinator`, and tell it what you want built.
@@ -91,7 +95,7 @@ The `.nonslop.toml` that `init` writes is short. Every key is explained in [plug
 
 `init` puts the deny rules and the plugin entry in `.claude/settings.json`, which you commit, and the allow rules in `.claude/settings.local.json`, which stays yours: each teammate runs `nonslop init` for their own. A `.nonslop.toml` in a repository you clone can run commands and switch checks off. A line at session start names some of that: the `[done].run` commands run at Stop, the `[commands] clean` command run at finish with `[done] auto_clean = true`, and the plain-session, slop, guard and merge-guard switches it turns off. It leaves out other things, among them `[verify] run` and `setup`, `[done] require` and `[merge] require`, so read the file before you run agents in that repository.
 
-Two things trip people up. Commit `.nonslop.toml` and `.claude/settings.json` before you run `nonslop check`: until then they count as a changed gate and show as `gate-tampered`. And ignore build output (`__pycache__/`, `target/`, `node_modules/`) in `.gitignore`, or `nonslop status` reports the checkout `DIRTY`.
+Two things trip people up. The wiring must be merged into the default branch before `nonslop check` (`slop check`) stops reporting `gate-tampered` on it: the check compares with the default branch, so committing and pushing the wiring branch is not enough. And ignore build output (`__pycache__/`, `target/`, `node_modules/`) in `.gitignore`, or `nonslop status` reports the checkout `DIRTY`.
 
 [docs/how-to/quickstart.md](docs/how-to/quickstart.md) walks through all of it on a toy project, including a sloppy commit the gates catch, the fix, verify, review and status.
 
