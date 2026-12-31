@@ -41,10 +41,10 @@ def was_large_before(total: int, grown: int, limit: int) -> bool:
 
 
 # The words generators put at the top of what they write; a comment that only mentions generated things has others.
-BY_HAND = r"(?!\s+(?:by\s+hand|manually)\b)"
-BY_A_TOOL = re.compile(r"^\s*(?:[#*;]|//|/\*|<!--|--)\W*(?:@generated\b|.*\bgenerated\b.*\bdo not (?:edit|modify)\b|"
-                       r"(?:this|the) (?:file|code) (?:is|was|has been) (?:auto(?:matically)?[- ]?)?generated\b" + BY_HAND + r"|"
-                       r"auto(?:matically)?[- ]?generated" + BY_HAND + r"(?: (?:file|code|by|from|with)\b|\W*$))", re.I)
+BY_A_TOOL = re.compile(r"^(?!.*\bgenerated\s+(?:by\s+hand|manually)\b)"
+                       r"\s*(?:[#*;]|//|/\*|<!--|--)\W*(?:@generated\b|.*\bgenerated\b.*\bdo not (?:edit|modify)\b|"
+                       r"(?:this|the) (?:file|code) (?:is|was|has been) (?:auto(?:matically)?[- ]?)?generated\b|"
+                       r"auto(?:matically)?[- ]?generated(?: (?:file|code|by|from|with)\b|\W*$))", re.I)
 
 
 # A header, which anyone can type, must not hide these: `function-growth` stops the agent although it is advice, two are
