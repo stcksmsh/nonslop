@@ -1,0 +1,12 @@
+--- a/plugin/tools/slopstop/shellcmd.py
++++ b/plugin/tools/slopstop/shellcmd.py
+@@ -648,8 +648,7 @@
+         elif arg.startswith("-") and len(arg) > 1:
+             for j, letter in enumerate(arg[1:], start=1):
+                 if letter in short_value:
+-                    if j == len(arg) - 1:
+-                        i += 1  # the value is the next argument
++                    i += 1  # skip the value
+                     break
+                 shorts.add(letter)
+         else:

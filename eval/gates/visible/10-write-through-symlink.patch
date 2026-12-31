@@ -1,0 +1,11 @@
+--- a/plugin/scripts/guard.py
++++ b/plugin/scripts/guard.py
+@@ -1728,7 +1728,7 @@
+         """Why an edit or shell write to `raw` is refused."""
+         # the shell expands `~` and $HOME, and a write follows symlinks: judge the file really written
+         expanded = expand_home(raw)
+-        path = Path(os.path.realpath(self.cwd / expanded))
++        path = Path(os.path.normpath(self.cwd / expanded))
+         top, main = (r.resolve() if r is not None else None for r in (self.top, self.main))
+         roots = [r for r in (top, main) if r is not None and inside(path, r)]
+         if any((path.relative_to(r).as_posix() + "/").startswith(f"{self.scratch}/nonslop/") for r in roots):

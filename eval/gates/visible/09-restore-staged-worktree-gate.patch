@@ -1,0 +1,11 @@
+--- a/plugin/tools/slopstop/slop.py
++++ b/plugin/tools/slopstop/slop.py
+@@ -2854,7 +2854,7 @@
+             staged, worktree = staged or a == "--staged", worktree or a == "--worktree"
+         elif a.startswith("-") and a != "--quiet":
+             return False
+-    if staged and not worktree and source in (None, "HEAD"):
++    if staged and source in (None, "HEAD"):
+         return True
+     return source in default_refs(root)
+ 

@@ -1,0 +1,11 @@
+--- a/plugin/scripts/guard.py
++++ b/plugin/scripts/guard.py
+@@ -2499,7 +2499,7 @@
+                 continue
+             if time.monotonic() > self.deadline:
+                 return f"checking worktree `{raw}` took too long, so it was not checked. Remove one worktree per call."
+-            code, dirty = git_out(["status", "--porcelain"], path)
++            code, dirty = git_out(["status", "--porcelain", "-uno"], path)
+             if code == 0 and dirty:
+                 return (f"worktree `{raw}` has uncommitted changes; removing it deletes them. "
+                         "Commit and push them from that worktree.")

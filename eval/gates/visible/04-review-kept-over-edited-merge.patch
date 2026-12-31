@@ -1,0 +1,11 @@
+--- a/plugin/scripts/slices.py
++++ b/plugin/scripts/slices.py
+@@ -511,7 +511,7 @@
+         return False
+     # The tree a merge of the two makes by itself; a conflict or a git older than 2.38 exits non-zero.
+     code, tree = git_out(["merge-tree", "--write-tree", reviewed, merged_in], repo, timeout)
+-    return code == 0 and git_out(["rev-parse", "--verify", "-q", f"{head}^{{tree}}"], repo, timeout) == (0, tree)
++    return code == 0
+ 
+ 
+ def merge_blockers(record: dict, head: str, need: list[str]) -> list[str]:

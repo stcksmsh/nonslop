@@ -1,0 +1,11 @@
+--- a/plugin/tools/slopstop/shellcmd.py
++++ b/plugin/tools/slopstop/shellcmd.py
+@@ -611,7 +611,7 @@
+                 config.append(argv[i + 1])
+             elif arg == "-C" and argv[i + 1]:
+                 # git changes into each -C in turn: a relative one is taken from the one before
+-                directory = os.path.join(directory, argv[i + 1]) if directory else argv[i + 1]
++                directory = argv[i + 1]
+             i += 2
+         elif arg.startswith("-c") and "=" in arg and not arg.startswith("--"):
+             config.append(arg[2:])

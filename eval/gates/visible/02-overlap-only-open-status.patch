@@ -1,0 +1,11 @@
+--- a/plugin/scripts/slices.py
++++ b/plugin/scripts/slices.py
+@@ -461,7 +461,7 @@
+     mine = {path for path in tracked if in_scope(path, record.get("scope_in") or [])}
+     out: dict[str, list[str]] = {}
+     for other in others:
+-        if other.get("branch") == record.get("branch") or other.get("status") not in OPEN:
++        if other.get("branch") == record.get("branch") or other.get("status") != "open":
+             continue
+         theirs = other.get("scope_in") or []
+         shared = sorted(path for path in mine if in_scope(path, theirs))

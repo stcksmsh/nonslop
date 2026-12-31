@@ -1,0 +1,11 @@
+--- a/plugin/scripts/slices.py
++++ b/plugin/scripts/slices.py
+@@ -575,7 +575,7 @@
+         return False
+     head = git_out(["rev-parse", "--verify", "-q", f"{rev}^{{commit}}"], cwd, timeout)[1]
+     return bool(head) and (head == pr["headRefOid"] or
+-                           git_out(["merge-base", "--is-ancestor", head, pr["headRefOid"]], cwd, timeout)[0] == 0)
++                           git_out(["merge-base", "--is-ancestor", pr["headRefOid"], head], cwd, timeout)[0] == 0)
+ 
+ 
+ # ---------------------------------------------------------------- scratch

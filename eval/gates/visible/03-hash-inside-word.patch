@@ -1,0 +1,11 @@
+--- a/plugin/tools/slopstop/shellcmd.py
++++ b/plugin/tools/slopstop/shellcmd.py
+@@ -165,7 +165,7 @@
+             flush()
+             i += 1
+             continue
+-        if c == "#" and not in_word:
++        if c == "#":
+             end = text.find("\n", i)
+             i = n if end < 0 else end
+             continue

@@ -1,0 +1,11 @@
+--- a/plugin/tools/slopstop/slop.py
++++ b/plugin/tools/slopstop/slop.py
+@@ -2725,7 +2725,7 @@
+     if any(k.startswith("core.hookspath") for k in g.config):
+         return "`-c core.hooksPath=` moves git away from its hooks"
+     if g.sub == "config":
+-        keys = [a for a in g.args if a.lower().startswith("core.hookspath")]
++        keys = [a for a in g.args if a.startswith("core.hookspath")]
+         if keys and "--get" not in g.args and g.args[-1] != keys[0]:
+             return "`git config core.hooksPath` moves git away from its hooks"
+     if g.sub in HOOKED:

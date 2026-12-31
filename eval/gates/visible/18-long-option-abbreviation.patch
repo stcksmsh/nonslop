@@ -1,0 +1,8 @@
+--- a/plugin/tools/slopstop/shellcmd.py
++++ b/plugin/tools/slopstop/shellcmd.py
+@@ -660,4 +660,4 @@
+ 
+ def has_long(longs: list[str], full: str, minimum: int) -> bool:
+     """True when one of `longs` is `full` or an abbreviation of it git would accept."""
+-    return any(full.startswith(name) and len(name) >= minimum for name in longs)
++    return full in longs

@@ -1,0 +1,11 @@
+--- a/plugin/scripts/done_check.py
++++ b/plugin/scripts/done_check.py
+@@ -552,7 +552,7 @@
+     if not needs:
+         missing.append(f"`needs:` exactly one of {allowed}")
+         return missing
+-    if len(needs) > 1 or needs[0][1].lower() not in NEEDS:
++    if needs[0][1].lower() not in NEEDS:
+         given = "; ".join(value for _, value in needs)
+         missing.append(f"`needs:` takes exactly one of {allowed}; got `{given}`")
+         return missing

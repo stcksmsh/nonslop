@@ -1,0 +1,11 @@
+--- a/plugin/tools/slopstop/shellcmd.py
++++ b/plugin/tools/slopstop/shellcmd.py
+@@ -154,7 +154,7 @@
+                     end = n if end < 0 else end
+                     line = text[i:end]
+                     i = min(end + 1, n)
+-                    if (line.lstrip("\t") if strip_tabs else line) == delimiter:
++                    if line == delimiter:
+                         break
+                     lines.append(line)
+                 if bodies is not None:
