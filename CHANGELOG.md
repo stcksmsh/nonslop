@@ -15,7 +15,7 @@ The slop hook refuses fewer harmless shell commands. Three forms now pass. A Pyt
 
 The README now says what the gates are for: they aim at a single obvious step that changes a gate file, skips a test or adds a suppression, and the known gaps are listed below; a chain that first builds a helper (module, alias, symlink, filter program) and then triggers it is out of scope. They are a check on shortcuts, not a sandbox.
 
-Known gaps: Bash commands and scripts that add a skip or suppression to a file (listed markers included) are not checked unless the command also names a gate file; the Write and Edit tools are checked. A script that disables a test by renaming it or by a marker the hook does not know, or that edits a gate file through `fileinput`, is not looked for either.
+Known gaps: Bash commands and scripts that add a skip or a suppression to a file are for the most part not checked (a few forms are caught); the Write and Edit tools are checked. A script that disables a test by renaming it or by a marker the hook does not know, or that edits a gate file through `fileinput`, is not looked for either.
 
 One thing is stricter: a shell command that writes a gate file which is a symlink, or stands in a symlinked folder, is now judged by the name it is written with too. Before, some of these passed. Two older gaps stay: a Python heredoc that names a gate file and calls `subprocess.run([...])` with no word that visibly writes, and `sed -i` with a `w` script glued to `-e`, are not refused.
 

@@ -660,7 +660,7 @@ These three forms are all that is newly allowed. Two gaps are older and stay: a 
 calls `subprocess.run([...])`, with no word in it that visibly writes, and `sed -i ... -e'w ruff.toml' a.py`, a script
 glued to `-e`. Neither is refused.
 
-Known gaps: Bash commands and scripts that add a skip or suppression to a file (listed markers included) are not checked unless the command also names a gate file; the Write and Edit tools are checked. A script that disables a test by renaming it or by a marker the hook does not know, or that edits a gate file through `fileinput`, is not looked for either.
+Known gaps: Bash commands and scripts that add a skip or a suppression to a file are for the most part not checked (a few forms are caught); the Write and Edit tools are checked. A script that disables a test by renaming it or by a marker the hook does not know, or that edits a gate file through `fileinput`, is not looked for either.
 
 Not about commands:
 
