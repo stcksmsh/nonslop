@@ -238,7 +238,7 @@ func canName(glob []token, name string, known []rune) bool {
 		}
 		for _, symbol := range symbols {
 			lower := symbol
-			if symbol != other {
+			if symbol != other && symbol != 'İ' { // as an i it would make a secret name end in `.dist`
 				lower = unicode.ToLower(symbol)
 			}
 			inForm := moves(form, at.form, lower, known)

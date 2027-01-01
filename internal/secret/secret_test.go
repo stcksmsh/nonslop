@@ -80,7 +80,7 @@ func TestBraces(t *testing.T) {
 func TestGlobSecret(t *testing.T) {
 	for pattern, want := range map[string]bool{
 		"*.py": false, "*.pe?": true, ".e*": true, ".?nv": true, "[.]env": true, "[!a]env": false, "x[!a]env": false,
-		"id_[rd]sa": true, ".env.ex*": true, "*.pem.example": false, ".E[N]V": true,
+		"id_[rd]sa": true, ".env.ex*": true, "*.pem.example": false, ".E[N]V": true, ".env.d\u0130st": true,
 		strings.Repeat("?", maxGlob+1): true,
 	} {
 		if got := GlobSecret(pattern); got != want {
