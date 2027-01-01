@@ -16,6 +16,7 @@ import sys
 from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
+from unittest import mock
 
 import guard_diff
 import test_go_guard_frame as frame
@@ -158,11 +159,11 @@ def cases(names: dict[str, str], tree: Path) -> list[Case]:
 
 def python_says(case: Case) -> object:
     function, name, base, public = case
-    GUARD.PUBLIC_OK = public
     if function == "realpath":
         return os.path.realpath(Path(base) / os.path.expanduser(name))
     based = [Path(base) if base else None] if function in ("is_secret", "names_secret") else []
-    return getattr(GUARD, function)(name, *based)
+    with mock.patch.object(GUARD, "PUBLIC_OK", public):
+        return getattr(GUARD, function)(name, *based)
 
 
 def ask_go(binary: Path, asked: list[Case]) -> tuple[list, list]:
@@ -228,7 +229,7 @@ def test_calls(go: Path, tree: Path) -> None:
 
     def both(decision: str, tool: str, cwd: Path = tree, words: str = "", **fields: object) -> None:
         refused = decision == "deny"
-        guards.same(f"{tool} {fields!a} in {cwd.name}", tree, call(cwd, tool=tool, **fields), decision,
+        guards.same(f"{tool} {fields!a} in {cwd.name}", tree, call(cwd, "", tool, **fields), decision,
                     words or ("holds secrets" if refused else ""), int(refused), home)
 
     for name in (".env", str(tree / ".env"), "link", "chain", "absolute", "sub/../.env", "sub/.env", "key", "private.pem", "gone", "own.env/../.env",
