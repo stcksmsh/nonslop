@@ -144,25 +144,31 @@ func TestLoops(t *testing.T) {
 }
 
 func TestVisitsItems(t *testing.T) {
-	for loop, want := range map[string]bool{
-		"for p in 1; do gh pr view $p; done":                      true,
-		"for p in 1; do gh pr view \"${p}\"; done":                true,
-		"for p in 1; do gh pr view ${!p}; done":                   true,
-		"for p in 1; do gh pr view ${#p}; done":                   true,
-		"for p in 1; do gh pr view $px; done":                     false,
-		"for p in 1; do gh pr view 1; done":                       false,
-		"for p in 1; do gh pr view $p; gh pr view 1; done":        false,
-		"for p in 1; do GH_REPO=$p gh pr view 1; done":            true,
-		"for p in 1; do gh pr view $(a $p); done":                 true,
-		"for p in 1; do gh pr view $(a); done":                    false,
-		"for p in 1; do gh pr view 1; b $(a $p); done":            false,
-		"for p; do gh pr view $p; done":                           false,
-		"while p in 1; do gh pr view $p; done":                    false,
-		"for p in 1; do GH_REPO=$(a $p) gh pr view 1; done":       false,
-		"for _p2 in 1; do gh pr view $_p2 -R \"a/${_p2}b\"; done": true,
+	for want, texts := range map[bool][]string{
+		true: {
+			"for p in 1; do gh pr view $p; done",
+			"for p in 1; do gh pr view \"${p}\"; done",
+			"for p in 1; do gh pr view ${!p}; done",
+			"for p in 1; do gh pr view ${#p}; done",
+			"for p in 1; do GH_REPO=$p gh pr view 1; done",
+			"for p in 1; do gh pr view $(a $p); done",
+			"for _p2 in 1; do gh pr view $_p2 -R \"a/${_p2}b\"; done",
+		},
+		false: {
+			"for p in 1; do gh pr view $px; done",
+			"for p in 1; do gh pr view 1; done",
+			"for p in 1; do gh pr view $p; gh pr view 1; done",
+			"for p in 1; do gh pr view $(a); done",
+			"for p in 1; do gh pr view 1; b $(a $p); done",
+			"for p; do gh pr view $p; done",
+			"while p in 1; do gh pr view $p; done",
+			"for p in 1; do GH_REPO=$(a $p) gh pr view 1; done",
+		},
 	} {
-		if got, err := visitsItems(loop, readsOf(callsOf(t, loop)), far()); got != want || err != nil {
-			t.Errorf("%s: %v, %v, want %v", loop, got, err, want)
+		for _, loop := range texts {
+			if got, err := visitsItems(loop, readsOf(callsOf(t, loop)), far()); got != want || err != nil {
+				t.Errorf("%s: %v, %v, want %v", loop, got, err, want)
+			}
 		}
 	}
 	if _, err := visitsItems("for "+strings.Repeat("p", 33<<20)+" in 1", nil, far()); err == nil {
