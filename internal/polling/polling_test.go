@@ -16,7 +16,7 @@ func far() time.Time { return time.Now().Add(time.Minute) }
 // callsOf returns the commands of text, and fails the test when there is none.
 func callsOf(t *testing.T, text string) []call {
 	t.Helper()
-	calls, _, err := commands(text, far())
+	calls, _, _, err := commands(text, far())
 	if err != nil || len(calls) == 0 {
 		t.Fatalf("%q: %d commands, %v", text, len(calls), err)
 	}
@@ -166,13 +166,14 @@ func TestVisitsItems(t *testing.T) {
 		},
 	} {
 		for _, loop := range texts {
-			if got, err := visitsItems(loop, readsOf(callsOf(t, loop)), far()); got != want || err != nil {
-				t.Errorf("%s: %v, %v, want %v", loop, got, err, want)
+			if got := visitsItems(loop, readsOf(callsOf(t, loop))); got != want {
+				t.Errorf("%s: %v, want %v", loop, got, want)
 			}
 		}
 	}
-	if _, err := visitsItems("for "+strings.Repeat("p", 33<<20)+" in 1", nil, far()); err == nil {
-		t.Error("a variable too long for a pattern: no error")
+	long := "for " + strings.Repeat("p", 1<<16) + " in 1; do gh pr view $" + strings.Repeat("p", 1<<16)
+	if !visitsItems(long, readsOf(callsOf(t, long))) || visitsItems(long, readsOf(callsOf(t, long+"p"))) {
+		t.Error("a long variable is not compared whole")
 	}
 }
 
@@ -239,19 +240,13 @@ func TestReason(t *testing.T) {
 	}
 }
 
-// TestDeadline calls each function that checks the deadline itself after it has passed.
+// TestDeadline calls each function that reads a command after the deadline has passed.
 func TestDeadline(t *testing.T) {
 	past := time.Now().Add(-time.Second)
-	calls := callsOf(t, "gh pr view 5")
 	_, reason := Reason("gh pr view 5", false, past)
-	_, _, read := commands("gh pr view 5", past)
-	_, ask := asked([]*shell.Simple{calls[0].Simple}, past)
+	_, _, _, read := commands("gh pr view 5", past)
 	_, find := loops([]string{"a"}, past)
-	_, visit := visitsItems("for p in 1", calls, past)
-	_, compare := outside(calls, nil, past)
-	for name, err := range map[string]error{
-		"Reason": reason, "commands": read, "asked": ask, "loops": find, "visitsItems": visit, "outside": compare,
-	} {
+	for name, err := range map[string]error{"Reason": reason, "commands": read, "loops": find} {
 		if !errors.Is(err, shell.ErrOutOfTime) {
 			t.Errorf("%s: %v", name, err)
 		}

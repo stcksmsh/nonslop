@@ -174,8 +174,8 @@ def same_but_delimiter(command: str, go: str, background: bool) -> bool:
 
 # The accepted differences: why, a command that still shows it, and whether two reasons differ only so.
 KNOWN = [
-    ("a letter, digit or space outside ASCII is none to Go's patterns: gh knows no such number, and a shell no such name",
-     "gh run watch \u0663", same_but_classes),
+    (("a letter, digit or space outside ASCII, and a control character that Python counts as a space (\\x0b, \\x1c-\\x1f), is"
+      " none to Go's patterns: gh knows no such number, and a shell no such name"), "gh run watch \u0663", same_but_classes),
     ("a path with a newline at its end reads no CI state in Go: GitHub has no such path", "gh api 'check-runs\n'; sleep 9", same_but_newline),
     (("a heredoc whose delimiter is a loop keyword ends there in Go, as in the shell; the mark that Python puts on the"
       " keyword makes it run on to the end"), "cat <<done\na\ndone\nwhile :; do gh pr checks 5; sleep 1; done", same_but_delimiter),

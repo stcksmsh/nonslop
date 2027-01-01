@@ -225,7 +225,7 @@ func (s *Simple) ShellArgv() []Word {
 // none.
 func (s *Simple) ShellBody() (script Word, ok bool) {
 	if s.Prog() == "eval" {
-		return joined(s.Argv, 1), true
+		return Joined(s.Argv, 1), true
 	}
 	argv := s.ShellArgv()
 	for i := 1; i < len(argv)-1; i++ {
@@ -244,8 +244,8 @@ func baseName(path string) string {
 	return path[strings.LastIndexByte(path, '/')+1:]
 }
 
-// joined is the words from index from on with spaces between them, Expanded when any of words is.
-func joined(words []Word, from int) (line Word) {
+// Joined is the words from index from on with spaces between them, Expanded when any of words is.
+func Joined(words []Word, from int) (line Word) {
 	texts := make([]string, len(words))
 	for i, word := range words {
 		texts[i] = word.Text
