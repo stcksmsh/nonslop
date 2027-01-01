@@ -7,11 +7,10 @@
 package main
 
 import (
-	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
+	"log"
 	"os"
 
 	"github.com/stcksmsh/nonslop/internal/config"
@@ -30,36 +29,20 @@ type answer struct {
 }
 
 func main() {
-	if err := run(os.Stdin, os.Stdout); err != nil {
-		fmt.Fprintln(os.Stderr, "configdump:", err)
-		os.Exit(1)
-	}
-}
-
-func run(stdin io.Reader, stdout io.Writer) error {
-	in := json.NewDecoder(bufio.NewReader(stdin))
-	buffered := bufio.NewWriter(stdout)
-	out := json.NewEncoder(buffered)
-	for {
+	log.SetFlags(0)
+	in, out := json.NewDecoder(os.Stdin), json.NewEncoder(os.Stdout)
+	for in.More() {
 		var req request
-		if err := in.Decode(&req); err == io.EOF {
-			return buffered.Flush()
-		} else if err != nil {
-			return err
-		}
+		err := in.Decode(&req)
 		for name, value := range req.Env {
-			var err error
 			if value == nil {
-				err = os.Unsetenv(name)
+				err = errors.Join(err, os.Unsetenv(name))
 			} else {
-				err = os.Setenv(name, *value)
-			}
-			if err != nil {
-				return err
+				err = errors.Join(err, os.Setenv(name, *value))
 			}
 		}
-		if err := out.Encode(dump(req)); err != nil {
-			return err
+		if err = errors.Join(err, out.Encode(dump(req))); err != nil {
+			log.Fatal("configdump: ", err)
 		}
 	}
 }

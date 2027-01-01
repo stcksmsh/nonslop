@@ -28,6 +28,7 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 from harness import PLUGIN, ROOT, run
+from test_go_shell_parity import FAILED, PASSED, check
 
 sys.path.insert(0, str(PLUGIN / "scripts"))
 CONFIG = importlib.import_module("nonslop_config")
@@ -109,12 +110,6 @@ MANIFESTS = [
     '{"n\\u0061me": "nonslop"}', ' {"a": [1e999, {"b": true}],\n"name": "nonslop"}\n', "{'name': 'nonslop'}",
     '{"name": "nonslop",}', '{"name": "non\tslop"}', '{"a": "\\ud800", "name": "nonslop"}', '{"a": "\x01", "name": "nonslop"}']
 CALLS = ("start_dir", "load_config", "load_checked_config", "wired_elsewhere")
-PASSED, FAILED = [], []
-
-
-def check(name: str, ok: bool, detail: object = "") -> None:
-    (PASSED if ok else FAILED).append(name)
-    print(f"{'ok  ' if ok else 'FAIL'}  {name}" + ("" if ok else f": {detail}"))
 
 
 def table_entries() -> Iterator[str]:
@@ -136,7 +131,7 @@ def literals() -> Iterator[str]:
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
                 text = node.value
             elif isinstance(node, ast.JoinedStr):
-                text = "".join(part.value if isinstance(part, ast.Constant) else "x" for part in node.values)
+                text = "".join(str(part.value) if isinstance(part, ast.Constant) else "x" for part in node.values)
             if "=" in text or "[" in text:
                 yield text
 
@@ -238,7 +233,7 @@ def python_answers(request: dict) -> dict:
         if call == "types":
             return {"result": [[table, [[key, expected] for key, (expected, _) in keys.items()]]
                                for table, keys in CONFIG.TABLE_KEYS.items()]}
-        result = getattr(CONFIG, call)(Path(start))
+        result = getattr(CONFIG, call)(Path(request["start"]))
     except (CONFIG.ConfigError, OSError, ValueError, TypeError, RecursionError) as error:
         return {"result": None, "kind": type(error).__name__, "text": str(error)}
     if not isinstance(result, tuple):
@@ -421,11 +416,12 @@ def worktree(base: Path, branches: dict[str, bool], head: str = "", main: bool =
 
 
 def worktrees(base: Path) -> Iterator[Path]:
-    for n, tree in enumerate(({"branches": {}, "main": True}, {"branches": {"main": True}}, {"branches": {"master": True}},
-                              {"branches": {"main": False, "master": True}}, {"branches": {"main": False, "trunk": True}, "head": "trunk"},
-                              {"branches": {"main": True, "trunk": False}, "head": "trunk"}, {"branches": {"main": True}, "head": "gone"},
-                              {"branches": {"main": False}}, {"branches": {}}, {"branches": {"a/b": True}, "head": "a/b"})):
-        made = worktree(base / f"repository{n}", **tree)
+    layouts: list[tuple[dict[str, bool], str, bool]] = [
+        ({}, "", True), ({"main": True}, "", False), ({"master": True}, "", False), ({"main": False, "master": True}, "", False),
+        ({"main": False, "trunk": True}, "trunk", False), ({"main": True, "trunk": False}, "trunk", False),
+        ({"main": True}, "gone", False), ({"main": False}, "", False), ({}, "", False), ({"a/b": True}, "a/b", False)]
+    for n, (branches, head, main) in enumerate(layouts):
+        made = worktree(base / f"repository{n}", branches, head, main)
         yield from (made, made / "sub", made / "missing", made / "a\0", made.parent / "main")
     for name, text in (("broken", "gitdir: /nowhere"), ("empty", "")):
         yield write(base / f"{name} git file" / ".git", text).parent
