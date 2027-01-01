@@ -33,9 +33,9 @@ guard = importlib.import_module("guard")
 
 M, SH = guard.machine, guard.SH
 
-MUTATIONS = 7_000
+MUTATIONS = 20_000
 MIN_COMMANDS = 10_000
-MIN_REFUSED = {"heavy-build": 3_500, "stdin-wait": 500}
+MIN_REFUSED = {"heavy-build": 5_000, "stdin-wait": 1_200}
 MAX_CPU = 60  # seconds, of this test and the programs it starts
 LONGEST = 5_000  # characters of a mutation
 
@@ -48,12 +48,14 @@ BUILDS = [
     "gradle --configuration a test", "mvn --configuration help:x a", "mvn -pl a", "mvn -pl a b",
     "mvn help:effective-pom", "mvn help:", "mvn help:a.b", "mvn xhelp:a", "mvn help:a:b", "mvn 'help:é'", "mvn 'help:a b'", "mvn dependency:tree", "mvn dependency:list", "mvn dependency:trees", "mvn dependency:get",
     "mvn dependency:tree dependency:list", "mvn dependency:tree install", "mvn install", "mvn tasks", "mvn -v", "mvn -v install", "mvn -B -pl a verify", "mvn help", "mvn 'help:a`b`'", "mvn",
+    "gradle écommand -v", "gradle Acommand -v", "gradle 1command -v", "gradle a_command -v", "gradle a.command -v", "gradle a-command -v", "gradle a/command -v", "gradle a+command -v",
+    "/a/cargo +nightly test", "/opt/x/mvn -pl a b",
 ]
 AROUND = [
     "{build}", "FOO=1 timeout 600 {build}", "FOO=1 {build}", "env A=1 {build}", "xargs {build}", "xargs -n 1 {build}", "echo a | xargs {build}", "nice xargs command {build}", "command -v {build}", "command -V {build}",
     "command -pv {build}", "command -p {build}", "command {build}", "command\t-v {build}", "command -- {build}", "command -v a; {build}", "{build}; command -v gradle", "xcommand -v {build}", "./command -v {build}",
     "/usr/bin/command -v {build}", "a.command -v {build}", "A=/command -v {build}", "A=/command timeout -v {build}", "écommand -v {build}", "+command -v {build}", "(command -v {build})", "command -v command -v {build}", "command -x -v {build}", "command -x {build}",
-    "command \\\n-v {build}", "'command' -v {build}", "timeout -v 5 {build}", "timeout -v 5 command {build}", "command timeout -v 5 {build}", "sudo -u command -v {build}",
+    "command \\\n-v {build}", "'command' -v {build}", "'command' -pvp {build}", "'command' --no-v {build}", "timeout -v 5 {build}", "timeout -v 5 command {build}", "command timeout -v 5 {build}", "sudo -u command -v {build}",
     "nonslop heavy -- {build}", "nonslop heavy {build}", "sh -c '{build}'", "bash -lc \"{build}\"", "sh -c 'sh -c \"{build}\"'", "echo $({build})", "echo `{build}`", "echo '{build}'", "echo {build}", "a=$({build})",
     "bash <<E\n{build}\nE", "cat <<E\n{build}\nE", "cat <<E\n$({build})\nE", "cat <<'E'\n$({build})\nE", "{build} &", "if {build}; then a; fi", "{{ {build}; }}", "! {build}", "time {build}", "exec {build}", "uv run {build}", "npx {build}",
     "find . -exec {build} \\;", "find . -execdir {build} {{}} +", "find . -ok {build} ';'", "find . -okdir {build}", "find . -exec a \\; -exec {build} \\;", "find . -exec {build} \\; -exec gradle a \\;", "find . -exec", "find . -execs {build} \\;",
@@ -74,6 +76,9 @@ CAT_PLACES = [
     "f() {{ a; }}; {cat}", "coproc {cat}", "coproc N {{ a; }}; {cat}", "coproc {{ {cat}; }}", "coproc a; {cat}", "case a in b) {cat};; esac", "case a in b) c;; esac; {cat}", "a case; {cat}", "{cat}; case a in b) c;; esac",
     "echo $'a'; {cat}", "echo '$'; {cat}", "echo \"$\"'a'; {cat}", "{cat} <<E\na\nE", "{cat} <<E", "{cat} <<'E'\na\nE", "{cat} <<\\E\na\nE", "{cat} <<\"E\"\na\nE", "{cat} <<'E F'\na\nE F", "{cat} <<$E\na\n$E", "{cat} <<E'F'\na\nEF", "{cat} <<-E\na\n\tE", "{cat} <<- E\na\nE",
     "a <<E; {cat}\nb\nE", "a <<E\nb\nE\n{cat}", "a <<E | {cat}\nb\nE", "a <<E && {cat}\nb\nE", "a <<É\nb\nÉ\n{cat}", "a <<E\u00a0\nb\nE\u00a0\n{cat}", "a <<'É'\nb\nÉ\n{cat}", "a <<\"E F\"\nb\nE F\n{cat}", "a <<E\x1c\nb\nE\n{cat}", "a <<E>f\nb\nE\n{cat}", "a <<E#\nb\nE#\n{cat}", "a <<\n{cat}",
+    "a <<E\x0b\nb\nE\x0b\n{cat}", "a <<E\x85\nb\nE\x85\n{cat}", "a <<E_F\nb\nE_F\n{cat}", "a <<E.F\nb\nE.F\n{cat}", "a <<E| b\nE\n{cat}", "a <<E& b\nE\n{cat}", "a <<E<f\nE\n{cat}",
+    "a |&\n{cat}", "{cat} &&\na &", "{cat} ||\na &",
+    "for while in a; do b; done; {cat}", "select while in a; do b; done; {cat}", "[[ while ]]; {cat}", "}}; for {cat}; do a; done",
     "a <<<b; {cat}", "a <<<<b; {cat}", "a <<<<<b; {cat}", "a <<E<<'F G'\nE\nF G\n{cat}", "a << b <<'c d'; {cat}", "echo $(a <<E\n)\nE\n); {cat}", "echo $(a <<<b); {cat}", "echo $(a); {cat}", "echo `a << E`; {cat}", "echo $({cat})", "echo \"$({cat})\"", "sh -c '{cat}'",
     "a '<<'; {cat}", "a '<< b'; {cat}", "# {cat}", "a # b\n{cat}", "\\\n{cat}", "{cat}\n", "\n\n{cat}", "{cat} ;", "{cat};;", ";{cat}", "a\r\n{cat}\r\n", "x={cat}", "{cat} {cat}", "echo {cat}; b", "{cat} > cat; a", "> f {cat}", "a > {cat}; b",
 ]
@@ -81,6 +86,7 @@ EDGES = [
     "", " ", ";", "\0", "gradle\0", "\ud800", "gradle \ud800", "./é/gradlew \udc80", "cat \udc80", "cat\ud800", "cat\u0663", "a <<\ud800\nb\n\ud800\ncat", "gradle build\r\n", "cat\r\n", "command -v\u00a0gradle", "comm\\\nand -v gradle",
     "sh -c " * 9 + "gradle", "cat <<A\n$(cat <<B\n$(cat <<C\n$(cat <<D\n$(gradle)\nD\n)\nC\n)\nB\n)\nA", "gradle a; ./gradlew a; /x/gradlew a; gradle a; cargo test; mvn; gradle b", "find", "find -exec", "find . -exec \\;", "find . -exec '' \\;",
     "gradle 'a\nb'", "gradle 'tasks\n'", "mvn 'help:a\n'", "gradle '--stop\n'", "find . -exec sh -c 'bash <<E\ngradle a\nE' \\;", "find . -exec sh -c 'gradle \"a b\"' \\;", "find . -exec gradle 'a '\\''b' \\;", "find . -exec é gradle \\;",
+    "find . -exec sh -c '" + "$(" * 200 + "gradle a" + ")" * 200 + "' \\;",
 ]
 
 
@@ -112,7 +118,7 @@ def corpus(tables: dict[str, list[str]]) -> dict[str, str]:
     found = dict.fromkeys(EDGES, "edge")
     for name, commands in (
             ("build", (around.format(build=build) for around, build in itertools.product(AROUND, BUILDS[:24]))), ("build", BUILDS),
-            ("cat", (place.format(cat=cat) for place, cat in itertools.product(CAT_PLACES, CATS[:5]))), ("cat", CATS),
+            ("cat", (place.format(cat=cat) for place, cat in itertools.product(CAT_PLACES, CATS[:25]))), ("cat", CATS),
             ("literal", literals()), ("table entry", every_table_entry(tables))):
         found |= {command: name for command in commands if command not in found}
     seeds = list(found)
@@ -126,27 +132,27 @@ def corpus(tables: dict[str, list[str]]) -> dict[str, str]:
     return found
 
 
-def python_answer(command: str, agent: str = "") -> tuple[str, str, bool]:
+def python_answer(command: str, subagent: bool = False) -> tuple[str, str, bool]:
     """The reason of the guard's `heavy_verdict`, else of its `stdin_verdict`, or "", then `heavy_kind` and `waiting_cat`."""
     try:
-        hit = guard.Guard.heavy_verdict(SimpleNamespace(deadline=math.inf, subagent=bool(agent)), command)
+        hit = guard.Guard.heavy_verdict(SimpleNamespace(deadline=math.inf, subagent=subagent), command)
     except SH.OutOfTime:  # nested too deeply; any other error ends this test
         hit = guard.Guard.timeout_verdict()
     hit = hit or guard.Guard.stdin_verdict(command, False)
     return hit[1] if hit else "", M.heavy_kind(command.split(" ")) or "", guard.waiting_cat(command)
 
 
-def go_answers(binary: Path, folder: Path, calls: list[tuple[str, str]]) -> list[tuple[str, str, bool]]:
-    answers = ask(binary, [{"command": encoded(command), "agent": agent, "folder": str(folder)} for command, agent in calls])
+def go_answers(binary: Path, calls: list[tuple[str, bool]]) -> list[tuple[str, str, bool]]:
+    answers = ask(binary, [{"command": encoded(command), "subagent": subagent} for command, subagent in calls])
     return [(base64.b64decode(given["reason"] or "").decode("utf-8", "surrogatepass"), given["kind"], given["waits"]) for given in answers]
 
 
-Same = Callable[[str, tuple[str, str, bool], str], bool]
+Same = Callable[[str, tuple[str, str, bool], bool], bool]
 
 # The accepted differences: why, a command that still shows it, and whether two answers differ only so.
 KNOWN: list[tuple[str, str, Same]] = [
     ("Go takes the name of `gradle/.` for `.`; no system runs a program by such a path", "gradle/. build",
-     lambda command, go, agent: go == python_answer(re.sub(r"(?<=[a-z])(/+\.)+/*(?=\s|$)", "/x", command), agent)),
+     lambda command, go, subagent: go == python_answer(re.sub(r"(?<=[a-z])(/+\.)+/*(?=\s|$)", "/x", command), subagent)),
 ]
 
 
@@ -166,39 +172,37 @@ def python_tables() -> dict[str, list[str]]:
 
 
 def compare(work: Path) -> None:
-    binary, folder = build(work), work / "project"
-    folder.mkdir()
-    (folder / ".nonslop.toml").write_text('[rules]\nci_polling = false\n', encoding="utf-8")
+    binary = build(work)
     tables, python = ask(binary, [{"command": None}])[0]["tables"], python_tables()
     wrong = {name: sorted(set(tables.get(name, [])) ^ set(python.get(name, []))) for name in tables.keys() | python.keys()
              if name != "CAT_READS" and sorted(tables.get(name, [])) != python.get(name)}
     check("the two sides have the same tables", not wrong, f"entries of only one of them: {wrong}")
 
     commands = corpus({name: sorted({*tables.get(name, []), *python[name]}) for name in python})
-    calls = [(command, agent) for command in commands for agent in ("", "a1")]
+    calls = list(itertools.product(commands, (False, True)))
     heavy, waits, accepted, different = set(), set(), 0, 0
-    for (command, agent), go in zip(calls, go_answers(binary, folder, calls), strict=True):
-        python_says = python_answer(command, agent)
+    for (command, subagent), go in zip(calls, go_answers(binary, calls), strict=True):
+        python_says = python_answer(command, subagent)
         if python_says[0].startswith("heavy"):
             heavy.add(command)
         if python_says[2]:
             waits.add(command)
         if go == python_says:
             continue
-        if any(same(command, go, agent) for _, _, same in KNOWN):
+        if any(same(command, go, subagent) for _, _, same in KNOWN):
             accepted += 1
             continue
         different += 1
         if different <= 5:
-            print(f"DIFFERENCE ({commands[command]}, agent={agent!r})\ncommand: {command!a}\npython:  {python_says!a}\ngo:      {go!a}")
+            print(f"DIFFERENCE ({commands[command]}, subagent={subagent})\ncommand: {command!a}\npython:  {python_says!a}\ngo:      {go!a}")
     print(f"{len(commands)} commands, heavy-build refuses {len(heavy)} and stdin-wait {len(waits)} of them, {len(calls)} comparisons, "
           f"{accepted} accepted differences, {different} others")
     refused = {"heavy-build": len(heavy), "stdin-wait": len(waits)}
     check("the corpus is large enough", len(commands) >= MIN_COMMANDS and all(refused[rule] >= least for rule, least in MIN_REFUSED.items()),
           (len(commands), refused))
     check("the two sides agree", different == 0, f"{different} differences")
-    for (why, command, same), go in zip(KNOWN, go_answers(binary, folder, [(command, "") for _, command, _ in KNOWN]), strict=True):
-        check(f"still a difference: {why}", go != python_answer(command) and same(command, go, ""), (command, go))
+    for (why, command, same), go in zip(KNOWN, go_answers(binary, [(command, False) for _, command, _ in KNOWN]), strict=True):
+        check(f"still a difference: {why}", go != python_answer(command) and same(command, go, False), (command, go))
 
 
 # a machine.toml, and whether both refuse a heavy build with it
@@ -265,6 +269,8 @@ def compare_calls(guards: frame.Guards, work: Path) -> None:
     same("a build before a CI wait and `cat`", build, command=f"gradle a; {loop}; cat")
     same("a CI wait before `cat`", "CI", command=f"{loop}; cat")
     same("a CI wait in the background", "CI", command=loop, run_in_background=True)
+    for background in (True, False):
+        same(f"`gh run watch` with run_in_background={background}", "" if background else "gh run watch", command="gh run watch 1", run_in_background=background)
     same("a command that nests too deeply", "took too long to check", command="$(" * 200 + "gradle a" + ")" * 200)
     same("an empty command", "", command="")
     same("no command", "", description="a")

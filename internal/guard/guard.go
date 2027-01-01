@@ -150,7 +150,7 @@ func verdict(input map[string]any, table config.Table, start string) (rule, reas
 		if _, given := fields["command"]; given && !ok {
 			crash("TypeError", "command is not a string")
 		}
-		return bashVerdict(command, !config.Empty(fields["run_in_background"]), !config.Empty(input["agent_id"]), table)
+		return Bash(command, !config.Empty(fields["run_in_background"]), !config.Empty(input["agent_id"]), table)
 	}
 	return "", ""
 }

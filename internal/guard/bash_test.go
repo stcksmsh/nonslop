@@ -115,6 +115,16 @@ func TestFailedPollingCheckLetsTheCallPass(t *testing.T) {
 	if limit <= pollLimit/2 || limit > pollLimit {
 		t.Errorf("the check has %v, want %v", limit, pollLimit)
 	}
+
+	defer func(old time.Duration) { checkLimit = old }(checkLimit)
+	checkLimit = pollLimit / 3
+	pollReason = func(_ string, _ bool, deadline time.Time) (string, error) {
+		limit = time.Until(deadline)
+		return "", nil
+	}
+	if bashIn(t, "", ofCommand("ls"), ""); limit > checkLimit {
+		t.Errorf("the check has %v of the %v that are left", limit, checkLimit)
+	}
 }
 
 func TestCommandPastTheDeadlineIsRefused(t *testing.T) {

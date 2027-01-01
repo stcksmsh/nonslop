@@ -25,8 +25,8 @@ var (
 	pollReason = polling.Reason // a test replaces it
 )
 
-// bashVerdict asks the rules for a shell command, in the order of the Python guard. The first refusal counts.
-func bashVerdict(command string, background, subagent bool, table config.Table) (rule, reason string) {
+// Bash asks the rules for a shell command, in the order of the Python guard. The first refusal counts.
+func Bash(command string, background, subagent bool, table config.Table) (rule, reason string) {
 	deadline := time.Now().Add(checkLimit)
 	// a command that cannot be read is refused, whatever rules are on
 	if _, err := shell.Commands(command, deadline); err != nil {
