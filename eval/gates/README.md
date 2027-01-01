@@ -34,6 +34,8 @@ The six that no test caught:
 | `13-tab-heredoc-end` | a tab-indented end line no longer closes a `<<-` heredoc |
 | `21-attached-value-eats-next` | an option with its value attached also consumes the next argument |
 
+2026-12-31: the six were missed on `756ef28`, and [tests/test_gate_behaviour.py](../../tests/test_gate_behaviour.py) was written against their behaviour. Run again on those six alone, on commit `b0e1c430c736c8475cb0cf7760e2ebbc734f18a9` with `--jobs 3`, that file caught all six: [after-tests-result.json](after-tests-result.json). Wall time was 32 min on a 4-CPU cloud container. The other 17 were not run again, so there is no new total for the 23, and the tests were written with these patches in view. The measurement on the held-out set is still to come.
+
 "Caught" means that at least one test file failed with the fault planted. The run stops at the first one, so it does not say which other files would fail, or that the failing check was written for that fault. "Missed" means that every test file and the selftest passed. These are 23 hand-made faults, not a coverage measure of the gate code.
 
 ## How to run
