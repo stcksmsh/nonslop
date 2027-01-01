@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from harness import PLUGIN, guard_command, run
+from harness import guard_command, run
 
 passed = failed = 0
 CONFIG = "[slice]\nmax_in_flight = 9\n[done]\nbranch_prefix = \"claude/\"\n[env]\nscratch = \".claude/tmp\"\n"
