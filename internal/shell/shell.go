@@ -10,11 +10,11 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 )
 
-const maxDepth = 3
-
-// ErrOutOfTime means that the command was not fully read, because it nests too deeply.
+// ErrOutOfTime means that the command was not fully read, because the deadline
+// passed or because it nests too deeply.
 var ErrOutOfTime = errors.New("the command was not fully read: out of time, or nested too deeply")
 
 // Word is one word of a command. Expanded marks a word that held a substitution, whose output is not
@@ -66,11 +66,11 @@ func (s *Simple) setEnv(name string, value Word) {
 // after those around them. keywords reads each command from behind the shell keywords in front of it.
 // It returns ErrOutOfTime for a script nested too deeply, rather than leave it unread.
 func Parse(command Word, keywords bool) ([]*Simple, error) {
-	return parse(command, 0, keywords)
+	return parse(command, 0, keywords, time.Now().Add(24*time.Hour)) // no deadline
 }
 
-func parse(command Word, depth int, keywords bool) ([]*Simple, error) {
-	if depth > 2*maxDepth {
+func parse(command Word, depth int, keywords bool, deadline time.Time) ([]*Simple, error) {
+	if depth > 2*maxDepth || expired(deadline) {
 		return nil, ErrOutOfTime
 	}
 	tokens, subs, bodies := lex(command)
@@ -90,7 +90,7 @@ func parse(command Word, depth int, keywords bool) ([]*Simple, error) {
 			bodies = bodies[1:]
 		}
 		if tok.op {
-			if isSeparator(tok.Text) {
+			if IsSeparator(tok.Text) {
 				end()
 				pending = ""
 			} else {
@@ -99,10 +99,9 @@ func parse(command Word, depth int, keywords bool) ([]*Simple, error) {
 			continue
 		}
 		if pending != "" {
-			switch pending {
-			case ">", ">>", ">|", "&>", "&>>":
+			if slices.Contains(outRedirects, pending) {
 				current.Writes = append(current.Writes, tok.Word)
-			case "<":
+			} else if pending == "<" {
 				current.Reads = append(current.Reads, tok.Word)
 			}
 			pending = ""
@@ -123,7 +122,7 @@ func parse(command Word, depth int, keywords bool) ([]*Simple, error) {
 
 	var inner []Word
 	for _, simple := range out {
-		if script, ok := simple.shellBody(); ok {
+		if script, ok := simple.ShellBody(); ok {
 			inner = append(inner, script)
 		}
 	}
@@ -131,22 +130,13 @@ func parse(command Word, depth int, keywords bool) ([]*Simple, error) {
 		inner = append(inner, Word{sub, command.Expanded})
 	}
 	for _, script := range inner {
-		found, err := parse(script, depth+1, keywords)
+		found, err := parse(script, depth+1, keywords, deadline)
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, found...)
 	}
 	return out, nil
-}
-
-// isSeparator reports whether op ends a simple command; any other operator is a redirection.
-func isSeparator(op string) bool {
-	switch op {
-	case ";", "&&", "||", "|", "|&", "&", "(", ")", "\n":
-		return true
-	}
-	return false
 }
 
 // unwrap moves what stands in front of the program that does the work from Argv to Prefix.
@@ -165,8 +155,8 @@ func (s *Simple) unwrap(keywords bool) {
 func (s *Simple) pastWrappers(argv []Word) []Word {
 	for len(argv) > 0 {
 		name := baseName(argv[0].Text)
-		takesValue, ok := wrapperOptions(name)
-		if !ok {
+		at := slices.IndexFunc(wrappers, func(w program) bool { return w.name == name })
+		if at < 0 {
 			return argv
 		}
 		i := 1
@@ -179,7 +169,7 @@ func (s *Simple) pastWrappers(argv []Word) []Word {
 				// Unmarked also when argv[i] is Expanded, as in the Python reader.
 				s.setEnv(key, Word{Text: value})
 			case strings.HasPrefix(arg, "-") && arg != "-":
-				if slices.Contains(takesValue, arg) {
+				if slices.Contains(wrappers[at].takesValue, arg) {
 					i++
 				}
 			case name == "timeout" && isDuration(arg):
@@ -204,7 +194,7 @@ func (s *Simple) pastKeywords(argv []Word) []Word {
 		case assigns:
 			s.setEnv(name, Word{value, first.Expanded})
 			argv = argv[1:]
-		case isKeyword(first.Text):
+		case IsKeyword(first.Text):
 			argv = argv[1:]
 		default:
 			return argv
@@ -214,72 +204,25 @@ func (s *Simple) pastKeywords(argv []Word) []Word {
 	return argv
 }
 
-// wrapperOptions returns the options of a runner prefix that take a value; ok is false for a program
-// that is none.
-func wrapperOptions(name string) (takesValue []string, ok bool) {
-	switch name {
-	case "sudo":
-		return []string{"-u", "-g", "-C", "-h", "-p", "-U"}, true
-	case "env":
-		return []string{"-u", "-C", "-S"}, true
-	case "nice":
-		return []string{"-n"}, true
-	case "ionice":
-		return []string{"-c", "-n", "-p"}, true
-	case "timeout":
-		return []string{"-s", "-k"}, true
-	case "exec":
-		return []string{"-a"}, true
-	case "stdbuf":
-		return []string{"-i", "-o", "-e"}, true
-	case "xargs":
-		return []string{"-I", "-n", "-P", "-d", "-L", "-s", "-a", "-E"}, true
-	case "nohup", "time", "command", "builtin", "setsid", "chronic":
-		return nil, true
-	}
-	return nil, false
-}
-
-// isKeyword reports whether word is one of the shell's own that a command may stand behind:
-// `then git ...`, `{ rm x; }`.
-func isKeyword(word string) bool {
-	switch word {
-	case "if", "then", "elif", "else", "fi", "while", "until", "do", "done", "esac", "{", "}", "!", "coproc", "time":
-		return true
-	}
-	return false
-}
-
-// shellArgv returns the argv of a shell call (`bash ...`, `fish ...`, also `busybox sh ...`), nil for
+// ShellArgv returns the argv of a shell call (`bash ...`, `fish ...`, also `busybox sh ...`), nil for
 // any other command.
-func (s *Simple) shellArgv() []Word {
-	switch s.Prog() {
-	case "bash", "sh", "zsh", "dash", "ksh", "fish":
+func (s *Simple) ShellArgv() []Word {
+	if IsShell(s.Prog()) {
 		return s.Argv
-	case "busybox":
-		if len(s.Argv) > 1 {
-			switch s.Argv[1].Text {
-			case "sh", "ash", "hush":
-				return s.Argv[1:]
-			}
-		}
+	}
+	if s.Prog() == "busybox" && len(s.Argv) > 1 && slices.Contains(busyboxShells, s.Argv[1].Text) {
+		return s.Argv[1:]
 	}
 	return nil
 }
 
-// shellBody returns the script of `bash -c '<script>'` or `eval <script>`; ok is false when there is
+// ShellBody returns the script of `bash -c '<script>'` or `eval <script>`; ok is false when there is
 // none.
-func (s *Simple) shellBody() (script Word, ok bool) {
+func (s *Simple) ShellBody() (script Word, ok bool) {
 	if s.Prog() == "eval" {
-		texts := make([]string, 0, len(s.Argv))
-		for _, word := range s.Argv {
-			texts = append(texts, word.Text)
-			script.Expanded = script.Expanded || word.Expanded
-		}
-		script.Text = strings.Join(texts[1:], " ")
-		return script, true
+		return joined(s.Argv, 1), true
 	}
-	argv := s.shellArgv()
+	argv := s.ShellArgv()
 	for i := 1; i < len(argv)-1; i++ {
 		if isScriptFlag(argv[i].Text) {
 			at := i + 1
@@ -294,4 +237,15 @@ func (s *Simple) shellBody() (script Word, ok bool) {
 
 func baseName(path string) string {
 	return path[strings.LastIndexByte(path, '/')+1:]
+}
+
+// joined is the words from index from on with spaces between them, Expanded when any of words is.
+func joined(words []Word, from int) (line Word) {
+	texts := make([]string, len(words))
+	for i, word := range words {
+		texts[i] = word.Text
+		line.Expanded = line.Expanded || word.Expanded
+	}
+	line.Text = strings.Join(texts[from:], " ")
+	return line
 }
