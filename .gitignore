@@ -4,3 +4,5 @@ __pycache__/
 .claude/worktrees/
 # `go build ./cmd/nonslop-hook` writes the binary here
 /nonslop-hook
+# and `go build ./cmd/shelldump`, the parity test's program, this one
+/shelldump
