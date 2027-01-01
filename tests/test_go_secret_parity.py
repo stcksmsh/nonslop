@@ -1,6 +1,7 @@
 """The Go names of secret files (internal/secret, internal/pypath) against the Python ones (plugin/scripts/guard.py): each
 function must give the same result for every name, path and glob of a corpus that is the same on every run, and both
-guards the same answer to a Read or Grep. The only differences that are accepted are STRICTER and, at the end of
+guards the same answer to a Read or Grep. The only differences that are accepted are an exempt name with a newline at
+its end, as `.env.example\\n`, `.ssh/config\\n` and `.ssh/authorized_keys\\n` are (STRICTER), and, at the end of
 test_calls, a switch that is no boolean: Go refuses there and Python does not. The files are made up.
 Builds the Go side, and fails without a Go toolchain. Run: python3 tests/test_go_secret_parity.py"""
 import ast
@@ -61,7 +62,7 @@ PATHS = ["", "/", ".", "..", "/..", "//", "~", "~/", "~/.ssh", "~/.ssh/", "~/.ss
          "~/public.pem", "~root/public.pem", "~root", "~root/", "~no-such-user/public.pem", "a~/public.pem", "sub/../public.pem", "sub/public.pem",
          "./public.pem", "sub/.env/", "up/../public.pem", "up/../up/.env", "up/.env", "up/../.env", "notes.txt/../.env", "no/such/../../.env", "loop/../.env",
          "sub//.env", "sub/./.env", ".env\0", "a\0.pem", ".env\n", "\n.env", ".e\nnv", "a\nb.pem", ".aws/credentials\n", ".ssh/id\n", ".ssh/\n",
-         ".env.example", ".env.example/", ".env.example\n", ".ssh/config\n", ".ssh/known_hosts\n", ".ENV", ".Env.Example", "\u017fecrets.yml",
+         ".env.example", ".env.example/", ".env.example\n", ".ssh/config\n", ".ssh/authorized_keys\n", ".ssh/known_hosts\n", ".ENV", ".Env.Example", "\u017fecrets.yml",
          "\u0131d_rsa", "\u0130d_rsa", ".Kube", "a.Key", "a.\u212aey", ".env.\u00e9", "\u00e9.pem", ".npmrc.", "secrets.yaml.pub"]
 MANY = ["{" + ",".join(map(str, range(count))) + "}" for count in (255, 256, 300)]
 GLOBS = ["*", "?", "**", "*?", "*.*", "*.pe?", "*.pem", "*.p*", "*.?em", ".e*", ".*", ".?nv", "[.]env", "[.-.]env", "[.-a]env", "[+-.]env", "[..]env", "[!a]env", "[^a]env",
@@ -76,7 +77,11 @@ GLOBS = ["*", "?", "**", "*?", "*.*", "*.pe?", "*.pem", "*.p*", "*.?em", ".e*", 
          ".env.d\u0130st", ".env.*.d\u0130st", "\u0130d_rs?", ".env{}", ".\nen?", "?\n.pem", "*.\0em", "?" * 20 + "x", "?" * 64 + "x", "*.txt" + "x" * 59, "*.txt" + "x" * 60, "\u00e9" * 59 + "*.txt", "\u00e9" * 60 + "*.txt",
          "{a,b}" * 7 + ".env", "{a,b}" * 8 + "x", "{a,b}" * 9 + ".en?", *(many + "x" for many in MANY), *(many + "{.env,b}" for many in MANY),
          *("{.env,b}" + many + "{c,d}" for many in MANY)]
-STRICTER = ".env.example\n"  # only Go takes an exempt name with a newline at its end for a secret: Python's `$` matches before one
+# Only Go takes these for secrets: Python's `$` matches before a newline at the end, so it takes such a name for an exempt one.
+STRICTER = (".env.example\n", ".ssh/config\n", ".ssh/authorized_keys\n")
+# an exempt ending, or one of the two exempt files below .ssh, and the newline; `,}` end a brace alternative
+NEWLINE = re.compile(rf"(?i:{'|'.join(map(re.escape, GUARD.SECRET_EXEMPT_ENDS))})\n(?=[,}}/]|\Z)"
+                     r"|(?:^|[/{,])\.ssh/(?:config|authorized_keys)\n(?=[,}]|\Z)")
 
 
 def is_glob(name: str) -> bool:
@@ -183,6 +188,11 @@ def ask_go(binary: Path, asked: list[Case]) -> tuple[list, list]:
     return tables, results
 
 
+def stricter(case: Case, ours: object) -> bool:
+    """A case where Go's result differs from Python's is the accepted difference."""
+    return case[0] in ("is_secret", "names_secret") and ours is True and bool(NEWLINE.search(case[1]))
+
+
 def compare(name: str, binary: Path, asked: list[Case]) -> list[Case]:
     """Checks that both sides give the same results, and returns the cases of the accepted difference."""
     once = functools.cache(GUARD.glob_secret)  # the same last part comes below many folders
@@ -193,8 +203,7 @@ def compare(name: str, binary: Path, asked: list[Case]) -> list[Case]:
     for case, ours, theirs in zip(asked, go, python, strict=True):
         if ours == theirs:
             continue
-        newline = re.search(r"(example|sample|template|dist|defaults|pub|\.ssh/config|\.ssh/authorized_keys)\n([,}/]|$)", case[1], re.IGNORECASE)
-        if case[0] in ("is_secret", "names_secret") and newline and ours is True:
+        if stricter(case, ours):
             accepted.append(case)
         else:
             different.append(f"{case!a}\n  python: {str(theirs)[:500]!a}\n  go:     {str(ours)[:500]!a}")
@@ -222,7 +231,8 @@ def test_functions(work: Path, tree: Path) -> None:
     print(f"{len(names)} names: {dict(Counter(names.values()))}")
     check("the corpus is large enough", len(names) >= MIN_NAMES, len(names))
     accepted = compare("every function", binary, cases(names, tree))
-    check(f"only Go takes {STRICTER!a} for a secret, as {len(accepted)} cases do", ("is_secret", STRICTER, "", True) in accepted, accepted)
+    for name in STRICTER:
+        check(f"only Go takes {name!a} for a secret, one of {len(accepted)} accepted cases", ("is_secret", name, "", True) in accepted, accepted)
     for home in (None, "", "/", "//", "/h/", "/$HOME/~"):
         os.environ.pop("HOME", None)
         if home is not None:
@@ -290,7 +300,10 @@ def test_calls(go: Path, tree: Path) -> None:
 
 
 def test_judge() -> None:
-    """What the comparison mode says of a secret that only Python refuses, and of an error with another answer around it."""
+    """Which differences of a name are accepted, and what the comparison mode says of a secret that only Python refuses
+    and of an error with another answer around it."""
+    for name, accepted in (("mypub\n", False), (".pub\n", True), ("id_rsa.pub\n", True)):
+        check(f"Go refusing {name!a} alone is {'accepted' if accepted else 'a difference'}", stricter(("is_secret", name, "", True), True) is accepted)
     allow, deny = ("allow", "", ""), ("deny", "nonslop: `.env` holds secrets", "")
     for tool, kind in {"Bash": "pending", "Read": "different", "Grep": "different"}.items():
         got = guard_diff.judge(allow, [], deny, [{"rule": "secret-read", "tool": tool}])
