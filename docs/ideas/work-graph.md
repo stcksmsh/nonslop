@@ -1,6 +1,6 @@
-# Work graph and agent roles: proposed design
+# Work graph and agent roles: design
 
-> **Covers:** how a big goal becomes ordered slices, and which agents do which job. **Read when:** you build the work graph, or are about to add an agent role. **Status:** the owner asked for a work graph after the guard switch (2027-01-01); this design is a proposal and nothing is built.
+> **Covers:** how a big goal becomes ordered slices, and which agents do which job. **Read when:** you build the work graph, or are about to add an agent role. **Status:** the owner asked for a work graph after the guard switch (2027-01-01); the owner approved this design the same day. Nothing is built yet.
 
 Written 2027-01-01 from a read of GSD, Beads, Task Master, Spec Kit, BMAD, superpowers and CCPM. Two claims were checked again at the source and are marked (checked). The others come from one reader's report: open the link before relying on one.
 
