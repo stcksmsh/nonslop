@@ -1,7 +1,9 @@
 package shell
 
 import (
+	"path"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -42,6 +44,152 @@ func heredocDelimiter(text string) (delimiter string, size int) {
 		return "", 0
 	}
 	return word[:end], len(text) - len(word) + end + len(quote)
+}
+
+// operator is a `<<` in a line, with the word after it as written.
+type operator struct {
+	at, end   int
+	stripTabs bool
+	word      string
+}
+
+// heredocOperator returns the first `<<` in line at or after from; ok is false when there is none.
+// Python: (?<!<)<<(?!<)(-?)[ \t]*((?:'[^'\n]*'|"[^"\n]*"|[^\s<>|;&()'"])*)
+func heredocOperator(line string, from int) (op operator, ok bool) {
+	for at := from; ; at++ {
+		next := strings.Index(line[at:], "<<")
+		if next < 0 {
+			return operator{}, false
+		}
+		at += next
+		if at > 0 && line[at-1] == '<' || strings.HasPrefix(line[at+2:], "<") {
+			continue
+		}
+		rest, stripTabs := strings.CutPrefix(line[at+2:], "-")
+		rest = strings.TrimLeft(rest, " \t")
+		size := 0
+		for size < len(rest) {
+			c, width := utf8.DecodeRuneInString(rest[size:])
+			if c == '\'' || c == '"' {
+				end := strings.IndexByte(rest[size+1:], rest[size])
+				if end < 0 {
+					break
+				}
+				width = end + 2
+			} else if isSpace(c) || strings.ContainsRune("<>|;&()", c) {
+				break
+			}
+			size += width
+		}
+		return operator{at, len(line) - len(rest) + size, stripTabs, rest[:size]}, true
+	}
+}
+
+// toldDelimiter returns the delimiter a heredoc's word stands for; ok is false when its quoting is not
+// one that the command parser reads as the shell does.
+func toldDelimiter(word string) (delimiter string, ok bool) {
+	delimiter, size := heredocDelimiter(word)
+	if size == 0 || size != len(word) {
+		return "", false
+	}
+	switch word[0] {
+	case '\'':
+		return delimiter, delimiter[0] != '\\'
+	case '"':
+		return delimiter, !strings.ContainsAny(delimiter, "\\$`")
+	}
+	plain := word
+	if word[0] == '\\' { // `\E` is quoted, and the E may be any character
+		if len(word) == 1 || word[1] == '\\' {
+			return "", false
+		}
+		delimiter = word[1:]
+		_, width := runeAt(delimiter)
+		plain = delimiter[width:]
+	}
+	return delimiter, strings.IndexFunc(plain, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsNumber(r) && !strings.ContainsRune("_.@%+=:,/-", r)
+	}) < 0
+}
+
+// normPath is Python's os.path.normpath: path.Clean, but exactly two slashes in front stay.
+func normPath(name string) string {
+	clean := path.Clean(name)
+	if strings.HasPrefix(name, "//") && !strings.HasPrefix(name, "///") {
+		return "/" + clean
+	}
+	return clean
+}
+
+// runeAt decodes the character text starts with. Unlike utf8.DecodeRuneInString it takes a lone
+// surrogate as one character, as Python does.
+func runeAt(text string) (char rune, size int) {
+	char, size = utf8.DecodeRuneInString(text)
+	if char == utf8.RuneError && size == 1 && len(text) > 2 && text[0] == 0xed {
+		return 0xd000 | rune(text[1]&0x3f)<<6 | rune(text[2]&0x3f), 3
+	}
+	return char, size
+}
+
+// globMatches reports whether the glob matches all of name, as Python's fnmatch.fnmatchcase does.
+func globMatches(name, glob string, deadline time.Time) (bool, error) {
+	afterStar, retry := "", "" // the glob behind its last `*`, and the name from where that is tried next
+	starred := false
+	for name != "" || glob != "" {
+		if strings.HasPrefix(glob, "*") {
+			glob = glob[1:]
+			afterStar, retry, starred = glob, name, true
+			continue
+		}
+		if name != "" && glob != "" {
+			char, size := runeAt(name)
+			if matches, width := globOne(glob, char); matches {
+				name, glob = name[size:], glob[width:]
+				continue
+			}
+		}
+		if !starred || retry == "" {
+			return false, nil
+		}
+		if expired(deadline) {
+			return false, ErrOutOfTime
+		}
+		_, size := runeAt(retry)
+		retry = retry[size:]
+		name, glob = retry, afterStar
+	}
+	return true, nil
+}
+
+// globOne reports whether the first part of glob, which is no `*`, matches char, and that part's size.
+func globOne(glob string, char rune) (matches bool, size int) {
+	first, size := runeAt(glob)
+	if first == '?' {
+		return true, size
+	}
+	set, negated := strings.CutPrefix(glob[1:], "!")
+	end := 0
+	if first == '[' && set != "" {
+		end = strings.IndexByte(set[1:], ']') + 1 // a `]` right at the start is one of the set
+	}
+	if end == 0 {
+		return first == char, size
+	}
+	size = len(glob) - len(set) + end + 1
+	for set = set[:end]; set != ""; {
+		low, width := runeAt(set)
+		set = set[width:]
+		high := low
+		if len(set) > 1 && set[0] == '-' {
+			high, width = runeAt(set[1:])
+			set = set[1+width:]
+			if low > high {
+				return true, size // no range; the Python reader may read a `!` behind it as a negation
+			}
+		}
+		matches = matches || low <= char && char <= high
+	}
+	return matches != negated, size
 }
 
 // isDuration reports whether word is the time `timeout` takes, such as 10 or 1.5m.
