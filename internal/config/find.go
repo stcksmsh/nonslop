@@ -1,0 +1,324 @@
+package config
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"iter"
+	"os"
+	"os/exec"
+	"strings"
+	"syscall"
+	"time"
+	"unicode/utf8"
+)
+
+const gitTimeout = 20 * time.Second
+
+// StartDir returns the folder a hook works from: the session's cwd as the hook input has it, or the one
+// wired repository directly below it. An absent or empty cwd means the folder of this process.
+//
+// A cloud session starts in the home folder with the repository cloned one level down.
+func StartDir(cwd any) (string, error) {
+	path, ok := cwd.(string)
+	if !ok && !empty(cwd) {
+		return "", &Fault{"TypeError", fmt.Sprintf("cwd must be a string, not %T", cwd)}
+	}
+	if path == "" {
+		var err error
+		if path, err = syscall.Getwd(); err != nil { // os.Getwd prefers $PWD, which Python does not read
+			return "", osFault(err, "")
+		}
+	}
+	path = clean(path)
+	child, err := wiredChild(path)
+	if err != nil || child == "" {
+		return path, err
+	}
+	return child, nil
+}
+
+// empty reports whether Python reads a decoded JSON value as false.
+func empty(value any) bool {
+	switch v := value.(type) {
+	case nil:
+		return true
+	case bool:
+		return !v
+	case float64:
+		return v == 0
+	case json.Number:
+		number, err := v.Float64()
+		return err == nil && number == 0
+	case []any:
+		return len(v) == 0
+	case map[string]any:
+		return len(v) == 0
+	}
+	return false
+}
+
+// wiredChild returns the one repository directly below cwd that holds a config, when neither cwd nor a
+// folder above it has one or is in a repository. A nonslop checkout beside it does not count when there
+// are others; with two or more left, none is picked.
+func wiredChild(cwd string) (string, error) {
+	if path, err := find(cwd); err != nil || path != "" {
+		return "", err
+	}
+	if top, err := repository(cwd); err != nil || top != "" {
+		return "", err
+	}
+	if strings.ContainsRune(cwd, 0) {
+		return "", &Fault{"ValueError", "embedded null character in path"}
+	}
+	entries, err := os.ReadDir(cwd)
+	if err != nil {
+		return "", nil
+	}
+	var wired []string
+	for _, entry := range entries {
+		child := join(cwd, entry.Name())
+		ok, err := isDir(child)
+		if ok && err == nil {
+			ok, err = exists(join(child, ".git"))
+		}
+		if ok && err == nil {
+			ok, err = isFile(join(child, Name))
+		}
+		if err != nil {
+			return "", nil // as in Python, one unreadable folder means no pick
+		}
+		if ok {
+			wired = append(wired, child)
+		}
+	}
+	if len(wired) > 1 {
+		var others []string
+		for _, child := range wired {
+			if !isNonslopCheckout(child) {
+				others = append(others, child)
+			}
+		}
+		wired = others
+	}
+	if len(wired) != 1 {
+		return "", nil
+	}
+	return wired[0], nil
+}
+
+func isNonslopCheckout(path string) bool {
+	// the manifest sits under plugin/ since 0.2.74, at the root before
+	for _, manifest := range []string{"plugin/.claude-plugin/plugin.json", ".claude-plugin/plugin.json"} {
+		data, err := os.ReadFile(join(path, manifest))
+		if err != nil || !utf8.Valid(data) {
+			continue
+		}
+		var fields map[string]json.RawMessage // raw, so that a number too big for Go is no error
+		var name any
+		if json.Unmarshal(data, &fields) == nil && json.Unmarshal(fields["name"], &name) == nil && name == "nonslop" {
+			return true
+		}
+	}
+	return false
+}
+
+// find walks up from start to the nearest config, but not out of the git repository: a repository nested
+// in a wired one is not wired by its parent. It returns "" when there is none.
+func find(start string) (string, error) {
+	for dir := range upward(start) {
+		candidate := join(dir, Name)
+		if ok, err := isFile(candidate); err != nil || ok {
+			return candidate, err
+		}
+		if ok, err := exists(join(dir, ".git")); err != nil || ok {
+			return "", err
+		}
+	}
+	return "", nil
+}
+
+// repository returns the nearest folder with a .git, from start upward, or "".
+func repository(start string) (string, error) {
+	for dir := range upward(start) {
+		if ok, err := exists(join(dir, ".git")); err != nil || ok {
+			return dir, err
+		}
+	}
+	return "", nil
+}
+
+// WiredElsewhere says where a linked worktree without a config is wired from: its main checkout or
+// origin's default branch, whichever has the file. Deleting the worktree's copy must not switch the hooks
+// off there. It returns "" outside a linked worktree, and then makes no git call.
+func WiredElsewhere(start string) (string, error) {
+	start = clean(start)
+	top, err := repository(start)
+	if err != nil || top == "" {
+		return "", err
+	}
+	if linked, err := isFile(join(top, ".git")); err != nil || !linked {
+		return "", err
+	}
+	if strings.ContainsRune(start, 0) { // git cannot start there, and Python does not take that for a failed git
+		return "", &Fault{"ValueError", "embedded null byte"}
+	}
+	if common, ok := git(start, "rev-parse", "--path-format=absolute", "--git-common-dir"); ok && common != "" {
+		main := clean(common)
+		if strings.HasSuffix(main, "/.git") {
+			main = parent(main)
+		}
+		if ok, err := isFile(join(main, Name)); err != nil {
+			return "", err
+		} else if ok {
+			return "the main checkout `" + main + "`", nil
+		}
+	}
+	branch := "origin/" + defaultBranch(start)
+	if _, ok := git(start, "cat-file", "-e", branch+":"+Name); ok {
+		return "`" + branch + "`", nil
+	}
+	return "", nil
+}
+
+func defaultBranch(cwd string) string {
+	if ref, ok := git(cwd, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"); ok {
+		if name, ok := strings.CutPrefix(ref, "origin/"); ok {
+			return name
+		}
+	}
+	for _, name := range []string{"main", "master"} {
+		if _, ok := git(cwd, "rev-parse", "--verify", "-q", "origin/"+name); ok {
+			return name
+		}
+	}
+	return "main"
+}
+
+// git returns the trimmed output of a git command and whether it succeeded. A git that cannot run, or
+// runs too long, reads as a failure.
+func git(cwd string, args ...string) (string, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
+	defer cancel()
+	command := exec.CommandContext(ctx, "git", args...)
+	command.Dir = cwd
+	command.WaitDelay = time.Second // a child that git left behind may hold the pipe open
+	out, err := command.Output()
+	return strings.TrimSpace(string(out)), err == nil
+}
+
+// The paths below behave as Python's pathlib: "." and empty parts are dropped, ".." stays, and the folders
+// above a path are found in its text. filepath.Clean would remove "..", which leads elsewhere behind a symlink.
+
+func clean(path string) string {
+	root := ""
+	if strings.HasPrefix(path, "/") {
+		root = "/"
+		if strings.HasPrefix(path, "//") && !strings.HasPrefix(path, "///") {
+			root = "//" // POSIX leaves the meaning of exactly two slashes open
+		}
+	}
+	var parts []string
+	for part := range strings.SplitSeq(path, "/") {
+		if part != "" && part != "." {
+			parts = append(parts, part)
+		}
+	}
+	if cleaned := root + strings.Join(parts, "/"); cleaned != "" {
+		return cleaned
+	}
+	return "."
+}
+
+func join(dir, name string) string {
+	if dir == "." {
+		return name
+	}
+	return strings.TrimSuffix(dir, "/") + "/" + name
+}
+
+// parent returns the folder a clean path is in; "/" and "." are their own.
+func parent(path string) string {
+	name := strings.TrimLeft(path, "/")
+	root := path[:len(path)-len(name)]
+	if cut := strings.LastIndex(name, "/"); cut >= 0 {
+		return root + name[:cut]
+	}
+	if root == "" {
+		return "."
+	}
+	return root
+}
+
+// upward yields start and every folder above it.
+func upward(start string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		dir := clean(start)
+		for yield(dir) {
+			above := parent(dir)
+			if above == dir {
+				return
+			}
+			dir = above
+		}
+	}
+}
+
+func isFile(path string) (bool, error) {
+	info, err := stat(path)
+	return info != nil && info.Mode().IsRegular(), err
+}
+
+func isDir(path string) (bool, error) {
+	info, err := stat(path)
+	return info != nil && info.IsDir(), err
+}
+
+func exists(path string) (bool, error) {
+	info, err := stat(path)
+	return info != nil, err
+}
+
+// stat returns nil for a path that is not there. As Python 3.11 to 3.13 do, it fails on any other error,
+// such as a folder that may not be searched: whether a config is there is then unknown, not no.
+func stat(path string) (os.FileInfo, error) {
+	if strings.ContainsRune(path, 0) {
+		return nil, nil
+	}
+	info, err := os.Stat(path)
+	if err == nil {
+		return info, nil
+	}
+	for _, absent := range []error{syscall.ENOENT, syscall.ENOTDIR, syscall.EBADF, syscall.ELOOP} {
+		if errors.Is(err, absent) {
+			return nil, nil
+		}
+	}
+	return nil, osFault(err, path)
+}
+
+// osFault turns an operating system error into the exception Python raises, with its text.
+func osFault(err error, path string) error {
+	var errno syscall.Errno
+	if !errors.As(err, &errno) {
+		return &Fault{"OSError", err.Error()}
+	}
+	kind := "OSError"
+	switch errno {
+	case syscall.ENOENT:
+		kind = "FileNotFoundError"
+	case syscall.EACCES, syscall.EPERM:
+		kind = "PermissionError"
+	case syscall.EISDIR:
+		kind = "IsADirectoryError"
+	case syscall.ENOTDIR:
+		kind = "NotADirectoryError"
+	}
+	reason := errno.Error()
+	text := fmt.Sprintf("[Errno %d] %s%s", int(errno), strings.ToUpper(reason[:1]), reason[1:])
+	if path != "" {
+		text += ": " + Repr(path)
+	}
+	return &Fault{kind, text}
+}
