@@ -2,3 +2,5 @@ __pycache__/
 *.pyc
 .claude/tmp/
 .claude/worktrees/
+# `go build ./cmd/nonslop-hook` writes the binary here
+/nonslop-hook
