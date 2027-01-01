@@ -4,6 +4,7 @@ named edge cases, the string literals of this repository's tests, mutations of t
 """
 import ast
 import base64
+import importlib
 import json
 import random
 import shlex
@@ -17,7 +18,7 @@ from pathlib import Path
 from harness import PLUGIN, ROOT, run
 
 sys.path.insert(0, str(PLUGIN / "tools" / "slopstop"))
-import shellcmd as SH
+SH = importlib.import_module("shellcmd")
 
 MUTATIONS = 40_000
 MIN_COMMANDS = 20_000
@@ -161,11 +162,11 @@ def word(text: str) -> list:
 
 
 def python_reads(command: str, keywords: bool, expanded: bool) -> list | str:
-    """What the Python reader makes of `command`, in the shape cmd/shelldump prints; the name of what it raises."""
+    """What the Python reader makes of `command`, in the shape cmd/shelldump prints; "OutOfTime" when it raises that."""
     try:
         simples = SH.parse(SH.Expanded(command) if expanded else command, keywords=keywords)
-    except Exception as error:  # any failure has to be the same in Go
-        return type(error).__name__
+    except SH.OutOfTime:  # the one failure it has; any other ends this test
+        return "OutOfTime"
     return [[[*map(word, s.argv)], [[encoded(k), word(v)] for k, v in s.env.items()], [*map(word, s.writes)],
              [*map(word, s.reads)], [*map(word, s.heredocs)], [*map(word, s.prefix)]] for s in simples]
 
@@ -195,7 +196,7 @@ def compare(work: Path) -> None:
              for expanded in ((False, True) if commands[command].startswith("edge") and len(command) < 10_000 else (False,))]
     requests = "".join(json.dumps({"command": encoded(command), "keywords": keywords, "expanded": expanded}) + "\n"
                        for command, keywords, expanded in calls)
-    done = subprocess.run([str(binary)], input=requests, capture_output=True, text=True, timeout=300)
+    done = subprocess.run([str(binary)], input=requests, capture_output=True, text=True, timeout=300, check=False)
     answers = done.stdout.splitlines()
     distinct, different = set(), 0
     for (command, keywords, expanded), line in zip(calls, answers):
@@ -206,7 +207,7 @@ def compare(work: Path) -> None:
             different += 1
             if different == 1:
                 print(f"FIRST DIFFERENCE ({commands[command]}, keywords={keywords}, expanded={expanded})\n"
-                      f"command: {ascii(command[:2000])}\npython:  {readable(python)}\n"
+                      f"command: {command[:2000]!a}\npython:  {readable(python)}\n"
                       f"go:      {readable(go)}")
     print(f"{len(commands)} commands, {len(calls)} comparisons, {len(distinct)} distinct Python results, {different} differences")
     check("the corpus is large enough", len(commands) >= MIN_COMMANDS, len(commands))
