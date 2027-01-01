@@ -1,6 +1,6 @@
 // Package config finds, reads and checks .nonslop.toml. It is the Go port of the config part of
-// plugin/scripts/nonslop_config.py and answers as that file does, its quirks included;
-// tests/test_go_config_parity.py compares the two and lists what may differ.
+// plugin/scripts/nonslop_config.py and answers as that file does, except on the broken or exotic input that
+// tests/test_go_config_parity.py lists; that test compares the two.
 //
 // Reading (Load) and checking (LoadChecked, Check) are separate, as in Python: some commands tolerate a
 // mistyped table and report it themselves.
