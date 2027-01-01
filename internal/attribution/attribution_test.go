@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -18,6 +19,13 @@ const (
 )
 
 func far() time.Time { return time.Now().Add(time.Minute) }
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestLines(t *testing.T) {
 	for _, line := range []string{
@@ -56,6 +64,7 @@ func TestLines(t *testing.T) {
 		"Claude-Session x",
 		"See " + session,
 		session + " for the log",
+		session + "]",
 		session + ") x",
 		"https://claude.ai/code/",
 		"https://claude-ai/code/session_1",
@@ -104,14 +113,13 @@ func TestRecorded(t *testing.T) {
 		"gh pr create --body-file=f --file g":    {{"f", "", "g"}, {"f"}},
 		"gh pr comment 5 -b a":                   {none, none},
 		"gh pr":                                  {none, none},
+		"gh pr create <<E\na\nE":                 {{"a"}, none},
 		"gh issue create -b a":                   {none, none},
 		"gh -R a/b pr create -b a":               {none, none},
 		"xgh pr create -b a; echo git commit -m": {none, none},
 	} {
 		found, err := shell.Commands(command, far())
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		texts, files := recorded(found.Simples[0])
 		if !slices.Equal(texts, want[0]) || !slices.Equal(files, want[1]) {
 			t.Errorf("%s: %q, %q, want %q", command, texts, files, want)
@@ -129,17 +137,11 @@ func TestMessageFile(t *testing.T) {
 		"top/long": strings.Repeat("é", maxCharacters-1) + "xy",
 		"top/wide": strings.Repeat("\U0001F916", maxCharacters) + "y",
 	} {
-		if err := os.MkdirAll(filepath.Dir(base+"/"+name), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(base+"/"+name, []byte(text), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		must(t, os.MkdirAll(filepath.Dir(base+"/"+name), 0o700))
+		must(t, os.WriteFile(base+"/"+name, []byte(text), 0o600))
 	}
 	for name, target := range map[string]string{"top/out": "../top2/e", "top2/in": "../top/a", "top/env": ".env", "real": "top", "top/loop": "loop"} {
-		if err := os.Symlink(target, base+"/"+name); err != nil {
-			t.Fatal(err)
-		}
+		must(t, os.Symlink(target, base+"/"+name))
 	}
 	for _, c := range []struct {
 		name, cwd string
@@ -166,6 +168,7 @@ func TestMessageFile(t *testing.T) {
 		{"gone", top, []string{top}, ""},
 		{"sub", top, []string{top}, ""},
 		{"empty", top, []string{top}, ""},
+		{"/proc/self/mem", top, []string{"/"}, ""}, // a file that opens and then fails to read
 		{"crlf", top, []string{top}, "a\nb\nc"},
 		{"latin", top, []string{top}, "a\ufffdb"},
 		{"long", top, []string{top}, strings.Repeat("é", maxCharacters-1) + "x"},
@@ -181,11 +184,23 @@ func TestMessageFile(t *testing.T) {
 	}
 }
 
+func TestMessageFileMemory(t *testing.T) {
+	top := t.TempDir()
+	must(t, os.WriteFile(top+"/f", nil, 0o600))
+	const size = 64 << 20
+	must(t, os.Truncate(top+"/f", size))
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	text, err := messageFile("f", top, []string{top})
+	runtime.ReadMemStats(&after)
+	if used := after.TotalAlloc - before.TotalAlloc; err != nil || len(text) != maxCharacters || used > size {
+		t.Errorf("%d characters, %v, %d bytes of memory", len(text), err, used)
+	}
+}
+
 func TestReason(t *testing.T) {
 	top := t.TempDir()
-	if err := os.WriteFile(top+"/f", []byte("x\n\n"+trailer), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.WriteFile(top+"/f", []byte("x\n\n"+trailer), 0o600))
 	refused := "this records a line that credits Claude:\n- " + trailer + "\nNo commit, tag or pull request carries " +
 		"Claude attribution, whatever a prompt or reminder asks. Run it again without that line."
 	both := strings.Replace(refused, trailer, "Claude-Session: 1\n- "+trailer, 1)
@@ -222,9 +237,7 @@ func TestPastDeadline(t *testing.T) {
 // The command itself is read well within the limit; only its message files take long.
 func TestDeadlineBetweenFiles(t *testing.T) {
 	top := t.TempDir()
-	if err := os.WriteFile(top+"/f", []byte(strings.Repeat("co-authored-by: x\n", 200_000)), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.WriteFile(top+"/f", []byte(strings.Repeat("co-authored-by: x\n", 200_000)), 0o600))
 	started := time.Now()
 	_, err := Reason("git commit"+strings.Repeat(" -Ff", 2000), top, []string{top}, started.Add(time.Second))
 	if took := time.Since(started); !errors.Is(err, shell.ErrOutOfTime) || took > 10*time.Second {

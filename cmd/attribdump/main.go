@@ -14,39 +14,23 @@ import (
 	"github.com/stcksmsh/nonslop/internal/attribution"
 )
 
-type request struct {
-	Command []byte   `json:"command"`
-	Cwd     string   `json:"cwd"`
-	Roots   []string `json:"roots"`
-	Seconds float64  `json:"seconds"` // until the deadline
-}
-
-type answer struct {
-	Reason []byte `json:"reason"`
-	Error  string `json:"error,omitempty"`
-	Micros int64  `json:"micros"` // how long it took
-}
-
 func main() {
 	in, out := json.NewDecoder(os.Stdin), json.NewEncoder(os.Stdout)
 	for in.More() {
-		var req request
-		if err := in.Decode(&req); err != nil {
-			log.Fatal("attribdump: ", err)
+		var call struct {
+			Command []byte
+			Cwd     string
+			Roots   []string
+			Seconds float64 // until the deadline
 		}
-		if err := out.Encode(judge(req)); err != nil {
-			log.Fatal("attribdump: ", err)
+		if err := in.Decode(&call); err != nil {
+			log.Fatal(err)
+		}
+		start := time.Now()
+		reason, err := attribution.Reason(string(call.Command), call.Cwd, call.Roots, start.Add(time.Duration(call.Seconds*1e9)))
+		took := time.Since(start)
+		if err := out.Encode(map[string]any{"reason": []byte(reason), "judged": err == nil, "micros": took.Microseconds()}); err != nil {
+			log.Fatal(err)
 		}
 	}
-}
-
-func judge(req request) answer {
-	start := time.Now()
-	deadline := start.Add(time.Duration(req.Seconds * float64(time.Second)))
-	reason, err := attribution.Reason(string(req.Command), req.Cwd, req.Roots, deadline)
-	found := answer{Reason: []byte(reason), Micros: time.Since(start).Microseconds()}
-	if err != nil {
-		found.Error = err.Error()
-	}
-	return found
 }
