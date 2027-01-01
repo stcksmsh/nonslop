@@ -91,13 +91,23 @@ func TestUnwritableRefusalStillBlocks(t *testing.T) {
 }
 
 func TestInput(t *testing.T) {
+	lossy := "the hook input has a character that is not Unicode text"
 	for input, want := range map[string]map[string]any{
-		"":                     {},
-		" \n":                  {},
-		"[1]":                  {},
-		`"x"`:                  {},
-		`{"Tool_name":"Read"}`: {"Tool_name": "Read"},
-		"{not json":            {"_unparsed": "{not json"},
+		"":                            {},
+		" \n":                         {},
+		"[1]":                         {},
+		`"x"`:                         {},
+		`{"Tool_name":"Read"}`:        {"Tool_name": "Read"},
+		`{"a":1e999}`:                 {"a": json.Number("1e999")},
+		"{not json":                   {Unread: "the hook input is not JSON"},
+		`{"a":1} x`:                   {Unread: "the hook input is not JSON"},
+		`{"a":"\ud83d\ude00\\ud800"}`: {"a": "\U0001F600\\ud800"},
+		`{"a":"\ufffd"}`:              {"a": "\ufffd"},
+		`{"a":"\ud800"}`:              {"a": "\ufffd", Unread: lossy},
+		`{"a":"\ud800\n"}`:            {"a": "\ufffd\n", Unread: lossy},
+		`{"a":"\ud800\u0041"}`:        {"a": "\ufffdA", Unread: lossy},
+		`{"a":"\udc00\ud800"}`:        {"a": "\ufffd\ufffd", Unread: lossy},
+		"{\"a\":\"\xff\"}":            {"a": "\ufffd", Unread: lossy},
 	} {
 		if got := read(strings.NewReader(input)); !reflect.DeepEqual(got, want) {
 			t.Errorf("read(%q) = %v, want %v", input, got, want)
