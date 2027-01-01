@@ -38,6 +38,12 @@ FAILING = ("import sys\nprint('pass  first thing')\nprint('FAIL  the broken thin
 CRASHING = "print('pass  first thing', flush=True)\nraise KeyError('boom')\n"
 HANGING = "import time\nprint('pass  first thing', flush=True)\ntime.sleep(60)\n"
 PASSING = "print('pass  fine')\nprint('detail\\n' * 50)\n"
+KILLED = ("import os, signal\nprint('pass  first thing')\nprint('FAIL  the broken thing', flush=True)\n"
+          "os.kill(os.getpid(), signal.SIGKILL)\n")
+GIVING_UP = "import sys\nprint('FAIL  the broken thing')\nsys.exit('gave up on the rest')\n"
+LONG_ERROR = "raise ValueError('what went wrong\\nand a long story\\nabout it')\n"
+BARE = "print('pass  first thing')\nprint('pass ')\nprint('ok ')\nraise KeyError('boom')\n"
+MANY = "".join(f"print('FAIL  case {number}')\n" for number in range(20)) + "raise SystemExit(1)\n"
 
 
 def body(work: Path) -> None:
@@ -61,9 +67,37 @@ def body(work: Path) -> None:
     ours = [line for line in lines if line.startswith("FAIL  test_c.py: ")]
     check("two failed files are each in the closing summary",
           code == 1 and "FAIL  test_a.py: the broken thing" in lines[-16:], (code, lines[-20:]))
+    detail = ours[:-1]  # the last is the file's own line after the details of all files
     check("a file with many failed checks and a crash gets 15 lines, counting the rest and naming the error",
-          len(ours) == 15 and lines[-len(ours):] == ours and ours[0].endswith("case 0")
-          and any("more failed checks" in line for line in ours) and ours[-1].endswith("ValueError: late"), ours)
+          len(detail) == 15 and lines[-17:-2] == detail and detail[0].endswith("case 0")
+          and any("more failed checks" in line for line in detail) and detail[-1].endswith("ValueError: late")
+          and lines[-1] == ours[-1] == "FAIL  test_c.py: case 0", ours)
+
+    code, lines = run_all(work, "killed", test_a=KILLED)
+    check("a file killed after a failed check says which signal killed it",
+          code == 1 and "FAIL  test_a.py: the broken thing" in lines
+          and lines[-1] == "FAIL  test_a.py: killed by signal 9", (code, lines))
+
+    code, lines = run_all(work, "gave-up", test_a=GIVING_UP)
+    check("a file that leaves with a message after a failed check shows it",
+          code == 1 and lines[-2:] == ["FAIL  test_a.py: the broken thing", "FAIL  test_a.py: gave up on the rest"],
+          (code, lines))
+
+    code, lines = run_all(work, "long-error", test_a=LONG_ERROR)
+    check("a message of several lines is named by the exception, not by its last line",
+          code == 1 and lines[-1] == "FAIL  test_a.py: ValueError: what went wrong", (code, lines[-8:]))
+
+    code, lines = run_all(work, "bare", test_a=BARE)
+    check("a bare pass or ok line does not lose the summary",
+          code == 1 and "FAIL  test_a.py: last passed check: first thing" in lines
+          and lines[-1] == "FAIL  test_a.py: KeyError: 'boom'", (code, lines[-8:]))
+
+    code, lines = run_all(work, "excerpt", test_a=MANY, test_b=MANY, test_c=CRASHING, test_d=MANY)
+    tail = lines[-12:]
+    check("each of several failed files is named with its first failure within the last 12 lines",
+          code == 1 and all(line in tail for line in
+                            ("FAIL  test_a.py: case 0", "FAIL  test_b.py: case 0", "FAIL  test_d.py: case 0",
+                             "FAIL  test_c.py: KeyError: 'boom'")), (code, tail))
 
     code, lines = run_all(work, "silent", test_a="import sys\nsys.exit(3)\n")
     check("a file that fails without a word says it had no output",

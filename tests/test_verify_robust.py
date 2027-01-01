@@ -473,9 +473,10 @@ def cleanup_on_stop(work: Path) -> None:
             proc = start_gates(folder)
             appears(folder / f"{name}.pid")
             hung, out, err = ctrl_c(proc)
+            cleaned = (folder / f"{name}.cleaned").exists()  # before `gone` waits: cleanup ends before gates does
             stopped = gone(folder / f"{name}.pid")
             check(f"a gate that catches {name}{how} cleans up on Ctrl-C",
-                  not hung and (folder / f"{name}.cleaned").exists() and stopped, (hung, err, out))
+                  not hung and cleaned and stopped, (hung, err, out))
     # Linux cuts a process name at 15 bytes, here in the middle of the last character
     named = script(folder / ("x" * 14 + "\u00e9.sh"), "#!/bin/sh\ntrap 'touch named.cleaned; exit 0' TERM\n"
                    "echo $$ > named.pid\nwhile :; do sleep 0.1; done\n")
