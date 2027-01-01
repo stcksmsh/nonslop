@@ -85,6 +85,7 @@ func TestGlobSecret(t *testing.T) {
 	for pattern, want := range map[string]bool{
 		"*.py": false, "*.pe?": true, ".e*": true, ".?nv": true, "[.]env": true, "[!a]env": false, "x[!a]env": false,
 		"id_[rd]sa": true, ".env.ex*": true, "*.pem.example": false, ".E[N]V": true, ".env.d\u0130st": true,
+		".env.sam[p-q]le": true, ".env.s[`-a]mple": true, ".env.sam[p]le": false,
 		strings.Repeat("?", maxGlob+1): true,
 	} {
 		if got := GlobSecret(pattern); got != want {

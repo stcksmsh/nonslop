@@ -66,7 +66,7 @@ PATHS = ["", "/", ".", "..", "/..", "//", "~", "~/", "~/.ssh", "~/.ssh/", "~/.ss
 MANY = ["{" + ",".join(map(str, range(count))) + "}" for count in (255, 256, 300)]
 GLOBS = ["*", "?", "**", "*?", "*.*", "*.pe?", "*.pem", "*.p*", "*.?em", ".e*", ".*", ".?nv", "[.]env", "[.-.]env", "[.-a]env", "[+-.]env", "[..]env", "[!a]env", "[^a]env",
          "[a.]env", "[!a-z]env", ".[a-z]nv", ".[z-a]nv", ".[e-e]nv", ".[]e]nv", ".[!]]nv", ".[e-]nv", ".[-e]nv", ".[a-]nv", ".[", ".env[", "[]", "[!]", "[!",
-         "[", ".[!e]nv", ".[^a]nv", ".[xea]nv", ".[abf]nv", "[!\0-\u00e9].pem", ".env.exampl[!\0-dF-\uffff]", ".env.exampl[D-f]", ".[\u00e9-\u00fc]nv", ".[a-\u00e9]nv", ".[\0-\x7f]nv", "[\u0130]d_rsa", "[\u017f]ecrets.yml", ".EN?", ".E[N]V", "\u00e9*",
+         "[", ".[!e]nv", ".[^a]nv", ".[xea]nv", ".[abf]nv", "[!\0-\u00e9].pem", ".env.exampl[!\0-dF-\uffff]", ".env.exampl[D-f]", ".env.exampl[E-e]", ".env.sam[p-q]le", ".env.s[`-a]mple", ".env.p[!\0-tv-\uffff]b", ".[\u00e9-\u00fc]nv", ".[a-\u00e9]nv", ".[\0-\x7f]nv", "[\u0130]d_rsa", "[\u017f]ecrets.yml", ".EN?", ".E[N]V", "\u00e9*",
          "\u00e9*.pem", "\u00e9*.key[", "{a,.env}", "{a,b}.env", ".{env,x}",
          ".en{v,w", ".e{n{v,x},y}", "{.env}", "{,.env}", "{a}{b,.env}", "{a..z}.env", "{.env,a", "{{a,b},.env}", "{a,b}}", "}{,}", "{a,{b}", "{{,}", "a{,}", "{a,b}/.env",
          "{a,b}/*.key", "sub/{.env,x}", "{public,private}.pem", "{public}.pem", ".env/{a,b}", "credentials*", "credentials.*", "cred*.json", "credential[s]*.json",

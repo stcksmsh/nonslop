@@ -80,7 +80,7 @@ func braceGroup(word string) (start, end int, parts []string) {
 	return 0, 0, nil
 }
 
-// other stands for every character that neither the glob nor a form names.
+// other stands for the characters that neither the glob nor a form names.
 const other rune = -1
 
 type span struct{ low, high rune }
@@ -186,15 +186,16 @@ func atEnd(pattern []token, i int) bool {
 }
 
 // GlobSecret reports whether a secret name that is not exempt matches the glob, whatever files there are. It walks the
-// glob, one form and the exempt endings together, over the characters that any of them names and other. As in the
-// shell, a leading `.` is only matched by one written in the glob. The extension of a form such as `?*.pem` must be
-// spelled by the glob, not taken by a `*`: `*.pe?` is a key, `README*` is not. A glob over maxGlob counts as a hit.
+// glob, one form and the exempt endings together, over the characters that the glob or a form names and other: one that
+// only an exempt ending names never makes a name more secret. As in the shell, a leading `.` is only matched by one
+// written in the glob. The extension of a form such as `?*.pem` must be spelled by the glob, not taken by a `*`:
+// `*.pe?` is a key, `README*` is not. A glob over maxGlob counts as a hit.
 func GlobSecret(pattern string) bool {
 	if utf8.RuneCountInString(pattern) > maxGlob {
 		return true
 	}
 	glob := tokens(pattern)
-	named := strings.Join(Forms, "") + strings.Join(ExemptEnds, "")
+	named := strings.Join(Forms, "")
 	symbols := append([]rune(named+strings.ToUpper(named)), other)
 	for _, t := range glob {
 		for _, s := range t.spans {
@@ -230,7 +231,7 @@ func canName(glob []token, name string, symbols []rune) bool {
 			}
 			tail := exemptTail(at.tail + string(lower))
 			for _, g := range moves(glob, at.glob, symbol) {
-				if !at.begun && symbol == '.' && !(g.from == 0 && glob[0].isDot()) {
+				if !at.begun && symbol == '.' && !glob[0].isDot() {
 					continue
 				}
 				for _, f := range inForm {
