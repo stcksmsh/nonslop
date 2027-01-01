@@ -1781,6 +1781,8 @@ def main(kit: Path) -> int:
         for command in [
             "echo x > .nonslop.toml", "cp /tmp/a ./.slop.toml", "tee -a .github/workflows/ci.yml",
             "git commit -nm wip", "git -C . commit --no-verify -m wip", "git -c core.hooksPath=/dev/null commit -m wip",
+            "git --config-env=core.hooksPath=V commit -m wip", "git --config-env core.hooksPath=V commit -m wip",
+            "git config --unset core.hooksPath", "git config unset core.hooksPath", "git config --remove-section core",
             "git commit --no-verif -m wip", "HUSKY=0 git commit -m wip", "env LEFTHOOK=0 git push",
             "bash -c 'git commit --no-verify -m wip'", "timeout 60 git commit -n -m wip",
             "git checkout HEAD~1 -- clippy.toml", "git restore --source HEAD~1 pytest.ini",
