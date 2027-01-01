@@ -6,6 +6,7 @@ in the guard's place when NONSLOP_GUARD_DIFF names the Go binary:
 Python runs first and the caller sees its output and exit code only. The Go guard then gets the same stdin, folder and
 environment. Its decision, full reason and log line are compared, and the lines it logged are taken out again.
 """
+import importlib
 import json
 import os
 import re
@@ -62,7 +63,7 @@ def judge(go: tuple[str, str], go_log: list[dict], python: tuple[str, str], pyth
 def log_folder(stdin: str) -> Path | None:
     """Where both guards log this call, or None when they have no config to tell them."""
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugin" / "scripts"))
-    import nonslop_config as config
+    config = importlib.import_module("nonslop_config")
     os.environ["PATH"] = os.defpath  # not the fake git of a test
     try:
         given = json.loads(stdin) if stdin.strip() else {}
