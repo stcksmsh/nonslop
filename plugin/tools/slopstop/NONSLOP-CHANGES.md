@@ -680,3 +680,8 @@ Not about commands:
   `git config --unset`, `--unset-all` and `unset` of it, and for `--remove-section` or `--rename-section` of `core`,
   which take it along. Reading the key, and unsetting or removing anything else, pass as before.
 - `config_keys` lists the keys that `-c` and `--config-env` set; nonslop's guard had this reader and now uses this one.
+
+## 2027-01-01: README says what the PreToolUse hook looks for
+
+`README.md`: the `PreToolUse` row says what the hook looks for, with examples, and that the suppression and assertion
+checks are on the edit tools, instead of naming whole classes as blocked. No code change.
