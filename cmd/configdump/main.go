@@ -3,7 +3,7 @@
 //
 // Each input line is {"call": ..., "start": ..., "env": {...}}; each output line is {"result": ...} or
 // {"kind": ..., "text": ...} with the name and the text of the Python exception that the error stands for.
-// A config is printed as Python's repr of it, which shows types and key order.
+// A config is printed as config.Repr of it, which shows the types.
 package main
 
 import (
@@ -85,7 +85,7 @@ func call(req request) (any, error) {
 	return nil, fmt.Errorf("unknown call %q", req.Call)
 }
 
-func loaded(table *config.Table, root string, err error) (any, error) {
+func loaded(table config.Table, root string, err error) (any, error) {
 	if err != nil || table == nil {
 		return nil, err
 	}

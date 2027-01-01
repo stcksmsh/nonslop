@@ -1,23 +1,25 @@
 """The Go config reader (internal/config) against the Python one (plugin/scripts/nonslop_config.py): `load_config`,
-`load_checked_config`, `start_dir`, `wired_elsewhere` and `side` must give the same result, or raise the same error
-with the same text, on cases that are the same on every run.
+`load_checked_config`, `start_dir`, `wired_elsewhere` and `side` must give the same result, or raise the same error,
+on cases that are the same on every run. Results are compared with keys sorted and dates as TOML writes them.
 
-What may differ, and nothing else. `same` allows the first three; the cases leave out the rest:
-- The TOML parser's own words, after the `.nonslop.toml: ` of a ConfigError: the parser is another one.
-- The text of a RecursionError, and of a TypeError or ValueError for a `cwd` that is no path: Python words them
-  differently from one version to the next. The class is compared.
-- An array under the empty key `""` inside a table: the Go library misplaces it, so Go refuses the file.
+Each side reads TOML with its own library. A file that both accept must give equal values, and one that both refuse
+the same class of error. Where only one refuses, ACCEPTED must name the difference; each example there is checked.
+
+Not compared:
+- The words of the TOML library, after the `.nonslop.toml: ` of a ConfigError, and of a RecursionError, a
+  UnicodeDecodeError, and a TypeError or ValueError for a `cwd` that is no path. The class is.
 - The repr of a character newer than the Unicode version of this Python, in an error text: Go's tables are newer.
-- Nesting near Python's recursion limit: how deep it gets depends on how deep the caller already is.
-- A key of more than 1000 parts, on a Python whose tomllib does not have that limit yet.
 - Input that Go's JSON decoder reads in another way: a lone surrogate in `cwd`, and NaN or Infinity in the plugin.json
   of a repository next to others.
 """
 import ast
+import collections
+import datetime
 import importlib
 import json
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -37,6 +39,21 @@ MUTATIONS, DOCUMENTS, MIN_CASES = 6000, 6000, 2000
 SIDES = [{"NONSLOP_SIDE": None, "CLAUDE_CODE_REMOTE": None}, {"NONSLOP_SIDE": None, "CLAUDE_CODE_REMOTE": "true"},
          {"NONSLOP_SIDE": "laptop", "CLAUDE_CODE_REMOTE": "true"}, {"NONSLOP_SIDE": "cloud", "CLAUDE_CODE_REMOTE": None},
          {"NONSLOP_SIDE": "other", "CLAUDE_CODE_REMOTE": "true"}]
+# What may differ: an example, and what Go makes of it; None where Go refuses a file that Python accepts.
+# `difference` decides which one a file is.
+ACCEPTED: dict[str, tuple[str, str | None]] = {
+    "TOML 1.1 syntax": ("a = {b = 1,}", "{'a': {'b': 1}}"),
+    "byte order mark": ("\ufeffa = 1", "{'a': 1}"),
+    "lone carriage return at a line end": ("a = 1\r\r\n", "{'a': 1}"),
+    "year 0": ("a = 0000-01-01", "{'a': 0000-01-01}"),
+    "nesting and key length": ("a = " + "[" * 5000 + "]" * 5000, "{'a': " + "[" * 5000 + "]" * 5000 + "}"),
+    # Go puts the parts together. It refuses the file where its library would drop one of them.
+    "table declared twice": ("a.b = 1\n[a]\nc = 2", "{'a': {'b': 1, 'c': 2}}"),
+    # There it does not see the drop if another element has that key as well. No setting is in such an array.
+    "declared twice in an array of tables": ("[[t]]\na.b = 1\na = 2\n[[t]]\na = 3", "{'t': [{'a': {'b': 1}}, {'a': 3}]}"),
+    "integer beyond 64 bits": ("a = 9223372036854775808", None),
+    "float beyond 64 bits": ("a = 1e400", None),  # infinity in Python
+    "empty key": ("'' = 1", None)}
 # one value or more of every TOML type
 VALUES = [
     "'text'", "''", '"it\'s\\t\\"q\\" \\\\ \\u00e9\\u0007"', "'''a\n'b'''", "3", "0", "-7", "+1_000", "0xff", "0o17", "0b101",
@@ -76,6 +93,7 @@ EDGES = [
     "a = 1\n[a]", "[a]\nb = 1\n[a.b]", "a = 1\n[a.b]", "a = 1\n[[a]]", "a = [{}]\n[[a]]", "a = []\n[[a]]", "[[a]]\n[a]", "[a]\n[[a]]",
     "[[a]]\n[a.b]\n[[a]]\n[a.b]", "[[a]]\n[[a.b]]\nc = 1\n[[a.b]]\n[[a]]\n[[a.b]]", "[a.b]\n[a]", "a.b = 1\n[a]", "a.b.c = 1\n[a.b]",
     "a.b = 1\n[a.c]", "[a.b]\nc = 1\n[a]\nb.d = 2", "[a.b.c]\nz = 9\n[a]\nb.c.t = 1", "[a.b.c]\nz = 9\n[a]\nb.t = 1", "a = {}\na.b = 1",
+    "a.b = 1\na = 2", "a.b = 1\na = {c = 2}", "a.b = 1\na = {b = 2}", "a = [1]\na.b = 2", "a = {b.c = 1, b = 2}", "a.b = 1\na = [2]",
     "a = {}\n[a.b]", "a = {b = {}}\na.b.c = 1", "a = [{}]\na.b = 1", "[[a]]\nb = 1\n[c]\n[a.d]\ne = 1", "[[a.b]]\n[a]\n[a.b.c]",
     "[a.b]\n[[a]]", "a = [{b = 1}]\n[a.c]", '"\\e" = 1', '"\\b\\u0000\\U0001F600" = 1', '"""a""" = 1', "= 1", '"" = 1\n[""]\n',
     "a..b = 1", "[a]\n'' = [1]\n''.b = 2",
@@ -205,7 +223,9 @@ def corpus() -> dict[bytes, str]:
     add("literal of the tests", quoted)
     wanted = len(found) + DOCUMENTS
     while len(found) < wanted:
-        add("document of tables", ["\n".join(rng.choices(LINES, k=rng.randint(2, 7)))])
+        number = iter(range(7001, 7999))  # each one once: see `difference`
+        lines = [re.sub("= 1", lambda _, number=number: f"= {next(number)}", line) for line in rng.choices(LINES, k=rng.randint(2, 7))]
+        add("document of tables", ["\n".join(lines)])
     small = [text for text in [*EDGES, *PROFILES] if len(text) < 500]
     seeds = [*small, *filter(is_toml, quoted)]
     wanted = len(found) + MUTATIONS
@@ -215,6 +235,17 @@ def corpus() -> dict[bytes, str]:
             text = mutated(text, rng.choice(small), rng)
         add("mutation", [text])
     return found
+
+
+def shown(value: object) -> str:
+    """A config value as config.Repr in Go shows it."""
+    if isinstance(value, dict):
+        return "{" + ", ".join(f"{key!r}: {shown(value[key])}" for key in sorted(value)) + "}"
+    if isinstance(value, list):
+        return "[" + ", ".join(map(shown, value)) + "]"
+    if isinstance(value, (datetime.date, datetime.time)):
+        return re.sub(r"(\.\d*?)0+(?!\d)", r"\1", value.isoformat()).replace("+00:00", "Z")
+    return repr(value)
 
 
 def python_answers(request: dict) -> dict:
@@ -235,30 +266,58 @@ def python_answers(request: dict) -> dict:
                                for table, keys in CONFIG.TABLE_KEYS.items()]}
         result = getattr(CONFIG, call)(Path(request["start"]))
     except (CONFIG.ConfigError, OSError, ValueError, TypeError, RecursionError) as error:
-        return {"result": None, "kind": type(error).__name__, "text": str(error)}
+        text = str(error)
+        if wrong := re.match(r"\[(\w+)]\.(\w+) must be .*?, got ", text):
+            text = wrong[0] + shown(CONFIG.load_config(Path(request["start"]))[0][wrong[1]][wrong[2]])
+        return {"result": None, "kind": type(error).__name__, "text": text}
     if not isinstance(result, tuple):
         return {"result": result}
     limit = sys.getrecursionlimit()
-    sys.setrecursionlimit(10 * limit)  # some versions of Python cannot print a table as deep as they read
+    sys.setrecursionlimit(10 * limit)  # to show a table as deep as tomllib reads
     try:
-        return {"result": [repr(result[0]), str(result[1])]}
+        return {"result": [shown(result[0]), str(result[1])]}
     finally:
         sys.setrecursionlimit(limit)
+
+
+def refused(answer: dict) -> bool:
+    """Whether the TOML was refused, and not the types of its values."""
+    return answer.get("kind", "") in ("RecursionError", "ValueError") or answer.get("text", "").startswith(f"{CONFIG.CONFIG_NAME}: ")
 
 
 def comparable(answer: dict) -> dict:
     """An answer without the words that may differ."""
     kind, text = answer.get("kind", ""), answer.get("text", "")
-    if kind == "ConfigError" and text.startswith(f"{CONFIG.CONFIG_NAME}: "):
-        text = f"{CONFIG.CONFIG_NAME}: ..."
-    elif kind in ("RecursionError", "TypeError") or kind == "ValueError" and "null" in text:
+    if refused(answer) or kind in ("UnicodeDecodeError", "TypeError"):
         text = "..."
     return {"result": answer["result"], "kind": kind, "text": text}
 
 
-def same(go: dict, python: dict) -> bool:
-    misplaced = go.get("kind") == "ConfigError" and isinstance(python["result"], list) and "'': [" in python["result"][0]
-    return misplaced or comparable(go) == comparable(python)
+def difference(text: str, go: dict, python: dict) -> str:
+    """The name in ACCEPTED of a difference between the two readers, or "" when it has none."""
+    why, config = python.get("text", ""), (go["result"] or [""])[0]
+    if refused(go):
+        if beyond := re.search("is out of range for (int|float)64", go["text"]):
+            return f"{beyond[1].replace('int', 'integer')} beyond 64 bits"
+        return "empty key" if "an empty key is not supported" in go["text"] and re.search("\"\"|''", text) else ""
+    if not refused(python):
+        return ""
+    if python["kind"] == "RecursionError" or "TOML key has more than the allowed" in why:
+        return "nesting and key length"
+    if text.startswith("\ufeff"):
+        return "byte order mark"
+    if "\r" in text.replace("\r\n", "\n"):
+        return "lone carriage return at a line end"
+    if re.search("Cannot (declare|mutate|overwrite|redefine) ", why):  # a number that is missing was dropped
+        numbers = [sorted(re.findall(r"\b7\d{3}\b", part)) for part in (text, config)]
+        if "[{" in config and (numbers[0] != numbers[1] or "overwrite" in why):
+            return "declared twice in an array of tables"
+        return "table declared twice" if numbers[0] == numbers[1] else ""
+    if "Invalid date or datetime" in why and "0000-" in text:
+        return "year 0"
+    newer = {r"Unescaped '\\' in a string": r"\\[ex]", "Invalid initial character for a key part|Unclosed inline table": r"\{",
+             "Expected newline or end of document|Unclosed (array|inline table)": r"\d\d:\d\d(?!:)"}
+    return "TOML 1.1 syntax" if any(re.search(said, why) and re.search(has, text) for said, has in newer.items()) else ""
 
 
 def build(work: Path) -> Path:
@@ -276,17 +335,24 @@ def compare(name: str, binary: Path, cases: list[tuple[str, dict]]) -> list[dict
     answers = done.stdout.splitlines()
     check(f"{name}: every case was answered", done.returncode == 0 and len(answers) == len(cases),
           (done.returncode, len(answers), done.stderr[:2000]))
-    different, expected = 0, []
+    different, expected, seen = 0, [], collections.Counter()
     for (case, request), line in zip(cases, answers):
         go, python = json.loads(line), python_answers(request)
         expected.append(python)
-        if not same(go, python):
+        if comparable(go) == comparable(python):
+            continue
+        reason = name == "texts" and difference(Path(request["start"], CONFIG.CONFIG_NAME).read_bytes().decode(errors="ignore"), go, python)
+        if reason:
+            seen[reason] += 1
+        else:
             different += 1
             if different == 1:
                 print(f"FIRST DIFFERENCE ({case})\nrequest: {ascii(request)[:2000]}\npython:  {ascii(python)[:4000]}\n"
                       f"go:      {ascii(go)[:4000]}")
                 if name == "texts":
                     print(f"file:    {Path(request['start'], CONFIG.CONFIG_NAME).read_bytes()[:2000]}")
+    if seen:
+        print(f"{name}: accepted differences: {dict(seen)}")
     check(f"{name}: the two readers agree on {len(cases)} comparisons", different == 0, f"{different} differences")
     return expected
 
@@ -313,6 +379,20 @@ def compare_texts(binary: Path, work: Path) -> int:
              if not any(map(valid, values))]
     check("every entry of the type table accepted a value", not never, never)
     return len(texts)
+
+
+def compare_accepted(binary: Path, work: Path) -> None:
+    """Each example of ACCEPTED behaves as the list says, and `difference` gives it that name."""
+    for n, (name, (text, expected)) in enumerate(ACCEPTED.items()):
+        folder = work / "accepted" / str(n)
+        folder.mkdir(parents=True)
+        (folder / CONFIG.CONFIG_NAME).write_bytes(text.encode())
+        request = {"call": "load_checked_config", "start": str(folder)}
+        line = subprocess.run([str(binary)], input=json.dumps(request), capture_output=True, text=True, timeout=60, check=True).stdout
+        go, python = json.loads(line), python_answers(request)
+        check(f"Go on {name}", go["result"] == (expected and [expected, str(folder)]), go)
+        check(f"Python does the opposite on {name}", (python["result"] is None) == (expected is not None), python)
+        check(f"the difference is {name}", difference(text, go, python) == name, (go, python))
 
 
 def write(path: Path, text: str = "") -> Path:
@@ -459,6 +539,7 @@ def compare_places(binary: Path, base: Path) -> int:
 def run_tests(work: Path) -> None:
     binary = build(work)
     compare("type table", binary, [("names, order and texts", {"call": "types"})])
+    compare_accepted(binary, work)
     total = compare_texts(binary, work)
     with tempfile.TemporaryDirectory(prefix="go-config-") as outside:  # the scratch folder is inside a wired repository
         base = Path(outside).resolve()

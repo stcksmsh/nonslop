@@ -8,7 +8,7 @@ package config
 
 import (
 	"fmt"
-	"math/big"
+	"maps"
 	"os"
 	"slices"
 )
@@ -26,35 +26,12 @@ type Fault struct{ Kind, Text string }
 
 func (f *Fault) Error() string { return f.Text }
 
-// Table is a TOML table. It keeps the order of its keys, because error texts print whole tables.
-//
-// A value is a string, bool, int64, *big.Int (an integer beyond 64 bits), float64, Moment, []any or *Table.
-type Table struct {
-	keys   []string
-	values map[string]any
-}
-
-func newTable() *Table { return &Table{values: map[string]any{}} }
-
-// Keys returns the keys in the order the file has them.
-func (t *Table) Keys() []string { return slices.Clone(t.keys) }
-
-// Get returns the value of key and whether the table has it.
-func (t *Table) Get(key string) (any, bool) {
-	value, ok := t.values[key]
-	return value, ok
-}
-
-func (t *Table) set(key string, value any) {
-	if _, ok := t.values[key]; !ok {
-		t.keys = append(t.keys, key)
-	}
-	t.values[key] = value
-}
+// Table is a TOML table. A value is a string, bool, int64, float64, time.Time, []any or a Table.
+type Table = map[string]any
 
 // Load returns the config that covers start and the folder that holds it, or a nil table when the
 // project is not wired.
-func Load(start string) (*Table, string, error) {
+func Load(start string) (Table, string, error) {
 	path, err := find(start)
 	if err != nil || path == "" {
 		return nil, "", err
@@ -67,7 +44,7 @@ func Load(start string) (*Table, string, error) {
 }
 
 // LoadChecked is Load followed by Check, for the hooks that read the tables it covers.
-func LoadChecked(start string) (*Table, string, error) {
+func LoadChecked(start string) (Table, string, error) {
 	table, root, err := Load(start)
 	if err != nil || table == nil {
 		return nil, "", err
@@ -79,7 +56,7 @@ func LoadChecked(start string) (*Table, string, error) {
 }
 
 // Read reads one config file and lays the profile of this side over it.
-func Read(path string) (*Table, error) {
+func Read(path string) (Table, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, osFault(err, path)
@@ -132,13 +109,7 @@ func isString(value any) bool { _, ok := value.(string); return ok }
 
 func isBool(value any) bool { _, ok := value.(bool); return ok }
 
-func isWhole(value any) bool {
-	switch value.(type) {
-	case int64, *big.Int:
-		return true
-	}
-	return false
-}
+func isWhole(value any) bool { _, ok := value.(int64); return ok }
 
 func isNumber(value any) bool { _, ok := value.(float64); return ok || isWhole(value) }
 
@@ -149,18 +120,18 @@ func isStrings(value any) bool {
 
 // Check returns an *Error for the first wrong type in a table the hooks read. An absent table or key is
 // fine, and so is an empty table.
-func Check(config *Table) error {
+func Check(config Table) error {
 	for _, types := range Types {
-		value, ok := config.Get(types.Table)
+		value, ok := config[types.Table]
 		if !ok {
 			continue
 		}
-		section, ok := value.(*Table)
+		section, ok := value.(Table)
 		if !ok {
 			return &Error{fmt.Sprintf("[%s] must be a table", types.Table)}
 		}
 		for _, key := range types.Keys {
-			if value, ok := section.Get(key.Key); ok && !key.Valid(value) {
+			if value, ok := section[key.Key]; ok && !key.Valid(value) {
 				return &Error{fmt.Sprintf("[%s].%s must be %s, got %s", types.Table, key.Key, key.Expected, Repr(value))}
 			}
 		}
@@ -182,28 +153,17 @@ func Side() string {
 
 // applyProfile lays [profile.<side>] over the rest of the config, key by key inside each table. A profile
 // value that is not a table replaces the top-level key whole.
-func applyProfile(config *Table) {
-	profiles, ok := config.values["profile"].(*Table)
-	if !ok {
-		return
-	}
-	overlay, ok := profiles.values[Side()].(*Table)
-	if !ok {
-		return
-	}
-	for _, name := range overlay.keys {
-		value := overlay.values[name]
-		over, isTable := value.(*Table)
-		base, hasTable := config.values[name].(*Table)
+func applyProfile(config Table) {
+	profiles, _ := config["profile"].(Table)
+	overlay, _ := profiles[Side()].(Table)
+	for name, value := range overlay {
+		over, isTable := value.(Table)
+		base, hasTable := config[name].(Table)
 		if isTable && hasTable {
-			merged := newTable()
-			for _, from := range []*Table{base, over} {
-				for _, key := range from.keys {
-					merged.set(key, from.values[key])
-				}
-			}
+			merged := maps.Clone(base)
+			maps.Copy(merged, over)
 			value = merged
 		}
-		config.set(name, value)
+		config[name] = value
 	}
 }

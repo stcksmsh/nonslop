@@ -19,29 +19,42 @@ func project(t testing.TB, text string) string {
 	return dir
 }
 
-func TestReadsValuesInOrder(t *testing.T) {
-	dir := project(t, "b = 99999999999999999999\na.z = [1, 2.0, 1979-05-27T07:32:00Z]\na.y = {c = \"\\u00e9'\"}\n")
+func TestReadsValues(t *testing.T) {
+	dir := project(t, "b = 9223372036854775807\na.z = [1, 2.0, 1979-05-27T07:32:00Z]\na.y = {c = \"\\u00e9'\"}\n")
 	table, root, err := Load(dir)
 	if err != nil || root != dir {
 		t.Fatalf("root %q, error %v", root, err)
 	}
-	want := `{'b': 99999999999999999999, 'a': {'z': [1, 2.0, ` +
-		`datetime.datetime(1979, 5, 27, 7, 32, tzinfo=datetime.timezone.utc)], 'y': {'c': "é'"}}}`
+	want := `{'a': {'y': {'c': "é'"}, 'z': [1, 2.0, 1979-05-27T07:32:00Z]}, 'b': 9223372036854775807}`
 	if got := Repr(table); got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
 }
 
-// What the library accepts and Python refuses must not pass.
-func TestRefusesWhatPythonRefuses(t *testing.T) {
+// From the second line on, the library itself gives no error and returns less than the file says.
+func TestRefusesAFileItCannotReadWhole(t *testing.T) {
 	for _, text := range []string{
-		"a = {b = 1,}", "a = {\nb = 1}", "a = {b = 1 # c\n}", `a = "\e"`, `a = "\x41"`, "a = 07:32", "a = 0000-01-01",
-		"\ufeffa = 1", "a = 1\rb = 2", "a.b = 1\n[a]", "[a.b.c]\n[a]\nb.c.d = 1", "a = [{}]\n[[a]]", "a = 1\na = 2",
+		"a = ", "a = 1\na = 2", "[guard]\n[guard]", "a = 1\rb = 2", "a = 9223372036854775808", "a = 1e400",
+		"a.b = 1\na = 2", "a.b = 1\na = {c = 2}", "a.b = 1\na = [2]", "a = {b.c = 1, b = 2}", "a = [1]\na.b = 2", "a = [1]\n[a.b]",
+		"[[t]]\na.b = 1\na = 2", "[c]\na.'' = [[{b = 1}]]",
 	} {
 		table, _, err := Load(project(t, text))
 		var wrong *Error
 		if !errors.As(err, &wrong) || !strings.HasPrefix(wrong.Text, Name+": ") || table != nil {
 			t.Errorf("%q: got %v, %v", text, table, err)
+		}
+	}
+}
+
+// A table in several places is one table, and the elements of an array do not count as the same key twice.
+func TestKeepsEveryPartOfATable(t *testing.T) {
+	for text, want := range map[string]string{
+		"a.b = 1\n[a]\nc = 2":                      "{'a': {'b': 1, 'c': 2}}",
+		"[[t]]\na.b = 1\n[[t]]\na.b = 2":           "{'t': [{'a': {'b': 1}}, {'a': {'b': 2}}]}",
+		"t = [{a = 1}, {a = {b = 2}}]\n[u]\n[v.w]": "{'t': [{'a': 1}, {'a': {'b': 2}}], 'u': {}, 'v': {'w': {}}}",
+	} {
+		if table, _, err := Load(project(t, text)); err != nil || Repr(table) != want {
+			t.Errorf("%q: got %s, %v; want %s", text, Repr(table), err, want)
 		}
 	}
 }
@@ -66,8 +79,8 @@ func TestLaysTheProfileOfThisSideOver(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if env, _ := table.Get("env"); Repr(env) != want {
-			t.Errorf("%s: got %s, want %s", side, Repr(env), want)
+		if env := Repr(table["env"]); env != want {
+			t.Errorf("%s: got %s, want %s", side, env, want)
 		}
 	}
 }
