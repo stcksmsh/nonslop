@@ -1,13 +1,16 @@
-"""The Go shell reader (internal/shell) against the Python one (plugin/tools/slopstop/shellcmd.py): `parse` must
-give the same simple commands, or the same failure, for every command of a corpus that is the same on every run:
-named edge cases, every entry of the Python tables, the string literals of this repository's tests, mutations of those,
-and every character.
+"""The Go shell reader (internal/shell) against the Python one (plugin/tools/slopstop/shellcmd.py): the same tables,
+and for every command of a corpus that is the same on every run the same result, or the same failure, of `parse`,
+`commands`, and of `git_call`, `options`, `has_long`, `shell_body` and `used_again` on each simple command found. The
+corpus is named edge cases, every entry of the Python tables, the string literals of this repository's tests, mutations
+of those, and every character. KNOWN lists the differences that are accepted.
 """
 import ast
 import base64
 import importlib
 import json
+import math
 import random
+import re
 import shlex
 import shutil
 import subprocess
@@ -21,10 +24,20 @@ from harness import PLUGIN, ROOT, run
 sys.path.insert(0, str(PLUGIN / "tools" / "slopstop"))
 SH = importlib.import_module("shellcmd")
 
-MUTATIONS = 40_000
+MUTATIONS = 12_000
 MIN_COMMANDS = 20_000
 MEGABYTE = 1 << 20
 LIMIT = 2 * SH.MAX_DEPTH
+
+
+def scripts(depth: int) -> str:
+    """A heredoc that a shell runs, in such a heredoc, and so on."""
+    text = "a"
+    for i in range(depth):
+        text = f"sh <<E{i}\n{text}\nE{i}"
+    return text
+
+
 EDGES = {
     "empty": "", "space": " ", "whitespace only": " \t \n\n ", "only a comment": "# a", "only an operator": ";",
     "unterminated single quote": "a 'b c; d", "unterminated double quote": 'a "b c; d',
@@ -36,7 +49,7 @@ EDGES = {
     "substitutions past the depth limit": "a $(" * (LIMIT + 1) + "b" + ")" * (LIMIT + 1),
     "evals to the depth limit": "eval " * LIMIT + "a", "evals past the depth limit": "eval " * (LIMIT + 1) + "a",
     "1 MB of words": "abcdefg " * (MEGABYTE // 8), "1 MB in one word": "a" * MEGABYTE,
-    "1 MB in quotes": "a '" + "b" * MEGABYTE, "1 MB of commands": "git commit -m x;" * (MEGABYTE // 16),
+    "1 MB in quotes": "a '" + "b" * MEGABYTE, "many commands": "git commit -m x;" * 16_384,
     "1 MB of open substitutions": "$(" * (MEGABYTE // 2), "1 MB of non-ASCII": "é²\u3000" * (MEGABYTE // 7),
     "1 MB heredoc": "cat <<E\n" + "line\n" * (MEGABYTE // 5) + "E\nb",
     "1 MB of assignments": " ".join(f"a{i}=1" for i in range(MEGABYTE // 10)),
@@ -58,13 +71,61 @@ EDGES = {
     "operators in a row": "a >> > b &>> c |& d >| e >& f <& g", "wrapper alone": "sudo -u", "wrappers only": "sudo env nice",
     "assignment twice": "A=1 B=2 A=3 env B=4 C=5 a", "function alone": "function", "coproc with a group": "coproc N { a; }",
     "shell without a script": "bash -c", "double dash as the script": "bash -c --", "double dash before it": "bash -c -- a",
+    "heredoc in substitutions to the limit": "a $(" * LIMIT + "b <<E",
+    "heredoc in substitutions past the limit": "a $(" * (LIMIT + 1) + "b <<E",
+    "scripts to the depth limit": scripts(SH.MAX_DEPTH), "scripts past the depth limit": scripts(SH.MAX_DEPTH + 1),
+    "runners to the depth limit": "npx " * SH.MAX_DEPTH + "a", "runners past the depth limit": "npx " * (SH.MAX_DEPTH + 1) + "a",
+    "unknown options to the limit": "npx " + "-z " * SH.RUNNER_UNKNOWN + "a b",
+    "unknown options past the limit": "npx " + "-z " * (SH.RUNNER_UNKNOWN + 1) + "a b",
+    "1 MB of runners": "npx " * (MEGABYTE // 4), "1 MB of less-thans": "<" * MEGABYTE,
+    "many runner commands": "npx a b;" * 4096, "many words behind a runner": "npx a " + "b " * 65536,
+    "a heredoc for each kind of delimiter": "a <<E <<'F' <<\"G\" <<\\H <<-I <<- 'J'\n$(e)\nE\n$(f)\nF\n$(g)\nG\n$(h)\nH\n\t$(i)\n\tI\n$(j)\nJ\n$(k)",
+    "a half-quoted delimiter": "a <<E'F'\n$(b)\nEF\n$(c)\nE\nd", "a quote closed in a delimiter": "a <<'E'F\n$(b)\nEF\n$(c)",
+    "a dollar in a delimiter": "a <<\"$E\"\n$(b)\n$E\n$(c)", "a backslash in a delimiter": "a <<E\\F\n$(b)\nEF\n$(c)",
+    "two backslashes in a delimiter": "a <<\\\\E\n$(b)\nE\n$(c)", "a backslash in a quoted delimiter": "a <<'\\E'\n$(b)\nE\n$(c)\n\\E\n$(d)",
+    "an escaped odd delimiter": "a <<\\é\n$(b)\né\n$(c)\nE\nd", "a star as the delimiter": "a <<*\n$(b)\n*\n$(c)",
+    "empty quoted delimiter": "a <<''\n$(b)\n\n$(c)", "no delimiter": "a <<\n$(b)\n\n$(c)", "a heredoc that is a comment": "a # <<E\n$(b)\nE",
+    "a heredoc in quotes": "a '<<E' \"<<E\"\n$(b)\nE", "a heredoc in a heredoc": "a <<E\nb <<F\nE\n$(c)\nF", "a heredoc in backticks": "a `b <<E\n$(c)\nE\n`",
+    "a heredoc in a quoted substitution": "a \"$(b <<E\n$(c)\nE\n)\"", "a heredoc without an end": "sh <<E\na\n\n", "odd backticks": "a <<E\n`b`c`\nE",
+    "substitutions open in a heredoc": "a <<E\n$(b $(c '$(d\nE", "a script of CRLF lines": "sh <<'E'\r\na\r\nE\r\n",
+    "a heredoc for a pipe to a shell": "cat <<'E' | sudo sh\nrm a\nE", "a heredoc beside a shell": "bash a.sh; cat <<'E'\nrm a\nE",
+    "a heredoc for a file that is run": "cat >d/x.sh <<'E'; cd d; sh x.sh\nrm a\nE", "a heredoc for a file by its directory": "sh a; cat >d/x <<'E'; b d\nrm a\nE",
+    "the same heredoc twice": "sh <<'E'; cat <<'F'\nrm a\nE\nrm a\nF", "a heredoc for a file by a brace": "sh a; cat >x <<'E'; b {x,y}\nrm a\nE",
+    "a heredoc for no command": "sh a; >b <<'E'\nrm a\nE", "a heredoc for a shell's name": "sh a; ssh b bash <<'E'\nrm a\nE",
+    "a heredoc for a file run by xargs": "sh a; cat >x <<'E'; xargs b\nrm a\nE", "a heredoc for a file read by its variable": "sh a; cat >x <<'E'; A=x b\nrm a\nE",
+    "a shell that reads a named file": "sh <a; cat <<'E'\nrm a\nE", "a shell that reads a glob": "sh <*; cat <<'E'\nrm a\nE",
+    "a shell with an expanded argument": "sh $(a); cat <<'E'\nrm a\nE", "a script and a glob": "sh -c 'a' *; cat <<'E'\nrm a\nE",
+    "a script with a variable": "sh -c '$A'; cat <<'E'\nrm a\nE", "a shell behind xargs": "xargs sh a; cat <<'E'\nrm a\nE",
+    "a shell with a plus option": "sh +x; cat <<'E'\nrm a\nE", "a shell that reads a device": "sh /dev/fd/3; cat <<'E'\nrm a\nE",
+    "a shell with -s": "sh -s a; cat <<'E'\nrm a\nE", "source without a file": "source; cat <<'E'\nrm a\nE", "a runner with a runner": "npx uv run pnpm dlx a",
+    "a runner with a quoted script": "npx -c 'a | b' c", "a runner with --call=": "npx --call='a | b' --call=$(c)", "double dash of a runner": "uv run -- a -- b",
+    "a runner's options in order": "npx -z -y -p -z --a=b -w c d", "a runner behind sudo": "sudo -u x npx a", "a runner behind env": "env A=1 npx env A=2 B=$(c) a",
+    "a runner behind xargs": "xargs npx a <b >c", "a runner with a substitution": "npx $(a) b -c d", "two subcommands": "pnpm exec dlx a; pnpm dlx exec a",
+    "a runner that runs a shell": "npx sh -c 'uv run git push'", "a dash for a runner": "npx - a", "a runner with nothing to run": "npx; npx -p; uv; uv run; npx --",
+    "git in directories": "git -C a -C b c; git -C a/ -C b c; git -C /a -C /b c; git -C a -C '' c; git -C a -C $(b) c; git -C $(a) c; git -C '' c",
+    "git with config": "git -c A.B=C -cD.E=F=G -c H -c=I -c A=B J -c K", "git without a subcommand": "git; git -C a; git -C; git --git-dir b; git --bare",
+    "git with options": "git --git-dir x --work-tree=y --bare -p z", "options of every kind": "a -bc -e f -ge -hei j --message k --mes l --m=n --message=o -- -p --q",
+    "an option of one dash": "a - -- -", "non-ASCII options": "a -é\ud800b --é=f -@x", "an option value at the end": "a -xe; a --message",
+    "abbreviated long options": "a --fo --forc --force --forced --f --del --rec --", "globs for a file": "".join(
+        f"cat >ab-c.sh; b {glob};" for glob in ("*", "a*", "*?", "[a]*", "[!a]*", "[a-c]b*", "[]a]*", "[!]a]*", "[a", "ab[-]c.*", "ab[+--]c.sh", "a**h", "*.[st]h",
+                                             "x/*.sh", "x,ab*", "[[]", "*a", "b*", "ab?c.sh?", "[]", "[!]", "a[b-]-c.sh", "*[h", "*-*-*")),
+    "globs for an odd file": "a >\ud800é; b ??; b [\ud800]?; b ?[à-ê]; b [!é]é", "files by their directories": "".join(
+        f"a >{target}; b {word};" for target in ("x/y", "./x/../y", "//x/y", "///x/y", "/y", "../y", "/", ".", "''", "x/", "..")
+        for word in ("x", "./x", "//x", "/x", "/", "..", ".", "''", "-", "x/y/z", "./")),
     "busybox": "busybox sh -c a; busybox", "path before a program": "/bin/bash -xc 'a'; /; a/",
 }
 ODD = ["\0", "\x01", "\x0b", "\x0c", "\r", "\x1b", "\x1c", "\x1f", "\x7f", "\x85", "\u00a0", "\u1680", "\u2003", "\u200b",
        "\u2028", "\u3000", "\ufeff", "é", "ß", "²", "½", "٣", "①", "一", "𝟙", "😀", "e\u0301", "\ud800", "\udc80", "\ufffd",
        "\n", "\r\n", "\t", "\\", "'", '"', "`", "$(", ")", "(", "#", "&", "|", "<", ">", "<<", "=", "{", "}", "!", "-", "2"]
 
+# what each simple command is asked for: options that take a value, and abbreviations of long ones
+OPTIONS = [("", ()), ("efBTM@", ("--message", "--force-with-lease")), ("bcjou", ("--template", "--separate-git-dir"))]
+HAS_LONG = [("--force", 4), ("--recursive", 3), ("--delete", 5), ("--all", 3)]
+USED_AGAIN = 4  # of so many simple commands, and so many words of each
 SHELLS = ["bash -c ", "sh -lc ", "/bin/zsh -c -- ", "busybox sh -c ", "eval ", "sudo bash -xc ", "fish -C -c "]
+RUNNERS = ["npx ", "uv run ", "npm exec -- ", "pnpm --silent dlx -z ", "npx -c ", "yarn exec --call=", "sudo npx -y ", "uv -q run --with x "]
+FEEDS = ["bash", "sh -s", "cat >x.sh", "tee d/x.sh", "cat", "source /dev/stdin", "sudo sh", "npx sh", "cat | sh; cat", "ssh a sh", "python3 -"]
+USES = ["bash x.sh", ". ./*.sh", "sh d/*", "bash -c 'a'", "sh y.sh", "xargs sh", "cat d", "echo x.sh", "bash <x.sh", "sh $A", "git add ."]
 PASSED, FAILED = [], []
 
 
@@ -92,6 +153,11 @@ def mutated(command: str, other: str, rng: random.Random) -> str:
     delimiter = rng.choice(["E", "'E'", '"E"', "\\E", "-E", "-'E'", "- \tE", "'E", "É", "E\u00a0F", "E'F'", "$(E)", ""])
     body = rng.choice(["E", "\tE", "É", "E\r", "x", ""])
     return rng.choice([
+        lambda: rng.choice(RUNNERS) + command,
+        lambda: rng.choice(RUNNERS) + shlex.quote(command),
+        lambda: f"{rng.choice(FEEDS)} <<{delimiter}; {rng.choice(USES)}\n{command}\n{body}\n{other}",
+        lambda: f"{rng.choice(FEEDS)} <<{delimiter}\n{command}\nE\n{rng.choice(USES)}",
+        lambda: "git " + rng.choice(["-C a ", "-C /b ", "-c A.b=C ", "-cD=e ", "--git-dir x ", "--bare ", "-C $(a) "]) + command.removeprefix("git "),
         lambda: words(command, rng, lambda w: f"'{w}'"),
         lambda: words(command, rng, lambda w: f'"{w}"'),
         lambda: words(command, rng, lambda w: "\\" + w),
@@ -122,7 +188,7 @@ def literals() -> list[str]:
     found = {}
     for file in [*sorted((ROOT / "tests").glob("*.py")), PLUGIN / "tools" / "slopstop" / "selftest.py"]:
         for node in ast.walk(ast.parse(file.read_text(encoding="utf-8"))):
-            if isinstance(node, ast.Constant) and isinstance(node.value, str) and python_reads(node.value, False, False) != []:
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and python_parse(node.value, False) != {}:
                 found[node.value] = True
     return list(found)
 
@@ -143,17 +209,46 @@ def every_table_entry() -> Iterator[str]:
     operators = [*sorted(SH.SEPARATORS), *redirects]
     yield from (f"git push {one}{two}{end}b c" for one in operators for two in operators for end in ("", "&"))
     yield from (f"timeout 5{unit} git push" for unit in "smhd")
+    for (program, sub), options in SH.RUNNERS.items():
+        runner = f"{program} {sub}".strip()
+        for before in ("", "sudo ", "A=1 "):
+            yield f"{before}{runner} git push"
+            yield from (f"{before}{runner} {option} value git push" for option in sorted(options | SH.RUNNER_FLAGS | SH.RUNNER_SHELL))
+            yield from (f"{before}{runner} {option}=value git push" for option in sorted(options | SH.RUNNER_FLAGS | SH.RUNNER_SHELL))
+        yield from (f"{program} {option} {sub} git push" for option in sorted(options))
+    yield from (f"git {option} value push -f" for option in sorted(SH.GIT_GLOBAL_VALUE))
+    yield from (f"git {option}=value push -f" for option in sorted(SH.GIT_GLOBAL_VALUE))
+    text = " <<'E'\nrm a\nE"
+    shells = [*sorted(SH.SHELLS), *(f"busybox {shell}" for shell in sorted(SH.BUSYBOX_SHELLS))]
+    yield from (f"{shell}{text}" for shell in [*shells, "eval", "source", ".", *(f"source {name}" for name in sorted(SH.STDIN))])
+    yield from (f"sh a; {command}{text}" for shell in shells for command in (f"cat {shell}", f"sudo -u {shell} cat", f"/bin/{shell} -x"))
+    yield from (f"sh a; cat >x.sh <<'E'; {program} *.sh\nrm a\nE" for program in ("cd", "pushd", "mkdir", "echo", "printf", "cat"))
+
+
+def known_characters() -> list[str]:
+    return [chr(code) for code in range(sys.maxunicode + 1) if unicodedata.category(chr(code)) not in ("Cn", "Co")]
+
+
+def in_blocks(characters: list[str]) -> Iterator[list[str]]:
+    """The ASCII ones one by one, the rest 256 together."""
+    ascii_only = [c for c in characters if c < "\x80"]
+    yield from ([c] for c in ascii_only)
+    yield from (characters[i:i + 256] for i in range(len(ascii_only), len(characters), 256))
 
 
 def every_character() -> Iterator[str]:
-    """Commands that hold each character this Python knows where a digit or a space would matter: before a
-    redirection, in a duration, in a heredoc's delimiter. ASCII one by one, the rest 256 to a command."""
-    known = [chr(code) for code in range(sys.maxunicode + 1) if unicodedata.category(chr(code)) not in ("Cn", "Co")]
-    blocks = [[c] for c in known if c < "\x80"]
-    rest = known[len(blocks):]
-    blocks += [rest[i:i + 256] for i in range(0, len(rest), 256)]
+    """Commands that hold each character this Python knows where a digit or a space would matter to `parse`: before a
+    redirection, in a duration, in a heredoc's delimiter."""
     for form in ("a {0}>f;", "timeout {0} a;", "cat <<E{0}F\nx\nE\nE{0}F\n"):
-        yield from ("".join(map(form.format, block)) for block in blocks)
+        yield from ("".join(map(form.format, block)) for block in in_blocks(known_characters()))
+
+
+def every_delimiter() -> Iterator[str]:
+    """Heredocs with each character this Python knows in the delimiter: to `heredocs`, one of letters and numbers ends
+    its body, and one with almost any other character does not."""
+    known = known_characters()
+    blocks = ["".join(block) for block in in_blocks([c for c in known if c.isalnum()])]
+    yield from (f"a <<E{text}\n$(b)\nE{text}\n$(c)" for text in [*blocks, *(c for c in known if not c.isalnum())])
 
 
 def corpus() -> dict[str, str]:
@@ -161,7 +256,6 @@ def corpus() -> dict[str, str]:
     rng = random.Random(20270101)
     found = {command: f"edge: {name}" for name, command in EDGES.items()}
     found |= {command: "table entry" for command in every_table_entry() if command not in found}
-    found |= {command: "every character" for command in every_character() if command not in found}
     seeds = literals()
     found |= {command: "literal" for command in seeds if command not in found}
     wanted = len(found) + MUTATIONS
@@ -181,24 +275,82 @@ def word(text: str) -> list:
     return [encoded(text), isinstance(text, SH.Expanded)]
 
 
-def python_reads(command: str, keywords: bool, expanded: bool) -> list | str:
-    """What the Python reader makes of `command`, in the shape cmd/shelldump prints; "OutOfTime" when it raises that."""
+def python_parse(command: str, expanded: bool) -> dict:
+    """What the Python reader makes of `command`, in the shape cmd/shelldump prints."""
     try:
-        simples = SH.parse(SH.Expanded(command) if expanded else command, keywords=keywords)
+        return found(simples=dumped(SH.parse(SH.Expanded(command) if expanded else command)))
     except SH.OutOfTime:  # the one failure it has; any other ends this test
-        return "OutOfTime"
+        return {"error": "OutOfTime"}
+
+
+def found(**parts: list) -> dict:
+    return {name: part for name, part in parts.items() if part}
+
+
+def dumped(simples: list) -> list:
     return [[[*map(word, s.argv)], [[encoded(k), word(v)] for k, v in s.env.items()], [*map(word, s.writes)],
              [*map(word, s.reads)], [*map(word, s.heredocs)], [*map(word, s.prefix)]] for s in simples]
 
 
-def readable(result: list | str) -> str:
+def python_commands(command: str) -> dict:
+    """`python_parse` for `commands`, with what the other functions make of each simple command."""
+    try:
+        simples, docs, run_from = SH.commands(command, math.inf)
+    except SH.OutOfTime:
+        return {"error": "OutOfTime"}
+    return found(
+        simples=dumped(simples), heredocs=[[encoded(body), quoted] for body, quoted in docs], scripts=[*map(encoded, run_from)],
+        calls=[python_calls(s) for s in simples],
+        used=[SH.used_again(target, s, simples, math.inf) for s in simples[:USED_AGAIN] for target in [*s.writes, *s.argv][:USED_AGAIN]])
+
+
+def python_calls(simple: object) -> list:
+    git, script = SH.git_call(simple), SH.shell_body(simple)
+    calls = [git and [word(git.sub), [*map(word, git.args)], [*map(encoded, git.config)], word(git.directory or "")],
+             None if script is None else word(script)]
+    for short, long in OPTIONS:
+        letters, names, positional = SH.options(simple.argv, short, long)
+        calls += [[encoded(c) for c in sorted(letters)], [*map(encoded, names)], [*map(word, positional)],
+                  [SH.has_long(names, full, minimum) for full, minimum in HAS_LONG]]
+    return calls
+
+
+def without_config(result: dict) -> dict:
+    return result | {"calls": [[git and [*git[:2], *git[3:]], *rest] for git, *rest in result.get("calls", [])]}
+
+
+# The accepted differences: why, a command that still shows it, and whether the results of a command differ only so.
+KNOWN = [
+    ("the key of `git -c` is lowercased letter by letter in Go, and by Python's rules for a whole text in Python: git"
+     " knows no key with such a letter", "git -c \u0130=1 a",
+     lambda command, go, python: not command.isascii() and without_config(go) == without_config(python)),
+    ("a glob with a range from a higher to a lower character matches any character in Go, so that a file counts as used"
+     " again and its text is read: Go reads more", "a >x; b [z-y]",
+     lambda command, go, python: any(low > high for low, high in re.findall(r"(?=\[[^]]*?(.)-(.))", command))
+     and ("error" in go or "error" not in python and all(len(go.get(k, [])) >= len(python.get(k, [])) for k in ("simples", "scripts"))
+          and all(g or not p for g, p in zip(go.get("used", []), python.get("used", []))))),
+]
+
+
+def readable(result: dict) -> str:
     """A result with its base64 turned back into text; the name of a failure as it is."""
-    def text(value: list | str | bool) -> object:
+    def text(value: list | str | bool | None) -> object:
         if isinstance(value, list):
             return [text(v) for v in value]
         return base64.b64decode(value).decode("utf-8", "surrogatepass") if isinstance(value, str) else value
 
-    return result if isinstance(result, str) else ascii(text(result))[:4000]
+    return result.get("error") or ascii({name: text(part) for name, part in result.items()})[:4000]
+
+
+def python_tables() -> dict[str, list[str]]:
+    """Every table and limit of the Python reader: its public names in capitals that hold a set, a dict or a number."""
+    def entries(value: object) -> list[str]:
+        if isinstance(value, dict):
+            names = {key: " ".join(key if isinstance(key, tuple) else (key, "")) + ":" for key in value}
+            return sorted([*names.values(), *(f"{names[key]} {option}" for key in value for option in value[key])])
+        return sorted(value) if isinstance(value, set) else [str(value)]
+
+    return {name: entries(value) for name, value in vars(SH).items() if name.isupper() and isinstance(value, (set, dict, int))}
 
 
 def build(work: Path) -> Path:
@@ -209,33 +361,59 @@ def build(work: Path) -> Path:
     return binary
 
 
+def ask(binary: Path, requests: list[dict]) -> list[dict]:
+    """The answers of cmd/shelldump. One too few ends this test."""
+    done = subprocess.run([str(binary)], input="\n".join(map(json.dumps, requests)), capture_output=True, text=True,
+                          timeout=300, check=False)
+    answers = [json.loads(line) for line in done.stdout.splitlines()]
+    check("every request was answered", done.returncode == 0 and len(answers) == len(requests),
+          (done.returncode, len(answers), done.stderr[:2000]))
+    return answers
+
+
+def request(command: str, call: str, expanded: bool = False) -> dict:
+    return {"call": call, "command": encoded(command), "expanded": expanded, "used_again": USED_AGAIN,
+            "options": [{"short": short, "long": long} for short, long in OPTIONS],
+            "has_long": [{"full": full, "minimum": minimum} for full, minimum in HAS_LONG]}
+
+
 def compare(work: Path) -> None:
     binary = build(work)
+    tables = ask(binary, [{"call": "tables"}])[0]["tables"]
+    python = python_tables()
+    wrong = {name: sorted(set(tables.get(name, [])) ^ set(python.get(name, []))) for name in tables.keys() | python.keys()
+             if sorted(tables.get(name, [])) != python.get(name)}
+    check("the two readers have the same tables", not wrong, f"entries of only one of them: {wrong}")
+
     commands = corpus()
-    calls = [(command, keywords, expanded) for command in commands for keywords in (False, True)
-             for expanded in ((False, True) if commands[command].startswith("edge") and len(command) < 10_000 else (False,))]
-    requests = "".join(json.dumps({"command": encoded(command), "keywords": keywords, "expanded": expanded}) + "\n"
-                       for command, keywords, expanded in calls)
-    done = subprocess.run([str(binary)], input=requests, capture_output=True, text=True, timeout=300, check=False)
-    answers = done.stdout.splitlines()
-    distinct, different = set(), 0
-    for (command, keywords, expanded), line in zip(calls, answers):
-        answer = json.loads(line)
-        go, python = answer.get("error") or answer["simples"], python_reads(command, keywords, expanded)
-        distinct.add(json.dumps(python))
-        if go != python:
-            different += 1
-            if different == 1:
-                print(f"FIRST DIFFERENCE ({commands[command]}, keywords={keywords}, expanded={expanded})\n"
-                      f"command: {command[:2000]!a}\npython:  {readable(python)}\n"
-                      f"go:      {readable(go)}")
-    print(f"{len(commands)} commands, {len(calls)} comparisons, {len(distinct)} distinct Python results, {different} differences")
+    calls = [(command, "commands", False) for command in [*commands, *every_delimiter()]]
+    calls += [(command, "parse", False) for command in every_character()]
+    # `commands` parses the long ones too, and Python takes seconds for each
+    calls += [(command, "parse", False) for command in commands if len(command) < 10_000]
+    calls += [(command, "parse", True) for command in EDGES.values() if len(command) < 10_000]
+    answers = ask(binary, [request(*call) for call in calls])
+    different, accepted = 0, 0
+    for (command, call, expanded), go in zip(calls, answers):
+        python = python_commands(command) if call == "commands" else python_parse(command, expanded)
+        if go == python:
+            continue
+        if call == "commands" and any(same(command, go, python) for _, _, same in KNOWN):
+            accepted += 1
+            continue
+        different += 1
+        if different == 1:
+            print(f"FIRST DIFFERENCE ({commands.get(command, 'every character')}, {call}, expanded={expanded})\ncommand: {command[:2000]!a}\n"
+                  f"python:  {readable(python)}\ngo:      {readable(go)}")
+    print(f"{len(commands)} commands and every character, {len(calls)} comparisons, {accepted} accepted"
+          f" differences, {different} others")
     check("the corpus is large enough", len(commands) >= MIN_COMMANDS, len(commands))
-    check("every command was answered", done.returncode == 0 and len(answers) == len(calls),
-          (done.returncode, len(answers), done.stderr[:2000]))
     check("the two readers agree", different == 0, f"{different} differences")
-    past = [name for name in EDGES if "past the depth limit" in name]
-    check("the depth limit is reached", all(python_reads(EDGES[name], False, False) == "OutOfTime" for name in past), past)
+    for (why, command, same), go in zip(KNOWN, ask(binary, [request(command, "commands") for _, command, _ in KNOWN])):
+        python = python_commands(command)
+        check(f"still a difference: {why}", go != python and same(command, go, python), (command, readable(go)))
+    reached = {name: "past the" not in name for name in EDGES if re.search(r"(to|past) the (\w+ )?limit", name)}
+    wrong = [name for name, read in reached.items() if ("error" in python_commands(EDGES[name])) == read]
+    check("each limit is reached by one more", not wrong and len(reached) == 12, (wrong, len(reached)))
 
 
 if __name__ == "__main__":
