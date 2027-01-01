@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 from unittest import mock
 
-from harness import PLUGIN, run
+from harness import PLUGIN, guard_command, run
 
 sys.path.insert(0, str(PLUGIN / "scripts"))
 import slices
@@ -167,7 +167,7 @@ class Project:
         """The guard's answer to merging pull request 1: "" when it lets it through."""
         command = f"{before}gh pr merge 1 --squash --match-head-commit {sha}"
         payload = {"cwd": str(self.repo), "session_id": "m", "tool_name": "Bash", "tool_input": {"command": command}}
-        return subprocess.run([PY, str(PLUGIN / "scripts" / "guard.py")], input=json.dumps(payload), capture_output=True,
+        return subprocess.run(guard_command(), input=json.dumps(payload), capture_output=True,
                               text=True, check=False, env=self.env).stdout.strip()
 
 

@@ -16,7 +16,7 @@ import sys
 import time
 from pathlib import Path
 
-from harness import PLUGIN, run
+from harness import PLUGIN, guard_command, run
 BIN = PLUGIN / "cli" / "nonslop"
 sys.path.insert(0, str(PLUGIN / "scripts"))
 gates = importlib.import_module("gates")
@@ -90,7 +90,8 @@ def git(cwd: Path, *args: str) -> str:
 
 
 def hook(script: str, payload: dict, *args: str) -> tuple[int, str, str]:
-    result = subprocess.run([sys.executable, str(PLUGIN / "scripts" / script), *args], input=json.dumps(payload),
+    command = guard_command() if script == "guard.py" else [sys.executable, str(PLUGIN / "scripts" / script)]
+    result = subprocess.run([*command, *args], input=json.dumps(payload),
                             capture_output=True, text=True, check=False)
     return result.returncode, result.stdout, result.stderr
 
@@ -218,7 +219,7 @@ def test_guard(repo: Path) -> None:
         payload = {"cwd": str(repo), "session_id": "t", "tool_name": "Bash", "tool_input": {"command": command}}
         started = time.monotonic()
         try:
-            out = subprocess.run([sys.executable, str(PLUGIN / "scripts" / "guard.py")], input=json.dumps(payload),
+            out = subprocess.run(guard_command(), input=json.dumps(payload),
                                  capture_output=True, text=True, check=False, timeout=90).stdout
         except subprocess.TimeoutExpired:
             out = "timed out after 90 s"
@@ -621,7 +622,7 @@ def test_merge_log(repo: Path, work: Path) -> None:
 
     def merge(number: str, pin: str = f" --match-head-commit {head}") -> tuple[str, dict]:
         payload = {"cwd": str(repo), "session_id": "m", "tool_name": "Bash", "tool_input": {"command": f"gh pr merge {number} --squash{pin}"}}
-        out = subprocess.run([sys.executable, str(PLUGIN / "scripts" / "guard.py")], input=json.dumps(payload), capture_output=True,
+        out = subprocess.run(guard_command(), input=json.dumps(payload), capture_output=True,
                              text=True, check=False, env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}).stdout
         return out, json.loads(log.read_text(encoding="utf-8").splitlines()[-1])
 
@@ -636,7 +637,7 @@ def test_merge_log(repo: Path, work: Path) -> None:
     check("the merge log still records the refusal", last.get("decision") == "deny" and last.get("rule") == "merge-guard", last)
     payload = {"cwd": str(repo), "session_id": "m", "tool_name": "Bash",
                "tool_input": {"command": f"gh api -X PUT repos/o/r/pulls/8/merge -f sha={head}"}}
-    out = subprocess.run([sys.executable, str(PLUGIN / "scripts" / "guard.py")], input=json.dumps(payload), capture_output=True,
+    out = subprocess.run(guard_command(), input=json.dumps(payload), capture_output=True,
                          text=True, check=False, env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}).stdout
     check("guard refuses an unverified merge through gh api, so allowing gh api cannot bypass it", '"deny"' in out, out)
     out, _ = merge("7", "")
@@ -732,7 +733,7 @@ def test_merge_other_repo(repo: Path, work: Path) -> None:
             env["OTHER_TOML"] = other
         command += f" -f sha={'a' * 40}" if command.startswith("gh api") else f" --match-head-commit {'a' * 40}"
         payload = {"cwd": str(repo), "session_id": "o", "tool_name": "Bash", "tool_input": {"command": command}}
-        return subprocess.run([sys.executable, str(PLUGIN / "scripts" / "guard.py")], input=json.dumps(payload),
+        return subprocess.run(guard_command(), input=json.dumps(payload),
                               capture_output=True, text=True, check=False, env=env).stdout
 
     try:
@@ -1288,7 +1289,7 @@ def test_chain_limits(repo: Path, tree: Path) -> None:
                    "tool_input": {"command": command}}
         began = cpu_used()
         try:
-            out = subprocess.run([sys.executable, str(PLUGIN / "scripts" / "guard.py")], input=json.dumps(payload),
+            out = subprocess.run(guard_command(), input=json.dumps(payload),
                                  capture_output=True, text=True, check=False, timeout=90).stdout
         except subprocess.TimeoutExpired:
             out = "hung"
@@ -1534,7 +1535,7 @@ def test_chains(repo: Path) -> None:
                    "tool_input": {"command": command}}
         began = time.monotonic()
         try:
-            out = subprocess.run([sys.executable, str(PLUGIN / "scripts" / "guard.py")], input=json.dumps(payload),
+            out = subprocess.run(guard_command(), input=json.dumps(payload),
                                  capture_output=True, text=True, check=False, timeout=90).stdout
         except subprocess.TimeoutExpired:
             out = "hung"

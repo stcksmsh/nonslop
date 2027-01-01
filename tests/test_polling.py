@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-from harness import PLUGIN, run
+from harness import PLUGIN, guard_command, run
 
 sys.path.insert(0, str(PLUGIN / "scripts"))
 import guard
@@ -162,7 +162,7 @@ def deny_reason(directory: Path, command: str, background: bool, agent: str = ""
                "tool_input": {"command": command, "run_in_background": background}}
     if agent:
         payload["agent_id"] = agent
-    result = subprocess.run([sys.executable, str(PLUGIN / "scripts" / "guard.py")], input=json.dumps(payload),
+    result = subprocess.run(guard_command(), input=json.dumps(payload),
                             capture_output=True, text=True, check=False)
     assert result.returncode == 0 and not result.stderr, result.stderr
     if not result.stdout.strip():
