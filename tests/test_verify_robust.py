@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from unittest import mock
 
 from harness import PLUGIN, run
 
@@ -53,14 +54,10 @@ def shared_deadline(work: Path) -> None:
     config = {"commands": {"a": f"{PY} {sleep}", "b": f"{PY} {sleep}"}, "done": {"run": ["a", "b"]}}
     logs = work / "deadline-logs"
     logs.mkdir()
-    real = getattr(gates, "DEADLINE_S", None)
-    gates.DEADLINE_S = 6
-    try:
+    with mock.patch.object(gates, "DEADLINE_S", 6):
         start = time.monotonic()
         failures = gates.run_gates(config, work, logs)
         took = time.monotonic() - start
-    finally:
-        gates.DEADLINE_S = real
     check("the second of two gates is cut off at the shared deadline, naming it and the deadline",
           len(failures) == 1 and "gate 'b'" in failures[0] and "shared deadline of 6 s" in failures[0], failures)
     check("two gates past half the deadline stay within the deadline", took < 7.5, took)
