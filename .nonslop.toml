@@ -11,6 +11,8 @@ test = "python3 plugin/cli/nonslop slop selftest"
 compile = "python3 -m compileall -q plugin/scripts plugin/tools"
 compile_cli = "python3 -m py_compile plugin/cli/nonslop"
 validate = "claude plugin validate plugin"
+go_vet = "go vet ./..."
+go_test = "go test -count=1 ./..."
 
 [slop]
 # Seeded slop is the test data here: the eval seeds and the selftest cases must keep their slop.
@@ -31,7 +33,7 @@ stop_retries = 2
 
 [verify]
 # Run by `nonslop gates` (CI) and `nonslop slice verify` on the pushed head. `validate` needs the claude CLI, which CI lacks.
-run = ["tests", "test", "compile", "compile_cli"]
+run = ["tests", "test", "compile", "compile_cli", "go_vet", "go_test"]
 
 [merge]
 # The owner lets the coordinator merge once verify, review and CI pass (2026-11-24).
