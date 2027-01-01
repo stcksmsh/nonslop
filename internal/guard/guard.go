@@ -1,6 +1,6 @@
-// Package guard is the PreToolUse check of a tool call: the Go port of plugin/scripts/guard.py. No rule is
-// ported yet: PENDING in tests/guard_diff.py lists them. What is here is the frame around the rules: whether
-// the project is wired, what a call gets when its config cannot be read, and the log.
+// Package guard is the PreToolUse check of a tool call: the Go port of plugin/scripts/guard.py. PENDING in
+// tests/guard_diff.py lists the rules that are not ported yet. This file is the frame around the rules: whether
+// the project is wired, what a call gets when its config cannot be read, and the types of the input.
 package guard
 
 import (
@@ -23,8 +23,8 @@ var editTools = []string{"Edit", "Write", "MultiEdit", "NotebookEdit"}
 // Check returns why a tool call is refused, or "" to allow it.
 func Check(input map[string]any) string { return check(input, verdict) }
 
-// A rules function returns the rule that refuses a call and why, or "" twice.
-type rules func(input map[string]any, table config.Table) (rule, reason string)
+// A rules function returns the rule that refuses a call and why, or "" twice. start is the folder the call is made from.
+type rules func(input map[string]any, table config.Table, start string) (rule, reason string)
 
 func check(input map[string]any, judge rules) string {
 	config.GitDeadline = time.Now().Add(gitLimit)
@@ -50,7 +50,7 @@ func check(input map[string]any, judge rules) string {
 	if unread != "" {
 		crash("ValueError", unread)
 	}
-	rule, reason := judge(input, table)
+	rule, reason := judge(input, table, start)
 	if rule != "" {
 		log.deny(rule)
 	}
@@ -111,8 +111,9 @@ func repairs(input map[string]any, start string) bool {
 	return same
 }
 
-// verdict refuses, by a crash, a call whose input or settings are not of the type the rules read.
-func verdict(input map[string]any, table config.Table) (rule, reason string) {
+// verdict asks the rules for the tool. It refuses, by a crash, a call whose input or settings are not of the type they
+// read.
+func verdict(input map[string]any, table config.Table, start string) (rule, reason string) {
 	if scratch, ok := section(table, "env")["scratch"]; ok {
 		if _, ok := scratch.(string); !ok {
 			crash("TypeError", "[env].scratch must be a path string, got "+config.Repr(scratch))
@@ -125,7 +126,7 @@ func verdict(input map[string]any, table config.Table) (rule, reason string) {
 	if !ok && !config.Empty(input["tool_input"]) {
 		crash("TypeError", "tool_input is not an object")
 	}
-	section(table, "guard")
+	settings := section(table, "guard")
 	tool, ok := input["tool_name"].(string)
 	if !ok && input["tool_name"] != nil {
 		crash("TypeError", "tool_name is not a string")
@@ -138,6 +139,11 @@ func verdict(input map[string]any, table config.Table) (rule, reason string) {
 		}
 		if _, ok := path.(string); !ok && !config.Empty(path) {
 			crash("TypeError", "file_path is not a string")
+		}
+	case tool == "Read" || tool == "Grep":
+		hit := secretFile(tool, fields, start)
+		if on, given := settings["secret_read"].(bool); hit != "" && (on || !given) {
+			return "secret-read", secretMessage(hit)
 		}
 	case tool == "Bash":
 		command, given := fields["command"]
