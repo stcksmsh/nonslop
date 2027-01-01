@@ -10,7 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from harness import PLUGIN, ROOT, run
+from harness import PLUGIN, ROOT, guard_command, guard_env, run
 
 passed = failed = 0
 CONFIG = "[slice]\nmax_in_flight = 9\n[done]\nbranch_prefix = \"claude/\"\n[env]\nscratch = \".claude/tmp\"\n"
@@ -32,13 +32,21 @@ def git(cwd: Path, *args: str) -> str:
                           capture_output=True, text=True).stdout.strip()
 
 
+def started(script: Path, python: str = sys.executable) -> list[str]:
+    """The command for a hook script; the guard's comes from the harness."""
+    if script.name == "guard.py":
+        return guard_command(script.parent.parent, python)
+    return [python, str(script)]
+
+
 def hook(script: Path, cwd: Path, tool: str, tool_input: dict, agent: str = "a1", env: dict | None = None,
          args: tuple[str, ...] = ()) -> subprocess.CompletedProcess:
     payload = {"cwd": str(cwd), "session_id": "w", "tool_name": tool, "tool_input": tool_input}
     if agent:
         payload["agent_id"] = agent
-    return subprocess.run([sys.executable, str(script), *args], input=json.dumps(payload), capture_output=True,
-                          text=True, check=False, env={**os.environ, **(env or {})})
+    root = guard_env(script.parent.parent) if script.name == "guard.py" else {}
+    return subprocess.run([*started(script), *args], input=json.dumps(payload), capture_output=True,
+                          text=True, check=False, env={**os.environ, **root, **(env or {})})
 
 
 def guard(cwd: Path, command: str, agent: str = "a1", script: Path = PLUGIN / "scripts" / "guard.py",
@@ -462,12 +470,12 @@ def test_python310(repo: Path, work: Path) -> None:
                          ("scripts/pre_compact.py", ()), ("scripts/slop_stop.py", ()), ("scripts/done_check.py", ()),
                          ("scripts/context_budget.py", ()), ("scripts/log_event.py", ("permission-denied",)),
                          ("tools/slopstop/slop.py", ("hook", "pre")), ("tools/slopstop/slop.py", ("hook", "post"))]:
-        result = subprocess.run([old, str(PLUGIN / script), *args], input=payload, capture_output=True, text=True, check=False)
+        result = subprocess.run([*started(PLUGIN / script, old), *args], input=payload, capture_output=True, text=True, check=False)
         check(f"{Path(old).name} {script} {' '.join(args)} exits 0 silently in an unwired repo",
               result.returncode == 0 and not result.stdout.strip() and not result.stderr.strip(),
               (result.returncode, result.stdout, result.stderr[-300:]))
     payload = json.dumps({"cwd": str(repo), "session_id": "w", "tool_name": "Bash", "tool_input": {"command": "ls"}})
-    result = subprocess.run([old, str(PLUGIN / "scripts" / "guard.py")], input=payload, capture_output=True, text=True, check=False)
+    result = subprocess.run(guard_command(python=old), input=payload, capture_output=True, text=True, check=False)
     check(f"{Path(old).name} guard denies in a wired repo with the Python 3.11 line",
           '"deny"' in result.stdout and "nonslop needs Python 3.11+, found 3." in result.stdout and not result.stderr,
           (result.stdout, result.stderr[-300:]))

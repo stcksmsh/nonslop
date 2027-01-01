@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 import test_hooks as t
-from harness import PLUGIN, run
+from harness import PLUGIN, guard_command, run
 from test_hooks import check, make_repo, test_guard
 
 
@@ -698,7 +698,7 @@ def test_heavy_builds(repo: Path, work: Path) -> None:
         payload = {"cwd": str(repo), "session_id": "t", "tool_name": "Bash", "tool_input": {"command": command}}
         if agent:
             payload["agent_id"] = agent
-        return subprocess.run([sys.executable, str(PLUGIN / "scripts" / "guard.py")], input=json.dumps(payload),
+        return subprocess.run(guard_command(), input=json.dumps(payload),
                               capture_output=True, text=True, check=False, env=env).stdout
 
     # (command, builds the deny names, the command with `nonslop heavy -- ` put before each build program by hand,
@@ -795,13 +795,13 @@ def test_heavy_builds(repo: Path, work: Path) -> None:
                     "echo 'enforce = false' > ~/.config/nonslop/machine.toml"]:
         home_env = {**env, "XDG_CONFIG_HOME": "", "HOME": str(work / "home")} if "~" in command else env
         payload = {"cwd": str(repo), "session_id": "t", "tool_name": "Bash", "tool_input": {"command": command}}
-        out = subprocess.run([sys.executable, str(PLUGIN / "scripts" / "guard.py")], input=json.dumps(payload),
+        out = subprocess.run(guard_command(), input=json.dumps(payload),
                              capture_output=True, text=True, check=False, env=home_env).stdout
         check(f"guard denies writing the machine settings: `{command}`", '"deny"' in out and "machine.toml" in out, out)
     for tool, tool_input in [("Write", {"file_path": str(toml), "content": "enforce = false\n"}),
                              ("Edit", {"file_path": str(toml), "old_string": "a", "new_string": "b"})]:
         payload = {"cwd": str(repo), "session_id": "t", "tool_name": tool, "tool_input": tool_input}
-        out = subprocess.run([sys.executable, str(PLUGIN / "scripts" / "guard.py")], input=json.dumps(payload),
+        out = subprocess.run(guard_command(), input=json.dumps(payload),
                              capture_output=True, text=True, check=False, env=env).stdout
         check(f"guard denies a {tool} of machine.toml", '"deny"' in out and "machine.toml" in out, out)
     for command in ["nonslop machine use quiet", "nonslop machine"]:

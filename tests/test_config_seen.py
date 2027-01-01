@@ -11,7 +11,7 @@ import sys
 import tomllib
 from pathlib import Path
 
-from harness import PLUGIN, ROOT, run
+from harness import PLUGIN, ROOT, guard_command, run
 
 sys.path.insert(0, str(PLUGIN / "scripts"))
 sys.path.insert(0, str(PLUGIN / "tools" / "slopstop"))
@@ -106,7 +106,7 @@ def unknown(work: Path) -> None:
         check(f"{name} is named", name in named, named)
     check("free names are not", "anything" not in named and "[commands]" not in named, named)
     check("doctor names them too", said(doctor(typo)) == lines, doctor(typo))
-    push = subprocess.run([sys.executable, str(PLUGIN / "scripts" / "guard.py")], capture_output=True, text=True,
+    push = subprocess.run(guard_command(), capture_output=True, text=True,
                           check=False, input=json.dumps({"cwd": str(typo), "hook_event_name": "PreToolUse",
                                                          "tool_name": "Bash", "session_id": "g",
                                                          "tool_input": {"command": "git push --force"}}))

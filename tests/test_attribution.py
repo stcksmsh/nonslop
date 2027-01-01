@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from harness import PLUGIN, run
+from harness import PLUGIN, guard_command, run
 
 sys.path.insert(0, str(PLUGIN / "scripts"))
 import test_verify_trust as trust
@@ -172,7 +172,7 @@ def merge_guard(work: Path) -> None:
         pr_file.write_text(json.dumps({"title": title, "body": body}), encoding="utf-8")
         payload = {"cwd": str(repo), "session_id": "m", "tool_name": "Bash",
                    "tool_input": {"command": f"gh pr merge 5 --squash --match-head-commit {head}"}}
-        return subprocess.run([PY, str(PLUGIN / "scripts" / "guard.py")], input=json.dumps(payload), capture_output=True,
+        return subprocess.run(guard_command(), input=json.dumps(payload), capture_output=True,
                               text=True, check=False, env=env).stdout
 
     body = f"Adds the parser.\n\n{GENERATED}\n"
@@ -201,7 +201,7 @@ def commit_guard(work: Path) -> None:
 
     def bash(command: str) -> str:
         payload = {"cwd": str(repo), "session_id": "c", "tool_name": "Bash", "tool_input": {"command": command}}
-        return subprocess.run([PY, str(PLUGIN / "scripts" / "guard.py")], input=json.dumps(payload), capture_output=True,
+        return subprocess.run(guard_command(), input=json.dumps(payload), capture_output=True,
                               text=True, check=False).stdout
 
     for name, command in [
