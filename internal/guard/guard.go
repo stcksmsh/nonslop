@@ -146,10 +146,11 @@ func verdict(input map[string]any, table config.Table, start string) (rule, reas
 			return "secret-read", secretMessage(hit)
 		}
 	case tool == "Bash":
-		command, given := fields["command"]
-		if _, ok := command.(string); given && !ok {
+		command, ok := fields["command"].(string)
+		if _, given := fields["command"]; given && !ok {
 			crash("TypeError", "command is not a string")
 		}
+		return bashVerdict(command, !config.Empty(fields["run_in_background"]), !config.Empty(input["agent_id"]), table)
 	}
 	return "", ""
 }

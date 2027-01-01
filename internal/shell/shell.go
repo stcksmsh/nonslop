@@ -156,6 +156,23 @@ func (s *Simple) unwrap(keywords bool) {
 	s.Prefix, s.Argv = words[:cut:cut], rest
 }
 
+// PastWrappers parts a command, without the assignments in front of it, into its runner prefixes and the program with
+// its arguments.
+func PastWrappers(argv []string) (prefix, program []string) {
+	for len(argv) > 0 {
+		if _, _, assigns := assignment(argv[0]); !assigns {
+			break
+		}
+		argv = argv[1:]
+	}
+	words := make([]Word, len(argv))
+	for i, text := range argv {
+		words[i].Text = text
+	}
+	cut := len(argv) - len(new(Simple).pastWrappers(words))
+	return argv[:cut], argv[cut:]
+}
+
 // pastWrappers drops the runner prefixes of argv: `env`, `sudo`, `timeout`, ...
 func (s *Simple) pastWrappers(argv []Word) []Word {
 	for len(argv) > 0 {
