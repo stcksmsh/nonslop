@@ -19,8 +19,9 @@ from pathlib import Path
 Answer = tuple[str, str, str]
 GO_TIMEOUT = 10  # seconds
 LOGS = ("guard.jsonl", "merge-guard.jsonl")
-# The rules that Go does not have yet, by the name Python logs. Porting one removes its name here.
-PENDING = ("path-guard", "secret-read", "heavy-build", "ci-polling", "stdin-wait", "attribution", "slice-guard",
+# The rules that Go does not have yet, by the name Python logs; "<rule> <tool>" is one it lacks for that tool only.
+# Porting one removes its name here.
+PENDING = ("path-guard", "secret-read Bash", "heavy-build", "ci-polling", "stdin-wait", "attribution", "slice-guard",
            "destructive-git", "merge-guard", "guard-timeout", "github-write", "symlink-guard")
 # Words in a refusal that may differ: the group is the part of both reasons that is not compared. A Go
 # `panic: ...` is a bug.
@@ -58,8 +59,9 @@ def judge(go: Answer, go_log: list[dict], python: Answer, python_log: list[dict]
     if go == python and go_log == python_log:
         return "same", ""
     if go == ("allow", "", "") and not go_log:
-        rule = python_log[-1].get("rule", "") if python_log else ""
-        if rule in PENDING:  # also a merge that Python let through and logged
+        last = python_log[-1] if python_log else {}
+        rule = last.get("rule", "")
+        if rule in PENDING or f"{rule} {last.get('tool')}" in PENDING:  # also a merge that Python let through and logged
             return "pending", rule
         if python[0] == "deny" and python[1].startswith(TOO_OLD):
             return "accepted", "Python is too old"

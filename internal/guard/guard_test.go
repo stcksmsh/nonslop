@@ -90,7 +90,7 @@ func TestOrdinaryCallStartsNoGit(t *testing.T) {
 
 // refuse stands in for a rule.
 func refuse(rule string) rules {
-	return func(map[string]any, config.Table) (string, string) { return rule, "no" }
+	return func(map[string]any, config.Table, string) (string, string) { return rule, "no" }
 }
 
 func TestRefusalIsLogged(t *testing.T) {
