@@ -321,7 +321,7 @@ nonslop slice verify claude/subtract
 ```
 
 ```
-ok  claude/subtract verified at 50dd04a26
+ok  claude/subtract verified at 50dd04a26 (slop tools missing: basedpyright|pyright, gitleaks, jscpd, vulture)
 ```
 
 followed by the JSON line.
