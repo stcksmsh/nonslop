@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from unittest import mock
 
 from harness import PLUGIN, run
 
@@ -48,21 +49,18 @@ def script(path: Path, text: str) -> Path:
 
 
 def shared_deadline(work: Path) -> None:
-    sleep = script(work / "sleep.py", "import time; time.sleep(1.4)\n")
+    # Gate a passes while Python starts in under 2 s (6 - 4), and b is cut only if the two share the 6 s.
+    sleep = script(work / "sleep.py", "import time; time.sleep(4)\n")
     config = {"commands": {"a": f"{PY} {sleep}", "b": f"{PY} {sleep}"}, "done": {"run": ["a", "b"]}}
     logs = work / "deadline-logs"
     logs.mkdir()
-    real = getattr(gates, "DEADLINE_S", None)
-    gates.DEADLINE_S = 2
-    try:
+    with mock.patch.object(gates, "DEADLINE_S", 6):
         start = time.monotonic()
         failures = gates.run_gates(config, work, logs)
         took = time.monotonic() - start
-    finally:
-        gates.DEADLINE_S = real
     check("the second of two gates is cut off at the shared deadline, naming it and the deadline",
-          len(failures) == 1 and "gate 'b'" in failures[0] and "shared deadline of 2 s" in failures[0], failures)
-    check("two gates past half the deadline stay within the deadline", took < 2.8, took)
+          len(failures) == 1 and "gate 'b'" in failures[0] and "shared deadline of 6 s" in failures[0], failures)
+    check("two gates past half the deadline stay within the deadline", took < 7.5, took)
 
 
 def cache_key(work: Path) -> None:
@@ -308,6 +306,23 @@ def appears(path: Path) -> None:
         time.sleep(0.05)
 
 
+def start_gates(folder: Path) -> subprocess.Popen:
+    """`nonslop gates` in a process group of its own, which prints its stack when `ctrl_c` finds it hung."""
+    return subprocess.Popen([PY, "-X", "faulthandler", str(BIN), "gates"], cwd=folder, start_new_session=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+
+def ctrl_c(proc: subprocess.Popen, number: int = signal.SIGINT) -> tuple[bool, str, str]:
+    """Signals the group as a terminal's Ctrl-C does and waits. Returns whether the process was still there
+    30 s later, with its output: a hang fails its check, with the stack, instead of ending the whole file."""
+    os.killpg(proc.pid, number)
+    try:
+        return False, *proc.communicate(timeout=30)
+    except subprocess.TimeoutExpired:
+        proc.send_signal(signal.SIGABRT)
+        return True, *proc.communicate(timeout=30)
+
+
 def stopped_gates(work: Path) -> None:
     if not Path("/proc/self/stat").exists():
         print("skip the stopped-gate cases: no /proc")
@@ -337,13 +352,12 @@ def stopped_gates(work: Path) -> None:
     for name, number in (("ctrlc", signal.SIGINT), ("term", signal.SIGTERM)):
         (folder / ".nonslop.toml").write_text(f"[commands]\nslow = '{PY} {gate_script} {name}.pid'\n"
                                               "[done]\nrun = ['slow']\n", encoding="utf-8")
-        proc = subprocess.Popen([PY, str(BIN), "gates"], cwd=folder, start_new_session=True,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        proc = start_gates(folder)
         appears(folder / f"{name}.pid")
-        os.killpg(proc.pid, number)  # as a terminal's Ctrl-C reaches the group, which the gate is not in
-        out, err = proc.communicate(timeout=30)
+        hung, out, err = ctrl_c(proc, number)  # the gate is not in this group
+        stopped = gone(folder / f"{name}.pid")
         check(f"{number.name} on `nonslop gates` still stops the gate and its children",
-              proc.returncode != 0 and gone(folder / f"{name}.pid"), (proc.returncode, out, err))
+              not hung and proc.returncode != 0 and stopped, (hung, proc.returncode, err, out))
 
 
 def setup_step(work: Path) -> None:
@@ -456,13 +470,13 @@ def cleanup_on_stop(work: Path) -> None:
             (folder / f"{name}.cleaned").unlink(missing_ok=True)
             (folder / ".nonslop.toml").write_text(f"[commands]\nslow = '''{command}'''\n[done]\nrun = ['slow']\n",
                                                   encoding="utf-8")
-            proc = subprocess.Popen([PY, str(BIN), "gates"], cwd=folder, start_new_session=True,
-                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            proc = start_gates(folder)
             appears(folder / f"{name}.pid")
-            os.killpg(proc.pid, signal.SIGINT)
-            out, err = proc.communicate(timeout=30)
+            hung, out, err = ctrl_c(proc)
+            cleaned = (folder / f"{name}.cleaned").exists()  # before `gone` waits: cleanup ends before gates does
+            stopped = gone(folder / f"{name}.pid")
             check(f"a gate that catches {name}{how} cleans up on Ctrl-C",
-                  (folder / f"{name}.cleaned").exists() and gone(folder / f"{name}.pid"), (out, err))
+                  not hung and cleaned and stopped, (hung, err, out))
     # Linux cuts a process name at 15 bytes, here in the middle of the last character
     named = script(folder / ("x" * 14 + "\u00e9.sh"), "#!/bin/sh\ntrap 'touch named.cleaned; exit 0' TERM\n"
                    "echo $$ > named.pid\nwhile :; do sleep 0.1; done\n")

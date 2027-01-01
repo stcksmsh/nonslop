@@ -16,6 +16,14 @@ import test_hooks as t
 from harness import PLUGIN, run
 from test_hooks import CONFIG, check, test_handback
 
+# done-check waits RELEASE_WAIT (120 s) for slop-stop's verdict on the same call. The cases that run done-check
+# alone would sit it out on every call, so their process waits half a second (see test_hooks.test_handback).
+QUICK_DONE_CHECK = f"""import functools, sys
+sys.path.insert(0, {str(PLUGIN / "scripts")!r})
+import done_check
+done_check.released_by = functools.partial(done_check.released_by, wait=0.5)
+sys.exit(done_check.main())"""
+
 
 def test_self_fix(work: Path) -> None:
     """done-check refuses a BLOCKED SubagentHandback without `tried:`, `needs:` and, for an owner action, `run:`."""
@@ -387,7 +395,8 @@ def test_worktree_owner(work: Path) -> None:
         payload = {"session_id": session, "cwd": str(repo), "hook_event_name": "PreToolUse",
                    "tool_name": "SubagentHandback", "tool_input": {"message": done},
                    "tool_use_id": f"toolu_{agent}{script}{n}", "agent_id": agent, "agent_type": "nonslop:builder"}
-        result = subprocess.run([sys.executable, str(PLUGIN / "scripts" / script)], input=json.dumps(payload),
+        command = ["-c", QUICK_DONE_CHECK] if script == "done_check.py" else [str(PLUGIN / "scripts" / script)]
+        result = subprocess.run([sys.executable, *command], input=json.dumps(payload),
                                 capture_output=True, text=True, check=False, env={**os.environ, "SLOP_ALL": "1"})
         return result.returncode, result.stderr
 
