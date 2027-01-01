@@ -194,12 +194,102 @@ def test_attached_value(repo: Path) -> None:
     guard_allows(repo, "git push -oci.skip origin claude/m", agent="a1")
 
 
+def test_long_attached_value(repo: Path) -> None:
+    """`--opt=value` holds its value, so the next option or target is still read."""
+    for args, longs, positional in [(["--message=x", "--no-verify"], ["--message", "--no-verify"], []),
+                                    (["--message=x", "path"], ["--message"], ["path"]),
+                                    (["--message=", "-v", "a"], ["--message"], ["a"]),
+                                    (["--message", "--no-verify", "path"], ["--message"], ["path"])]:
+        found = SH.options(args, "m", ("--message",))
+        check(f"options with a long value reads {args} as {longs} and arguments {positional}",
+              found[1:] == (longs, positional), found)
+    for command in ("git commit --message=x --no-verify", "git commit --message=x -n",
+                    "git commit --file=m.txt --no-verify", "git merge --message=x --no-verify topic",
+                    "git rebase --onto=main --no-verify topic",
+                    "git push --push-option=ci.skip --no-verify origin claude/m"):
+        slop_refuses(repo, command)
+    for command in ("git commit --message=--no-verify", "git commit --message=x -a",
+                    "git commit --message --no-verify"):
+        slop_allows(repo, command)
+    guard_refuses(repo, "cp --suffix=x .env y", "secret")
+    guard_refuses(repo, "cp --target-directory=d .env", "secret")
+    guard_allows(repo, "cp --suffix=x a.txt b.txt")
+
+
+def test_comment_end(repo: Path) -> None:
+    """A comment ends at its newline, and hides nothing before it."""
+    for before in ("echo a # c\n", "# c\n", "echo a # c\n# d\n", "echo a # c \\\n", "true;# c\n"):
+        guard_refuses(repo, before + PUSH, "destructive-git")
+        slop_refuses(repo, before + NO_VERIFY)
+    for after in (" # c", "  # to the end of the text", " # c\n", "\n# end"):
+        guard_refuses(repo, PUSH + after, "destructive-git")
+        slop_refuses(repo, NO_VERIFY + after)
+    guard_allows(repo, f"echo a # c\ngit status # {PUSH}")
+    slop_allows(repo, f"echo a # {NO_VERIFY}")
+
+
+def test_hash_after_substitution(repo: Path) -> None:
+    """A substitution is part of a word, so a `#` straight after it starts no comment."""
+    for before in ("echo $(date)#; ", "echo `date`#; ", "cat <(date)#; ", "echo $((1+1))#; ", 'echo "$(date)"#; ',
+                   "x=$(date)#y; "):
+        guard_refuses(repo, before + PUSH, "destructive-git")
+        slop_refuses(repo, before + NO_VERIFY)
+    for command in (f"echo $(date) # ; {PUSH}", f"echo `date` # ; {PUSH}", f"(true)# ; {PUSH}",
+                    "echo $(date)#; git status"):
+        guard_allows(repo, command)
+
+
+def test_attached_api_value(repo: Path) -> None:
+    """`gh api -XPATCH` holds its value, so the argument after it is still the endpoint."""
+    found = guard.gh_api_parts(["gh", "api", "-XPATCH", "repos/o/r"])
+    check("gh_api_parts reads the endpoint after an attached method", found == ("repos/o/r", "PATCH", [], None), found)
+    for command in ("gh api -XPATCH repos/o/r/git/refs/heads/main -f sha=a",
+                    "gh api -XDELETE repos/o/r/git/refs/heads/main",
+                    "gh api --method=PATCH repos/o/r/git/refs/heads/main -f sha=a",
+                    "gh api -XPOST repos/o/r/merges -f base=main",
+                    "gh api -fbase=main repos/o/r/merges",
+                    "gh api -Haccept:x repos/o/r/merges -f base=main",
+                    "gh api --raw-field=base=main repos/o/r/merges"):
+        guard_refuses(repo, command, "github-write")
+    guard_refuses(repo, "gh api -XPUT repos/o/r/contents/f -f message=m", "github-write", agent="a1")
+    guard_allows(repo, "gh api -XGET repos/o/r/git/refs/heads/main")
+    guard_allows(repo, "gh api -XDELETE repos/o/r/git/refs/heads/claude/x")
+    guard_allows(repo, "gh api -XPATCH repos/o/r/pulls/5 -f title=t", agent="a1")
+
+
+def test_only_passes_are_reused(repo: Path, work: Path) -> None:
+    """A failed gate is not remembered, and a pass belongs to one command."""
+    logs, runs = work / "pass-logs", work / "pass-runs"
+    logs.mkdir()
+    script = work / "outcome.py"
+    script.write_text(f"import sys\nopen({str(runs)!r}, 'a').write('x')\nprint('ran 5 tests')\n"
+                      "sys.exit(int(sys.argv[1]))\n", encoding="utf-8")
+
+    def twice(name: str, code: int, passes: bool, expected: int, expect: str | None = None) -> None:
+        before = len(runs.read_text()) if runs.exists() else 0
+        command = f"{sys.executable} {script} {code}"
+        results = [gates.run_gate("p", command, repo, logs, 60, expect=expect) for _ in range(2)]
+        count = len(runs.read_text()) - before
+        passed = [result is None for result in results]
+        check(name, passed == [passes, passes] and count == expected, (passed, count))
+
+    twice("a gate that exits non-zero runs again and fails again", 1, False, 2)
+    twice("a gate that exits with another code runs again and fails again", 3, False, 2)
+    twice("a gate whose expected text is missing runs again and fails again", 0, False, 2, "ran 9 tests")
+    twice("a gate that shows its expected text runs once", 0, True, 1, "ran 5 tests")
+    twice("a pass with one expected text is not reused for another", 0, False, 2, "ran 7 tests")
+    twice("a passing command runs once", 0, True, 1)
+    twice("a pass is not reused for a different command at the same commit", 2, False, 2)
+
+
 def body(work: Path) -> None:
     started = time.monotonic()
     repo = make_repo(work)
-    for test in (test_hash_inside_word, test_hooks_path, test_encoded_api_path, test_tab_heredoc, test_attached_value):
+    for test in (test_hash_inside_word, test_hooks_path, test_encoded_api_path, test_tab_heredoc, test_attached_value,
+                 test_long_attached_value, test_comment_end, test_hash_after_substitution, test_attached_api_value):
         test(repo)
     test_dirty_tree_reruns_gate(repo, work)
+    test_only_passes_are_reused(repo, work)
     check("the file ran in under 20 seconds", time.monotonic() - started < 20)
 
 
