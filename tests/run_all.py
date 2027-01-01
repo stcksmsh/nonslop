@@ -1,7 +1,8 @@
 """Runs every tests/test_*.py as its own script, several at once. Run: python3 tests/run_all.py
 
 Each file's output is held until that file ends and then printed whole, followed by `pass  <name>` or
-`FAIL  <name>`; any failure makes the exit code 1. Workers default to the CPU count; NONSLOP_TEST_JOBS
+`FAIL  <name>`; any failure makes the exit code 1, and the output ends with the failed checks of each
+failed file, or the error that stopped it. Workers default to the CPU count; NONSLOP_TEST_JOBS
 sets it, and NONSLOP_TEST_JOBS=1 runs the files one after another.
 """
 import os
@@ -16,6 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TIMEOUT = 600
+SUMMARY_LINES = 15  # at most this many closing lines for each failed file
 # The longest files start first so none is left to run alone at the end; the rest follow in name order.
 # test_hooks_chain_limits.py leads because its size-cap case has a 70 s budget and should get a core
 # before the others load the machine. A file missing from this list only costs wall time.
@@ -54,7 +56,27 @@ def stop_group(proc: subprocess.Popen) -> tuple[str, str]:
     return "", ""
 
 
-def run_file(file: Path) -> bool:
+def summary(name: str, stdout: str, stderr: str) -> list[str]:
+    """What a failed file's closing lines say: its FAIL lines, and where it stopped when it crashed or was
+    stopped, which no FAIL line tells. Every line names the file, so any excerpt of the tail says whose it is."""
+    found = [line for line in stdout.splitlines() if line.startswith("FAIL ")]
+    errors = [line for line in stderr.splitlines() if line.strip()]
+    crashed = any(line.startswith(("Traceback (most recent", "run_all: ")) for line in errors)
+    ending = []
+    if crashed or not found:
+        frames = [line.strip() for line in errors if line.lstrip().startswith("File ") and name in line]
+        passed = [line for line in stdout.splitlines() if line.startswith(("pass ", "ok "))]
+        ending += [f"last passed check: {line.split(None, 1)[1]}" for line in passed[-1:]]
+        ending += frames[-1:]
+        ending += (errors or [line for line in stdout.splitlines() if line.strip()] or ["no output"])[-1:]
+    room = SUMMARY_LINES - len(ending)
+    if len(found) > room:
+        found = found[:room - 1] + [f"... and {len(found) - room + 1} more failed checks"]
+    return [f"FAIL  {name}: {line.removeprefix('FAIL ').strip()[:200]}" for line in found + ending]
+
+
+def run_file(file: Path) -> list[str]:
+    """Runs one file and prints its output. Returns the lines for the closing summary, none when it passed."""
     # Each file runs in a session of its own, so a timeout stops its grandchildren too, and with scratch dirs of
     # its own (harness.run and tempfile use them), so what a stopped file leaves behind is removed with them.
     scratch_root = ROOT / ".claude" / "tmp"
@@ -79,7 +101,7 @@ def run_file(file: Path) -> bool:
     with PRINT:
         sys.stdout.write(output if not output or output.endswith("\n") else output + "\n")
         print(f"{'pass' if ok else 'FAIL'}  {file.name}", flush=True)
-    return ok
+    return [] if ok else summary(file.name, text(stdout), text(stderr))
 
 
 def main() -> int:
@@ -89,8 +111,10 @@ def main() -> int:
         return 1
     files.sort(key=lambda file: SLOW_FIRST.index(file.name) if file.name in SLOW_FIRST else len(SLOW_FIRST))
     with ThreadPoolExecutor(max_workers=workers()) as pool:
-        results = list(pool.map(run_file, files))
-    return 0 if all(results) else 1
+        failures = [lines for lines in pool.map(run_file, files) if lines]
+    for lines in failures:
+        print("\n".join(lines))
+    return 1 if failures else 0
 
 
 sys.exit(main())
