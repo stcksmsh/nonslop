@@ -1,6 +1,7 @@
 """The Go shell reader (internal/shell) against the Python one (plugin/tools/slopstop/shellcmd.py): `parse` must
 give the same simple commands, or the same failure, for every command of a corpus that is the same on every run:
-named edge cases, the string literals of this repository's tests, mutations of those, and every character.
+named edge cases, every entry of the Python tables, the string literals of this repository's tests, mutations of those,
+and every character.
 """
 import ast
 import base64
@@ -126,6 +127,24 @@ def literals() -> list[str]:
     return list(found)
 
 
+def every_table_entry() -> Iterator[str]:
+    """Commands that read differently when one entry of the Python reader's tables is missing in Go. An option's value
+    is a word that would be the program if the option took none."""
+    for wrapper, options in SH.WRAPPERS.items():
+        yield f"{wrapper} git push"
+        yield from (f"{wrapper} {option} value git push" for option in sorted(options))
+    yield from (f"{word} git push" for word in sorted(SH.KEYWORDS | SH.HEADS))
+    yield from (f"{shell} -c 'git push'" for shell in sorted(SH.SHELLS))
+    yield from (f"busybox {shell} -c 'git push'" for shell in sorted(SH.BUSYBOX_SHELLS))
+    redirects = sorted(SH.OUT_REDIRECTS | {"<", "<&", "<<<", ">&"})
+    yield from (f"git push {op} b c" for op in sorted(SH.SEPARATORS))
+    yield from (f"git push {number}{op}b c" for op in redirects for number in ("", 2))
+    # `&&` read as two `&` shows only in front of certain other operators
+    operators = [*sorted(SH.SEPARATORS), *redirects]
+    yield from (f"git push {one}{two}{end}b c" for one in operators for two in operators for end in ("", "&"))
+    yield from (f"timeout 5{unit} git push" for unit in "smhd")
+
+
 def every_character() -> Iterator[str]:
     """Commands that hold each character this Python knows where a digit or a space would matter: before a
     redirection, in a duration, in a heredoc's delimiter. ASCII one by one, the rest 256 to a command."""
@@ -141,6 +160,7 @@ def corpus() -> dict[str, str]:
     """The distinct commands, each with the name of where it came from."""
     rng = random.Random(20270101)
     found = {command: f"edge: {name}" for name, command in EDGES.items()}
+    found |= {command: "table entry" for command in every_table_entry() if command not in found}
     found |= {command: "every character" for command in every_character() if command not in found}
     seeds = literals()
     found |= {command: "literal" for command in seeds if command not in found}
