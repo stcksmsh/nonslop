@@ -15,7 +15,7 @@ The gates now refuse three one-step commands that passed before.
 
 - A `gh api` merge whose path is percent-encoded (`pulls/3/%6Derge`, `pulls%2F3%2Fmerge`) goes to the merge guard, with the same verdict as the plain path. The path is decoded once, as GitHub does.
 - `git --config-env=core.hooksPath=VAR`, in one word or two, is refused like `git -c core.hooksPath=...`.
-- `git config --unset core.hooksPath` and `--unset-all`, `git config unset core.hooksPath`, and removing or renaming the whole `core` section are refused like setting `core.hooksPath`. Reading the key and unsetting other keys still pass.
+- `git config --unset core.hooksPath` and `--unset-all`, `git config unset core.hooksPath`, and removing or renaming the whole `core` section are refused like setting `core.hooksPath`. Reads such as `git config --get core.hooksPath` and unsetting other keys are judged as before.
 
 The slop hook refuses the last two, and the guard now makes the same `core.hooksPath` check, also for the forms that only the slop hook refused before.
 
