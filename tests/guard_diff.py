@@ -1,0 +1,147 @@
+"""One guard call, answered by the Python guard and compared with the Go one. harness.guard_command() starts this file
+in the guard's place when NONSLOP_GUARD_DIFF names the Go binary:
+
+    guard_diff.py <tally file> <Go binary> <command of the Python guard...>
+
+Python runs first and the caller sees its output and exit code only. The Go guard then gets the same stdin, folder and
+environment. Its decision, full reason and log line are compared, and the lines it logged are taken out again.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+from collections import Counter
+from pathlib import Path
+
+GO_TIMEOUT = 10  # seconds
+LOGS = ("guard.jsonl", "merge-guard.jsonl")
+# The rules that Go does not have yet, by the name Python logs. Porting one removes its name here.
+PENDING = ("path-guard", "secret-read", "heavy-build", "ci-polling", "stdin-wait", "attribution", "slice-guard",
+           "destructive-git", "merge-guard", "guard-timeout", "github-write", "symlink-guard")
+# Words in a refusal that may differ: the group is the part of both reasons that is not compared. A Go
+# `panic: ...` is a bug.
+ACCEPTED = {
+    "words of the TOML parser": r"^nonslop: \.nonslop\.toml: (.*)\. The guard cannot check calls until it parses[.;]",
+    "words of an internal error": r"^nonslop: internal error, so this call was not checked \(((?!panic: ).*)\)\. Do not retry "}
+TOO_OLD = "nonslop needs Python 3.11+, found "  # Go has no such answer
+
+
+def answer(stdout: str) -> tuple[str, str]:
+    """(decision, reason) of a guard's output."""
+    if not stdout.strip():
+        return "allow", ""
+    output = json.loads(stdout)["hookSpecificOutput"]
+    return output["permissionDecision"], output["permissionDecisionReason"]
+
+
+def same_but(pattern: str, go: str, python: str) -> bool:
+    """Whether two reasons differ only in what the group of pattern matches."""
+    cut = [text[:match.start(1)] + text[match.end(1):] for text in (go, python)
+           if (match := re.search(pattern, text, re.DOTALL))]
+    return len(cut) == 2 and cut[0] == cut[1]
+
+
+def judge(go: tuple[str, str], go_log: list[dict], python: tuple[str, str], python_log: list[dict]) -> tuple[str, str]:
+    """("same", ""), ("pending", rule), ("accepted", name) or ("different", why)."""
+    if go == python and go_log == python_log:
+        return "same", ""
+    if go == ("allow", "") and not go_log:
+        rule = python_log[-1].get("rule", "") if python_log else ""
+        if rule in PENDING:  # also a merge that Python let through and logged
+            return "pending", rule
+        if python[0] == "deny" and python[1].startswith(TOO_OLD):
+            return "accepted", "Python is too old"
+    if go[0] == python[0] == "deny" and [{**line, "error": ""} for line in go_log] == [{**line, "error": ""} for line in python_log]:
+        for name, pattern in ACCEPTED.items():
+            if same_but(pattern, go[1], python[1]):
+                return "accepted", name
+    return "different", f"python: {python} log {python_log}\n  go:     {go} log {go_log}"
+
+
+def log_folder(stdin: str) -> Path | None:
+    """Where both guards log this call, or None when they have no config to tell them."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugin" / "scripts"))
+    import nonslop_config as config
+    os.environ["PATH"] = os.defpath  # not the fake git of a test
+    try:
+        given = json.loads(stdin) if stdin.strip() else {}
+        loaded = config.load_config(config.start_dir(given if isinstance(given, dict) else {}))
+        if loaded is None:
+            return None
+        table, root = loaded
+        top = config.main_root(root) or config.worktree_root(root) or root
+        return top / table.get("env", {}).get("scratch", ".claude/tmp") / "nonslop"
+    except (config.ConfigError, OSError, ValueError, TypeError, AttributeError):
+        return None
+
+
+def sizes(folder: Path | None) -> dict[Path, int]:
+    return {path: path.stat().st_size for name in LOGS if folder and (path := folder / name).is_file()}
+
+
+def added(folder: Path | None, before: dict[Path, int]) -> list[dict]:
+    """The lines logged since `before`, without their time."""
+    lines = [line for path in sizes(folder) for line in path.read_bytes()[before.get(path, 0):].splitlines()]
+    return [{key: value for key, value in json.loads(line).items() if key != "ts"} for line in lines]
+
+
+def compare(binary: str, stdin: bytes, env: dict[str, str], folder: Path | None, python: tuple[str, str],
+            python_log: list[dict]) -> tuple[str, str]:
+    """Runs the Go guard and judges it. One that gives no proper answer differs."""
+    before = sizes(folder)
+    try:
+        done = subprocess.run([binary, "guard"], input=stdin, env=env, capture_output=True, timeout=GO_TIMEOUT, check=False)
+        if done.returncode:
+            return "different", f"go: exit {done.returncode}: {done.stderr.decode(errors='replace')[-2000:]}"
+        return judge(answer(done.stdout.decode()), added(folder, before), python, python_log)
+    except (OSError, subprocess.TimeoutExpired, ValueError, LookupError, TypeError) as error:
+        return "different", f"go: {type(error).__name__}: {error}"
+    finally:
+        for path, size in sizes(folder).items():
+            if path not in before:
+                path.unlink()
+            elif size != before[path]:
+                os.truncate(path, before[path])
+
+
+def main(tally: str, binary: str, *command: str) -> int:
+    def note(kind: str, detail: str = "") -> None:
+        with open(tally, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps([kind, detail]) + "\n")
+
+    note("started")
+    env, stdin = dict(os.environ), sys.stdin.buffer.read()
+    folder = log_folder(stdin.decode(errors="replace"))
+    before = sizes(folder)
+    python = subprocess.run(command, input=stdin, env=env, capture_output=True, check=False)
+    try:
+        expected = answer(python.stdout.decode())
+        kind, detail = compare(binary, stdin, env, folder, expected, added(folder, before))
+    except (ValueError, LookupError, TypeError) as error:
+        kind, detail = "different", f"python: {type(error).__name__}: {error}"
+    note(kind, f"{stdin[:1000].decode(errors='replace')}\n  {detail}" if kind == "different" else detail)
+    sys.stdout.buffer.write(python.stdout)
+    sys.stderr.buffer.write(python.stderr)
+    return python.returncode
+
+
+def report(tally: Path) -> bool:
+    """Prints what the calls of a test file came to. Returns whether Go gave the right answer to each."""
+    notes = [json.loads(line) for line in tally.read_text(encoding="utf-8").splitlines()]
+    count = Counter(kind for kind, _ in notes)
+    for kind, detail in notes:
+        if kind == "different":
+            print(f"FAIL the Go guard differs on {detail}")
+    lost = 2 * count["started"] - len(notes)
+    if lost:
+        print(f"FAIL {lost} guard calls were stopped before they were compared")
+    named = [", ".join(f"{name} {n}" for name, n in sorted(Counter(d for k, d in notes if k == kind).items())) or "none"
+             for kind in ("pending", "accepted")]
+    print(f"guard diff: {count['started'] - lost} calls compared, {count['different']} different; "
+          f"{count['pending']} not ported: {named[0]}; {count['accepted']} accepted: {named[1]}")
+    return not lost and not count["different"]
+
+
+if __name__ == "__main__":
+    sys.exit(main(*sys.argv[1:]))

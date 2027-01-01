@@ -8,13 +8,15 @@ import (
 	"iter"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 	"unicode/utf8"
 )
 
-const gitTimeout = 20 * time.Second
+// GitDeadline is when the git calls of this process must be done. Left unset, each call gets a minute.
+var GitDeadline time.Time
 
 // StartDir returns the folder a hook works from: the session's cwd as the hook input has it, or the one
 // wired repository directly below it. An absent or empty cwd means the folder of this process.
@@ -22,7 +24,7 @@ const gitTimeout = 20 * time.Second
 // A cloud session starts in the home folder with the repository cloned one level down.
 func StartDir(cwd any) (string, error) {
 	path, ok := cwd.(string)
-	if !ok && !empty(cwd) {
+	if !ok && !Empty(cwd) {
 		return "", &Fault{"TypeError", fmt.Sprintf("cwd must be a string, not %T", cwd)}
 	}
 	if path == "" {
@@ -39,8 +41,8 @@ func StartDir(cwd any) (string, error) {
 	return child, nil
 }
 
-// empty reports whether Python reads a decoded JSON value as false.
-func empty(value any) bool {
+// Empty reports whether Python reads a decoded JSON value as false.
+func Empty(value any) bool {
 	switch v := value.(type) {
 	case nil:
 		return true
@@ -164,48 +166,111 @@ func WiredElsewhere(start string) (string, error) {
 	if strings.ContainsRune(start, 0) { // git cannot start there, and Python does not take that for a failed git
 		return "", &Fault{"ValueError", "embedded null byte"}
 	}
-	if common, ok := git(start, "rev-parse", "--path-format=absolute", "--git-common-dir"); ok && common != "" {
-		main := clean(common)
-		if strings.HasSuffix(main, "/.git") {
-			main = parent(main)
-		}
+	main, err := mainRoot(start)
+	if err != nil {
+		return "", err
+	}
+	if main != "" {
 		if ok, err := isFile(join(main, Name)); err != nil {
 			return "", err
 		} else if ok {
 			return "the main checkout `" + main + "`", nil
 		}
 	}
-	branch := "origin/" + defaultBranch(start)
-	if _, ok := git(start, "cat-file", "-e", branch+":"+Name); ok {
-		return "`" + branch + "`", nil
+	name, err := defaultBranch(start)
+	if err != nil {
+		return "", err
 	}
-	return "", nil
+	branch := "origin/" + name
+	if _, ok, err := git(start, "cat-file", "-e", branch+":"+Name); err != nil || !ok {
+		return "", err
+	}
+	return "`" + branch + "`", nil
 }
 
-func defaultBranch(cwd string) string {
-	if ref, ok := git(cwd, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"); ok {
-		if name, ok := strings.CutPrefix(ref, "origin/"); ok {
-			return name
-		}
+// mainRoot returns the main checkout that cwd belongs to, also from inside a linked worktree, or "".
+func mainRoot(cwd string) (string, error) {
+	common, ok, err := git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil || !ok || common == "" {
+		return "", err
+	}
+	main := clean(common)
+	if strings.HasSuffix(main, "/.git") {
+		main = parent(main)
+	}
+	return main, nil
+}
+
+// StateRoot returns the folder whose scratch keeps what must outlive a worktree: the main checkout, or cwd
+// itself outside a repository.
+func StateRoot(cwd string) (string, error) {
+	if main, err := mainRoot(cwd); err != nil || main != "" {
+		return main, err
+	}
+	top, ok, err := git(cwd, "rev-parse", "--show-toplevel")
+	if ok && top != "" {
+		return top, nil
+	}
+	return cwd, err
+}
+
+// IsMainConfig reports whether target, read from start, is the config that covers start, in the main checkout.
+func IsMainConfig(start, target string) (bool, error) {
+	path, err := find(start)
+	if err != nil || path == "" {
+		return false, err
+	}
+	if !strings.HasPrefix(target, "/") {
+		target = join(start, target)
+	}
+	named, err := filepath.EvalSymlinks(clean(target))
+	if err != nil {
+		return false, nil
+	}
+	if real, err := filepath.EvalSymlinks(path); err != nil || named != real {
+		return false, nil
+	}
+	folder, err := filepath.EvalSymlinks(parent(path))
+	if err != nil {
+		return false, nil
+	}
+	main, err := mainRoot(start)
+	return main == folder, err
+}
+
+func defaultBranch(cwd string) (string, error) {
+	ref, ok, err := git(cwd, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+	if err != nil {
+		return "", err
+	}
+	if name, found := strings.CutPrefix(ref, "origin/"); ok && found {
+		return name, nil
 	}
 	for _, name := range []string{"main", "master"} {
-		if _, ok := git(cwd, "rev-parse", "--verify", "-q", "origin/"+name); ok {
-			return name
+		if _, ok, err := git(cwd, "rev-parse", "--verify", "-q", "origin/"+name); err != nil || ok {
+			return name, err
 		}
 	}
-	return "main"
+	return "main", nil
 }
 
-// git returns the trimmed output of a git command and whether it succeeded. A git that cannot run, or
-// runs too long, reads as a failure.
-func git(cwd string, args ...string) (string, bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
+// git returns the trimmed output of a git command and whether it succeeded. A git that cannot run reads as
+// a failure. One that is not done by the deadline is an error: what it would have said is not known.
+func git(cwd string, args ...string) (string, bool, error) {
+	deadline := GitDeadline
+	if deadline.IsZero() {
+		deadline = time.Now().Add(time.Minute)
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
 	command := exec.CommandContext(ctx, "git", args...)
 	command.Dir = cwd
 	command.WaitDelay = time.Second // a child that git left behind may hold the pipe open
 	out, err := command.Output()
-	return strings.TrimSpace(string(out)), err == nil
+	if ctx.Err() != nil {
+		return "", false, &Fault{"TimeoutExpired", "git took too long"}
+	}
+	return strings.TrimSpace(string(out)), err == nil, nil
 }
 
 // The paths below behave as Python's pathlib: "." and empty parts are dropped, ".." stays, and the folders

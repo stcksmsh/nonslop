@@ -36,7 +36,7 @@ func TestRefusesAFileItCannotReadWhole(t *testing.T) {
 	for _, text := range []string{
 		"a = ", "a = 1\na = 2", "[guard]\n[guard]", "a = 1\rb = 2", "a = 9223372036854775808", "a = 1e400",
 		"a.b = 1\na = 2", "a.b = 1\na = {c = 2}", "a.b = 1\na = [2]", "a = {b.c = 1, b = 2}", "a = [1]\na.b = 2", "a = [1]\n[a.b]",
-		"[[t]]\na.b = 1\na = 2", "[c]\na.'' = [[{b = 1}]]",
+		"[[t]]\na.b = 1\na = 2", "a.b = {}\na = []", "[b.a.c]\n[b]\na = [1]", "[c]\na.'' = [[{b = 1}]]",
 	} {
 		table, _, err := Load(project(t, text))
 		var wrong *Error

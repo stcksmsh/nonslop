@@ -223,7 +223,7 @@ def corpus() -> dict[bytes, str]:
     add("literal of the tests", quoted)
     wanted = len(found) + DOCUMENTS
     while len(found) < wanted:
-        number = iter(range(7001, 7999))  # each one once: see `difference`
+        number = iter(range(7001, 7999))  # each one once, so that a lost value shows
         lines = [re.sub("= 1", lambda _, number=number: f"= {next(number)}", line) for line in rng.choices(LINES, k=rng.randint(2, 7))]
         add("document of tables", ["\n".join(lines)])
     small = [text for text in [*EDGES, *PROFILES] if len(text) < 500]
@@ -293,6 +293,46 @@ def comparable(answer: dict) -> dict:
     return {"result": answer["result"], "kind": kind, "text": text}
 
 
+def put_together(text: str) -> dict | None:
+    """The values of a file read one statement at a time, so that a table may be declared twice. None where a key has
+    a value and is a table as well. What tomllib refuses by itself is left out."""
+    whole: dict = {}
+    table, statement = whole, ""
+
+    def add(place: dict, new: dict) -> object:
+        """Returns what the innermost key of `new` now holds, None where that cannot be."""
+        for key, value in new.items():
+            old = place.setdefault(key, value)
+            if old is value:
+                while isinstance(value, dict) and value:
+                    value = next(iter(value.values()))
+                return value[-1] if isinstance(value, list) and value else value
+            if isinstance(old, list) and old and isinstance(old[-1], dict):
+                if isinstance(value, list):
+                    old += value
+                    return old[-1]
+                old = old[-1]
+            return add(old, value) if isinstance(old, dict) and isinstance(value, dict) else None
+        return place
+
+    # an inline table as the statements it stands for
+    text = re.sub(r"^(\w+) = \{([^{}]+(?:\{\})?), ([^{}]+)\}$", r"\1.\2\n\1.\3", text, flags=re.MULTILINE)
+    for line in text.split("\n"):
+        statement += line + "\n"
+        try:
+            new = tomllib.loads(statement)
+        except ValueError:
+            continue
+        if statement.lstrip().startswith("["):
+            table = add(whole, new)
+            if not isinstance(table, dict):
+                return None
+        elif add(table, new) is None:
+            return None
+        statement = ""
+    return whole
+
+
 def difference(text: str, go: dict, python: dict) -> str:
     """The name in ACCEPTED of a difference between the two readers, or "" when it has none."""
     why, config = python.get("text", ""), (go["result"] or [""])[0]
@@ -308,11 +348,17 @@ def difference(text: str, go: dict, python: dict) -> str:
         return "byte order mark"
     if "\r" in text.replace("\r\n", "\n"):
         return "lone carriage return at a line end"
-    if re.search("Cannot (declare|mutate|overwrite|redefine) ", why):  # a number that is missing was dropped
-        numbers = [sorted(re.findall(r"\b7\d{3}\b", part)) for part in (text, config)]
-        if "[{" in config and (numbers[0] != numbers[1] or "overwrite" in why):
-            return "declared twice in an array of tables"
-        return "table declared twice" if numbers[0] == numbers[1] else ""
+    if re.search("Cannot (declare|mutate|overwrite|redefine) ", why):
+        whole = put_together(text)
+        if whole is None:
+            return "declared twice in an array of tables" if "[{" in config else ""
+        try:
+            whole = CONFIG.apply_profile(whole)
+            CONFIG.check_types(whole)
+            same = shown(whole) == config
+        except CONFIG.ConfigError as error:  # a wrong type as well: Go reads on and names it
+            same = str(error).split(", got ")[0] == go.get("text", "").split(", got ")[0]
+        return "table declared twice" if same else ""
     if "Invalid date or datetime" in why and "0000-" in text:
         return "year 0"
     newer = {r"Unescaped '\\' in a string": r"\\[ex]", "Invalid initial character for a key part|Unclosed inline table": r"\{",
@@ -393,6 +439,10 @@ def compare_accepted(binary: Path, work: Path) -> None:
         check(f"Go on {name}", go["result"] == (expected and [expected, str(folder)]), go)
         check(f"Python does the opposite on {name}", (python["result"] is None) == (expected is not None), python)
         check(f"the difference is {name}", difference(text, go, python) == name, (go, python))
+    refusal = {"result": None, "kind": "ConfigError", "text": f"{CONFIG.CONFIG_NAME}: Cannot declare ('a',) twice"}
+    for text, lossy in {"a.b = 'x'\n[a]\nc = 2": "{'a': {'c': 2}}", "a.b = true\n[a]\nc = 2\n[[t]]\nd = 1": "{'a': {'c': 2}, 't': [{'d': 1}]}",
+                        "a.b = 1\n[a]\nc = 2": "{'a': {'b': 2, 'c': 2}}"}.items():
+        check(f"a lost or changed value is no accepted difference: {text!r}", not difference(text, {"result": [lossy, ""]}, refusal))
 
 
 def write(path: Path, text: str = "") -> Path:

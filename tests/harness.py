@@ -7,19 +7,29 @@ import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
+import guard_diff
+
 ROOT = Path(__file__).resolve().parent.parent
 PLUGIN = ROOT / "plugin"
+TALLY: list[Path] = []  # while `run` runs: the file that notes what each compared guard call came to
 
 
 def guard_command(plugin: Path = PLUGIN, python: str = sys.executable) -> list[str]:
-    """The command that starts the PreToolUse guard: $NONSLOP_GUARD when set, else <plugin>/scripts/guard.py."""
+    """The command that starts the PreToolUse guard: $NONSLOP_GUARD when set, else <plugin>/scripts/guard.py.
+
+    With NONSLOP_GUARD_DIFF=<Go binary>, each call is also given to that binary and compared: see guard_diff.py.
+    """
     override = shlex.split(os.environ.get("NONSLOP_GUARD", ""))
-    return override or [python, str(plugin / "scripts" / "guard.py")]
+    command = override or [python, str(plugin / "scripts" / "guard.py")]
+    if binary := os.environ.get("NONSLOP_GUARD_DIFF"):
+        # -I: what a test puts into PYTHONPATH is for the guard only
+        return [sys.executable, "-I", guard_diff.__file__, str(TALLY[-1]), binary, *command]
+    return command
 
 
 def guard_env(plugin: Path) -> dict[str, str]:
-    """What tells $NONSLOP_GUARD about a plugin folder other than this one, which its command does not name."""
-    other = plugin != PLUGIN and shlex.split(os.environ.get("NONSLOP_GUARD", ""))
+    """What tells a guard that is no file of a plugin about a plugin folder other than this one."""
+    other = plugin != PLUGIN and (shlex.split(os.environ.get("NONSLOP_GUARD", "")) or os.environ.get("NONSLOP_GUARD_DIFF"))
     return {"CLAUDE_PLUGIN_ROOT": str(plugin)} if other else {}
 
 
@@ -31,10 +41,16 @@ def run(prefix: str, body: Callable[[Path], None], totals: Callable[[], tuple[in
     scratch_root = Path(os.environ.get("NONSLOP_TEST_SCRATCH") or ROOT / ".claude" / "tmp")
     scratch_root.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(dir=scratch_root, prefix=prefix))
+    TALLY.append(work.with_name(f"{work.name}.tally"))
+    same = True
     try:
         body(work)
     finally:
         shutil.rmtree(work, ignore_errors=True)
+        tally = TALLY.pop()
+        if tally.exists():
+            same = guard_diff.report(tally)
+            tally.unlink()
     passed, failed = totals()
     print(f"\n{passed} passed, {failed} failed")
-    return 1 if failed else 0
+    return 1 if failed or not same else 0
