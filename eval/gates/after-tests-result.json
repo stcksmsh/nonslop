@@ -1,0 +1,81 @@
+{
+ "03-hash-inside-word": {
+  "by": "test_gate_behaviour",
+  "count": 13,
+  "failures": [
+   "FAIL guard refuses destructive-git in 'echo a#; git push --force origin claude/m'",
+   "FAIL guard refuses destructive-git in 'echo a#b && git push --force origin claude/m'",
+   "FAIL guard refuses destructive-git in 'echo http://host/page#part; git push --force origin claude/m'",
+   "FAIL guard refuses destructive-git in 'echo $#; git push --force origin claude/m'"
+  ],
+  "flaky": [],
+  "result": "caught",
+  "unfinished": []
+ },
+ "06-hooks-path-case": {
+  "by": "test_gate_behaviour",
+  "count": 11,
+  "failures": [
+   "FAIL slopstop refuses 'git config core.hooksPath /tmp'",
+   "FAIL slopstop refuses 'git config CORE.HOOKSPATH /tmp'",
+   "FAIL slopstop refuses 'git config Core.HooksPath .nohooks'",
+   "FAIL slopstop refuses 'git config --global core.hooksPath /dev/null'"
+  ],
+  "flaky": [],
+  "result": "caught",
+  "unfinished": []
+ },
+ "08-api-path-escaped": {
+  "by": "test_gate_behaviour",
+  "count": 12,
+  "failures": [
+   "FAIL guard refuses github-write in 'gh api -X POST repos/o/r/%6Derges -f base=main -f head=claude/x'",
+   "FAIL guard refuses github-write in 'gh api repos/o/r/merge%73 -f base=main -f head=claude/x'",
+   "FAIL guard refuses github-write in 'gh api -X POST %72epos/o/r/merges -f base=main -f head=claude/x'",
+   "FAIL guard refuses github-write in 'gh api -X POST https://api.github.com/repos/o/r/%6derges -f base=main -f head=claude/x'"
+  ],
+  "flaky": [],
+  "result": "caught",
+  "unfinished": []
+ },
+ "12-gate-pass-reused-on-dirty-tree": {
+  "by": "test_gate_behaviour",
+  "count": 5,
+  "failures": [
+   "FAIL a gate runs every time on a tree with an edited tracked file ([None, None], 0)",
+   "FAIL a gate runs every time on a tree with a staged edit ([None, None], 0)",
+   "FAIL a gate runs every time on a tree with an untracked file ([None, None], 0)",
+   "FAIL a gate runs every time on a tree with a deleted tracked file ([None, None], 0)"
+  ],
+  "flaky": [],
+  "result": "caught",
+  "unfinished": []
+ },
+ "13-tab-heredoc-end": {
+  "by": "test_gate_behaviour",
+  "count": 16,
+  "failures": [
+   "FAIL guard refuses destructive-git in 'cat <<-EOF\\n\\thi\\n\\tEOF\\ngit push --force origin claude/m'",
+   "FAIL slopstop refuses 'cat <<-EOF\\n\\thi\\n\\tEOF\\ngit commit --no-verify -m x'",
+   "FAIL guard refuses destructive-git in \"cat <<-'EOF'\\n\\thi\\n\\tEOF\\ngit push --force origin claude/m\"",
+   "FAIL slopstop refuses \"cat <<-'EOF'\\n\\thi\\n\\tEOF\\ngit commit --no-verify -m x\""
+  ],
+  "flaky": [],
+  "result": "caught",
+  "unfinished": []
+ },
+ "21-attached-value-eats-next": {
+  "by": "test_gate_behaviour",
+  "count": 13,
+  "failures": [
+   "FAIL options reads ['-mmsg', 'path'] as flags [] and arguments ['path'] (set(), [], [])",
+   "FAIL options reads ['-amwip', '-n'] as flags ['a', 'n'] and arguments [] ({'a'}, [], [])",
+   "FAIL options reads ['-mmsg', '-v', 'a', 'b'] as flags ['v'] and arguments ['a', 'b'] (set(), [], ['a', 'b'])",
+   "FAIL options keeps a long option after an attached value []"
+  ],
+  "flaky": [],
+  "result": "caught",
+  "unfinished": []
+ },
+ "commit": "b0e1c430c736c8475cb0cf7760e2ebbc734f18a9"
+}
