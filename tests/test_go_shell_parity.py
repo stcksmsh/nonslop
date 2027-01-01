@@ -18,6 +18,7 @@ import sys
 import unicodedata
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 from harness import PLUGIN, ROOT, run
 
@@ -304,7 +305,7 @@ def python_commands(command: str) -> dict:
         used=[SH.used_again(target, s, simples, math.inf) for s in simples[:USED_AGAIN] for target in [*s.writes, *s.argv][:USED_AGAIN]])
 
 
-def python_calls(simple: object) -> list:
+def python_calls(simple: Any) -> list:
     git, script = SH.git_call(simple), SH.shell_body(simple)
     calls = [git and [word(git.sub), [*map(word, git.args)], [*map(encoded, git.config)], word(git.directory or "")],
              None if script is None else word(script)]
@@ -321,11 +322,11 @@ def without_config(result: dict) -> dict:
 
 # The accepted differences: why, a command that still shows it, and whether the results of a command differ only so.
 KNOWN = [
-    ("the key of `git -c` is lowercased letter by letter in Go, and by Python's rules for a whole text in Python: git"
-     " knows no key with such a letter", "git -c \u0130=1 a",
+    (("the key of `git -c` is lowercased letter by letter in Go, and by Python's rules for a whole text in Python: git"
+      " knows no key with such a letter"), "git -c \u0130=1 a",
      lambda command, go, python: not command.isascii() and without_config(go) == without_config(python)),
-    ("a glob with a range from a higher to a lower character matches any character in Go, so that a file counts as used"
-     " again and its text is read: Go reads more", "a >x; b [z-y]",
+    (("a glob with a range from a higher to a lower character matches any character in Go, so that a file counts as used"
+      " again and its text is read: Go reads more"), "a >x; b [z-y]",
      lambda command, go, python: any(low > high for low, high in re.findall(r"(?=\[[^]]*?(.)-(.))", command))
      and ("error" in go or "error" not in python and all(len(go.get(k, [])) >= len(python.get(k, [])) for k in ("simples", "scripts"))
           and all(g or not p for g, p in zip(go.get("used", []), python.get("used", []))))),
