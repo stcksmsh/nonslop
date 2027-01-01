@@ -107,13 +107,35 @@ EDGES = {
     "git with config": "git -c A.B=C -cD.E=F=G -c H -c=I -c A=B J -c K", "git without a subcommand": "git; git -C a; git -C; git --git-dir b; git --bare",
     "git with options": "git --git-dir x --work-tree=y --bare -p z", "options of every kind": "a -bc -e f -ge -hei j --message k --mes l --m=n --message=o -- -p --q",
     "an option of one dash": "a - -- -", "non-ASCII options": "a -é\ud800b --é=f -@x", "an option value at the end": "a -xe; a --message",
-    "abbreviated long options": "a --fo --forc --force --forced --f --del --rec --", "globs for a file": "".join(
-        f"cat >ab-c.sh; b {glob};" for glob in ("*", "a*", "*?", "[a]*", "[!a]*", "[a-c]b*", "[]a]*", "[!]a]*", "[a", "ab[-]c.*", "ab[+--]c.sh", "a**h", "*.[st]h",
-                                             "x/*.sh", "x,ab*", "[[]", "*a", "b*", "ab?c.sh?", "[]", "[!]", "a[b-]-c.sh", "*[h", "*-*-*")),
-    "globs for an odd file": "a >\ud800é; b ??; b [\ud800]?; b ?[à-ê]; b [!é]é", "files by their directories": "".join(
-        f"a >{target}; b {word};" for target in ("x/y", "./x/../y", "//x/y", "///x/y", "/y", "../y", "/", ".", "''", "x/", "..")
-        for word in ("x", "./x", "//x", "/x", "/", "..", ".", "''", "-", "x/y/z", "./")),
+    "abbreviated long options": "a --fo --forc --force --forced --f --del --rec --",
     "busybox": "busybox sh -c a; busybox", "path before a program": "/bin/bash -xc 'a'; /; a/",
+}
+# one command for each pair: one word that may be the file is enough for it to count as used again
+EDGES |= {f"the glob {glob} for a file": f"cat >ab-c.sh; b {glob}" for glob in (
+    "*", "a*", "*?", "[a]*", "[!a]*", "[a-c]b*", "[]a]*", "[!]a]*", "[a", "ab[-]c.*", "ab[+--]c.sh", "a**h", "*.[st]h", "x/*.sh",
+    "x,ab*", "[[]", "*a", "b*", "ab?c.sh?", "[]", "[!]", "a[b-]-c.sh", "*[h", "*-*-*", "[a-a]*", "[b-c]*", "ab-[a-b].sh")}
+EDGES |= {f"the glob {glob!a} for an odd file": f"a >\ud800é; b {glob}" for glob in ("??", "[\ud800]?", "?[à-ê]", "?[à-é]", "[!é]é", "???")}
+EDGES |= {f"{target} by {word}": f"a >{target}; b {word}"
+          for target in ("x/y", "-/x", "./x/../y", "//x/y", "///x/y", "/y", "../y", "/", ".", "''", "x/", "..")
+          for word in ("x", "./x", "//x", "/x", "/", "..", ".", "''", "-", "x/y/z", "./", "y", "/y", "//y")}
+EDGES |= {f"{first} beside {second}": f"{first}; {second}" for first, second in (
+    ("npx a$(b)", "npx a"), ("npx a", "npx a >x"), ("npx a", "npx a <x"), ("A=1 npx a", "A=2 npx a"), ("A=1 npx a", "B=1 npx a"),
+    ("A=1 B=2 npx a", "B=2 A=1 npx a"), ("cat >aXbYb", "b *a*b"), ("a >b-", "b [a-]?"), ("git -C a -C $(b)x c", "git -C $(b)x -C a c"))}
+EDGES |= {f"substitutions {depth} deep in a script of a runner": f"npx sh -c '{'<$(' * depth}a >b{')' * depth}'" for depth in range(3, 8)}
+EDGES |= {f"text beside {command}": f"{command} <<'E'\nrm a\nE" for command in (
+    "a | busybox sh; cat", "sh - a; cat", "sh -c a -; cat", "/usr/bin/xargs sh a; cat", "sh a; sudo -u /bin/sh cat")}
+EDGES |= {f"a heredoc for a file by the glob {part}": f"sh a; cat >x.sh <<'E'; b \"k{part}\"\nrm a\nE"
+          for part in (" x*", "/x*", "=x*", ":x*", ",x*", "'x*'")}
+EDGES |= {f"the long option {option}": f"a {option}" for option in (
+    "--f", "--fo", "--forced", "--re", "--rec", "--de", "--del", "--dele", "--al", "--all", "--")}
+EDGES |= {
+    "a heredoc for a file by a glob after =": "sh a; cat >x.sh <<'E'; b k=*.sh\nrm a\nE", "a heredoc for a file named as an option": "sh a; cat >-x <<'E'; b -x\nrm a\nE",
+    "a heredoc's text for a shell too": "cat <<'E'; sh <<'F'\nrm a\nE\nrm a\nF", "a quoted backtick in a delimiter": 'a <<"E`"\n$(b)\nE`\n$(c)',
+    "a quoted backslash in a delimiter": 'a <<"E\\F"\n$(b)\nE\\F\n$(c)\nEF\n$(d)', "an escaped star as the delimiter": "a <<\\*\n$(b)\n*\n$(c)",
+    "a heredoc for a file by a glob in double quotes": "sh a; cat >x.sh <<'E'; b 'k\"x*\"'\nrm a\nE", "a heredoc beside one for a shell": "sh <<'F'; cat <<'E'\nrm b\nF\nrm a\nE",
+    "two double dashes of a runner": "npx -- -- a", "an option after a runner's double dash": "npx -- -z a", "git with a config joined to its option": "git -cA push",
+    "a heredoc in the word after a quoted <<": "a 'x <<'y<<E'z'\n$(b)\nEz\n$(c)",
+    "an escaped surrogate as the delimiter": "a <<\\\ud800\n$(b)\n\ud800\n$(c)",
 }
 ODD = ["\0", "\x01", "\x0b", "\x0c", "\r", "\x1b", "\x1c", "\x1f", "\x7f", "\x85", "\u00a0", "\u1680", "\u2003", "\u200b",
        "\u2028", "\u3000", "\ufeff", "é", "ß", "²", "½", "٣", "①", "一", "𝟙", "😀", "e\u0301", "\ud800", "\udc80", "\ufffd",
@@ -316,18 +338,27 @@ def python_calls(simple: Any) -> list:
     return calls
 
 
-def without_config(result: dict) -> dict:
-    return result | {"calls": [[git and [*git[:2], *git[3:]], *rest] for git, *rest in result.get("calls", [])]}
+def same_but_key_case(go: dict, python: dict) -> bool:
+    """Whether the two results differ only in how a whole text is lowercased in the key of a `git -c`."""
+    def without_case(result: dict) -> dict:
+        calls = [[git and [*git[:2], [known(entry) for entry in git[2]], *git[3:]], *rest] for git, *rest in result.get("calls", [])]
+        return result | {"calls": calls}
+
+    def known(entry: str) -> tuple[str, str]:
+        key, _, value = base64.b64decode(entry).decode("utf-8", "surrogatepass").partition("=")
+        return key.replace("i\u0307", "i").replace("ς", "σ"), value
+
+    return without_case(go) == without_case(python)
 
 
 # The accepted differences: why, a command that still shows it, and whether the results of a command differ only so.
 KNOWN = [
     (("the key of `git -c` is lowercased letter by letter in Go, and by Python's rules for a whole text in Python: git"
       " knows no key with such a letter"), "git -c \u0130=1 a",
-     lambda command, go, python: not command.isascii() and without_config(go) == without_config(python)),
+     lambda command, go, python: same_but_key_case(go, python)),
     (("a glob with a range from a higher to a lower character matches any character in Go, so that a file counts as used"
       " again and its text is read: Go reads more"), "a >x; b [z-y]",
-     lambda command, go, python: any(low > high for low, high in re.findall(r"(?=\[[^]]*?(.)-(.))", command))
+     lambda command, go, python: any(low > high for low, high in re.findall(r"(?=\[[^]]*?(.)-([^]]))", command))
      and ("error" in go or "error" not in python and all(len(go.get(k, [])) >= len(python.get(k, [])) for k in ("simples", "scripts"))
           and all(g or not p for g, p in zip(go.get("used", []), python.get("used", []))))),
 ]

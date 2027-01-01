@@ -421,32 +421,32 @@ func mayName(word Word, path, name string, deadline time.Time) (bool, error) {
 // names no shell, and no file that command names is used again.
 func scriptsFed(docs []Heredoc, simples []*Simple, deadline time.Time) ([]string, error) {
 	shell, waits := false, false
-	given := map[string][]*Simple{}
 	for _, simple := range simples {
 		if simple.runsStdin() {
 			shell = true
 			waits = waits || simple.waitsForScript()
 		}
-		for _, body := range simple.Heredocs {
-			given[body] = append(given[body], simple)
-		}
 	}
 	if !shell {
 		return nil, nil
 	}
+	isText := map[string]bool{} // for each body, whether every command given it takes it as text
+	for _, simple := range simples {
+		if waits || len(simple.Heredocs) == 0 {
+			continue
+		}
+		takes, err := simple.takesText(simples, deadline)
+		if err != nil {
+			return nil, err
+		}
+		for _, body := range simple.Heredocs {
+			before, given := isText[body]
+			isText[body] = takes && (before || !given)
+		}
+	}
 	var fed []string
 	for _, doc := range docs {
-		text := !waits && len(given[doc.Body]) > 0
-		for _, simple := range given[doc.Body] {
-			if !text {
-				break
-			}
-			var err error
-			if text, err = simple.takesText(simples, deadline); err != nil {
-				return nil, err
-			}
-		}
-		if !text {
+		if !isText[doc.Body] {
 			fed = append(fed, doc.Body)
 		}
 	}
@@ -455,6 +455,9 @@ func scriptsFed(docs []Heredoc, simples []*Simple, deadline time.Time) ([]string
 
 // takesText reports whether a heredoc given to s is never run.
 func (s *Simple) takesText(simples []*Simple, deadline time.Time) (bool, error) {
+	if expired(deadline) {
+		return false, ErrOutOfTime
+	}
 	namesShell := func(w Word) bool { return IsShell(baseName(w.Text)) }
 	if s.Prog() == "" || s.runsStdin() || slices.ContainsFunc(s.Argv, namesShell) || slices.ContainsFunc(s.Prefix, namesShell) {
 		return false, nil

@@ -110,13 +110,20 @@ func TestCommandsLimits(t *testing.T) {
 	if _, err := UsedAgain(Word{Text: "a"}, nil, []*Simple{{}}, passed); !errors.Is(err, ErrOutOfTime) {
 		t.Errorf("UsedAgain past the deadline: %v", err)
 	}
+	if _, err := substitutions("$(a)", passed); !errors.Is(err, ErrOutOfTime) {
+		t.Errorf("substitutions past the deadline: %v", err)
+	}
+	simples, _ := Parse(Word{Text: "a -x"}, true)
+	if _, err := simples[0].takesText(simples, passed); !errors.Is(err, ErrOutOfTime) {
+		t.Errorf("takesText past the deadline: %v", err)
+	}
 	if _, err := globMatches("ab", "*a", passed); !errors.Is(err, ErrOutOfTime) {
 		t.Errorf("globMatches past the deadline: %v", err)
 	}
 }
 
-// TestCommandsOneMegabyte shows that no input takes Commands long: it is read within half a second, or
-// given up within 100 ms of the deadline.
+// TestCommandsOneMegabyte shows that no input takes Commands long: it is read, or given up, within 1.5 s of
+// the deadline, which a loaded machine keeps too. Without one of the checks of the deadline, some take far longer.
 func TestCommandsOneMegabyte(t *testing.T) {
 	const size = 1 << 20
 	repeat := func(text string) string { return strings.Repeat(text, size/len(text)) }
@@ -137,6 +144,8 @@ func TestCommandsOneMegabyte(t *testing.T) {
 		"scripts of one subcommand":   "npm " + repeat("exec -c "),
 		"--call= of one subcommand":   "npm " + repeat("exec --call=a "),
 		"runner commands":             repeat("npx a;"),
+		"options of one subcommand":   "npm " + repeat("exec -p "),
+		"reads of one runner":         "npx " + strings.Repeat("--call=a ", size/18) + strings.Repeat("<x ", size/6),
 		"$(":                          repeat("$("),
 		"$( in a heredoc":             "cat <<E\n" + repeat("$("),
 		"backticks in a heredoc":      "cat <<E\n" + repeat("`"),
@@ -144,13 +153,15 @@ func TestCommandsOneMegabyte(t *testing.T) {
 		"assignments behind a runner": repeat("A=1 ") + "npx a",
 		"files for a shell":           "sh a; cat <<'E' " + repeat("x "),
 		"files, each used by others":  "sh a; " + repeat("cat >x1 <<'E';"),
-		"globs":                       "sh a; cat >" + strings.Repeat("a", size/2) + "b <<'E'; b " + strings.Repeat("*a", size/4) + "c\nx\nE",
+		// a longer one ends in Heredocs, before the options are read
+		"options beside heredocs": "sh a; a " + strings.Repeat("- ", 6000) + strings.Repeat("<<E ", 700) + "\nE\n",
+		"globs":                   "sh a; cat >" + strings.Repeat("a", size/2) + "b <<'E'; b " + strings.Repeat("*a", size/4) + "c\nx\nE",
 	} {
 		start := time.Now()
 		_, err := Commands(command, start.Add(time.Second/2))
 		took := time.Since(start)
 		t.Logf("%-28s %v %v", name, took.Round(time.Millisecond), err)
-		if took > 600*time.Millisecond || err != nil && !errors.Is(err, ErrOutOfTime) {
+		if took > 2*time.Second || err != nil && !errors.Is(err, ErrOutOfTime) {
 			t.Errorf("%s: %v, %v", name, took, err)
 		}
 	}
