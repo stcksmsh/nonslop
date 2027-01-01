@@ -2,10 +2,11 @@ package shell
 
 import "strings"
 
-// token is a word, or an operator when op is set.
-type token struct {
+// Token is a word, or an operator when Op is set.
+type Token struct {
 	Word
-	op bool
+	Op bool
+	At int // where the first character of a word's Text stands in the command
 }
 
 // body is a heredoc's text with the index of the token after its `<<`.
@@ -26,18 +27,25 @@ type heredoc struct {
 type lexer struct {
 	text     string
 	outside  bool // the text itself came from a substitution, so each of its words did
-	tokens   []token
+	tokens   []Token
 	subs     []string
 	bodies   []body
 	word     []byte
+	wordAt   int // where the first byte of word stands in text
 	inWord   bool
 	expanded bool
 	heredocs []heredoc
 }
 
+// Lex splits command into tokens and the bodies of its command substitutions.
+func Lex(command string) (tokens []Token, subs []string) {
+	tokens, subs, _ = lex(Word{Text: command})
+	return tokens, subs
+}
+
 // lex splits command into tokens, the bodies of its command substitutions and the bodies of its
 // heredocs. It never fails: an unterminated quote runs to the end.
-func lex(command Word) (tokens []token, subs []string, bodies []body) {
+func lex(command Word) (tokens []Token, subs []string, bodies []body) {
 	l := lexer{text: command.Text, outside: command.Expanded, expanded: command.Expanded}
 	l.run()
 	return l.tokens, l.subs, l.bodies
@@ -63,13 +71,13 @@ func (l *lexer) run() {
 				continue
 			}
 			if i+1 < n {
-				l.word = append(l.word, text[i+1])
+				l.add(i+1, i+2)
 			}
 			l.inWord = true
 			i += 2
 		case c == '\'':
 			end := indexFrom(text, '\'', i+1)
-			l.word = append(l.word, text[i+1:end]...)
+			l.add(i+1, end)
 			l.inWord = true
 			i = end + 1
 		case c == '"':
@@ -83,7 +91,7 @@ func (l *lexer) run() {
 		default:
 			op := operatorAt(rest)
 			if op == "" {
-				l.word = append(l.word, c)
+				l.add(i, i+1)
 				l.inWord = true
 				i++
 				continue
@@ -102,17 +110,25 @@ func (l *lexer) run() {
 	l.flush()
 }
 
+// add appends text[from:to] to the word being read.
+func (l *lexer) add(from, to int) {
+	if len(l.word) == 0 {
+		l.wordAt = from
+	}
+	l.word = append(l.word, l.text[from:to]...)
+}
+
 // flush ends the word being read, if there is one.
 func (l *lexer) flush() {
 	if l.inWord {
-		l.tokens = append(l.tokens, token{Word: Word{string(l.word), l.expanded}})
+		l.tokens = append(l.tokens, Token{Word: Word{string(l.word), l.expanded}, At: l.wordAt})
 		l.word = l.word[:0]
 		l.inWord, l.expanded = false, l.outside
 	}
 }
 
 func (l *lexer) operator(op string) {
-	l.tokens = append(l.tokens, token{Word: Word{Text: op}, op: true})
+	l.tokens = append(l.tokens, Token{Word: Word{Text: op}, Op: true})
 }
 
 // substitution records the body of the substitution whose `(` stands at j and returns the index
@@ -140,14 +156,14 @@ func (l *lexer) doubleQuoted(i int) int {
 	for i < n && text[i] != '"' {
 		switch {
 		case text[i] == '\\' && i+1 < n:
-			l.word = append(l.word, text[i+1])
+			l.add(i+1, i+2)
 			i += 2
 		case strings.HasPrefix(text[i:], "$("):
 			i = l.substitution(i + 1)
 		case text[i] == '`':
 			i = l.backtick(i)
 		default:
-			l.word = append(l.word, text[i])
+			l.add(i, i+1)
 			i++
 		}
 	}
