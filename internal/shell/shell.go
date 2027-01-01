@@ -66,7 +66,12 @@ func (s *Simple) setEnv(name string, value Word) {
 // after those around them. keywords reads each command from behind the shell keywords in front of it.
 // It returns ErrOutOfTime for a script nested too deeply, rather than leave it unread.
 func Parse(command Word, keywords bool) ([]*Simple, error) {
-	return parse(command, 0, keywords, time.Now().Add(24*time.Hour)) // no deadline
+	return ParseBefore(command, keywords, time.Now().Add(24*time.Hour)) // no deadline
+}
+
+// ParseBefore is Parse with a deadline: past it, it returns ErrOutOfTime.
+func ParseBefore(command Word, keywords bool, deadline time.Time) ([]*Simple, error) {
+	return parse(command, 0, keywords, deadline)
 }
 
 func parse(command Word, depth int, keywords bool, deadline time.Time) ([]*Simple, error) {
@@ -89,7 +94,7 @@ func parse(command Word, depth int, keywords bool, deadline time.Time) ([]*Simpl
 			current.Heredocs = append(current.Heredocs, bodies[0].text)
 			bodies = bodies[1:]
 		}
-		if tok.op {
+		if tok.Op {
 			if IsSeparator(tok.Text) {
 				end()
 				pending = ""
