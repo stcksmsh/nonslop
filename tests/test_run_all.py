@@ -43,6 +43,9 @@ KILLED = ("import os, signal\nprint('pass  first thing')\nprint('FAIL  the broke
 GIVING_UP = "import sys\nprint('FAIL  the broken thing')\nsys.exit('gave up on the rest')\n"
 LONG_ERROR = "raise ValueError('what went wrong\\nand a long story\\nabout it')\n"
 BARE = "print('pass  first thing')\nprint('pass ')\nprint('ok ')\nraise KeyError('boom')\n"
+CHILD = ("import subprocess, sys\nsubprocess.run([sys.executable, '-c', 'raise OSError(1)'])\n"
+         "sys.exit('own reason')\n")
+GROUP = "raise ExceptionGroup('both broke', [ValueError(1)])\n"
 MANY = "".join(f"print('FAIL  case {number}')\n" for number in range(20)) + "raise SystemExit(1)\n"
 
 
@@ -86,6 +89,14 @@ def body(work: Path) -> None:
     code, lines = run_all(work, "long-error", test_a=LONG_ERROR)
     check("a message of several lines is named by the exception, not by its last line",
           code == 1 and lines[-1] == "FAIL  test_a.py: ValueError: what went wrong", (code, lines[-8:]))
+
+    code, lines = run_all(work, "child", test_a=CHILD)
+    check("a child's traceback is not taken for the file's own reason",
+          code == 1 and lines[-1] == "FAIL  test_a.py: own reason", (code, lines[-8:]))
+
+    code, lines = run_all(work, "group", test_a=GROUP)
+    check("an ExceptionGroup is named, not shown as a line of its frame",
+          code == 1 and lines[-1] == "FAIL  test_a.py: ExceptionGroup: both broke (1 sub-exception)", (code, lines[-8:]))
 
     code, lines = run_all(work, "bare", test_a=BARE)
     check("a bare pass or ok line does not lose the summary",
