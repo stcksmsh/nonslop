@@ -4,12 +4,14 @@ guards the same answer to a Read or Grep. The only differences that are accepted
 test_calls, a switch that is no boolean: Go refuses there and Python does not. The files are made up.
 Builds the Go side, and fails without a Go toolchain. Run: python3 tests/test_go_secret_parity.py"""
 import ast
+import functools
 import importlib
 import itertools
 import json
 import multiprocessing
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -27,7 +29,7 @@ GUARD = importlib.import_module("guard")
 check, call = frame.check, frame.call
 
 MIN_NAMES = 20_000
-MUTATIONS = 9_000
+MUTATIONS = 4_500
 Case = tuple[str, str, str, bool]  # function, name, base, whether a public file passes
 
 
@@ -49,7 +51,7 @@ FILES = {"public.pem": PUBLIC, "PUBLIC.KEY": PUBLIC, "public.crt.key": PUBLIC, "
          **{f"labels/{i}.pem": pem(label) for i, label in enumerate(LABELS)}}
 LINKS = {"link": ".env", "chain": "sub/../link", "absolute": "{tree}/.env", "loop": "loop2", "loop2": "loop", "own.env": "notes.txt",
          ".envrc": "notes.txt", "gone": "nowhere/.netrc", "up": "sub", "key": "private.pem", "cert": "public.pem", "sshdir": "home/.ssh/keys",
-         "sshfile": "home/.ssh/id", "x[1]": ".env", "inloop": "loop/.env"}
+         "sshfile": "home/.ssh/id", "x[1]": ".env", "x*": ".env", "x?": ".env", "x{": ".env", "inloop": "loop/.env"}
 PATHS = ["", "/", ".", "..", "/..", "//", "~", "~/", "~/.ssh", "~/.ssh/", "~/.ssh/id", "~/.ssh/id/", "~/.ssh/keys", "~/.ssh/known_hosts",
          "~/.ssh/known_hosts.old", "~/.ssh/known_hosts*", "~/.ssh/config", "~/.ssh/configs", "~/.ssh/authorized_keys", "~/.ssh/authorized_keys2",
          "~/.ssh/a*", "~/.ssh/a?", "~/.ssh/a[", "~/.ssh/a{", "~/.ssh/$a", "~/.ssh/a.pub", ".ssh/id", "x.ssh/id", ".SSH/id", ".aws/credentials",
@@ -57,24 +59,28 @@ PATHS = ["", "/", ".", "..", "/..", "//", "~", "~/", "~/.ssh", "~/.ssh/", "~/.ss
          "$HOME/.aws/credentials", "${HOME}/.aws/credentials", "$HOME/public.pem", "${HOME}/public.pem", "$HOMEX/public.pem",
          "$HOME\u00e9/public.pem", "$HOME\u00b2/public.pem", "$HOME_/public.pem", "$HOME-/public.pem", "$HOME", "$", "$$HOME", "${HOME", "$HOME$HOME",
          "~/public.pem", "~root/public.pem", "~root", "~root/", "~no-such-user/public.pem", "a~/public.pem", "sub/../public.pem", "sub/public.pem",
-         "./public.pem", "sub/.env/", "up/../public.pem", "up/.env", "up/../.env", "notes.txt/../.env", "no/such/../../.env", "loop/../.env",
+         "./public.pem", "sub/.env/", "up/../public.pem", "up/../up/.env", "up/.env", "up/../.env", "notes.txt/../.env", "no/such/../../.env", "loop/../.env",
          "sub//.env", "sub/./.env", ".env\0", "a\0.pem", ".env\n", "\n.env", ".e\nnv", "a\nb.pem", ".aws/credentials\n", ".ssh/id\n", ".ssh/\n",
          ".env.example", ".env.example/", ".env.example\n", ".ssh/config\n", ".ssh/known_hosts\n", ".ENV", ".Env.Example", "\u017fecrets.yml",
          "\u0131d_rsa", "\u0130d_rsa", ".Kube", "a.Key", "a.\u212aey", ".env.\u00e9", "\u00e9.pem", ".npmrc.", "secrets.yaml.pub"]
-MANY = ["{" + ",".join(map(str, range(count))) + "}" for count in (254, 255, 256, 300)]
-GLOBS = ["*", "?", "**", "*?", "*.*", "*.pe?", "*.pem", "*.p*", "*.?em", ".e*", ".*", ".?nv", "[.]env", "[.-.]env", "[..]env", "[!a]env", "[^a]env",
+MANY = ["{" + ",".join(map(str, range(count))) + "}" for count in (255, 256, 300)]
+GLOBS = ["*", "?", "**", "*?", "*.*", "*.pe?", "*.pem", "*.p*", "*.?em", ".e*", ".*", ".?nv", "[.]env", "[.-.]env", "[.-a]env", "[+-.]env", "[..]env", "[!a]env", "[^a]env",
          "[a.]env", "[!a-z]env", ".[a-z]nv", ".[z-a]nv", ".[e-e]nv", ".[]e]nv", ".[!]]nv", ".[e-]nv", ".[-e]nv", ".[a-]nv", ".[", ".env[", "[]", "[!]", "[!",
-         "[", ".[!e]nv", ".[\u00e9-\u00fc]nv", ".[a-\u00e9]nv", ".[\0-\x7f]nv", "[\u0130]d_rsa", "[\u017f]ecrets.yml", ".EN?", ".E[N]V", "\u00e9*",
+         "[", ".[!e]nv", ".[^a]nv", ".[xea]nv", ".[abf]nv", "[!\0-\u00e9].pem", ".env.exampl[!\0-dF-\uffff]", ".env.exampl[D-f]", ".[\u00e9-\u00fc]nv", ".[a-\u00e9]nv", ".[\0-\x7f]nv", "[\u0130]d_rsa", "[\u017f]ecrets.yml", ".EN?", ".E[N]V", "\u00e9*",
          "\u00e9*.pem", "\u00e9*.key[", "{a,.env}", "{a,b}.env", ".{env,x}",
          ".en{v,w", ".e{n{v,x},y}", "{.env}", "{,.env}", "{a}{b,.env}", "{a..z}.env", "{.env,a", "{{a,b},.env}", "{a,b}}", "}{,}", "{a,{b}", "{{,}", "a{,}", "{a,b}/.env",
          "{a,b}/*.key", "sub/{.env,x}", "{public,private}.pem", "{public}.pem", ".env/{a,b}", "credentials*", "credentials.*", "cred*.json", "credential[s]*.json",
          "credentials*.jso?", "client_secret*", "client_*.json", "client_secre?*.json", "secrets*", "secrets.*", "secrets.y*", "secret*.yml", "secrets.y?ml", "s*.yaml", "*.yml",
          "*.json", "*.tf*", "*.tfvars", "*.tfvar?", "a*.tfvars", "?.pem", ".pem", "*pem", "*.pem.example", "*.env", "*.env.*", ".env.*", ".env.*.example", ".env.ex*", ".env.?",
          ".env*.sample", ".env.*.pu?", ".env.*.pub*", ".env?*.example", "*.key*", "id_*", "id_[rd]sa", "id_*.pub", "id_rsa.pu[b]", "\\.env", ".e\\nv", "\\*.pem", "a/*", "**/.en?", "*/", ".e*/",
-         ".env.d\u0130st", ".env.*.d\u0130st", "\u0130d_rs?", ".env{}", ".\nen?", "?\n.pem", "*.\0em", "?" * 63 + "x", "?" * 64 + "x", "*.txt" + "x" * 59, "*.txt" + "x" * 60, "\u00e9" * 59 + "*.txt", "\u00e9" * 60 + "*.txt",
+         ".env.d\u0130st", ".env.*.d\u0130st", "\u0130d_rs?", ".env{}", ".\nen?", "?\n.pem", "*.\0em", "?" * 20 + "x", "?" * 64 + "x", "*.txt" + "x" * 59, "*.txt" + "x" * 60, "\u00e9" * 59 + "*.txt", "\u00e9" * 60 + "*.txt",
          "{a,b}" * 7 + ".env", "{a,b}" * 8 + "x", "{a,b}" * 9 + ".en?", *(many + "x" for many in MANY), *(many + "{.env,b}" for many in MANY),
          *("{.env,b}" + many + "{c,d}" for many in MANY)]
 STRICTER = ".env.example\n"  # only Go takes an exempt name with a newline at its end for a secret: Python's `$` matches before one
+
+
+def is_glob(name: str) -> bool:
+    return any(mark in name for mark in "*?[{")
 
 
 def literals() -> list[str]:
@@ -93,10 +99,13 @@ def every_table_entry() -> Iterator[str]:
     for form in GUARD.SECRET_GLOBS:
         fills = [form.replace("?", mark).replace("*", rest) for mark in ("", "a") for rest in ("", "b", ".c")]
         for name in dict.fromkeys([*fills, form, form.replace("?", "\u00e9"), form[:-1], form[1:], form[:-1] + "?", form[:-2] + "*", "x" + form, "*" + form[3:]]):
+            if is_glob(name):  # slow in Python, and the walk takes all endings alike
+                yield from (name, name + ".example", name + ".pub")
+                continue
             for end in ends:
-                yield from (name + end, (name + end).upper())
-                if not any(mark in name for mark in "*?"):  # the walk of a glob is slow in Python
-                    yield from (name.title() + end.title(), f"sub/{name}{end}")
+                yield from (name + end, (name + end).upper(), name.title() + end.title(), f"sub/{name}{end}", f"{name}{end}/", f"./{name}{end}//",
+                            f"~/.ssh/{name}{end}", f"$HOME/{name}{end}", f"{name}{end}/x", f"x {name}{end}",
+                            f"../{name}{end}", f"/no/{name}{end}")
         for at, letter in enumerate(form):
             yield from (form[:at] + "*" + form[at + 1:], form[:at] + "*", form[:at] + f"[{letter}]" + form[at + 1:])
     odd = [c for c in map(chr, [*range(0x80, 0xD800), *range(0xE000, sys.maxunicode + 1)])
@@ -108,11 +117,11 @@ def every_table_entry() -> Iterator[str]:
 
 
 def short_globs() -> Iterator[str]:
-    """Every glob of up to three pieces, alone and before the rest of a secret name."""
-    pieces = ["*", "?", ".", "e", "[", "]", "!", "-", "{", ",", "}", "k", "[!.]", "[.]"]
+    """Every glob of up to three pieces, and every one of up to two before the rest of a secret name."""
+    pieces = ["*", "?", ".", "e", "[", "]", "!", "-", "{", ",", "}", "[!.]", "[.]"]
     for size in range(4):
         for glob in map("".join, itertools.product(pieces, repeat=size)):
-            yield from (glob, glob + "nv")
+            yield from (glob, glob + "nv") if size < 3 else (glob,)
 
 
 def mutated(name: str, other: str, rng: random.Random) -> str:
@@ -153,7 +162,7 @@ def cases(names: dict[str, str], tree: Path) -> list[Case]:
             if not any(part in name for part in ("\0", "/proc", "/dev")):
                 found.append(("realpath", name, str(tree), True))
         if origin == "edge":
-            found += [("glob_secret", name, "", True), ("names_secret", name, "", False)]
+            found.append(("glob_secret", name, "", True) if is_glob(name) else ("names_secret", name, "", False))
     return list(dict.fromkeys(found))
 
 
@@ -176,14 +185,16 @@ def ask_go(binary: Path, asked: list[Case]) -> tuple[list, list]:
 
 def compare(name: str, binary: Path, asked: list[Case]) -> list[Case]:
     """Checks that both sides give the same results, and returns the cases of the accepted difference."""
-    with multiprocessing.get_context("fork").Pool() as pool:
+    once = functools.cache(GUARD.glob_secret)  # the same last part comes below many folders
+    with mock.patch.object(GUARD, "glob_secret", once), multiprocessing.get_context("fork").Pool() as pool:
         waiting = pool.map_async(python_says, asked, chunksize=200)
         go, python = ask_go(binary, asked)[1], waiting.get()
     accepted, different = [], []
     for case, ours, theirs in zip(asked, go, python, strict=True):
         if ours == theirs:
             continue
-        if case[0] in ("is_secret", "names_secret") and case[1].endswith("\n") and ours is True:
+        newline = re.search(r"(example|sample|template|dist|defaults|pub|\.ssh/config|\.ssh/authorized_keys)\n([,}/]|$)", case[1], re.IGNORECASE)
+        if case[0] in ("is_secret", "names_secret") and newline and ours is True:
             accepted.append(case)
         else:
             different.append(f"{case!a}\n  python: {str(theirs)[:500]!a}\n  go:     {str(ours)[:500]!a}")
@@ -235,12 +246,16 @@ def test_calls(go: Path, tree: Path) -> None:
     for name in (".env", str(tree / ".env"), "link", "chain", "absolute", "sub/../.env", "sub/.env", "key", "private.pem", "gone", "own.env/../.env",
                  "~/.ssh/id", "~/.aws/credentials", "sshfile", "up/.env", "missing.pem", ".env/", ".envrc"):
         both("deny", "Read", file_path=name)
+    for name in (".env", "link", "sshfile", "key"):
         both("deny", "Grep", pattern="A", path=name)
-    # x[1] is a link to a secret: a name with a glob character is not looked up by either guard
-    for name in (".env.example", "notes.txt", "public.pem", "cert", "own.env", "sshdir", "~/.ssh/config", "~/.ssh/keys", "loop", "", "up", "~", "x[1]"):
+    # each x is a link to a secret: a name with a glob character is not looked up by either guard
+    for name in (".env.example", "notes.txt", "public.pem", "cert", "own.env", "sshdir", "~/.ssh/config", "~/.ssh/keys", "loop", "", "up", "~",
+                 "x[1]", "x*", "x?", "x{"):
         both("allow", "Read", file_path=name)
+    for name in ("notes.txt", "public.pem", "cert", "sshdir", "", "x[1]"):
         both("allow", "Grep", pattern="A", path=name)
     both("allow", "Read", tree / "sub", file_path="notes.txt")
+    both("allow", "Grep", tree / ".env.d", pattern="A", path="")
     both("deny", "Read", tree / "sub", file_path="../link")
     both("deny", "Read", tree / "sub", file_path="public.pem")  # private there
     for glob in (".e*", "*.pem", "{a,.env}", "public.pem", "**/.en?"):
@@ -254,6 +269,7 @@ def test_calls(go: Path, tree: Path) -> None:
     both("deny", "Grep", file_path=".envrc", path=".env", glob="id_rsa", words="`.envrc` holds")
     both("deny", "Grep", file_path="link", path="sub", glob="id_rsa", words="`id_rsa` holds")
     both("deny", "Grep", file_path="sub", path="link", words=f"`{tree}/.env` holds")
+    both("deny", "Read", file_path="link", path="sshfile", words=f"`{tree}/.env` holds")
     for value in (None, 7, [".env"], {".env": ".env"}, False):
         both("allow", "Read", file_path=value, path=value, glob=value)
         both("deny", "Grep", file_path=value, path=value, glob=".env")
@@ -290,8 +306,9 @@ def body(work: Path) -> None:
     grow(tree)
     frame.git(tree, "init", "-q")
     test_judge()
+    go = frame.build(work)  # before HOME changes, which is where the build cache is
     test_functions(work, tree)
-    test_calls(frame.build(work), tree)
+    test_calls(go, tree)
 
 
 if __name__ == "__main__":

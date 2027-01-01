@@ -20,9 +20,6 @@ var Stems = map[string]int{"credentials*.json": 11, "client_secret*.json": 13, "
 // NamesSecret reports whether word can name a secret file once the shell expands its braces and globs. A last part
 // made only of `*` and `?` is the ordinary "every file" glob, not one aimed at a secret, and passes.
 func NamesSecret(word, base string, publicOK bool) bool {
-	if !strings.ContainsAny(word, globChars) {
-		return IsSecret(word, base, publicOK)
-	}
 	return slices.ContainsFunc(Braces(word), func(alternative string) bool {
 		name := lastPart(alternative)
 		if !strings.ContainsAny(name, globChars) {
@@ -95,27 +92,14 @@ type token struct {
 }
 
 func (t token) isDot() bool {
-	return !t.star && !t.negated && len(t.spans) == 1 && t.spans[0] == span{'.', '.'}
+	return len(t.spans) == 1 && t.spans[0] == span{'.', '.'} // or `[!.]`, which takes no dot anyway
 }
 
-// takes reports whether t, which is no star, takes symbol. other is in a span that holds more than known.
-func (t token) takes(symbol rune, known []rune) bool {
-	if symbol == other && t.negated {
-		return true
-	}
-	in := slices.ContainsFunc(t.spans, func(s span) bool {
-		if symbol != other {
-			return s.low <= symbol && symbol <= s.high
-		}
-		size := int(s.high-s.low) + 1
-		for _, c := range known {
-			if s.low <= c && c <= s.high {
-				size--
-			}
-		}
-		return size > 0
-	})
-	return in != t.negated
+// takes reports whether t, which is no star, takes symbol. A span never takes other: it takes its two ends, which are
+// walked as well and lead as far.
+func (t token) takes(symbol rune) bool {
+	in := func(s span) bool { return s.low <= symbol && symbol <= s.high }
+	return slices.ContainsFunc(t.spans, in) != t.negated
 }
 
 func tokens(pattern string) []token {
@@ -181,14 +165,14 @@ type state struct {
 type move struct{ from, to int }
 
 // moves returns each way the pattern can take symbol from place i: by a star, by what follows it, and so on.
-func moves(pattern []token, i int, symbol rune, known []rune) []move {
+func moves(pattern []token, i int, symbol rune) []move {
 	var found []move
 	for ; i < len(pattern); i++ {
 		if pattern[i].star {
 			found = append(found, move{i, i})
 			continue
 		}
-		if pattern[i].takes(symbol, known) {
+		if pattern[i].takes(symbol) {
 			found = append(found, move{i, i + 1})
 		}
 		break
@@ -211,23 +195,22 @@ func GlobSecret(pattern string) bool {
 	}
 	glob := tokens(pattern)
 	named := strings.Join(Forms, "") + strings.Join(ExemptEnds, "")
-	known := []rune(named + strings.ToUpper(named))
+	symbols := append([]rune(named+strings.ToUpper(named)), other)
 	for _, t := range glob {
 		for _, s := range t.spans {
-			known = append(known, s.low, s.high)
+			symbols = append(symbols, s.low, s.high)
 		}
 	}
-	slices.Sort(known)
-	known = slices.Compact(known)
-	return slices.ContainsFunc(Forms, func(form string) bool { return canName(glob, form, known) })
+	slices.Sort(symbols)
+	symbols = slices.Compact(symbols)
+	return slices.ContainsFunc(Forms, func(form string) bool { return canName(glob, form, symbols) })
 }
 
 // canName reports whether a name of this form that is not exempt matches the glob.
-func canName(glob []token, name string, known []rune) bool {
+func canName(glob []token, name string, symbols []rune) bool {
 	form, hasExtension := tokens(name), strings.HasPrefix(name, "?*")
 	// a `*` of the glob may take what the form has at place i
 	starMayTake := func(i int) bool { return i >= Stems[name] && !(hasExtension && i >= 2) }
-	symbols := append(slices.Clone(known), other)
 	todo := []state{{}}
 	seen := map[state]bool{}
 	for len(todo) > 0 {
@@ -238,15 +221,15 @@ func canName(glob []token, name string, known []rune) bool {
 		}
 		for _, symbol := range symbols {
 			lower := symbol
-			if symbol != other && symbol != 'İ' { // as an i it would make a secret name end in `.dist`
+			if symbol != 'İ' { // as an i it would make a secret name end in `.dist`
 				lower = unicode.ToLower(symbol)
 			}
-			inForm := moves(form, at.form, lower, known)
+			inForm := moves(form, at.form, lower)
 			if inForm == nil {
 				continue
 			}
 			tail := exemptTail(at.tail + string(lower))
-			for _, g := range moves(glob, at.glob, symbol, known) {
+			for _, g := range moves(glob, at.glob, symbol) {
 				if !at.begun && symbol == '.' && !(g.from == 0 && glob[0].isDot()) {
 					continue
 				}

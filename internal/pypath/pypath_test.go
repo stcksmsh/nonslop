@@ -21,7 +21,7 @@ func TestReal(t *testing.T) {
 		}
 	}
 	for path, want := range map[string]string{
-		"/link": "/sub/target", "/chain": "/sub/target", "/absolute": "/sub/target", "/up/": "/sub", "/up/../x": "/x",
+		"/link": "/sub/target", "/chain": "/sub/target", "/absolute": "/sub/target", "/up/": "/sub", "/up/../x": "/x", "/up/../up/x": "/sub/x",
 		"/no/such/../file": "/no/file", "/loop": "/loop", "//sub/./x": "/sub/x",
 	} {
 		if got, err := Real(root + path); err != nil || got != root+want {

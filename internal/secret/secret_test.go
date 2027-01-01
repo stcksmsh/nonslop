@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -32,11 +33,14 @@ func TestIsSecret(t *testing.T) {
 	base := grow(t, map[string]string{"public.pem": public, "private.pem": private, "both.pem": public + private,
 		"large.pem": public + strings.Repeat("x", maxPEM), "folder.pem/x": "", ".ssh/id": "", ".ssh/keys/id": ""})
 	t.Setenv("HOME", base)
+	if err := syscall.Mkfifo(base+"/pipe.pem", 0o600); err != nil { // reading it would hang
+		t.Fatal(err)
+	}
 	for name, want := range map[string]bool{
 		"": false, "notes.txt": false, ".env": true, ".ENV": true, ".env.local": true, ".env.": false, ".env.example": false,
 		".env/": true, "sub/.env": true, "ſecrets.yml": true, "a.tfvars": true, ".tfvars": false,
 		"public.pem": false, "$HOME/public.pem": false, "private.pem": true, "both.pem": true, "large.pem": true,
-		"missing.pem": true, "folder.pem": true, "x.pem.pub": false,
+		"missing.pem": true, "folder.pem": true, "pipe.pem": true, "x.pem.pub": false,
 		"~/.ssh/id": true, ".ssh/keys": false, ".ssh/known_hosts": false, ".ssh/config": false, ".ssh/authorized_keys": false,
 		".ssh/": false, ".ssh/i*": false, "x.ssh/id": false, "$HOME/.aws/credentials": true, ".aws/config": false,
 	} {
