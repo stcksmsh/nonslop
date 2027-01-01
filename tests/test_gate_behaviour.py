@@ -2,6 +2,7 @@
 the spellings of `core.hooksPath`, percent-encoded `gh api` paths, which trees may reuse a gate pass, where a
 `<<-` heredoc ends, and what an option with its value attached consumes. Run: python3 tests/test_gate_behaviour.py
 """
+import importlib
 import sys
 import time
 from pathlib import Path
@@ -11,9 +12,9 @@ from harness import PLUGIN, run
 from test_hooks import check, git, make_repo
 
 sys.path[:0] = [str(PLUGIN / "scripts"), str(PLUGIN / "tools" / "slopstop")]
-import gates
-import guard
-import slop
+gates = importlib.import_module("gates")
+guard = importlib.import_module("guard")
+slop = importlib.import_module("slop")
 
 SH = guard.SH
 PUSH = "git push --force origin claude/m"
