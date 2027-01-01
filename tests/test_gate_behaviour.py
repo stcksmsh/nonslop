@@ -1,8 +1,9 @@
 """Gate behaviour that bugs planted in the gate code showed untested (eval/gates/): where a `#` starts a comment,
-the spellings of `core.hooksPath`, percent-encoded `gh api` paths, which trees may reuse a gate pass, where a
+the spellings of `core.hooksPath` and of taking it out again, percent-encoded `gh api` paths, which trees may reuse a gate pass, where a
 `<<-` heredoc ends, and what an option with its value attached consumes. Run: python3 tests/test_gate_behaviour.py
 """
 import importlib
+import os
 import sys
 import time
 from pathlib import Path
@@ -80,6 +81,79 @@ def test_hooks_path(repo: Path) -> None:
     for command in ("git config --get core.hooksPath", "git config core.hooksPath", "git config user.name core",
                     "git config core.autocrlf false", "git config --list"):
         slop_allows(repo, command)
+
+
+def test_hooks_path_one_step(repo: Path) -> None:
+    """core.hooksPath set from a variable, unset, or lost with its section: the guard and slopstop both refuse."""
+    for command in ("git --config-env=core.hooksPath=V commit -m x", "git --config-env core.hooksPath=V commit -m x",
+                    "git --config-env=CORE.HOOKSPATH=V commit -m x", "git --config-env Core.HooksPath=V commit -m x",
+                    "git -C . --config-env=core.hooksPath=V commit -m x",
+                    "git --config-env=user.name=N --config-env=core.hooksPath=V commit -m x",
+                    "git config --unset core.hooksPath", "git config --unset-all core.hooksPath",
+                    "git config unset core.hooksPath", "git config unset --all core.hooksPath",
+                    "git config --unset CORE.HOOKSPATH", "git config --global --unset core.hooksPath",
+                    "git config --file .git/config --unset core.hooksPath", "git -C . config --unset core.hooksPath",
+                    "git config --remove-section core", "git config --remove-section CORE",
+                    "git config --local --remove-section core", "git config remove-section core",
+                    "git config --rename-section core x", "git config rename-section core x",
+                    "git status && git config --unset core.hooksPath", "bash -c 'git config --unset core.hooksPath'"):
+        guard_refuses(repo, command, "destructive-git")
+        guard_refuses(repo, command, "destructive-git", agent="a1")
+        slop_refuses(repo, command)
+    for command in ("git config --get core.hooksPath", "git config get core.hooksPath", "git config core.hooksPath",
+                    "git config --get-all core.hooksPath", "git config --list", "git config --unset user.name",
+                    "git config --unset-all user.name", "git config unset user.name", "git config --unset core.autocrlf",
+                    "git config --unset user.name core.hooksPath", "git config --remove-section alias",
+                    "git config remove-section alias", "git config --remove-section core.x",
+                    "git config --rename-section alias core", "git config user.name core",
+                    "git --config-env=user.name=N commit -m x", "git --config-env user.name=N commit -m x",
+                    "git --config-env=user.name=core.hooksPath commit -m x",
+                    "git commit -m '--config-env=core.hooksPath=V'", "git log --grep core.hooksPath"):
+        guard_allows(repo, command)
+        guard_allows(repo, command, agent="a1")
+        slop_allows(repo, command)
+
+
+def test_encoded_merge_path(repo: Path, work: Path) -> None:
+    """An encoded path to the merge API gets the merge guard's verdict on the plain one."""
+    put = "gh api -X PUT "
+    plain = put + "repos/o/r/pulls/3/merge"
+    encoded = [put + path for path in (
+        "repos/o/r/pulls/3/%6Derge", "repos/o/r/pulls/3/%6derge", "repos/o/r/pulls/3/merg%65",
+        "repos/o/r/%70ulls/3/merge", "repos/o/r/pulls%2F3%2Fmerge", "repos/o/r/pulls%2f3%2fmerge",
+        "repos/o/r/pull%73/3/merge", "repos/o/r/pulls/%33/merge", "%72epos/o/r/pulls/3/merge",
+        "https://api.github.com/repos/o/r/pulls/3/%6Derge", "repos/o/r/pulls/3/%6Derge?x=%20")]
+    encoded.append("gh api repos/o/r/pulls/3/%6Derge -X PUT")
+    encoded.append(put + "-f note=repos/x/y/pulls/9/merge repos/o/r/pulls/3/%6Derge")
+    offline = work / "no-gh"
+    offline.mkdir()
+    (offline / "gh").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    (offline / "gh").chmod(0o755)
+    path = os.environ["PATH"]
+    os.environ["PATH"] = f"{offline}{os.pathsep}{path}"
+    try:
+        for agent in ("", "a1"):
+            expected = guard_hit(repo, plain, agent)
+            guard_refuses(repo, plain, "merge-guard", agent)
+            for command in encoded:
+                hit = guard_hit(repo, command, agent)
+                check(f"{command!r} is judged like the plain path{' from a subagent' if agent else ''}", hit == expected, hit)
+        for command in (plain, *encoded):
+            call = SH.parse(command)[0]
+            named = guard.Guard.merged_pr(call), guard.Guard.merged_repo(call)
+            check(f"the merge guard reads pull request and repository from {command!r}", named == ("3", "o/r"), named)
+    finally:
+        os.environ["PATH"] = path
+    # decoded once, as GitHub does: what is left is no merge path
+    twice = put + "repos/o/r/pulls/3/%256Derge"
+    guard_allows(repo, twice)
+    guard_refuses(repo, twice, "github-write", agent="a1")
+    guard_allows(repo, put + "repos/o/r/pulls/3/update-branch")
+    for command in ("gh api repos/o/r/pulls/3", "gh api 'repos/o/r/contents/a?ref=x%20y'",
+                    "gh api 'repos/o/r/issues?q=%2Fpulls%2F3%2Fmerge'",
+                    "gh api repos/o/r/issues/1/comments -f body='see /pulls/3/%6Derge'"):
+        guard_allows(repo, command)
+        guard_allows(repo, command, agent="a1")
 
 
 def test_encoded_api_path(repo: Path) -> None:
@@ -285,9 +359,10 @@ def test_only_passes_are_reused(repo: Path, work: Path) -> None:
 def body(work: Path) -> None:
     started = time.monotonic()
     repo = make_repo(work)
-    for test in (test_hash_inside_word, test_hooks_path, test_encoded_api_path, test_tab_heredoc, test_attached_value,
-                 test_long_attached_value, test_comment_end, test_hash_after_substitution, test_attached_api_value):
+    for test in (test_hash_inside_word, test_hooks_path, test_hooks_path_one_step, test_encoded_api_path, test_tab_heredoc,
+                 test_attached_value, test_long_attached_value, test_comment_end, test_hash_after_substitution, test_attached_api_value):
         test(repo)
+    test_encoded_merge_path(repo, work)
     test_dirty_tree_reruns_gate(repo, work)
     test_only_passes_are_reused(repo, work)
     check("the file ran in under 20 seconds", time.monotonic() - started < 20)

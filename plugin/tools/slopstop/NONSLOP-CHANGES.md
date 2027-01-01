@@ -670,3 +670,13 @@ Not about commands:
 
 `selftest.py`: `marker_checks`, and more commands that the hook denies or allows. nonslop's
 `tests/test_slop_false_refusals.py` has each harmless form beside the dangerous ones that stay refused.
+
+## 2027-01-01: core.hooksPath by `--config-env`, and taking it out
+
+`slop.py`:
+
+- `hooks_path_reason` holds the `core.hooksPath` checks that were in `bypass_reason`, so that nonslop's guard can make
+  the same ones. It also looks for the key in `git --config-env=core.hooksPath=VAR` (one word or two), for
+  `git config --unset`, `--unset-all` and `unset` of it, and for `--remove-section` or `--rename-section` of `core`,
+  which take it along. Reading the key, and unsetting or removing anything else, pass as before.
+- `config_keys` lists the keys that `-c` and `--config-env` set; nonslop's guard had this reader and now uses this one.
