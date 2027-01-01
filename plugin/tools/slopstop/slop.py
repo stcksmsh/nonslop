@@ -2765,6 +2765,36 @@ def only_checks(c, g, cmd: str, SH) -> bool:
     return (not modes.isdisjoint(leading) and all(re.fullmatch(plain, a) for a in leading)
             and not any(a.startswith("-") for a in files))
 
+def config_keys(c, g) -> list[str]:
+    """The config keys (lowercased) a git call sets for itself: `-c key=value` and `--config-env=key=VAR`, whose
+    value may be the next word."""
+    keys = [setting.partition("=")[0] for setting in g.config]
+    own = c.argv[1:len(c.argv) - len(g.args) - 1]
+    for i, arg in enumerate(own):
+        if arg.startswith("--config-env"):
+            value = arg.partition("=")[2] if "=" in arg else (own[i + 1] if i + 1 < len(own) else "")
+            keys.append(value.partition("=")[0].lower())
+    return keys
+
+def hooks_path_reason(c, g, SH) -> str | None:
+    """Why this git call would set core.hooksPath, or take it out of a config file, if it would."""
+    if any(k.startswith("core.hookspath") for k in config_keys(c, g)):
+        return "`core.hooksPath` set with `-c` or `--config-env` moves git away from its hooks"
+    if g.sub != "config":
+        return None
+    keys = [a for a in g.args if a.lower().startswith("core.hookspath")]
+    if keys and "--get" not in g.args and g.args[-1] != keys[0]:
+        return "`git config core.hooksPath` moves git away from its hooks"
+    _, longs, words = SH.options(g.args, "f", ("--file", "--blob", "--type", "--value", "--comment"))
+    if words and words[0] in ("unset", "remove-section", "rename-section"):
+        longs, words = [f"--{words[0]}"], words[1:]
+    name = words[0].lower() if words else ""
+    if name.startswith("core.hookspath") and SH.has_long(longs, "--unset-all", 4):
+        return "unsetting `core.hooksPath` moves git away from its hooks"
+    if name == "core" and (SH.has_long(longs, "--remove-section", 5) or SH.has_long(longs, "--rename-section", 5)):
+        return "removing or renaming the `core` section takes `core.hooksPath` with it, which moves git away from its hooks"
+    return None
+
 def bypass_reason(c, SH) -> str | None:
     """Why this simple command would switch a git hook or gate off, if it would."""
     named = [k for k in c.env if k in HOOK_SKIP_ENV]
@@ -2777,12 +2807,8 @@ def bypass_reason(c, SH) -> str | None:
     g = SH.git_call(c)
     if not g:
         return None
-    if any(k.startswith("core.hookspath") for k in g.config):
-        return "`-c core.hooksPath=` moves git away from its hooks"
-    if g.sub == "config":
-        keys = [a for a in g.args if a.lower().startswith("core.hookspath")]
-        if keys and "--get" not in g.args and g.args[-1] != keys[0]:
-            return "`git config core.hooksPath` moves git away from its hooks"
+    if why := hooks_path_reason(c, g, SH):
+        return why
     if g.sub in HOOKED:
         shorts, longs, _ = SH.options(g.args, HOOKED[g.sub], COMMIT_LONG_VALUE)
         if SH.has_long(longs, "--no-verify", 9):

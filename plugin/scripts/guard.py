@@ -1691,13 +1691,7 @@ def redirected(simple) -> bool:
 def config_keys(simple, call) -> list[str]:
     """The config keys (lowercased) a git call sets for itself: `-c key=value`, `--config-env=key=VAR`,
     and GIT_CONFIG_* variables, which may set any key (named "GIT_CONFIG_*")."""
-    keys = [c.partition("=")[0] for c in call.config]
-    own = simple.argv[1:len(simple.argv) - len(call.args) - 1]
-    for i, arg in enumerate(own):
-        if arg.startswith("--config-env"):
-            value = arg.partition("=")[2] if "=" in arg else (own[i + 1] if i + 1 < len(own) else "")
-            keys.append(value.partition("=")[0].lower())
-    return keys + ["GIT_CONFIG_*" for name in simple.env if name.startswith("GIT_CONFIG")]
+    return slop.config_keys(simple, call) + ["GIT_CONFIG_*" for name in simple.env if name.startswith("GIT_CONFIG")]
 
 
 def config_write(simple) -> bool:
@@ -1751,6 +1745,21 @@ def gh_api_parts(argv: list[str]) -> tuple[str, str, list[str], str | None]:
             endpoint = arg
         i += 1
     return endpoint, method or ("POST" if fields or given is not None else "GET"), fields, given
+
+
+def gh_api_path(endpoint: str) -> str:
+    """The path GitHub routes a `gh api` endpoint to: percent-decoded once, without query, host or outer slashes."""
+    path = urllib.parse.unquote(endpoint.split("?", 1)[0])
+    if URL_SCHEME.match(path):
+        path = URL_SCHEME.sub("", path, count=1).partition("/")[2]  # drop the host of a full URL
+    return path.strip("/")
+
+
+def merge_call(argv: list[str]) -> tuple[str, re.Match] | None:
+    """(text, MERGE_API's match in it) for a `gh api` call that names the merge API: its decoded path first, so a
+    field that mentions another pull request does not stand in for it, then each argument as written."""
+    texts = [gh_api_path(gh_api_parts(argv)[0]), *argv[2:]]
+    return next(((text, hit) for text in texts if (hit := MERGE_API.search(text))), None)
 
 
 class Guard:
@@ -2107,6 +2116,8 @@ class Guard:
         valued = {"checkout": "bB", "switch": "cC"}.get(sub) or slop.HOOKED.get(sub, "")
         shorts, longs, positional = SH.options(args, valued, slop.COMMIT_LONG_VALUE)
         isolated = self.subagent or self.linked
+        if why := slop.hooks_path_reason(simple, call, SH):
+            return f"{why}. Leave the hooks where they are and fix what they report."
         if sub in ("send-pack", "http-push"):
             return f"`git {sub}` pushes past the push checks. Push your slice branch with `git push -u origin <branch>`."
         if sub == "subtree" and positional[:1] == ["push"] and (
@@ -2666,8 +2677,8 @@ class Guard:
         if command.prog == "gh" and (argv[1:3] == ["pr", "merge"] or cls.flagged_merge(argv)):
             return next(iter(cls.merge_args(argv)[0]), "")
         if command.prog == "gh" and argv[1:2] == ["api"]:
-            hit = next((MERGE_API.search(a) for a in argv[2:] if MERGE_API.search(a)), None)
-            return hit[1] if hit else None
+            found = merge_call(argv)
+            return found[1][1] if found else None
         return None
 
     @classmethod
@@ -2680,15 +2691,14 @@ class Guard:
                 or any(re.match(r"GH_(REPO|HOST)=", a) for a in argv)):
             return None
         if argv[1:2] == ["api"]:
-            for a in argv[2:]:
-                if MERGE_API.search(a):
-                    hit = re.search(r"(?:^|/)repos/([^/]+)/([^/]+)/pulls/\d+/merge\b", a)
-                    if not hit:
-                        return None
-                    if (hit[1], hit[2]) == ("{owner}", "{repo}"):
-                        return ""
-                    return None if re.search(r"[{}$`]", hit[1] + hit[2]) else f"{hit[1]}/{hit[2]}"
-            return ""
+            if not (found := merge_call(argv)):
+                return ""
+            hit = re.search(r"(?:^|/)repos/([^/]+)/([^/]+)/pulls/\d+/merge\b", found[0])
+            if not hit:
+                return None
+            if (hit[1], hit[2]) == ("{owner}", "{repo}"):
+                return ""
+            return None if re.search(r"[{}$`]", hit[1] + hit[2]) else f"{hit[1]}/{hit[2]}"
         if cls.flagged_merge(argv):
             return None
         positional, flag, _ = cls.merge_args(argv)
@@ -2813,10 +2823,7 @@ class Guard:
         """Why a `gh api` call is refused: for everyone, a merge or a write to the default branch that
         the merge guard does not see; for a subagent, any write but those its slice flow makes."""
         endpoint, method, fields, given = gh_api_parts(simple.argv)
-        path = urllib.parse.unquote(endpoint.split("?", 1)[0])
-        if URL_SCHEME.match(path):
-            path = URL_SCHEME.sub("", path, count=1).partition("/")[2]  # drop the host of a full URL
-        path = path.strip("/")
+        path = gh_api_path(endpoint)
         if path == "graphql":
             query = self.graphql_query(simple, fields, given)
             if query is None:
