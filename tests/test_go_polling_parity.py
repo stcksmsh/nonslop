@@ -6,6 +6,7 @@ differences that are accepted. No command of the corpus is run: both sides only 
 """
 import ast
 import base64
+import importlib
 import itertools
 import json
 import math
@@ -20,10 +21,10 @@ from pathlib import Path
 from unittest import mock
 
 from harness import PLUGIN, ROOT, run
-from test_go_shell_parity import encoded, mutated
+from test_go_shell_parity import FAILED, PASSED, check, encoded, mutated
 
 sys.path.insert(0, str(PLUGIN / "scripts"))
-import guard
+guard = importlib.import_module("guard")
 
 P, SH = guard.polling, guard.polling.SH
 
@@ -187,14 +188,6 @@ def build(work: Path) -> Path:
     binary = work / "polldump"
     subprocess.run([go, "build", "-buildvcs=false", "-o", str(binary), "./cmd/polldump"], cwd=ROOT, check=True, timeout=300)
     return binary
-
-
-PASSED, FAILED = [], []
-
-
-def check(name: str, ok: bool, detail: object = "") -> None:
-    (PASSED if ok else FAILED).append(name)
-    print(f"{'ok  ' if ok else 'FAIL'}  {name}" + ("" if ok else f": {detail}"))
 
 
 def ask(binary: Path, requests: list[dict]) -> list[dict]:

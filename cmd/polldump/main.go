@@ -6,10 +6,8 @@
 package main
 
 import (
-	"bufio"
 	"encoding/json"
-	"fmt"
-	"io"
+	"log"
 	"os"
 	"time"
 
@@ -30,36 +28,28 @@ type answer struct {
 }
 
 func main() {
-	if err := run(os.Stdin, os.Stdout); err != nil {
-		fmt.Fprintln(os.Stderr, "polldump:", err)
-		os.Exit(1)
+	in, out := json.NewDecoder(os.Stdin), json.NewEncoder(os.Stdout)
+	for in.More() {
+		var req request
+		if err := in.Decode(&req); err != nil {
+			log.Fatal("polldump: ", err)
+		}
+		if err := out.Encode(judge(req)); err != nil {
+			log.Fatal("polldump: ", err)
+		}
 	}
 }
 
-func run(stdin io.Reader, stdout io.Writer) error {
-	in := json.NewDecoder(bufio.NewReader(stdin))
-	buffered := bufio.NewWriter(stdout)
-	out := json.NewEncoder(buffered)
-	for {
-		var req request
-		if err := in.Decode(&req); err == io.EOF {
-			return buffered.Flush()
-		} else if err != nil {
-			return err
-		}
-		var found answer
-		if req.Command == nil {
-			found.Tables = polling.Tables()
-		} else {
-			start := time.Now()
-			reason, err := polling.Reason(string(*req.Command), req.Background, start.Add(time.Duration(req.Seconds*float64(time.Second))))
-			found.Reason, found.Micros = []byte(reason), time.Since(start).Microseconds()
-			if err != nil {
-				found.Error = err.Error()
-			}
-		}
-		if err := out.Encode(found); err != nil {
-			return err
-		}
+func judge(req request) answer {
+	if req.Command == nil {
+		return answer{Tables: polling.Tables()}
 	}
+	start := time.Now()
+	deadline := start.Add(time.Duration(req.Seconds * float64(time.Second)))
+	reason, err := polling.Reason(string(*req.Command), req.Background, deadline)
+	found := answer{Reason: []byte(reason), Micros: time.Since(start).Microseconds()}
+	if err != nil {
+		found.Error = err.Error()
+	}
+	return found
 }
