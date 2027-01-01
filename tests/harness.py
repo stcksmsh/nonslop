@@ -2,6 +2,7 @@
 import os
 import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
 from collections.abc import Callable
@@ -41,7 +42,10 @@ def run(prefix: str, body: Callable[[Path], None], totals: Callable[[], tuple[in
     scratch_root = Path(os.environ.get("NONSLOP_TEST_SCRATCH") or ROOT / ".claude" / "tmp")
     scratch_root.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(dir=scratch_root, prefix=prefix))
-    TALLY.append(work.with_name(f"{work.name}.tally"))
+    # A repository of its own, or git finds the real checkout around a test project that is none, and the guard
+    # writes into the real log.
+    subprocess.run(["git", "init", "-q", str(work)], check=True)
+    TALLY.append(work.with_name(f"{work.name}.tally"))  # guard_diff.py tells the place of work from it
     same = True
     try:
         body(work)

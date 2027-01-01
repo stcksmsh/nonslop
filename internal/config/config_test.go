@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -17,6 +18,24 @@ func project(t testing.TB, text string) string {
 		t.Fatal(err)
 	}
 	return dir
+}
+
+// Empty answers as Python's truth test does, for every JSON type.
+func TestEmpty(t *testing.T) {
+	for text, want := range map[string]bool{
+		`null`: true, `false`: true, `""`: true, `0`: true, `0.0`: true, `-0`: true, `[]`: true, `{}`: true,
+		`true`: false, `"0"`: false, `" "`: false, `7`: false, `0.1`: false, `1e999`: false, `[0]`: false, `{"a": 0}`: false,
+	} {
+		decoder := json.NewDecoder(strings.NewReader(text))
+		decoder.UseNumber() // as the hook input is read
+		var value any
+		if err := decoder.Decode(&value); err != nil {
+			t.Fatal(err)
+		}
+		if got := Empty(value); got != want {
+			t.Errorf("Empty(%s) = %v", text, got)
+		}
+	}
 }
 
 func TestReadsValues(t *testing.T) {

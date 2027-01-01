@@ -4,7 +4,8 @@ in the guard's place when NONSLOP_GUARD_DIFF names the Go binary:
     guard_diff.py <tally file> <Go binary> <command of the Python guard...>
 
 Python runs first and the caller sees its output and exit code only. The Go guard then gets the same stdin, folder and
-environment. Its decision, full reason and log line are compared, and the lines it logged are taken out again.
+environment. Its whole answer and log line are compared, and the lines it logged are taken out again. That needs a log
+which no other process writes, so a call that logs outside <folder>, where the tally file is <folder>.tally, fails.
 """
 import importlib
 import json
@@ -15,6 +16,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+Answer = tuple[str, str, str]
 GO_TIMEOUT = 10  # seconds
 LOGS = ("guard.jsonl", "merge-guard.jsonl")
 # The rules that Go does not have yet, by the name Python logs. Porting one removes its name here.
@@ -28,12 +30,13 @@ ACCEPTED = {
 TOO_OLD = "nonslop needs Python 3.11+, found "  # Go has no such answer
 
 
-def answer(stdout: str) -> tuple[str, str]:
-    """(decision, reason) of a guard's output."""
+def answer(stdout: str) -> Answer:
+    """(decision, reason, the rest) of a guard's output."""
     if not stdout.strip():
-        return "allow", ""
-    output = json.loads(stdout)["hookSpecificOutput"]
-    return output["permissionDecision"], output["permissionDecisionReason"]
+        return "allow", "", ""
+    whole = json.loads(stdout)
+    output = whole["hookSpecificOutput"]
+    return output.pop("permissionDecision"), output.pop("permissionDecisionReason"), json.dumps(whole, sort_keys=True)
 
 
 def same_but(pattern: str, go: str, python: str) -> bool:
@@ -43,17 +46,24 @@ def same_but(pattern: str, go: str, python: str) -> bool:
     return len(cut) == 2 and cut[0] == cut[1]
 
 
-def judge(go: tuple[str, str], go_log: list[dict], python: tuple[str, str], python_log: list[dict]) -> tuple[str, str]:
+def same_log(go: list[dict], python: list[dict]) -> bool:
+    """Whether two logs differ in the words of an error at most. A Go `panic: ...` is a bug here too."""
+    return len(go) == len(python) and all(
+        ours.keys() == theirs.keys() and {**ours, "error": ""} == {**theirs, "error": ""}
+        and not str(ours.get("error")).startswith("panic: ") for ours, theirs in zip(go, python, strict=True))
+
+
+def judge(go: Answer, go_log: list[dict], python: Answer, python_log: list[dict]) -> tuple[str, str]:
     """("same", ""), ("pending", rule), ("accepted", name) or ("different", why)."""
     if go == python and go_log == python_log:
         return "same", ""
-    if go == ("allow", "") and not go_log:
+    if go == ("allow", "", "") and not go_log:
         rule = python_log[-1].get("rule", "") if python_log else ""
         if rule in PENDING:  # also a merge that Python let through and logged
             return "pending", rule
         if python[0] == "deny" and python[1].startswith(TOO_OLD):
             return "accepted", "Python is too old"
-    if go[0] == python[0] == "deny" and [{**line, "error": ""} for line in go_log] == [{**line, "error": ""} for line in python_log]:
+    if go[0] == python[0] == "deny" and go[2] == python[2] and same_log(go_log, python_log):
         for name, pattern in ACCEPTED.items():
             if same_but(pattern, go[1], python[1]):
                 return "accepted", name
@@ -82,12 +92,12 @@ def sizes(folder: Path | None) -> dict[Path, int]:
 
 
 def added(folder: Path | None, before: dict[Path, int]) -> list[dict]:
-    """The lines logged since `before`, without their time."""
-    lines = [line for path in sizes(folder) for line in path.read_bytes()[before.get(path, 0):].splitlines()]
-    return [{key: value for key, value in json.loads(line).items() if key != "ts"} for line in lines]
+    """The lines logged since `before`, each with its file and without its time."""
+    lines = [(path.name, line) for path in sizes(folder) for line in path.read_bytes()[before.get(path, 0):].splitlines()]
+    return [{"file": name, **{key: value for key, value in json.loads(line).items() if key != "ts"}} for name, line in lines]
 
 
-def compare(binary: str, stdin: bytes, env: dict[str, str], folder: Path | None, python: tuple[str, str],
+def compare(binary: str, stdin: bytes, env: dict[str, str], folder: Path | None, python: Answer,
             python_log: list[dict]) -> tuple[str, str]:
     """Runs the Go guard and judges it. One that gives no proper answer differs."""
     before = sizes(folder)
@@ -114,9 +124,13 @@ def main(tally: str, binary: str, *command: str) -> int:
     note("started")
     env, stdin = dict(os.environ), sys.stdin.buffer.read()
     folder = log_folder(stdin.decode(errors="replace"))
+    own = Path(tally).with_suffix("").resolve()
+    shared = folder is not None and not folder.resolve().is_relative_to(own)
     before = sizes(folder)
     python = subprocess.run(command, input=stdin, env=env, capture_output=True, check=False)
     try:
+        if shared:
+            raise ValueError(f"not compared, as it logs to {folder}, outside {own}")
         expected = answer(python.stdout.decode())
         kind, detail = compare(binary, stdin, env, folder, expected, added(folder, before))
     except (ValueError, LookupError, TypeError) as error:

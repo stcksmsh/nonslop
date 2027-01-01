@@ -48,6 +48,8 @@ func Empty(value any) bool {
 		return true
 	case bool:
 		return !v
+	case string:
+		return v == ""
 	case float64:
 		return v == 0
 	case json.Number:

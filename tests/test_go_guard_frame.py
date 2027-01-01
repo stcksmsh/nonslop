@@ -64,7 +64,7 @@ def call(cwd: object, agent: str = "", tool: str = "Bash", **tool_input: object)
     return json.dumps({**given, "agent_id": agent} if agent else given).encode()
 
 
-def ask(command: list[str], stdin: bytes, folder: Path, env: dict[str, str]) -> tuple[tuple[str, str], list[dict]]:
+def ask(command: list[str], stdin: bytes, folder: Path, env: dict[str, str]) -> tuple[guard_diff.Answer, list[dict]]:
     """The answer of a guard started in a project folder, and the lines it logged there, which are removed."""
     logs = folder / ".claude" / "tmp" / "nonslop"
     done = subprocess.run(command, cwd=folder, input=stdin, env={**ENV, **env}, capture_output=True, check=False, timeout=60)
@@ -97,8 +97,9 @@ class Guards:
 def test_projects(guards: Guards, work: Path) -> None:
     plain = work / "plain"
     plain.mkdir()
-    guards.same("a call outside a git repository", plain, call(plain, command="ls"), "allow")
-    guards.same("a subagent's call there", plain, call(plain, "a1", command="ls"), "allow")
+    alone = {"GIT_CEILING_DIRECTORIES": str(work)}  # work itself is a repository
+    guards.same("a call outside a git repository", plain, call(plain, command="ls"), "allow", env=alone)
+    guards.same("a subagent's call there", plain, call(plain, "a1", command="ls"), "allow", env=alone)
     unwired = project(work, "unwired")
     git(unwired, "rm", "-q", ".nonslop.toml")
     git(unwired, "commit", "-qm", "unwire")
@@ -135,6 +136,45 @@ def test_broken_config(guards: Guards, work: Path) -> None:
                 call(tree, tool="Edit", file_path=str(tree / ".nonslop.toml")), "deny")
 
 
+def test_unreadable_config(guards: Guards, work: Path) -> None:
+    """Python lets every call pass then. Go lets the main session repair the file, as with one that does not parse."""
+    repo = project(work, "unreadable")
+    config = repo / ".nonslop.toml"
+    repair = call(repo, tool="Edit", file_path=str(config))
+    config.write_bytes(b'name = "\xff"\n')
+    guards.same("the main session's Edit of a config that is not UTF-8", repo, repair, "allow")
+    guards.stricter("another call with a config that is not UTF-8", repo, call(repo, command="ls"), "UnicodeDecodeError")
+    guards.stricter("a subagent's Edit of a config that is not UTF-8", repo, call(repo, "a1", "Edit", file_path=str(config)),
+                    "UnicodeDecodeError")
+    config.chmod(0)
+    guards.same("the main session's Edit of a config that may not be read", repo, repair, "allow")
+    config.chmod(0o600)
+    config.write_text("[slice\n", encoding="utf-8")
+    # Only Python sees that these name the config.
+    guards.stricter("an Edit of the broken config through a folder that is not there", repo,
+                    call(repo, tool="Edit", file_path=str(repo / "nope" / ".." / ".nonslop.toml")), "Fix .nonslop.toml")
+    guards.stricter("an Edit of the broken config with a relative cwd", repo,
+                    call(".", tool="Edit", file_path=".nonslop.toml"), "Fix .nonslop.toml")
+
+
+def test_empty_values(guards: Guards, work: Path) -> None:
+    """A value of any JSON type counts as absent where Python reads it as false."""
+    broken, repo = project(work, "empty-broken"), project(work, "empty")
+    (broken / ".nonslop.toml").write_text("[slice\n", encoding="utf-8")
+    repair = {"cwd": str(broken), "tool_name": "Edit", "tool_input": {"file_path": str(broken / ".nonslop.toml")}}
+    for value in (None, False, "", 0, 0.0, -0.0, [], {}):
+        text = json.dumps(value)
+        guards.same(f"the repair with an agent_id of {text}", broken, json.dumps({**repair, "agent_id": value}).encode(), "allow")
+        if value not in ("", []):  # the tests in internal/config have every type
+            continue
+        guards.same(f"a tool_input of {text}", repo, json.dumps({"cwd": str(repo), **LS, "tool_input": value}).encode(), "allow")
+        guards.same(f"a notebook_path of 7 beside a file_path of {text}", repo,
+                    call(repo, tool="Edit", file_path=value, notebook_path=7), "deny", "file_path is not a string", 1)
+    for value in ("0", 0.1, [0]):
+        guards.same(f"the repair with an agent_id of {json.dumps(value)}", broken,
+                    json.dumps({**repair, "agent_id": value}).encode(), "deny", "report BLOCKED")
+
+
 def test_crash(guards: Guards, work: Path) -> None:
     repo = project(work, "crash")
     wrong = {"a command that is no string": call(repo, "a1", command=[SECRET]),
@@ -143,6 +183,11 @@ def test_crash(guards: Guards, work: Path) -> None:
     for name, stdin in wrong.items():
         guards.same(name, repo, stdin, "deny", "internal error, so this call was not checked (TypeError", 1)
         guards.same(f"{name} with SLOP_FAIL_OPEN=1", repo, stdin, "allow", "", 1, {"SLOP_FAIL_OPEN": "1"})
+    loose = work / "loose"
+    loose.mkdir()
+    (loose / ".nonslop.toml").write_text(CONFIG, encoding="utf-8")
+    guards.same("a crash in a project that is no repository", loose, call(loose, command=[SECRET]), "deny", "internal error", 1,
+                {"GIT_CEILING_DIRECTORIES": str(work)})
     (repo / ".nonslop.toml").write_text("guard = 3\n", encoding="utf-8")
     guards.same("a call with a [guard] that is no table", repo, call(repo, command="ls"), "deny", "internal error", 1)
     (repo / ".nonslop.toml").write_text(CONFIG, encoding="utf-8")
@@ -185,7 +230,7 @@ def planted(name: str, words: str, binary: str, stdin: bytes, work: Path, edit: 
     text = Path(guard_diff.__file__).read_text(encoding="utf-8")
     script = copy / "tests" / "guard_diff.py"
     script.write_text(text.replace(*edit, 1) if edit[0] else text, encoding="utf-8")
-    tally = copy / "tally"
+    tally = Path(f"{work}.tally")
     tally.unlink(missing_ok=True)
     wanted = subprocess.run(PYTHON, input=stdin, env=ENV, capture_output=True, check=False)
     done = subprocess.run([sys.executable, "-I", str(script), str(tally), binary, *PYTHON], input=stdin, env=ENV,
@@ -194,6 +239,25 @@ def planted(name: str, words: str, binary: str, stdin: bytes, work: Path, edit: 
     check(f"the comparison {'fails' if words else 'passes'} {name}",
           (edit[0] in text and notes[1][0] == "different" and words in notes[1][1]) if words else notes[1][0] != "different", notes)
     check(f"... and the test sees Python's answer ({name})", (done.stdout, done.returncode) == (wanted.stdout, wanted.returncode), done)
+
+
+def test_judge(work: Path) -> None:
+    """What "other words of an error are accepted" does not cover."""
+    reason = "nonslop: internal error, so this call was not checked ({}). Do not retry it"
+    python, go = ("deny", reason.format("TypeError: a"), ""), ("deny", reason.format("TypeError: b"), "")
+    line = {"decision": "crash", "error": "TypeError: a"}
+    for name, ours, kind in (("other words of an error are accepted", {**line, "error": "TypeError: b"}, "accepted"),
+                             ("a log line without its error differs", {"decision": "crash"}, "different"),
+                             ("a panic in the log differs", {**line, "error": "panic: b"}, "different")):
+        got = guard_diff.judge(go, [ours], python, [line])
+        check(name, got[0] == kind, got)
+    logs = []
+    for name in guard_diff.LOGS:
+        folder = work / f"in-{name}"
+        folder.mkdir()
+        (folder / name).write_text('{"rule": "merge-guard"}\n', encoding="utf-8")
+        logs.append(guard_diff.added(folder, {}))
+    check("a line in the other log file differs", len(logs[0]) == len(logs[1]) == 1 and logs[0] != logs[1], logs)
 
 
 def test_comparison(binary: Path, work: Path) -> None:
@@ -216,6 +280,7 @@ def test_comparison(binary: Path, work: Path) -> None:
     planted("a Go guard that denies everything", "go:     ('deny'", deny, plain, work)
     planted("a Go guard that denies for another reason than a pending rule", "go:     ('deny'", deny, rule, work)
     planted("a wrong reason text", "misses from", fake("words", f"'{binary}' guard | sed 's/is missing from/misses from/'"), lost, work)
+    planted("another hookEventName", '"Other"', fake("event", f"'{binary}' guard | sed 's/PreToolUse/Other/'"), lost, work)
     planted("a Go guard that allows what the frame denies", "go:     ('allow'", fake("allow", "cat >/dev/null"), lost, work)
     planted("an unported rule that is not in the table", "'rule': 'destructive-git'", str(binary), rule, work, ('"destructive-git", ', ""))
     planted("a Go guard that hangs", "TimeoutExpired", fake("hang", "exec sleep 60"), plain, work, ("GO_TIMEOUT = 10", "GO_TIMEOUT = 1"))
@@ -225,19 +290,45 @@ def test_comparison(binary: Path, work: Path) -> None:
     test_harness(deny, binary, repo, plain, work)
 
 
+# A test file: one guard call in a copy of the given project, or in that project itself when there is no name for one.
+INNER = """
+import shutil, subprocess, sys
+from pathlib import Path
+from harness import guard_command, run
+
+def body(work):
+    given, copy = sys.argv[1:]
+    repo = shutil.copytree(given, work / copy) if copy else Path(given)
+    stdin = sys.stdin.buffer.read().replace(given.encode(), str(repo).encode())
+    subprocess.run(guard_command(), input=stdin, check=True)
+    top = repo if (repo / ".git").exists() else work
+    print("log:", *(top / ".claude" / "tmp" / "nonslop" / "guard.jsonl").read_text().splitlines(), sep="\\n")
+
+sys.exit(run("inner-", body, lambda: (1, 0)))
+"""
+
+
 def test_harness(deny: str, binary: Path, repo: Path, stdin: bytes, work: Path) -> None:
-    """NONSLOP_GUARD_DIFF reaches the exit code of a test file, and no log line of Go stays behind."""
-    script = ("import subprocess, sys\nfrom harness import guard_command, run\n"
-              "sys.exit(run('inner-', lambda work: subprocess.run(guard_command(), input=sys.stdin.buffer.read(), check=True) and None, lambda: (1, 0)))")
-    crash, logs = call(repo, command=[SECRET]), repo / ".claude" / "tmp" / "nonslop"
-    shutil.rmtree(logs)
-    for name, go, sent, code, said in (("a difference", deny, stdin, 1, "1 calls compared, 1 different"),
-                                       ("no difference", str(binary), crash, 0, "1 calls compared, 0 different; 0 not ported: none")):
+    """NONSLOP_GUARD_DIFF reaches the exit code of a test file, and no log line of Go stays behind. A log that other
+    processes may write is not compared, and keeps every line."""
+    crash, log = call(repo, command=[SECRET]), repo / ".claude" / "tmp" / "nonslop" / "guard.jsonl"
+    log.write_text('{"rule": "foreign"}\n', encoding="utf-8")
+    loose = work / "loose"
+    loose.mkdir()
+    (loose / ".nonslop.toml").write_text(CONFIG, encoding="utf-8")
+    first, second = '"foreign"', '"crash"'
+    for name, go, given, sent, copy, code, said, logged in (
+            ("a difference", deny, repo, stdin, "copy", 1, "1 calls compared, 1 different", [first]),
+            ("no difference", str(binary), repo, crash, "copy", 0, "1 calls compared, 0 different; 0 not ported: none", [first, second]),
+            ("a project that is no repository", str(binary), loose, call(loose, command=[SECRET]), "copy", 0, "0 different; 0 not", [second]),
+            ("a project outside its scratch dir", str(binary), repo, crash, "", 1, "not compared, as it logs to", [first, second])):
         env = {**ENV, "NONSLOP_GUARD_DIFF": go, "NONSLOP_TEST_SCRATCH": str(work), "PYTHONPATH": str(ROOT / "tests")}
-        done = subprocess.run([sys.executable, "-c", script], input=sent, env=env, capture_output=True, check=False)
-        check(f"a test file with {name} exits {code}", done.returncode == code and said in done.stdout.decode(), done)
-    lines = guard_diff.added(logs, {})
-    check("one call that both log leaves Python's line only", len(lines) == 1, lines)
+        done = subprocess.run([sys.executable, "-c", INNER, str(given), copy], input=sent, env=env, capture_output=True, check=False)
+        out = done.stdout.decode()
+        check(f"a test file with {name} exits {code}", done.returncode == code and said in out, done)
+        lines = [line for line in out.partition("log:\n")[2].splitlines() if line.startswith("{")]
+        check(f"... and its log has the lines it had and Python's ({name})",
+              len(lines) == len(logged) and all(word in line for word, line in zip(logged, lines, strict=True)), lines)
     tally = work / "stopped"
     tally.write_text('["started", ""]\n', encoding="utf-8")
     with contextlib.redirect_stdout(io.StringIO()) as said:
@@ -250,9 +341,13 @@ def body(work: Path) -> None:
     guards = Guards(binary)
     test_projects(guards, work)
     test_broken_config(guards, work)
+    test_unreadable_config(guards, work)
+    test_empty_values(guards, work)
     test_crash(guards, work)
     test_input(guards, work)
-    test_comparison(binary, work)
+    test_judge(work)
+    (work / "compare").mkdir()
+    test_comparison(binary, work / "compare")
 
 
 if __name__ == "__main__":

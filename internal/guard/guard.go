@@ -57,7 +57,7 @@ func check(input map[string]any, judge rules) string {
 	return reason
 }
 
-// unchecked says why a call is refused when there is no config to check it with: the file does not parse,
+// unchecked says why a call is refused when there is no config to check it with: the file cannot be read,
 // or a subagent's worktree lost the one that its main checkout or origin still has.
 func unchecked(input map[string]any, start string, problem error) string {
 	subagent := !config.Empty(input["agent_id"])
@@ -76,15 +76,15 @@ func unchecked(input map[string]any, start string, problem error) string {
 			"and the guard cannot check this call. Do not delete or move .nonslop.toml; report BLOCKED to " +
 			"the coordinator."
 	}
+	if !subagent && repairs(input, start) {
+		return ""
+	}
 	var wrong *config.Error
 	if !errors.As(problem, &wrong) {
 		fail(problem)
 	}
 	if subagent {
 		return wrong.Text + ". The guard cannot check calls until it parses; report BLOCKED to the coordinator."
-	}
-	if repairs(input, start) {
-		return ""
 	}
 	return wrong.Text + ". The guard cannot check calls until it parses. Fix .nonslop.toml in the main checkout " +
 		"(Read and Edit of that file are let through), or ask the owner to."
