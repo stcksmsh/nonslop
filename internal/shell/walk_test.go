@@ -34,7 +34,7 @@ func tree(t *testing.T) string {
 			t.Fatal(err)
 		}
 	}
-	if err := errors.Join(os.WriteFile(start+"/file", nil, 0o600), os.Symlink("a", start+"/link")); err != nil {
+	if err := errors.Join(os.Mkdir(start+"/locked", 0), os.WriteFile(start+"/file", nil, 0o600), os.Symlink("a", start+"/link")); err != nil {
 		t.Fatal(err)
 	}
 	return start
@@ -43,7 +43,8 @@ func tree(t *testing.T) string {
 // walked returns the places of each part that command has in start, `.` for start itself.
 func walked(t *testing.T, command, start string) string {
 	t.Helper()
-	command = strings.ReplaceAll(command, "START", start)
+	long := strings.Repeat("n", 300) // no file system has a name of this length
+	command = strings.NewReplacer("START", start, "LONG", long).Replace(command)
 	found, err := Commands(command, later())
 	if err != nil {
 		t.Fatal(command, err)
@@ -56,7 +57,7 @@ func walked(t *testing.T, command, start string) string {
 	for i := range found.Simples {
 		out = append(out, showPlaces(walk.Of(i)))
 	}
-	return strings.ReplaceAll(strings.ReplaceAll(strings.Join(out, " | "), start+"/", ""), start, ".")
+	return strings.NewReplacer(start+"/", "", start, ".", long, "LONG").Replace(strings.Join(out, " | "))
 }
 
 func TestWalk(t *testing.T) {
@@ -65,27 +66,33 @@ func TestWalk(t *testing.T) {
 		"":  "",
 		"x": ".",
 		// the chain
-		"cd a && x":                      ". | a",
-		"cd a && cd b && x":              ". | a | a/b",
-		"cd a && cd ../b && x":           ". | a | b",
-		"cd a && x && y; z":              ". | a | a | . a",
-		"cd a && x > f && y":             ". | a | a",
-		"cd a && >f x":                   ". | . a",
-		"cd a && git -C b c && x":        ". | a | a",
-		"cd a && git switch b && x":      ". | a | a",
-		"cd START/a && x":                ". | a",
-		"cd START/a/ && x":               ". | a",
-		"cd a/../b && x":                 ". | b",
-		"cd \"it's\" && x":               ". | it's",
-		"pushd a && x":                   ". | a",
-		"cd a && x && x":                 ". | . a | . a",
-		"cd a && x && x && x":            ". | . a | . a | . a",
-		"cd a && x; x":                   ". | . a | . a",
-		"cd a && command && x":           ". | . a | . a",
-		"cd a && builtin && x":           ". | . a | . a",
-		"cd a && exec b && x":            ". | . a | . a",
-		"cd a -P && x":                   ". | . a",
-		"cd gone && x":                   ". | . gone",
+		"cd a && x":                 ". | a",
+		"cd a && cd b && x":         ". | a | a/b",
+		"cd a && cd ../b && x":      ". | a | b",
+		"cd a && x && y; z":         ". | a | a | . a",
+		"cd a && x > f && y":        ". | a | a",
+		"cd a && >f x":              ". | . a",
+		"cd a && git -C b c && x":   ". | a | a",
+		"cd a && git switch b && x": ". | a | a",
+		"cd START/a && x":           ". | a",
+		"cd START/a/ && x":          ". | a",
+		"cd a/../b && x":            ". | b",
+		"cd \"it's\" && x":          ". | it's",
+		"pushd a && x":              ". | a",
+		"cd a && x && x":            ". | . a | . a",
+		"cd a && x && x && x":       ". | . a | . a | . a",
+		"cd a && x; x":              ". | . a | . a",
+		"cd a && command && x":      ". | . a | . a",
+		"cd a && builtin && x":      ". | . a | . a",
+		"cd a && exec b && x":       ". | . a | . a",
+		"cd a -P && x":              ". | . a",
+		"/bin/cd a && cd b && x":    ". | . | b",
+		"cd gone && x":              ". | . gone",
+		// a folder that cannot be looked at, with an error other than that it is not there, ends the chain too
+		"cd LONG && x":                   ". | . LONG",
+		"cd LONG && cd a; x":             ". | . LONG LONG/a | . LONG LONG/a",
+		"cd LONG; cd START/b && x":       ". | . LONG b | . LONG b",
+		"cd locked && cd none; x":        ". | locked | . locked locked/none", // for root it is only not there
 		"cd file && x":                   ". | . file",
 		"cd link && x":                   ". | . link",
 		"cd link/b && x":                 ". | . link/b",
@@ -129,7 +136,7 @@ func TestWalk(t *testing.T) {
 		"cd a; cd /c; x":               ". | . a /c | . a /c",
 		"cd ../..; x":                  ". | . START/../..",
 		// a move that leads nowhere that can be told
-		"cd; x": ".| .", "cd -; x": ".| .", "cd a b; x": ".| .", "cd +1; x": ".| .", "cd *; x": ".| .", "cd 'a?'; x": ".| .", "cd '[a]'; x": ".| .",
+		"cd; x": ".| .", "cd -; x": ".| .", "cd - a; x": ".| .", "cd a b; x": ".| .", "cd +1; x": ".| .", "cd *; x": ".| .", "cd 'a?'; x": ".| .", "cd '[a]'; x": ".| .",
 		"cd ~u; x": ".| .", "cd ~-; x": ".| .", "cd -- a; x": ". | . a", "cd -P a; x": ". | . a", "echo a; x": ".| .",
 		// an unknown folder
 		"cd \"$D\"; x":     ". | . .?.",
@@ -169,6 +176,10 @@ func TestFolders(t *testing.T) {
 	walk := Walk{Places: []Place{{Folder: "/a"}, {Folder: "/a", Unknown: true}, {Folder: "/b"}, {Folder: "/a", Unknown: true, Tail: "c"}}}
 	if got := walk.Folders(); !slices.Equal(got, []string{"/a", "/b"}) {
 		t.Errorf("got %q", got)
+	}
+	walk.known = []*Place{nil, {Folder: "/b"}, {Folder: "/c"}, {Folder: "/c"}}
+	if got := walk.Folders(); !slices.Equal(got, []string{"/a", "/b", "/c"}) {
+		t.Errorf("with the places of a chain: got %q", got)
 	}
 }
 

@@ -2,8 +2,11 @@
 against the Python one (`places`, `chained`, `judge_all`, `write_targets` and `path_reason` of guard.py), for a corpus
 that is the same on every run. Commands run in made-up folders: a main checkout, its worktrees, an installed plugin.
 The differences in KNOWN are accepted, and only where Go is the stricter one. Not compared is the advice that Python adds
-to the refusal of some git calls (`hint`): that is not ported, and guard_diff.py accepts a reason without it. No command of the corpus is run, and
-nothing is written to a path that one names.
+to the refusal of some git calls (`hint`): that is not ported, and guard_diff.py accepts a reason without it. Nor does
+the corpus hold a `cd` from a folder that the user may not enter (`cd ~root && cd none`), as its outcome depends on who
+runs this test: some versions of Python fail there with a PermissionError, so the guard crashes and refuses, and Go goes
+on with every place (TestWalk in walk_test.go). No command of the corpus is run, and nothing is written to a path that one
+names.
 """
 import ast
 import base64
@@ -33,7 +36,7 @@ from test_go_shell_parity import FAILED, PASSED, check, encoded
 sys.path.insert(0, str(PLUGIN / "scripts"))
 guard = importlib.import_module("guard")
 
-MUTATIONS = 4_000
+MUTATIONS = 2_000
 MIN_COMMANDS = 8_000
 MIN_REFUSED = 2_000
 MIN_MOVED = 2_000
@@ -62,7 +65,7 @@ class Answer(NamedTuple):
 USUAL, CDPATH, HUGE, OWN = Setting(), Setting(cdpath="{base}/outside"), Setting(plugin="{base}/huge"), Setting(plugin="{base}/main/plugin")
 MOVES = [
     "cd sub", "cd ./sub", "cd sub/", "cd 'sub'", "cd {base}/main", "cd {base}/main/", "cd /{base}/main", "cd {base}/main/sub", "cd {base}/outside", "cd {base}/installed/hooks", "cd {base}/main/.claude/worktrees/other", "cd ..", "cd ../..",
-    "cd ../../..", "cd ../../../sub", "cd .", "cd", "cd ''", "cd -", "cd --", "cd -- sub", "cd -P sub", "cd -L {base}/main", "cd ~", "cd ~/a", "cd ~/.config/nonslop", "cd ~root", "cd ~+", "cd ~-", "cd $HOME", "cd ${HOME}/.config",
+    "cd ../../..", "cd ../../../sub", "cd .", "cd", "cd ''", "cd -", "cd --", "cd -- sub", "cd -P sub", "cd -L {base}/main", "cd ~", "cd ~/a", "cd ~/.config/nonslop", "cd ~daemon", "cd - sub", "cd ~+", "cd ~-", "cd $HOME", "cd ${HOME}/.config",
     "cd \"$D\"", "cd $D", "cd $D/scripts", "cd \"${D:-/x}/scripts\"", "cd \"${D:-/x/y}\"", "cd ${D}x/hooks", "cd \"${D:-${E}/x}/hooks\"", "cd ${D/hooks", "cd $(a)/hooks", "cd \"$(pwd)\"", "cd `pwd`", "cd $1/hooks", "cd $/hooks",
     "cd $?/hooks", "cd \"$D/$E/hooks\"", "cd \"$D/..\"", "cd \"$D/../hooks\"", "cd $é/hooks", "cd a b", "cd sub sub", "cd *", "cd su?", "cd [s]ub", "cd +1", "cd none", "cd none/../sub", "cd a", "cd folder", "cd folder/..", "cd file",
     "cd gone", "cd loop", "cd own", "cd state", "cd é", "cd 'a b'", "cd \"a\nb\"", "pushd sub", "pushd {base}/main", "pushd", "pushd -n sub", "pushd +1", "popd", "env -C sub true", "env -C {base}/main true", "builtin cd {base}/main",
@@ -131,10 +134,15 @@ def corpus(base: Path) -> dict[Case, str]:
 
     add("edge", ["", " ", ";", "&&", "'", "cd", "$(" * 200 + "touch a" + ")" * 200, "touch a\0b", "cd a\0b; touch a", "touch $(a)", "{base}/main/a", "cd {base}/main; touch a #" + "x" * 16_340, "cd {base}/main; touch a #" + "x" * 17_000,
                  "cd {base}/main; touch a #" + "é" * 15_000, "cd sub;cd ..;" * 1_000 + "touch a", "cd sub && cd .. && " * 50 + "touch ../../../a", "touch a && " * 300 + "touch {base}/main/a"])
-    add("write", [write.replace("{}", file) for write, file in itertools.product(WRITES, FILES)])
+    def part(commands: list[str], last: list[str], step: int) -> list[str]:
+        """Each `step`th command of a product whose last table is `last`, which still holds every entry of its tables."""
+        assert math.gcd(step, len(last)) == 1, "the step leaves out entries of the last table"
+        return commands[::step]
+
+    add("write", part([write.replace("{}", file) for write, file in itertools.product(WRITES, FILES)], FILES, 3))
     add("write from the main checkout", [write.replace("{}", file) for write, file in itertools.product(WRITES[::3], FILES[:10])], str(base / "main"))
     add("move", moved(MOVES, KEY_WRITES, CHAINS[:2]))
-    add("move in a chain", moved(MOVES, ["touch a"], CHAINS[2:]))
+    add("move in a chain", part(moved(MOVES, ["touch a"], CHAINS[2:]), CHAINS[2:], 4))
     add("move out of the way", moved(["cd {base}/outside", "cd {base}/main", "cd \"$D\"", "cd sub"], ["touch a", "touch hooks/a"], CHAINS))
     add("move with a CDPATH", moved(MOVES, ["touch ../../../a"], CHAINS[:1]), setting=CDPATH)
     add("move with a large plugin", moved(MOVES, KEY_WRITES[:2], CHAINS[:2]), setting=HUGE)

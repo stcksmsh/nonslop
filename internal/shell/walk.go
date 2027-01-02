@@ -30,7 +30,7 @@ type Place struct {
 
 // Walk is where each part of a command may run.
 type Walk struct {
-	Places []Place  // every place, the start first
+	Places []Place  // the start, and each place that a cd leads to when all of them ran
 	known  []*Place // for each part the one place where it runs, nil for a part that may run in several
 }
 
@@ -90,13 +90,22 @@ func (w Walk) Of(index int) []Place {
 	return slices.DeleteFunc(slices.Clone(w.Places), early)
 }
 
-// Folders returns the folder of every place, each once.
+// Folders returns the folder of every place that Of may return, each once.
 func (w Walk) Folders() (out []string) {
 	met := map[string]bool{}
-	for _, place := range w.Places {
+	add := func(place Place) {
 		if !met[place.Folder] {
 			met[place.Folder] = true
 			out = append(out, place.Folder)
+		}
+	}
+	for _, place := range w.Places {
+		add(place)
+	}
+	// a chain may stand in a folder that is not among Places: they follow `/bin/cd a`, and it does not
+	for _, place := range w.known {
+		if place != nil {
+			add(*place)
 		}
 	}
 	return out

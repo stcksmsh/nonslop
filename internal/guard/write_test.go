@@ -121,7 +121,10 @@ func TestWriteIntoACheckoutBehindALink(t *testing.T) {
 func TestPathRuleBesideAttribution(t *testing.T) {
 	tree, folders := project(t)
 	write(t, tree+"/sub/f", credit, 0o600)
+	write(t, tree+"/other/g", credit, 0o600)
 	expectBash(t, tree, folders, map[string]string{
+		// a program cd leaves the chain where it stands, in a folder that is among the places of no other part
+		"/usr/bin/cd sub && cd other && git commit -F g": credit, "/bin/cd sub && cd other && git commit -F g": credit, "cd sub && cd other && git commit -F g": "",
 		"git commit -m '" + credit + "'; touch MAIN/a": checkout, "touch MAIN/a; gradle a; cat": checkout,
 		"cd sub; git commit -F f": credit, "cd sub && git commit -F f": credit, "git commit -F f": "", "cd OUT; git commit -F f": "",
 	})
