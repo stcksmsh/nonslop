@@ -7,8 +7,8 @@
 package main
 
 import (
-	"errors"
-	"strings"
+	"fmt"
+	"sync"
 	"time"
 
 	"github.com/stcksmsh/nonslop/cmd/polldump/lines"
@@ -20,6 +20,7 @@ import (
 type request struct {
 	Command  []byte `json:"command"`
 	Cwd      string `json:"cwd"`
+	Root     string `json:"root"` // the folder of the config
 	Scratch  string `json:"scratch"`
 	Subagent bool   `json:"subagent"`
 }
@@ -33,59 +34,37 @@ type answer struct {
 func main() { lines.Serve(judge) }
 
 func judge(req request) (got answer) {
-	defer func() { got.Failed = recover() != nil }()
-	command, deadline := string(req.Command), time.Now().Add(time.Minute)
-	found := must(shell.Commands(command, deadline))
-	walk := must(shell.Follow(command, req.Cwd, found.Simples, deadline))
-	project := kept(projects, req.Cwd+"\n"+req.Scratch, func() (*guard.Project, error) {
-		table, root, err := config.Load(must(config.StartDir(req.Cwd)))
-		if err == nil && table == nil {
-			err = errors.New("no config for " + req.Cwd)
-		}
-		if err != nil {
-			return nil, err
-		}
-		return guard.FindProject(req.Cwd, root, req.Scratch)
-	})
-	rule, reason, err := guard.GitReason(command, req.Cwd, found, walk, project, req.Subagent, deadline, git)
+	defer func() { got.Failed = got.Failed || recover() != nil }()
+	rule, reason, err := refused(req, string(req.Command), time.Now().Add(time.Minute))
+	return answer{Rule: rule, Reason: []byte(reason), Failed: err != nil}
+}
+
+func refused(req request, command string, deadline time.Time) (rule, reason string, err error) {
+	found, err := shell.Commands(command, deadline)
 	if err != nil {
-		panic(err)
+		return "", "", err
 	}
-	return answer{Rule: rule, Reason: []byte(reason)}
-}
-
-func must[T any](got T, err error) T {
+	walk, err := shell.Follow(command, req.Cwd, found.Simples, deadline)
 	if err != nil {
-		panic(err)
+		return "", "", err
 	}
-	return got
+	project := once(projects, req.Cwd, func() (*guard.Project, error) { return guard.FindProject(req.Cwd, req.Root, req.Scratch) })
+	return guard.GitReason(command, req.Cwd, found, walk, project, req.Subagent, deadline, git)
 }
 
-type said struct {
-	out string
-	ok  bool
-}
-
+// git is asked each question once: the test has thousands of commands in the same few folders.
 var (
-	projects = map[string]*guard.Project{}
-	answers  = map[string]*said{}
+	projects = map[string]func() (*guard.Project, error){}
+	answers  = map[string]func() (string, bool){}
 )
 
-// git asks git each question once: the test asks about thousands of commands in the same few folders.
 func git(limit time.Duration, cwd string, args ...string) (string, bool) {
-	answer, _ := kept(answers, cwd+"\n"+strings.Join(args, "\n"), func() (*said, error) {
-		out, ok := config.Git(limit, cwd, args...)
-		return &said{out, ok}, nil
-	})()
-	return answer.out, answer.ok
+	return once(answers, fmt.Sprintf("%q %q", cwd, args), func() (string, bool) { return config.Git(limit, cwd, args...) })()
 }
 
-// kept returns find, which is only called when its answer is not yet in known.
-func kept[T any](known map[string]*T, key string, find func() (*T, error)) func() (*T, error) {
-	return func() (found *T, err error) {
-		if known[key] == nil {
-			known[key], err = find()
-		}
-		return known[key], err
+func once[A, B any](known map[string]func() (A, B), key string, find func() (A, B)) func() (A, B) {
+	if known[key] == nil {
+		known[key] = sync.OnceValues(find)
 	}
+	return known[key]
 }

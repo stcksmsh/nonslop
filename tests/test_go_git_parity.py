@@ -17,7 +17,7 @@ from collections import Counter
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import NamedTuple
+from typing import Any, NamedTuple
 from unittest import mock
 
 import test_go_bash_secret_parity as secret
@@ -121,9 +121,9 @@ def written() -> Iterator[tuple[str, str, bool]]:
             yield "literal", text, False
 
 
-def corpus(base: Path) -> dict[Case, str]:
+def corpus(base: Path) -> dict[Any, str]:
     """The distinct cases, each with the name of where it came from."""
-    found: dict[Case, str] = {}
+    found: dict[Any, str] = {}
     turns = itertools.cycle(str(base / name) for name in SESSIONS)
 
     def keep(kind: str, command: str, everywhere: bool) -> None:
@@ -157,14 +157,14 @@ def python_answer(case: Case) -> str:
 
 def without_gh_alias(judge: Callable) -> Callable:
     """`Guard.judge` without its rule on gh aliases, which Go does not have."""
-    def judged(self: object, simple: object) -> tuple[str, str] | None:
+    def judged(self: object, simple: Any) -> tuple[str, str] | None:
         if simple.prog == "gh" and simple.argv[1:2] == ["alias"]:
             simple = guard.SH.Simple(argv=["gh", "x", *simple.argv[2:]], env=simple.env, writes=simple.writes, reads=simple.reads)
         return judge(self, simple)
     return judged
 
 
-def python_answers(cases: list[Case]) -> list[str]:
+def python_answers(cases: list[Any]) -> list[Any]:
     """The Python guard without the rules that Go does not have, and without its advice to run git with -C."""
     nothing = dict.fromkeys(PENDING, lambda *_: None)
     with (mock.patch.multiple(guard.Guard, **nothing, judge=without_gh_alias(guard.Guard.judge), hint=lambda *_: ""),
@@ -174,7 +174,7 @@ def python_answers(cases: list[Case]) -> list[str]:
 
 
 def go_answers(binary: Path, cases: list[Case]) -> list[str]:
-    answers = ask(binary, [{"command": encoded(case.command), "cwd": case.cwd, "scratch": SCRATCH, "subagent": case.subagent} for case in cases])
+    answers = ask(binary, [{"command": encoded(case.command), "cwd": case.cwd, "root": str(root_of(case.cwd)), "scratch": SCRATCH, "subagent": case.subagent} for case in cases])
     return [FAILED_CALL if answer["failed"] else f"{answer['rule']}: {decoded(answer['reason'])}" if answer["rule"] else "" for answer in answers]
 
 
@@ -237,7 +237,7 @@ def compare_in(base: Path, binary: Path) -> None:
     for why, case, same in KNOWN:
         case = case._replace(cwd=case.cwd.replace("{base}", str(base)))
         [theirs], [ours] = both(binary, [case])
-        check(f"still a difference: {why}", ours != theirs and same(case, ours, bool(theirs)), (case, ours, theirs))
+        check(f"still a difference: {why}", ours != theirs and bool(same(case, ours, bool(theirs))), (case, ours, theirs))
     used = spent() - built
     check(f"at most {MAX_CPU} s of CPU time", used <= MAX_CPU, f"{used:.0f} s")
     print(f"{used:.1f} s of CPU time: {times['Python']:.1f} for Python, {times['Go']:.1f} for Go")
