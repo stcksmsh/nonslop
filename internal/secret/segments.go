@@ -17,8 +17,8 @@ var plainReaders = []string{"cat", "head", "tail", "grep", "egrep", "fgrep", "rg
 	"base64", "nl", "tac", "paste", "column", "fold", "rev", "join", "comm", "expand", "unexpand", "fmt", "pr", "cmp",
 	"jq", "ls", "wc", "echo"}
 
-var interpreters = []string{"python", "python3", "node", "deno", "bun", "ruby", "perl", "php", "sh", "bash", "zsh",
-	"dash", "fish"}
+// interpreters are those whose script RunsOneScript passes; it refuses a shell.
+var interpreters = []string{"python", "python3", "node", "deno", "bun", "ruby", "perl", "php"}
 
 // RawSegments returns the words of each command as written, wrappers and keywords included. They are nil when one
 // holds a substitution or a redirect to a file, or when the lexer may read the text otherwise than the shell.
@@ -108,7 +108,7 @@ func RunsOneScript(segments [][]string) bool {
 		return false
 	}
 	prog, args := script[0][strings.LastIndex(script[0], "/")+1:], script[1:]
-	if !isInterpreter(prog) || shell.IsShell(prog) {
+	if !isInterpreter(prog) {
 		return false
 	}
 	switch {

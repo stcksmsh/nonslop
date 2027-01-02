@@ -93,6 +93,7 @@ func TestSecretsBelow(t *testing.T) {
 	if err := os.Chmod(top+"/shut", 0); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { os.Chmod(top+"/shut", 0o700) }) // so that the folder can be removed
 	want := []string{".env", "z.key", "c/.netrc", "b/.env", "b/.envrc", "a/id_rsa"}
 	if os.Geteuid() == 0 { // which reads every folder
 		want = slices.Insert(want, 2, "shut/.env")

@@ -31,6 +31,7 @@ check, SH = frame.check, GUARD.SH
 
 MUTATIONS = 6_000
 TREES = 60
+BATCH = 5_000  # cases
 MIN_COMMANDS = 10_000  # with the trees
 MAX_CPU = 60  # seconds, of this test and the programs it starts
 LONGEST = 2_000  # characters of a mutation: Python reads some long ones for seconds
@@ -44,7 +45,7 @@ LINKS = {"link": ".env", "dirlink": "d", "broken": "nowhere"}
 
 READ = [
     "cat .env", "cat -- .env", "cat < .env", "echo $(< .env)", "< .env", "cp .env x", "cp x .env", "cp -t d .env", "cp --target-directory=d .env", "cp --target-directory d .env",
-    "cp", "cp .env", "cp -r .env", "dd if=.env", "dd of=.env", "dd if=a if=.env of=b", "dd", "sed -n 1p .env", "sed .env", "sed -i .env x", "sed -e .env -e x", "sed --expression=p .env",
+    "~/.ssh/cat x", "if=~/.ssh/dd of=x", "cat -a/.env", "cp", "cp .env","cp -r .env", "dd if=.env", "dd of=.env", "dd if=a if=.env of=b", "dd", "sed -n 1p .env", "sed .env", "sed -i .env x", "sed -e .env -e x", "sed --expression=p .env",
     "grep x .env", "grep -e x .env", "grep -f .env x", "grep -ex .env", "grep -f.env x", "grep --file=.env x", "grep --file .env x", "grep --regexp x .env",
     "grep --regexp= .env", "grep --regexp=$'a\\nb' .env", "grep --regexp='a\nb' .env", "grep --regexps x .env", "grep -e", "grep -f", "grep --file", "grep -- x .env", "grep -- .env", "grep -x -- -f .env", "grep - .env", "grep x -",
     "jq . .env", "jq --rawfile a .env .", "jq --arg a .env .", "jq --arg a", "jq --rawfile", "jq --rawfile a", "jq -f .env x", "jq --from-file .env x", "jq .env", "jq -n --slurpfile a b . .env",
@@ -87,6 +88,7 @@ SCRIPTS = [
     "bun run x", "bun x.ts", "bun ./x", "python3 x.py -o y", "python3 'a b.py'", "python3 -W.x", "./python3 x.py", "python x.py", "python2 x.py", "python3.12 x.py", "python3. x.py", "python3.1a x.py", "python4 x.py", "bash x.sh", "a/sh x.sh", "cd a; python3 x.py; cat b",
     "cp a b; python3 x.py", "python3 x.py; node y.js", "python3 \u00e9.py", "python3 '\u00b2.py'", "python3 'a\n.py'", "python3 a+b@c~d-e_f/g.py", "python3 a:b.py", "python3 -c x ''", "python3 ''", "python3 -", "python3.\u0663 x.py",
     "for f in a b; do cat $f; done", "for PATH in a; do cat b; done", "for Path in a; do cat b; done", "for f in a", "for f in; do cat a; done", "for f; do cat a; done", "for _ in a; do cat b; done", "for f1 in a; do cat b; done", "for in in in", "for \u00e9 in a; do cat b; done", "do for f in a",
+    *(f"for {name} in a; do cat b; done" for name in ("a", "z", "aA", "aZ", "a@", "a[", "a\x7f", "a\u00e9", "~", "`", "{")), "cat a > 5", "cat a > -",
     "if cat a; then cat b; fi", "while cat a; do rm b; done", "{ cat a; }", "! cat a", "time cat a", "(cat a)", "case a in b) cat c;; esac", "env cat a", "A=1 cat a", "A=1", "/bin/cat a", "sort a", "sed p a",
     "cat a > b", "cat a >> b", "cat a 2>&1", "cat a >&2", "cat a >&-", "cat a >& b", "cat a >&2b", "cat a >/dev/null", "cat a > /dev/null 2>&1", "cat a &> b", "cat a &>/dev/null", "cat a >| b", "cat a <> b", "cat a < b", "cat a <& 3", "cat a > '/dev/null'", "cat a >", "cat a > ''", "cat a >& ''", "cat a >&\u00b2", "cat a >&1\u00b2",
     "cat a > ; b", "cat >&\u0663 a", "cat a 2> b", "cat a <<< b", "cat <<< 'a b'", "cat <<<<E", "cat <<E\na\nE", "cat <<'E'\na\nE", "cat <<\"E\"\na\nE", "cat <<\\E\na\nE", "cat <<-E\na\n\tE", "cat <<- E\na\nE", "cat << E; ls\na\nE", "cat <<E|wc\na\nE", "cat <<E>x\na\nE",
@@ -277,10 +279,19 @@ KNOWN: list[tuple[str, Case, Callable[[Case, object, object], bool]]] = [
 ]
 
 
-def compare(binary: Path, asked: list[Case]) -> None:
+def answered(binary: Path, asked: Iterator[Case]) -> Iterator[tuple[Case, object]]:
+    """Each distinct case and Go's result, from a few thousand at a time: all at once take 400 MB."""
+    seen = set()
+    while batch := list(itertools.islice(asked, BATCH)):
+        new = [case for case in batch if (key := hash(json.dumps(case))) not in seen and not seen.add(key)]
+        yield from zip(new, ask_go(binary, new)[1], strict=True)
+
+
+def compare(binary: Path, asked: Iterator[Case]) -> None:
     """Checks that both sides give the same results, but for the accepted differences, and that those still are."""
-    accepted, different = [], []
-    for case, ours in zip(asked, ask_go(binary, asked)[1], strict=True):
+    count, accepted, different = Counter(), [], []
+    for case, ours in answered(binary, asked):
+        count[case[0]] += 1
         ours, theirs = same_shape(case[0], ours), python_says(case)
         if ours == theirs:
             continue
@@ -288,7 +299,8 @@ def compare(binary: Path, asked: list[Case]) -> None:
         accepted.append((why, case))
         if not why:
             different.append(f"{case!a}\n  python: {str(theirs)[:500]!a}\n  go:     {str(ours)[:500]!a}")
-    check(f"{len(asked)} results are the same", not different, f"{len(different)} differ, first:\n" + "\n".join(different[:5]))
+    print("cases:", dict(count))
+    check(f"{count.total()} results are the same", not different, f"{len(different)} differ, first:\n" + "\n".join(different[:5]))
     for why, example, _ in KNOWN:
         check(f"still a difference: {why}", (why, example) in accepted, example)
     print("accepted:", dict(Counter(why for why, _ in accepted)))
@@ -348,13 +360,13 @@ def body(work: Path) -> None:
     texts, planted = commands(), trees(work / "tree" / "e")
     print(f"{len(texts)} commands: {dict(Counter(texts.values()))}, and {len(planted)} trees")
     check("the corpus is large enough", len(texts) + len(planted) >= MIN_COMMANDS, len(texts))
-    # the same last part comes in many commands, and the walk is slow in Python
-    with mock.patch.dict(os.environ, HOME=str(tree / "home")), mock.patch.object(GUARD, "glob_secret", functools.cache(GUARD.glob_secret)):
-        asked = [*(example for _, example, _ in KNOWN), *(case for text in texts for case in cases(text, tree)), *translations(),
-                 *(["secrets_below", "", str(top), public] for top in (*planted, tree / "missing", tree / ".env") for public in (True, False))]
-        asked = list({json.dumps(case): case for case in asked}.values())
-        print("cases:", dict(Counter(case[0] for case in asked)))
-        compare(binary, asked)
+    # The same last part comes in many commands, and the walk is slow in Python. It also builds each way to read a command
+    # before it takes the first MAX_BRACES: 300 MB for 20 substitutions.
+    first = SimpleNamespace(**vars(itertools) | {"product": lambda *parts: itertools.islice(itertools.product(*parts), GUARD.MAX_BRACES)})
+    with (mock.patch.dict(os.environ, HOME=str(tree / "home")), mock.patch.object(GUARD, "itertools", first),
+          mock.patch.object(GUARD, "glob_secret", functools.cache(GUARD.glob_secret))):
+        below = (["secrets_below", "", str(top), public] for top in (*planted, tree / "missing", tree / ".env") for public in (True, False))
+        compare(binary, itertools.chain((example for _, example, _ in KNOWN), translations(), below, *(cases(text, tree) for text in texts)))
     used = sum(part.ru_utime + part.ru_stime for part in map(resource.getrusage, (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN)))
     check(f"at most {MAX_CPU} s of CPU time", used <= MAX_CPU, f"{used:.0f} s")
     print(f"{used:.0f} s of CPU time")
