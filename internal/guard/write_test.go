@@ -130,6 +130,19 @@ func TestPathRuleBesideAttribution(t *testing.T) {
 	})
 }
 
+// A program whose name has a backtick or a `$` may be anything, also a cd back: what follows may still run where the
+// command started, in a worktree beside the main checkout.
+func TestWriteAfterAnUnknownProgram(t *testing.T) {
+	_, folders := project(t)
+	main := folders.Replace("MAIN")
+	beside := filepath.Dir(main) + "/beside"
+	git(t, main, "worktree", "add", "-q", "-b", "beside", beside)
+	write(t, beside+"/sub/a", "", 0o600)
+	expectBash(t, beside, strings.NewReplacer("P", filepath.Base(main)), map[string]string{
+		"cd sub && '`x`' && touch ../P/a": checkout, "cd sub && '$x' && touch ../P/a": checkout, "touch ../P/a": checkout, "cd sub && x && touch ../P/a": "",
+	})
+}
+
 // git takes a few milliseconds, so it is asked only when a command writes or reads a message file, and then once.
 func TestWriteStartsGitOnce(t *testing.T) {
 	machineToml(t, "")
@@ -139,6 +152,8 @@ func TestWriteStartsGitOnce(t *testing.T) {
 	for command, want := range map[string]string{
 		"ls": "", "cd a && cat b": "", "go test ./...": "", "cd \"$D\"; cat <<E\nwrite /a\nE": "", "git commit -m a": "", "": "",
 		"echo x > a/b": "call\n", "cd a; touch b; rm c; git commit -F b": "call\n", "python3 <<E\nwrite /a\nE\ntouch b": "call\n",
+		// a removal asks once more when it takes a folder: for the list of the worktrees
+		"rm a/b": "call\n", "rm -r none": "call\n", "find a -name b": "", "git worktree list": "", "git worktree remove none": "", "rm -r a": "call\ncall\n", "rm -r a; rmdir a": "call\ncall\n",
 	} {
 		calls := fakeGit(t, "exit 1")
 		if got := bashAt(start, command); got != "" {

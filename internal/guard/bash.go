@@ -35,11 +35,11 @@ func bash(command, cwd, root, scratch string, background, subagent bool, table c
 	if err != nil {
 		return tooLong()
 	}
-	// git is asked for the project at most once, and only for a command that writes or reads a message file
+	// git is asked for the project at most once, and only for a command that writes, removes or reads a message file
 	here := sync.OnceValues(func() (*Project, error) { return FindProject(cwd, root, scratch) })
-	hit, err := WriteReason(found, walk, here, deadline)
+	rule, hit, err := fileReason(found, walk, here, deadline, removalsOf(command, walk, here, deadline, config.Git))
 	if hit != "" || err != nil {
-		return refusal("path-guard", hit, err)
+		return refusal(rule, hit, err)
 	}
 	if ruleOn(table, "no_attribution") {
 		folders := func() ([]string, error) {
@@ -71,37 +71,72 @@ func refusal(rule, hit string, err error) (string, string) {
 // WriteReason returns why a file that the command writes is protected, "" when none is. A part is judged in every place
 // where it may run. here returns the project; only a command that writes needs it. It is exported for cmd/walkdump.
 func WriteReason(found shell.Found, walk shell.Walk, here func() (*Project, error), deadline time.Time) (string, error) {
-	judge := func(targets []string, places []shell.Place) (string, error) {
+	_, hit, err := fileReason(found, walk, here, deadline)
+	return hit, err
+}
+
+// A judge returns how to judge a part of a command in each place where it may run, nil when it has nothing to judge.
+type judge func(part *shell.Simple) visit
+
+// A visit returns the rule that a part breaks in place, and why, "" for a part that may run there.
+type visit func(place shell.Place) (rule, reason string, err error)
+
+// fileReason asks the other judges about each part, and then whether it writes a protected file.
+func fileReason(found shell.Found, walk shell.Walk, here func() (*Project, error), deadline time.Time, others ...judge) (rule, reason string, err error) {
+	writes := func(targets []string) visit {
 		if len(targets) == 0 {
-			return "", nil
+			return nil
 		}
-		p, err := here()
-		if err != nil {
-			return "", err
-		}
-		for _, place := range places {
+		return func(place shell.Place) (string, string, error) {
+			p, err := here()
+			if err != nil {
+				return "", "", err
+			}
 			for _, target := range targets {
 				if time.Now().After(deadline) {
-					return "", shell.ErrOutOfTime
+					return "", "", shell.ErrOutOfTime
 				}
 				if hit := p.PathReason(target, place); hit != "" {
-					return hit, nil
+					return "path-guard", hit, nil
+				}
+			}
+			return "", "", nil
+		}
+	}
+	for _, doc := range found.Heredocs {
+		if visit := writes(found.CodeTargets(doc)); visit != nil {
+			if rule, reason, err = visit(walk.Places[0]); reason != "" || err != nil {
+				return rule, reason, err
+			}
+		}
+	}
+	return eachPart(found, walk, deadline, append(others, func(part *shell.Simple) visit { return writes(part.Targets()) })...)
+}
+
+// eachPart asks the judges about each part in every place where it may run. The first refusal counts.
+func eachPart(found shell.Found, walk shell.Walk, deadline time.Time, judges ...judge) (rule, reason string, err error) {
+	for i, part := range found.Simples {
+		var visits []visit
+		for _, judge := range judges {
+			if visit := judge(part); visit != nil {
+				visits = append(visits, visit)
+			}
+		}
+		if visits == nil {
+			continue
+		}
+		for _, place := range walk.Of(i) {
+			if time.Now().After(deadline) {
+				return "", "", shell.ErrOutOfTime
+			}
+			for _, visit := range visits {
+				if rule, reason, err = visit(place); reason != "" || err != nil {
+					return rule, reason, err
 				}
 			}
 		}
-		return "", nil
 	}
-	for _, doc := range found.Heredocs {
-		if hit, err := judge(found.CodeTargets(doc), walk.Places[:1]); hit != "" || err != nil {
-			return hit, err
-		}
-	}
-	for i, part := range found.Simples {
-		if hit, err := judge(part.Targets(), walk.Of(i)); hit != "" || err != nil {
-			return hit, err
-		}
-	}
-	return "", nil
+	return "", "", nil
 }
 
 // Resources asks the rules that protect the machine and the time of the session, which need no folder. It is exported for

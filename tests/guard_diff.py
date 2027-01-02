@@ -20,12 +20,13 @@ from pathlib import Path
 Answer = tuple[str, str, str]
 GO_TIMEOUT = 10  # seconds
 LOGS = ("guard.jsonl", "merge-guard.jsonl")
-# The rules that Go does not have yet, by the name Python logs; "<rule> <tool>" is one it lacks for that tool only, and
-# "<rule>: <words>" one it lacks for the refusals with these words only. Porting one removes its name here.
-PENDING = ("path-guard: holds nonslop's slice records", "secret-read Bash", "slice-guard", "destructive-git", "merge-guard",
-           "guard-timeout", "github-write", "symlink-guard")
+# The rules that Go does not have yet, by the name Python logs; "<rule> <tool>" is one it lacks for that tool only.
+# Porting one removes its name here.
+PENDING = ("secret-read Bash", "slice-guard", "destructive-git", "merge-guard", "guard-timeout", "github-write", "symlink-guard")
+# The refusals of a pending rule that Go has: destructive-git for a worktree with unsaved work
+PORTED = re.compile(r"nonslop: (worktree `|checking worktree `|`[^`]*` here takes its paths from xargs or a variable, )")
 # Ported rules that Python asks after pending ones: Go may refuse by one of them what a pending rule refuses in Python.
-LATE = ("path-guard", "attribution", "heavy-build", "ci-polling", "stdin-wait")
+LATE = ("destructive-git", "path-guard", "attribution", "heavy-build", "ci-polling", "stdin-wait")
 # Words in a refusal that may differ: the group is the part of both reasons that is not compared. A Go
 # `panic: ...` is a bug.
 ACCEPTED = {
@@ -65,8 +66,7 @@ def judge(go: Answer, go_log: list[dict], python: Answer, python_log: list[dict]
         return "same", ""
     last = python_log[-1] if python_log else {}
     rule = last.get("rule", "")
-    pending = rule in PENDING or f"{rule} {last.get('tool')}" in PENDING or any(
-        name.startswith(f"{rule}: ") and name.removeprefix(f"{rule}: ") in python[1] for name in PENDING)
+    pending = (rule in PENDING or f"{rule} {last.get('tool')}" in PENDING) and not PORTED.match(python[1])
     if pending and go[0] == python[0] == "deny" and [line.get("rule") in LATE for line in go_log] == [True]:
         return "pending", rule
     if go == ("allow", "", "") and not go_log:

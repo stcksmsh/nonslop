@@ -91,12 +91,12 @@ func wiredChild(cwd string) (string, error) {
 	var wired []string
 	for _, entry := range entries {
 		child := join(cwd, entry.Name())
-		ok, err := isDir(child)
+		ok, err := IsDir(child)
 		if ok && err == nil {
 			ok, err = exists(join(child, ".git"))
 		}
 		if ok && err == nil {
-			ok, err = isFile(join(child, Name))
+			ok, err = IsFile(join(child, Name))
 		}
 		if err != nil {
 			return "", nil // as in Python, one unreadable folder means no pick
@@ -141,7 +141,7 @@ func isNonslopCheckout(path string) bool {
 func find(start string) (string, error) {
 	for dir := range upward(start) {
 		candidate := join(dir, Name)
-		if ok, err := isFile(candidate); err != nil || ok {
+		if ok, err := IsFile(candidate); err != nil || ok {
 			return candidate, err
 		}
 		if ok, err := exists(join(dir, ".git")); err != nil || ok {
@@ -170,7 +170,7 @@ func WiredElsewhere(start string) (string, error) {
 	if err != nil || top == "" {
 		return "", err
 	}
-	if linked, err := isFile(join(top, ".git")); err != nil || !linked {
+	if linked, err := IsFile(join(top, ".git")); err != nil || !linked {
 		return "", err
 	}
 	if strings.ContainsRune(start, 0) { // git cannot start there, and Python does not take that for a failed git
@@ -181,13 +181,13 @@ func WiredElsewhere(start string) (string, error) {
 		return "", err
 	}
 	if main != "" {
-		if ok, err := isFile(join(main, Name)); err != nil {
+		if ok, err := IsFile(join(main, Name)); err != nil {
 			return "", err
 		} else if ok {
 			return "the main checkout `" + main + "`", nil
 		}
 	}
-	name, err := defaultBranch(start)
+	name, err := DefaultBranch(start)
 	if err != nil {
 		return "", err
 	}
@@ -276,7 +276,8 @@ func IsMainConfig(start, target string) (bool, error) {
 	return main == folder, err
 }
 
-func defaultBranch(cwd string) (string, error) {
+// DefaultBranch returns the name of origin's default branch, "main" when git cannot tell.
+func DefaultBranch(cwd string) (string, error) {
 	ref, ok, err := git(cwd, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
 	if err != nil {
 		return "", err
@@ -295,9 +296,20 @@ func defaultBranch(cwd string) (string, error) {
 // git returns the trimmed output of a git command and whether it succeeded. A git that cannot run reads as
 // a failure. One that is not done by the deadline is an error: what it would have said is not known.
 func git(cwd string, args ...string) (string, bool, error) {
-	deadline := GitDeadline
-	if deadline.IsZero() {
-		deadline = time.Now().Add(time.Minute)
+	return gitWithin(time.Minute, cwd, args...)
+}
+
+// Git returns the trimmed output of a git command, and whether it succeeded within limit and by the deadline.
+func Git(limit time.Duration, cwd string, args ...string) (string, bool) {
+	out, ok, err := gitWithin(limit, cwd, args...)
+	return out, ok && err == nil
+}
+
+// gitWithin is git, with a limit of its own when that ends before the deadline.
+func gitWithin(limit time.Duration, cwd string, args ...string) (string, bool, error) {
+	deadline := time.Now().Add(limit)
+	if !GitDeadline.IsZero() && GitDeadline.Before(deadline) {
+		deadline = GitDeadline
 	}
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
@@ -368,12 +380,14 @@ func upward(start string) iter.Seq[string] {
 	}
 }
 
-func isFile(path string) (bool, error) {
+// IsFile reports whether path is a regular file. It fails when that cannot be told.
+func IsFile(path string) (bool, error) {
 	info, err := stat(path)
 	return info != nil && info.Mode().IsRegular(), err
 }
 
-func isDir(path string) (bool, error) {
+// IsDir reports whether path is a folder. It fails when that cannot be told.
+func IsDir(path string) (bool, error) {
 	info, err := stat(path)
 	return info != nil && info.IsDir(), err
 }
