@@ -23,8 +23,18 @@ LOGS = ("guard.jsonl", "merge-guard.jsonl")
 # The rules that Go does not have yet, by the name Python logs; "<rule> <tool>" is one it lacks for that tool only.
 # Porting one removes its name here.
 PENDING = ("slice-guard", "destructive-git", "merge-guard", "guard-timeout", "github-write")
-# The refusals of a pending rule that Go has: destructive-git for a worktree with unsaved work
-PORTED = re.compile(r"nonslop: (worktree `|checking worktree `|`[^`]*` here takes its paths from xargs or a variable, )")
+# The refusals of a pending rule that Go has: destructive-git for a worktree with unsaved work, and for what the git call
+# itself shows, also when the call is what an alias stands for
+PORTED = re.compile(
+    r"nonslop: (`git [^`]*` is an alias for `.*?`: )*"
+    r"(worktree `|checking worktree `|`[^`]*` here takes its paths from xargs or a variable, |[^\n]* moves git away from its hooks\. "
+    r"|`git (send-pack|http-push)` pushes past |`git subtree push` writes |`[^`]*` set on the command line can make |GIT_CONFIG_\* variables can make "
+    r"|could not read what `git |the remote's HEAD tells the hooks |`git add -f` commits files |`git reset --(hard|merge)` discards work\. "
+    r"|`git clean` deletes untracked files, |the stash is shared between worktrees: |`git (checkout|restore) \.` discards every change in the tree\. "
+    r"|a forced `git (checkout|switch)` discards uncommitted changes\. "
+    # what an alias stands for is judged by the rules on files, links and secrets too
+    r"|(?<=`: )[^\n]*( symlink|nonslop's (own state|slice records)|the machine owner's nonslop settings|installed nonslop plugin"
+    r"|is in the main checkout, but you|holds? secrets|GitHub token, a secret))", re.DOTALL)
 # Ported rules that Python asks after pending ones: Go may refuse by one of them what a pending rule refuses in Python.
 LATE = ("secret-read", "destructive-git", "symlink-guard", "path-guard", "attribution", "heavy-build", "ci-polling", "stdin-wait")
 # Words in a refusal that may differ: the group is the part of both reasons that is not compared. A Go

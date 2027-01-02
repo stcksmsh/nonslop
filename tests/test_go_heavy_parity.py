@@ -297,7 +297,17 @@ def check_judge() -> None:
     for wanted, reason, go, *rules in (("different", records, "allow"), ("different", records, "deny", "path-guard"), ("different", "`a` is nonslop's own state", "allow"),
                                        ("accepted", "b" + advice, "deny", "path-guard"), ("different", "a" + advice, "deny", "path-guard"), ("different", "b" + advice, "allow")):
         check(f"a guard diff of path-guard, {reason!r} and {go} is {wanted}", judged("deny", "path-guard", *rules, reason=reason, go=go) == wanted)
-    # of destructive-git Go has what it says of worktrees with unsaved work
+    # of destructive-git Go has what it says of worktrees with unsaved work and of the git call itself
+    call = ("`core.hooksPath` set with `-c` or `--config-env` moves git away from its hooks. Leave", "unsetting `core.hooksPath` moves git away from its hooks. Leave",
+            "`git send-pack` pushes past the push checks.", "`git subtree push` writes to a branch past the push checks.", "`alias.p` set on the command line can make a git subcommand run something else",
+            "GIT_CONFIG_* variables can make git push to the default branch", "could not read what `git x` runs", "the remote's HEAD tells the hooks which branch is the default;", "`git add -f` commits files the project ignores",
+            "`git reset --hard` discards work. Revert", "`git reset --merge` discards work. Revert", "`git clean` deletes untracked files, yours", "the stash is shared between worktrees: another",
+            "`git checkout .` discards every change in the tree. Restore", "`git restore .` discards every change in the tree. Restore", "a forced `git switch` discards uncommitted changes. Commit")
+    pending = ("`git checkout` of `a` discards every change in it. Restore", "`git add -A` adds everything, also what is not yours.", "`git reset` would rewrite commits that are already pushed", "git failed or took too long, so whether")
+    alias = "`git x` is an alias for `!git y\ngit a`: "
+    for wanted, reasons in (("different", call), ("pending", pending)):
+        for reason in (before + reason for reason in reasons for before in ("", alias, alias * 2)):
+            check(f"a guard diff of destructive-git, {reason!r} and allow is {wanted}", judged("deny", "destructive-git", reason=f"nonslop: {reason}", go="allow") == wanted)
     fed = "`rm` here takes its paths from xargs or a variable, in a command that names .claude/worktrees, and worktree `a` has uncommitted changes"
     for wanted, reason in (("different", "worktree `a` has uncommitted changes; removing it deletes them."), ("different", "worktree `a` has commits that are on no remote;"),
                            ("different", "checking worktree `a` took too long, so it was not checked."), ("different", fed), ("pending", "`git stash` in a worktree is shared")):

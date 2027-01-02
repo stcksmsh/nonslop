@@ -166,7 +166,7 @@ func chained(command, start string, deadline time.Time) (map[string]*Place, erro
 				if len(segment) == 0 {
 					first = text
 				}
-				text = "'" + strings.ReplaceAll(text, "'", `'"'"'`) + "'"
+				text = Quote(text)
 			}
 			segment = append(segment, text)
 			continue
