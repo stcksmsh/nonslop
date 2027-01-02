@@ -65,14 +65,14 @@ func TestSearchSkips(t *testing.T) {
 		"grep -r --include='*.py' x": true, "grep -r --include='*.py' --include='.e*' x": false, "grep -r --exclude='d*v' x": true,
 		"rg -g '!.env' x": true, "rg -g .env x": false, "rg -g '*.py' x": true, "rg --iglob '!**/.env' x": true, "rg --glob=!.env x": true,
 		"rg -g '!*.py' x": false, "rg -t py x": true, "rg --type=py x": true, "ag -t x": false, "ag --ignore .env x": true, "ag --type py x": false,
-		"grep -r --exclude='[z-a!-~]*' x": false, "grep -r --include='[z-a]' x": false, "grep -r --exclude='.[e' x": false, "rg --exclude=.env x": false,
+		"grep -r --exclude='[z-a!-~]*' x": false, "grep -r --include='[z-a]' x": false, "grep -r --exclude='.[e' x": false, "grep -r --exclude='[!- ]env' x": true, "rg --exclude=.env x": false,
 		"rg --include='*.py' x": false, "rg --exclude-dir=d x": false,
 	} {
 		if got, err := SearchSkips(first(t, command), ".env", "d/.env", soon()); got != want || err != nil {
 			t.Errorf("SearchSkips(%q) = %v, %v", command, got, err)
 		}
 	}
-	for glob, name := range map[string]string{"*a*b": "xaxab", "a**": "a", "?": "é", "[]]": "]"} {
+	for glob, name := range map[string]string{"*a*b": "xaxab", "a**": "a", "?": "é", "[]]": "]", "[!a]": "!"} {
 		if !matches(name, glob) || matches(name+"\n", glob) && glob != "a**" {
 			t.Errorf("matches(%q, %q)", name, glob)
 		}

@@ -364,10 +364,7 @@ func quotedWords(command string) (words []string, closed bool) {
 	var word []byte
 	var quote byte
 	end := func() {
-		if len(word) > 0 {
-			words = append(words, string(word))
-		}
-		word, quote = nil, 0
+		words, word, quote = append(words, string(word)), nil, 0
 	}
 	for i := 0; i < len(command); i++ {
 		c := command[i]

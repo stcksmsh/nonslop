@@ -218,10 +218,7 @@ func SecretsBelow(top string, publicOK bool, deadline time.Time) ([]string, erro
 		}
 		at := todo[len(todo)-1]
 		todo = todo[:len(todo)-1]
-		entries, err := os.ReadDir(at.path) // in name order
-		if err != nil {
-			continue
-		}
+		entries, _ := os.ReadDir(at.path) // in name order; none when it cannot be read
 		for _, entry := range entries {
 			if expired(deadline) {
 				return nil, shell.ErrOutOfTime

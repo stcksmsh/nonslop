@@ -5,6 +5,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -204,6 +205,39 @@ func TestPastDeadline(t *testing.T) {
 	}
 }
 
+// TestDeadlineNeverChangesResult ends the time at many points of one call: it gives the error or its full result.
+func TestDeadlineNeverChangesResult(t *testing.T) {
+	excludes := slices.Repeat([]shell.Word{{Text: "--exclude=a*b"}}, 2_000)
+	excludes[0].Text, excludes[len(excludes)-1].Text = "grep", "--exclude=x"
+	substituted := func(command string) func(time.Time) (any, error) {
+		return func(end time.Time) (any, error) { return SubstitutedSecret([]string{command}, true, end) }
+	}
+	for name, call := range map[string]func(time.Time) (any, error){
+		"SearchSkips": func(end time.Time) (any, error) {
+			return SearchSkips(&shell.Simple{Argv: excludes}, "x", "d/x", end)
+		},
+		"SearchSkips, nothing left out": func(end time.Time) (any, error) {
+			return SearchSkips(&shell.Simple{Argv: excludes}, "y", "d/y", end)
+		},
+		"SubstitutedSecret, many commands": substituted(strings.Repeat("a b;", 1_000) + "cat $(a)nv"),
+		"SubstitutedSecret, many words":    substituted("cat" + strings.Repeat(" a.b", 2_000) + " $(a)nv"),
+	} {
+		start := time.Now()
+		want, err := call(soon())
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		const steps = 50
+		step := time.Since(start) / steps
+		for i := range steps {
+			if got, err := call(time.Now().Add(time.Duration(i) * step)); got != want && err == nil {
+				t.Errorf("%s with %d%% of its time is %v, not %v", name, i, got, want)
+				break
+			}
+		}
+	}
+}
+
 // TestDeadlineOnTheWay checks the loops: each gets so much to do that the time ends inside it.
 func TestDeadlineOnTheWay(t *testing.T) {
 	names, patterns := make([]string, 200_000), make([]shell.Word, 200_001)
@@ -215,7 +249,13 @@ func TestDeadlineOnTheWay(t *testing.T) {
 	files := &shell.Simple{Argv: slices.Repeat([]shell.Word{{Text: "rg"}}, 200_000)}
 	words := slices.Repeat([]shell.Word{{Text: "a.b"}}, 200_000)
 	folder := t.TempDir()
+	keys := map[string]string{}
+	for i := range maxScan {
+		keys[strings.Repeat("a", i%100)+strconv.Itoa(i)+".pem"] = ""
+	}
+	full := grow(t, keys)
 	for name, call := range map[string]func(time.Time) error{
+		"SecretsBelow":    func(end time.Time) error { _, err := SecretsBelow(full, true, end); return err },
 		"ReaderSecret":    func(end time.Time) error { _, err := ReaderSecret(files, nil, "", true, end); return err },
 		"RecursiveSearch": func(end time.Time) error { _, err := RecursiveSearch(files, folder, false, end); return err },
 		"SearchSkips": func(end time.Time) error {

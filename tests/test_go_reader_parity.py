@@ -45,7 +45,7 @@ LINKS = {"link": ".env", "dirlink": "d", "broken": "nowhere"}
 
 READ = [
     "cat .env", "cat -- .env", "cat < .env", "echo $(< .env)", "< .env", "cp .env x", "cp x .env", "cp -t d .env", "cp --target-directory=d .env", "cp --target-directory d .env",
-    "~/.ssh/cat x", "if=~/.ssh/dd of=x", "cat -a/.env", "cp", "cp .env","cp -r .env", "dd if=.env", "dd of=.env", "dd if=a if=.env of=b", "dd", "sed -n 1p .env", "sed .env", "sed -i .env x", "sed -e .env -e x", "sed --expression=p .env",
+    "~/.ssh/cat x", "cat -a/.env", "cp", "cp .env","cp -r .env", "dd if=.env", "dd of=.env", "dd if=a if=.env of=b", "dd", "sed -n 1p .env", "sed .env", "sed -i .env x", "sed -e .env -e x", "sed --expression=p .env",
     "grep x .env", "grep -e x .env", "grep -f .env x", "grep -ex .env", "grep -f.env x", "grep --file=.env x", "grep --file .env x", "grep --regexp x .env",
     "grep --regexp= .env", "grep --regexp=$'a\\nb' .env", "grep --regexp='a\nb' .env", "grep --regexps x .env", "grep -e", "grep -f", "grep --file", "grep -- x .env", "grep -- .env", "grep -x -- -f .env", "grep - .env", "grep x -",
     "jq . .env", "jq --rawfile a .env .", "jq --arg a .env .", "jq --arg a", "jq --rawfile", "jq --rawfile a", "jq -f .env x", "jq --from-file .env x", "jq .env", "jq -n --slurpfile a b . .env",
@@ -59,7 +59,7 @@ READ = [
 ]
 SUBSTITUTE = [
     "cat \"$(printf .e)nv\"", "cat \"$(ls)\"", "cat x/$(a).env", "cat `a`nv", "cat `a`", "cat $(a $(b))nv", "cat $(a $(b)", "cat `a", "cat $(a", "cat .e$(a)", "cat $(a)$(b)", "cat $(a).$(b)", "cat .$(a)",
-    "cat x$(a)", "cat $(a)/x", "cat $(a)/.env", "cat $(a)/", "cat /$(a)", "cat d/$(a)nv", "cat d/x$(a)nv", "cat < $(a)nv", "cat < .e$(a)", "cat .env $(a)", "cat $((1+2))nv", "cat $(a)nv .e$(b)", "cat .e$(b) $(a)nv",
+    "cat e$(a)nv", "cat .[!x]nv", "cat .[^x]nv", "cat x$(a)", "cat $(a)/x", "cat $(a)/.env", "cat $(a)/", "cat /$(a)", "cat d/$(a)nv", "cat d/x$(a)nv", "cat < $(a)nv", "cat < .e$(a)", "cat .env $(a)", "cat $((1+2))nv", "cat $(a)nv .e$(b)", "cat .e$(b) $(a)nv",
     "$(a)nv", "$(a) .env", "$(a)cat .env", "rm $(a)nv", "if cat $(a)nv; then b; fi", "grep $(a)nv x", "grep -f $(a)nv x", "cat \\$(a)nv", "cat '$(a)nv'", "cat $(a `b`)nv", "cat `a $(b)`nv", "cat $(a)_rsa", "cat $(a)b.pem",
     "cat \x01nv", "cat \x01nv $(a)", "cat $(a)\x01", "cp $(a)nv x", "cp x $(a)nv", "dd if=$(a)nv", "dd if=x/$(a)nv", "dd if=x/.$(a)v",
     "cat" + " $(a)x" * 20, "cat" + " $(a)x" * 7 + " .e$(a)", "cat" + " .e$(a)" * 20, "cat $(a)nv" + " $(a)x" * 7, "cat $(a)nv" + " $(a)x" * 8, "cat $(a)nv" + " x$(a)" * 8, "cat" + " $(a)x" * 8 + " $(a)nv",
@@ -108,7 +108,7 @@ PIPED = [
     "a | A=1 rg x", "a | A=1 B=2 rg x", "a | A= rg x", "a | 1A=1 rg x", "a | A+=1 rg x", "a | \u00c9=1 rg x", "a | \u00b2A=1 rg x", "a | A\u00b2=1 rg x", "a | A-B=1 rg x", "a | A=1", "a | 'A'=1 rg x", "a | rg x > f", "a | rg > f x", "a | > f rg x", "a | 2>&1 rg x", "a | rg 'x y'", "a | r\"g\" \\x", "a | rg x | rg x", "a | rg x; rg x",
     "echo $(a | rg x)", "echo `a | rg x`", "echo $(echo $(a | rg x))", "a | rg $(b | c)", "a | rg \"$(b | c)\"", "a | while read x; do rg $x; done", "a |", "| a", "|", "a | | b", "a | ''", "a | '' b", "a | rg x # c", "a | rg 'x", "a | rg $(b", "<<< a", "a <<< b | c <<< d", "a <<< (b)", "a <<< ; b",
 ]
-ODD = ["a\0b", "cat .env\0", "cat\r\n.env\r\n", "grep -r x\r\n", "cat \u00e9.pem", "cat '\u00e9*'", "\u00e9 | \u00e9", "cat \u0130d_rsa", "rg x \u2028", "cat a\u0085b", "cat \U0001f600 '*'"]
+ODD = ["a | rg { x", "{ rg x <<< y; }", "cat 'a\\\n*'", "a | rg 'x\\\ny'", "a\0b", "cat .env\0", "cat\r\n.env\r\n", "grep -r x\r\n", "cat \u00e9.pem", "cat '\u00e9*'", "\u00e9 | \u00e9", "cat \u0130d_rsa", "rg x \u2028", "cat a\u0085b", "cat \U0001f600 '*'"]
 
 
 def table_entries() -> Iterator[str]:
