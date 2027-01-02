@@ -35,7 +35,7 @@ MUTATIONS = 4_000
 MIN_CASES = 5_000
 MIN_REFUSED = 2_000
 MAX_CPU = 60  # seconds, of this test and the programs it starts
-LIMIT = 1_000_000  # characters of a message file that are read
+LIMIT = 1_000_000  # characters of a message file that Python reads; Go reads 4,000,000 bytes, which hold at least as many
 Case = tuple[str, str, tuple[str, str]]  # the command, the folder it runs in, the project's roots ("": none)
 
 LINK = "https://claude.ai/code/session_01Ab-c"
@@ -80,10 +80,11 @@ FILE_FORMS = [
 ]
 FILES = {
     "top/credit.txt": f"Add a\n\n{TRAILER}\n", "top/clean.txt": "Add a\n", "top/empty.txt": "", "top/crlf.txt": f"Add a\r\n{LINK}\r\nb\r\n", "top/cr.txt": f"Add a\r{LINK}\rb",
-    "top/sub/credit.txt": "Claude-Session: sub", "top/home/credit.txt": "Claude-Session: home", "top/a b.txt": "Claude-Session: space", "top/é.txt": "Claude-Session: é",
+    "top/sub/credit.txt": "Claude-Session: sub", "top/home/credit.txt": "Claude-Session: home", "top/other/only.txt": "Claude-Session: other", "top/a b.txt": "Claude-Session: space", "top/é.txt": "Claude-Session: é",
     "top/.env": "Claude-Session: secret", "top/id.pem": f"-----BEGIN PUBLIC KEY-----\n{TRAILER}", "top/.env.example": "Claude-Session: example", "top/two.txt": f"{LINK}\n{TRAILER}",
     "top/bom.txt": f"\ufeff{TRAILER}", "top/$x.txt": "Claude-Session: dollar", "main/credit.txt": "Claude-Session: main", "top2/credit.txt": "Claude-Session: outside", "top2/clean.txt": "a",
     "top/behind.txt": "x" * LIMIT + f"\n{TRAILER}", "top/before.txt": "é" * (LIMIT - 1 - len(TRAILER)) + f"\n{TRAILER}", "top/cut.txt": "é" * (LIMIT - 24) + "\nClaude-Session: 0123456789",
+    "top/help.txt": "x" * (LIMIT - 27) + "\nGenerated with Claude Code help",
     "top/ends.txt": "\r\n" * (LIMIT - 24) + "\r\nClaude-Session: 0123456789", "top/wide.txt": "🤖" * (LIMIT - 24) + "\nClaude-Session: 0123456789",
 }
 BYTES = {"top/latin.txt": b"Add \xe9\nClaude-Session: \xff\xe9 a\n", "top/half.txt": b"Claude-Session: \xf0\x9f a", "top/between.txt": b"Co-Authored-By: \xffclaude\xff"}
@@ -96,7 +97,11 @@ NAMES = [
     "~/credit.txt", "$HOME/credit.txt", "${HOME}/credit.txt", "~", "~nobody-here/credit.txt", "'~/credit.txt'", "'$HOME/credit.txt'", "'a b.txt'", "a\\ b.txt", "é.txt", "'$x.txt'", "$x.txt", "$(a)", "-", "''",
     "'credit.txt\0'", "'\0'", "credit.txt\0.x", "//credit.txt", "credit.txt/", "credit.txt//", "a" * 300, "{base}//top//credit.txt", "-F", "-m", "/proc/self/mem",
 ]
-LARGE = ["behind.txt", "before.txt", "cut.txt", "ends.txt", "wide.txt"]
+MOVES = [start + step for step in (" && ", "; ") for start in (
+    "cd sub", "cd sub && cd ..", "cd sub; cd ..", "cd ../top2", "cd sub && cd ../../top2", "/usr/bin/cd sub", "/bin/cd sub", "/usr/bin/cd sub && cd other", "/bin/cd sub && cd other", "/bin/cd sub; cd other", "cd other && cd ../sub",
+    "pushd sub", "cd up", "cd gone", "cd \"$D\"", "cd \"$D\"; cd sub", "git switch b && cd sub", "cd sub && git switch b", "true", "(cd sub)", "cd sub && cd .. && cd sub")]
+MOVED_FORMS = ["git commit -F credit.txt", "git commit -F ../two.txt", "git commit -F two.txt", "git commit -F in && a", "git commit -F only.txt", "git commit -F credit.txt; cd ..", "gh pr create --body-file only.txt"]
+LARGE = ["behind.txt", "before.txt", "cut.txt", "ends.txt", "wide.txt", "help.txt"]
 
 
 def grow(base: Path) -> None:
@@ -127,6 +132,15 @@ def filled(form: str, text: str) -> str:
     return form.replace("{0}", shlex.quote(text)).replace("{1}", text)
 
 
+def mutations(seeds: list[str], rng: random.Random) -> Iterator[str]:
+    """Seeds with one to three changes each, without end."""
+    while True:
+        command = rng.choice(seeds)
+        for _ in range(rng.randint(1, 3)):
+            command = mutated(command, rng.choice(seeds), rng)
+        yield command
+
+
 def corpus(base: Path) -> dict[Case, str]:
     """The distinct cases, each with the name of where it came from."""
     rng = random.Random(20270101)
@@ -152,23 +166,33 @@ def corpus(base: Path) -> dict[Case, str]:
     add("message file", [f"git commit -F {name}" for name in LARGE])
     for cwd, roots in itertools.product((top, f"{top}/sub", str(base / "top2")), ((top, main), (top, ""), ("", main), (str(base / "linked"), ""), ("/", ""), ("", ""))):
         add("message file elsewhere", files[:2 * len(NAMES)], cwd, roots)
+    add("message file after a move", [f"{move}{form}" for move, form in itertools.product(MOVES, MOVED_FORMS)])
     add("literal", [command for text in literals() for command in (text, filled("git commit -m {0}", text), filled("gh pr create --body {0}", text))])
-    seeds = [*forms, *shells, *files]
-    wanted = len(found) + MUTATIONS
+    changes, wanted = mutations([*forms, *shells, *files], rng), len(found) + MUTATIONS
     while len(found) < wanted:
-        command = rng.choice(seeds)
-        for _ in range(rng.randint(1, 3)):
-            command = mutated(command, rng.choice(seeds), rng)
-        add("mutation", [command])
+        add("mutation", [next(changes)])
     return found
 
 
-def python_reason(case: Case) -> str:
+def stand(judge, command: str) -> None:
+    """Leaves `judge` where `bash_verdict` does when it lets the command pass: in the place that it judged last."""
+    simples = guard.SH.commands(command, math.inf)[0]
+    if len(command) > guard.MAX_TRACKED:
+        judge.judge_all(simples, [guard.Place(judge.start)])
+    else:
+        judge.judge_all(simples, judge.places(simples), judge.chained(command))
+
+
+def python_reason(case: Case, place: str | None = None) -> str:
+    """The reason of the Python rule, or "". It reads a message file from `place`, or else from where the guard stands."""
     command, cwd, roots = case
     judge = object.__new__(guard.Guard)  # without __init__, which asks git for the roots
-    judge.config, judge.deadline, judge.cwd = {}, math.inf, Path(cwd)
+    judge.config, judge.deadline, judge.start, judge.cwd, judge.unknown_from = {}, math.inf, Path(cwd), Path(place or cwd), {}
     judge.top, judge.main = (Path(root) if root else None for root in roots)
+    judge.judge = lambda simple: None  # no other rule refuses
     try:
+        if place is None:
+            stand(judge, command)
         with mock.patch.object(guard, "PUBLIC_OK", guard.only_reads(guard.raw_segments(command))):  # as bash_verdict sets it
             hit = judge.attribution_verdict(command)
     except (guard.SH.OutOfTime, ValueError):  # nested too deeply, or a NUL in a file name; any other error ends this test
@@ -180,19 +204,45 @@ def python_reason(case: Case) -> str:
 CLASSES = {code: new for code, new in PLAIN.items() if chr(code) not in "\u0130\u0131"}
 
 
+def refuses(go: str) -> bool:
+    """Go refuses in every accepted difference but one, so no other can hide a call that only Python refuses."""
+    return go not in ("", "error")
+
+
+def same_but_cut(case: Case, go: str) -> bool:
+    """The one where only Python refuses: it takes the start of a line for a credit, because it stops to read there."""
+    return go == "" and case[0] == "git commit -F help.txt" and "\n- Generated with Claude Code\n" in python_reason(case)
+
+
+def same_but_folder(case: Case, go: str) -> bool:
+    """Python reads the file only from the place that it judged last."""
+    return refuses(go) and re.search("cd |pushd ", case[0]) is not None and go in (python_reason(case, f"{case[1]}/{folder}") for folder in (".", "sub", "other", "../top2"))
+
+
 def same_but_classes(case: Case, go: str) -> bool:
-    return go.translate(CLASSES) == python_reason((case[0].translate(CLASSES), *case[1:]))
+    return refuses(go) and go.translate(CLASSES) == python_reason((case[0].translate(CLASSES), *case[1:]))
 
 
 def same_but_replaced(case: Case, go: str) -> bool:
-    return re.sub("\ufffd+", "\ufffd", go) == re.sub("\ufffd+", "\ufffd", python_reason(case))
+    return refuses(go) and go == re.sub("\ufffd+", "\ufffd", python_reason(case))
+
+
+def same_but_longer(case: Case, go: str) -> bool:
+    """Python lets the call pass, or shows a line that it cut where it stopped to read."""
+    shown, _, rest = python_reason(case).partition("\nNo commit")
+    return refuses(go) and any(name in case[0] for name in LARGE) and go.startswith(shown) and go.endswith(rest)
 
 
 # The accepted differences: why, commands that still show it, and whether two answers differ only so.
 KNOWN = [
     ("a letter, digit or space outside ASCII is none to Go's pattern, so it does not hide a name beside it, nor end a link, and stays at the end of a line that is shown",
      ["git commit -m 'Co-Authored-By: éclaude'", f"git commit -m '{LINK}\u00a0a'", "git commit -m 'Claude-Session: a\x1f'"], same_but_classes),
-    ("each byte of a broken character in a message file is shown, and counted, as one character", ["git commit -F half.txt"], same_but_replaced),
+    ("broken characters in a row in a message file are shown as one", ["git commit -F latin.txt"], same_but_replaced),
+    ("Go reads on in a message file of more than 1,000,000 characters, so it also refuses a credit that is there, and shows the whole line",
+     ["git commit -F behind.txt", "git commit -F cut.txt", "git commit -F ends.txt", "git commit -F wide.txt"], same_but_longer),
+    ("Python stops to read at the 1,000,000th character, and refuses a line that is a credit only up to there", ["git commit -F help.txt"], same_but_cut),
+    ("Go reads a message file from every folder in which the command may run, so it also refuses a credit that is not in the last one",
+     ["git commit -F two.txt; cd sub", "cd sub; git commit -F two.txt", "git commit -F two.txt && cd sub; a", "cd ../top2; cd ../top; cd sub; git commit -F in"], same_but_folder),
 ]
 
 

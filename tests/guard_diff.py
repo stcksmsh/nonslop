@@ -4,8 +4,9 @@ in the guard's place when NONSLOP_GUARD_DIFF names the Go binary:
     guard_diff.py <tally file> <Go binary> <command of the Python guard...>
 
 Python runs first and the caller sees its output and exit code only. The Go guard then gets the same stdin, folder and
-environment. Its whole answer and log line are compared, and the lines it logged are taken out again. That needs a log
-which no other process writes, so a call that logs outside <folder>, where the tally file is <folder>.tally, fails.
+environment, and the plugin folder of the Python guard where the environment names none. Its whole answer and log line
+are compared, and the lines it logged are taken out again. That needs a log which no other process writes, so a call
+that logs outside <folder>, where the tally file is <folder>.tally, fails.
 """
 import importlib
 import json
@@ -19,17 +20,19 @@ from pathlib import Path
 Answer = tuple[str, str, str]
 GO_TIMEOUT = 10  # seconds
 LOGS = ("guard.jsonl", "merge-guard.jsonl")
-# The rules that Go does not have yet, by the name Python logs; "<rule> <tool>" is one it lacks for that tool only.
-# Porting one removes its name here.
-PENDING = ("path-guard", "secret-read Bash", "attribution", "slice-guard", "destructive-git", "merge-guard", "guard-timeout",
-           "github-write", "symlink-guard")
+# The rules that Go does not have yet, by the name Python logs; "<rule> <tool>" is one it lacks for that tool only, and
+# "<rule>: <words>" one it lacks for the refusals with these words only. Porting one removes its name here.
+PENDING = ("path-guard: holds nonslop's slice records", "secret-read Bash", "slice-guard", "destructive-git", "merge-guard",
+           "guard-timeout", "github-write", "symlink-guard")
 # Ported rules that Python asks after pending ones: Go may refuse by one of them what a pending rule refuses in Python.
-LATE = ("heavy-build", "ci-polling", "stdin-wait")
+LATE = ("path-guard", "attribution", "heavy-build", "ci-polling", "stdin-wait")
 # Words in a refusal that may differ: the group is the part of both reasons that is not compared. A Go
 # `panic: ...` is a bug.
 ACCEPTED = {
     "words of the TOML parser": r"^nonslop: \.nonslop\.toml: (.*)\. The guard cannot check calls until it parses[.;]",
-    "words of an internal error": r"^nonslop: internal error, so this call was not checked \(((?!panic: ).*)\)\. Do not retry "}
+    "words of an internal error": r"^nonslop: internal error, so this call was not checked \(((?!panic: ).*)\)\. Do not retry ",
+    # Go's guard does not know which git call would be fine elsewhere (`hint` in guard.py) until it has the rules for git
+    "the advice to run git with -C": r"^.*?((?:\na `cd` earlier in this command is not trusted: run `git -C [^\n]* as its own call\.)?)\Z"}
 TOO_OLD = "nonslop needs Python 3.11+, found "  # Go has no such answer
 
 
@@ -62,7 +65,8 @@ def judge(go: Answer, go_log: list[dict], python: Answer, python_log: list[dict]
         return "same", ""
     last = python_log[-1] if python_log else {}
     rule = last.get("rule", "")
-    pending = rule in PENDING or f"{rule} {last.get('tool')}" in PENDING
+    pending = rule in PENDING or f"{rule} {last.get('tool')}" in PENDING or any(
+        name.startswith(f"{rule}: ") and name.removeprefix(f"{rule}: ") in python[1] for name in PENDING)
     if pending and go[0] == python[0] == "deny" and [line.get("rule") in LATE for line in go_log] == [True]:
         return "pending", rule
     if go == ("allow", "", "") and not go_log:
@@ -123,6 +127,12 @@ def compare(binary: str, stdin: bytes, env: dict[str, str], folder: Path | None,
                 os.truncate(path, before[path])
 
 
+def plugin_of(command: tuple[str, ...]) -> dict[str, str]:
+    """The environment that tells the Go guard the plugin folder of the Python guard which this command starts."""
+    script = Path(command[-1]).resolve()
+    return {"CLAUDE_PLUGIN_ROOT": str(script.parent.parent)} if script.name == "guard.py" else {}
+
+
 def main(tally: str, binary: str, *command: str) -> int:
     def note(kind: str, detail: str = "") -> None:
         with open(tally, "a", encoding="utf-8") as handle:
@@ -139,7 +149,7 @@ def main(tally: str, binary: str, *command: str) -> int:
         if shared:
             raise ValueError(f"not compared, as it logs to {folder}, outside {own}")
         expected = answer(python.stdout.decode())
-        kind, detail = compare(binary, stdin, env, folder, expected, added(folder, before))
+        kind, detail = compare(binary, stdin, {**plugin_of(command), **env}, folder, expected, added(folder, before))
     except (ValueError, LookupError, TypeError) as error:
         kind, detail = "different", f"python: {type(error).__name__}: {error}"
     note(kind, f"{stdin[:1000].decode(errors='replace')}\n  {detail}" if kind == "different" else detail)

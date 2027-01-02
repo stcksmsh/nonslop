@@ -1,12 +1,13 @@
 package guard
 
 import (
-	"errors"
+	"os"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/stcksmsh/nonslop/internal/config"
 	"github.com/stcksmsh/nonslop/internal/shell"
 )
 
@@ -85,6 +86,7 @@ func TestPollingCanBeTurnedOff(t *testing.T) {
 }
 
 func TestPollingReadsNoLongCommand(t *testing.T) {
+	const maxTracked = 16_384
 	longest := pollLoop + " #" + strings.Repeat("é", maxTracked-len(pollLoop)-2)
 	if got := bashIn(t, "", ofCommand(longest), ""); got == "" {
 		t.Error("a command of maxTracked characters is not checked")
@@ -147,8 +149,102 @@ func TestCommandPastTheDeadlineIsRefused(t *testing.T) {
 	}
 }
 
-func TestOtherReaderErrorIsACrash(t *testing.T) {
-	if got := crashOf(func() { tooLong(errors.New("broken")) }); !strings.Contains(got, "broken") {
-		t.Errorf("got %q", got)
+const credit = "Claude-Session: a"
+
+func TestAttribution(t *testing.T) {
+	machineToml(t, "")
+	refuses := func(got string) bool {
+		return strings.HasPrefix(got, "this records a line that credits Claude:\n- "+credit+"\nNo commit")
+	}
+	commit := ofCommand("git commit -m '" + credit + "'")
+	for config, want := range map[string]bool{
+		"": true, "[rules]": true, "[rules]\nno_attribution = true": true, "[rules]\nno_attribution = false": false,
+		"[rules]\nno_attribution = \"false\"": true, "[rules]\nno_attribution = 0": true, "[rules]\nno_attribution = []": true,
+		"rules = 3": true, "[rules]\nci_polling = false": true,
+	} {
+		if got := bashIn(t, config, commit, ""); refuses(got) != want || !want && got != "" {
+			t.Errorf("with %q: %q", config, got)
+		}
+	}
+	if got := bashIn(t, "", ofCommand("git commit -m '"+credit+"'; gradle a; "+pollLoop+"; cat"), ""); !refuses(got) {
+		t.Errorf("the rule is not the first: %q", got)
+	}
+	calls := fakeGit(t, "exit 1")
+	if got, _ := Resources("git commit -m '"+credit+"' -F f; echo a > f", false, false, time.Now().Add(time.Minute), nil); got != "" {
+		t.Errorf("the rules for the machine refuse a credit: %q", got)
+	}
+	if _, err := os.Stat(calls); err == nil {
+		t.Error("git is asked for the rules that need no folder")
+	}
+}
+
+func TestAttributionReadsMessageFiles(t *testing.T) {
+	machineToml(t, "")
+	main, tree := worktree(t)
+	outside := t.TempDir()
+	for _, folder := range []string{main, tree, outside} {
+		write(t, folder+"/f", credit, 0o600)
+	}
+	for file, want := range map[string]bool{"f": true, main + "/f": true, tree + "/f": true, outside + "/f": false} {
+		input := map[string]any{"cwd": tree, "tool_name": "Bash", "tool_input": ofCommand("git commit -F " + file)}
+		if got := Check(input); (got != "") != want {
+			t.Errorf("-F %s: %q", file, got)
+		}
+	}
+	// the whole worktree is the project, also when only a folder of it is wired
+	beside := t.TempDir() + "/tree"
+	git(t, main, "worktree", "add", "-q", "-b", "beside", beside)
+	write(t, beside+"/part/"+config.Name, "", 0o600)
+	write(t, beside+"/f", credit, 0o600)
+	above := map[string]any{"cwd": beside + "/part", "tool_name": "Bash", "tool_input": ofCommand("git commit -F ../f")}
+	if got := Check(above); got == "" {
+		t.Error("a message file above the wired folder is not read")
+	}
+	// a folder that is no repository is a project too
+	t.Setenv("GIT_CEILING_DIRECTORIES", "/")
+	root := wired(t, "")
+	write(t, root+"/sub/f", credit, 0o600)
+	input := map[string]any{"cwd": root + "/sub", "tool_name": "Bash", "tool_input": ofCommand("git commit -F f")}
+	if got := Check(input); got == "" {
+		t.Error("a message file outside any repository is not read")
+	}
+}
+
+// An error inside the rule must refuse the call, unlike one inside the polling check.
+func TestFailedAttributionCheckRefuses(t *testing.T) {
+	machineToml(t, "")
+	crash := func(command string) string { return crashOf(func() { bashIn(t, "", ofCommand(command), "") }) }
+	if got := crash("git commit -F 'f\x00'"); got != "ValueError: embedded null byte" {
+		t.Errorf("a name with a NUL: crash %q", got)
+	}
+	defer func(git, check time.Duration) { gitLimit, checkLimit = git, check }(gitLimit, checkLimit)
+	gitLimit = 200 * time.Millisecond
+	calls := fakeGit(t, "exec sleep 60")
+	if got := crash("git commit -F f; git commit -F f"); got != "TimeoutExpired: git took too long" {
+		t.Errorf("a git that hangs: crash %q", got)
+	}
+	if _, err := os.Stat(calls); err != nil {
+		t.Error("git was not asked")
+	}
+
+	// the command is read in time, its many message files are not
+	checkLimit = time.Second
+	root := wired(t, "")
+	write(t, root+"/f", strings.Repeat("co-authored-by: x\n", 200_000), 0o600)
+	fakeGit(t, "echo '"+root+"/.git'; echo '"+root+"'")
+	input := map[string]any{"cwd": root, "tool_name": "Bash", "tool_input": ofCommand("git commit" + strings.Repeat(" -Ff", 2000))}
+	if got := Check(input); got != tooSlow {
+		t.Errorf("too many files: %q", got)
+	}
+}
+
+func TestAttributionStartsGitOnce(t *testing.T) {
+	machineToml(t, "")
+	calls := fakeGit(t, "exit 1")
+	if got := bashIn(t, "", ofCommand("git commit -F f; git tag -F f v; gh pr create -F f"), ""); got != "" {
+		t.Errorf("refused: %q", got)
+	}
+	if text, _ := os.ReadFile(calls); string(text) != "call\n" {
+		t.Errorf("git calls: %q", text)
 	}
 }
