@@ -213,12 +213,12 @@ const substituted = "\x01" // stands for a substitution's output in a word
 // that is only a substitution (`cat "$(ls)"`) is the ordinary every-file case and passes.
 func SubstitutedSecret(commands []string, publicOK bool, deadline time.Time) (string, error) {
 	for _, command := range commands {
-		if !strings.Contains(command, "$(") && !strings.Contains(command, "`") {
-			continue
-		}
 		masked, err := mask(command, deadline)
 		if err != nil {
 			return "", err
+		}
+		if masked == command {
+			continue
 		}
 		simples, err := shell.ParseBefore(shell.Word{Text: masked}, true, deadline)
 		if err != nil {
