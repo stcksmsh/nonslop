@@ -32,7 +32,7 @@ func checkTable(t *testing.T, table map[string]string, call func(text string) (s
 
 func TestAssignedSecret(t *testing.T) {
 	base := grow(t, map[string]string{"public.pem": public, "private.pem": private, "d.key": private})
-	for command, want := range map[string]string{
+	checkTable(t, map[string]string{
 		"": "", "f=.env; cat $f": ".env", `f=.env; cat "$f"`: ".env", "f=.env; cat ${f}": ".env", "f=.env; cat ${f:-x}": "", "f=.env; cat ${f": "",
 		"export f=.env; cat $f": ".env", "/bin/declare f=.env; cat $f": ".env", "export 1f=.env; cat $1f": "", "echo f=.env; cat $f": "",
 		"f=.env; g=$f; cat $g": ".env", "f=.env; export g=$f; cat $g": ".env", "f=.e; cat ${f}nv": ".env", "f=.e; cat $fnv": "", "cat $f; f=.env": "",
@@ -42,11 +42,9 @@ func TestAssignedSecret(t *testing.T) {
 		"f=HEAD; git show $f:.env": "HEAD:.env", "f=d.key; python3 -c $f": "d.key", "f=.env; zsh $f": ".env", "f=.env; ksh $f": "", "p=python3; $p x .env": ".env",
 		"f=public.pem; cat $f": "", "f=private.pem; cat $f": "private.pem", "f=.env; (cat $f)": ".env",
 		"f=a.pem; python3 x.py $f": "", "f=a; ~/.ssh/python3 $f": "", "f=~/.ssh/; cat $fé": "", "typeset f=.env; cat $f": ".env", "local f=.env; cat $f": ".env", "readonly f=.env; cat $f": ".env",
-	} {
-		if got, err := AssignedSecret([]string{"ls", command}, base, true, soon()); got != want || err != nil {
-			t.Errorf("AssignedSecret(%q) = %q, %v, want %q", command, got, err, want)
-		}
-	}
+	}, func(command string) (string, error) {
+		return AssignedSecret([]string{"ls", command}, base, true, soon())
+	})
 	if got, err := AssignedSecret([]string{"f=.env", "cat $f"}, base, true, soon()); got != "" || err != nil {
 		t.Errorf("a variable of another command: %q, %v", got, err)
 	}
@@ -127,7 +125,7 @@ func TestReadings(t *testing.T) {
 func TestInterpreterSecret(t *testing.T) {
 	base, home := grow(t, map[string]string{"d.key": private, "public.pem": public, "private.pem": private, "s/x.pem": private, "a b.pem": private}), grow(t, map[string]string{"h.pem": private})
 	t.Setenv("HOME", home)
-	for command, want := range map[string]string{
+	checkTable(t, map[string]string{
 		"python3 'a b.pem'":       "", // no name with a space is judged, as in Python
 		"python3 x.py -o ~/h.pem": "~/h.pem", "python3 x.py -o ~/i.pem": "", "~/.ssh/python3 a": "",
 		"python3 x.py .env": ".env", "python3 .env": ".env", "python3 x.py a": "", "cat .env": "", "python3": "", "vim .env": "",
@@ -137,11 +135,9 @@ func TestInterpreterSecret(t *testing.T) {
 		"python3 x.py -o private.pem": "private.pem", "python3 x.py s/a.pem": "s/a.pem", "python3 x.py -e s/a.pem": "s/a.pem", "python3 x.py s/x.pem": "s/x.pem", "python3 x.py -o 's/a.pem;b'": "s/a.pem", "python3 x.py a.pem": "", "python3 x.py public.pem": "", "python3 x.py private.pem": "private.pem",
 		"sh .env": ".env", "bash .env": ".env", "zsh .env": ".env", "dash .env": ".env", "fish .env": ".env", "ksh .env": ".env", "busybox sh .env": ".env", "busybox cat .env": "",
 		"python3 .e*": "", "python3 \"'.e*'\"": "", "python3 \"a''.env\"": ".env", "python3 \"'.env\"": ".env",
-	} {
-		if got, err := InterpreterSecret(first(t, command), base, base, true, soon()); got != want || err != nil {
-			t.Errorf("InterpreterSecret(%q) = %q, %v, want %q", command, got, err, want)
-		}
-	}
+	}, func(command string) (string, error) {
+		return InterpreterSecret(first(t, command), base, base, true, soon())
+	})
 	// without a known folder a name may be a file, but a field in code is still one
 	for command, want := range map[string]string{"python3 x.py a.pem": "a.pem", "python3 x.py -o a.pem": "a.pem", "python3 -c e.key": "", "python3.12 -c e.key": "", "node -e e.key": "",
 		"deno -e e.key": "", "bun -e e.key": "", "node -c e.key": "e.key", "python3 -e e.key": "e.key", "ruby -e e.key": "e.key", "ruby '' e.key": "e.key", "python3 x e.key": "e.key"} {
@@ -189,15 +185,13 @@ func TestStringSpans(t *testing.T) {
 
 func TestHeredocSecret(t *testing.T) {
 	base := grow(t, map[string]string{"public.pem": public, "private.pem": private})
-	for body, want := range map[string]string{
+	checkTable(t, map[string]string{
 		"": "", "open('.env')": ".env", "# it's\nopen('.env')": ".env", "x = 'abc\ny = '.env'": ".env", "'''.env'''": ".env", "`.env`": ".env", "a\n.env\r\nb": ".env",
 		"'a.pem'": "a.pem", "# it's\nopen('a.pem')": "a.pem", "# it's\nopen('private.pem')": "private.pem", "x = 'abc\ny = 'a.pem'": "a.pem", "'''a\na.pem'''": "a.pem", "`a\na.pem`": "a.pem",
 		"a.pem": "", "x\na.pem\ny": "", "public.pem": "", "'public.pem'": "", "private.pem": "private.pem", "d/x.pem": "d/x.pem", ".env.example": "", "-o\n'a.pem'": "a.pem",
-	} {
-		if got, err := HeredocSecret([]shell.Heredoc{{Body: "a"}, {Body: body, Quoted: true}}, false, base, true, soon()); got != want || err != nil {
-			t.Errorf("HeredocSecret(%q) = %q, %v, want %q", body, got, err, want)
-		}
-	}
+	}, func(body string) (string, error) {
+		return HeredocSecret([]shell.Heredoc{{Body: "a"}, {Body: body, Quoted: true}}, false, base, true, soon())
+	})
 	for doc, want := range map[shell.Heredoc]string{
 		{Body: ".env $(a)"}: ".env", {Body: ".env `a`"}: ".env", {Body: ".env"}: "", {Body: ".env $(a)", Quoted: true}: "", {Body: ".env $ (a)"}: "",
 	} {

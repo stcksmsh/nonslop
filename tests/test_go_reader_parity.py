@@ -373,13 +373,6 @@ def cpu_seconds() -> float:
     return sum(part.ru_utime + part.ru_stime for part in map(resource.getrusage, (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN)))
 
 
-def check_cpu() -> None:
-    """That cpu_seconds() stays within MAX_CPU."""
-    used = cpu_seconds()
-    check(f"at most {MAX_CPU} s of CPU time", used <= MAX_CPU, f"{used:.0f} s")
-    print(f"{used:.0f} s of CPU time")
-
-
 def build(work: Path) -> Path:
     binary = work / "secretdump"
     go = shutil.which("go") or "/usr/local/go/bin/go"
