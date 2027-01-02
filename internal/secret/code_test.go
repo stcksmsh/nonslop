@@ -212,15 +212,36 @@ func TestHeredocSecret(t *testing.T) {
 
 // TestLongInput checks that no long word, command or body keeps a call running past its deadline, and that a call which
 // runs out of time says so.
+// All steps together take many seconds here, and none of them gives a name.
+func TestBracesOutOfTime(t *testing.T) {
+	word := strings.Repeat("{", 4_000_000) + strings.Repeat("{a,b}", 300)
+	for name, call := range map[string]func(end time.Time) error{
+		"names": func(end time.Time) error { _, err := namesSecret(word, "", true, end); return err },
+		"loop": func(end time.Time) error {
+			return (&variables{values: map[string][]string{}, deadline: end}).loop("f", []string{word}, "")
+		},
+	} {
+		end := time.Now().Add(200 * time.Millisecond)
+		if err := call(end); !errors.Is(err, shell.ErrOutOfTime) || time.Since(end) > time.Second {
+			t.Errorf("%s: %v, %v past the deadline", name, err, time.Since(end))
+		}
+	}
+}
+
 func TestLongInput(t *testing.T) {
 	const size = 200_000
 	base := t.TempDir()
 	some := func(text string) string { return strings.Repeat(text, size/len(text)) }
+	groups := strings.Repeat("{a,b}", 4000) // these words are expanded many times before they give a first name
+	braces := []string{strings.Repeat("{", 180_000) + groups, strings.Repeat("{,", 90_000) + groups, strings.Repeat("{a,", 50_000) + strings.Repeat("}", 50_000)}
 	commands := map[string]string{
 		"open braces": "cat " + strings.Repeat("{", 120_000) + "/x", "closed braces": "cat " + some("{") + some("}"), "commas and a tail": "cat {" + some(",") + "}" + some("a"),
 		"groups": "cat " + some("{a,b}"), "commas in groups": "cat " + some("{a,b}") + "{" + some(",") + "}", "nested": "cat $(a) " + strings.Repeat("$(b ", 9), "quotes": "cat " + some("'"), "odd quotes": "cat " + some("'") + "'",
 		"double quotes": "cat " + some(`"`), "backticks": "cat " + some("`"), "doubled": "a=x; " + strings.Repeat("a=$a$a; ", 20_000) + "cat $a", "variables": "a=.; cat " + some("$a"), "names": "a=.; cat $a" + some("${a"),
 		"reads": "a=.; cat" + some(" $a"), "loop": "for f in" + some(" a.pem") + "; do cat $f; done", "loop of braces": "for f in {" + some(",") + "}" + some("a") + "; do cat $f; done", "loops": some("for f in a b; do cat $f; done; "),
+		"braces before groups": "cat " + braces[0], "loop of braces before groups": "for f in " + braces[0] + "; do cat $f; done",
+		"commas before groups": "cat " + braces[1], "loop of commas before groups": "for f in " + braces[1] + "; do cat $f; done",
+		"deep groups": "cat " + braces[2], "loop of deep groups": "for f in " + braces[2] + "; do cat $f; done",
 		"globs": "cat " + some("?*") + "a", "substitutions": "cat " + some("$(a)"), "marks": "cat" + some(" $(a)b"), "slashes": "a=x; cat " + some("/") + "$a",
 	}
 	bodies := map[string]string{

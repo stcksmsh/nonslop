@@ -2,12 +2,12 @@ package secret
 
 import (
 	"cmp"
-	"iter"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/stcksmsh/nonslop/internal/pypath"
@@ -28,6 +28,14 @@ var codeShells = []string{"sh", "bash", "zsh", "dash", "fish"}
 
 // keyHolders are the names, besides a single small letter, whose `.key` is a field in code and not a file.
 var keyHolders = []string{"self", "this", "item", "row", "obj", "event", "entry", "node", "props", "args"}
+
+var (
+	variable = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`\$(?:[\p{L}\p{N}_]+|\{[\p{L}\p{N}_]+\})`) })
+	// codeName is a text between two quotes of a kind, or, as its group, a word outside them
+	codeName = sync.OnceValue(func() *regexp.Regexp {
+		return regexp.MustCompile("'[^']+'|\"[^\"]+\"|([^\\s\\x0b\\x1c-\\x1f\\x{85}\\pZ;&|<>'\"`]+)")
+	})
+)
 
 // variables are the values that each variable of a command may have.
 type variables struct {
@@ -128,7 +136,7 @@ func (v *variables) loop(name string, words []string, base string) error {
 			if read[0] == "" || strings.Contains(read[0], "$") {
 				return true
 			}
-			for one := range braced(read[0]) {
+			for one := range braced(read[0], v.deadline) {
 				if failed = v.spend(len(one)); failed != nil || len(found) == maxBraces {
 					return false
 				}
@@ -137,7 +145,8 @@ func (v *variables) loop(name string, words []string, base string) error {
 					found = append(found, one)
 				}
 			}
-			return true
+			failed = inTime(v.deadline)
+			return failed == nil
 		})
 		if err := cmp.Or(failed, err); err != nil {
 			return err
@@ -156,7 +165,8 @@ func (v *variables) readings(words []string, use func(read []string) bool) error
 	var names []string
 	chosen := map[string]string{}
 	for _, word := range words {
-		for _, name, after := nextVariable(word); name != ""; _, name, after = nextVariable(after) {
+		for _, found := range variable().FindAllString(word, -1) {
+			name := strings.Trim(found, "${}")
 			if _, seen := chosen[name]; !seen && v.values[name] != nil {
 				names, chosen[name] = append(names, name), ""
 			}
@@ -188,48 +198,21 @@ func (v *variables) readings(words []string, use func(read []string) bool) error
 
 // fill returns word with the values of its variables in their place.
 func (v *variables) fill(word string, values map[string]string) (string, error) {
-	var filled strings.Builder
-	for {
-		before, name, after := nextVariable(word)
-		filled.WriteString(before)
-		value, known := values[name]
+	failed := inTime(v.deadline)
+	filled := variable().ReplaceAllStringFunc(word, func(use string) string {
+		value, known := values[strings.Trim(use, "${}")]
 		if !known {
-			value = word[len(before) : len(word)-len(after)]
+			value = use
 		}
-		if err := v.spend(len(value)); err != nil {
-			return "", err
+		if failed == nil {
+			failed = v.spend(len(value))
 		}
-		filled.WriteString(value)
-		if name == "" {
-			return filled.String(), nil
+		if failed != nil {
+			return ""
 		}
-		word = after
-	}
-}
-
-// nextVariable returns the name of the first `$name` or `${name}` in text and what is around it, or all of text and ""
-// when there is none.
-func nextVariable(text string) (before, name, after string) {
-	for at := 0; ; at++ {
-		next := strings.IndexByte(text[at:], '$')
-		if next < 0 {
-			return text, "", ""
-		}
-		at += next
-		body, braces := strings.CutPrefix(text[at+1:], "{")
-		after = strings.TrimLeftFunc(body, inWord)
-		name = body[:len(body)-len(after)]
-		if braces {
-			rest, closed := strings.CutPrefix(after, "}")
-			if !closed {
-				continue
-			}
-			after = rest
-		}
-		if name != "" {
-			return text[:at], name, after
-		}
-	}
+		return value
+	})
+	return filled, failed
 }
 
 // InterpreterSecret returns a secret file named in the arguments of an interpreter or a shell, "" for another program.
@@ -296,10 +279,16 @@ func codeSecret(args []string, quoted bool, base string, publicOK bool, deadline
 	for _, arg := range args {
 		output := slices.Contains(outputOptions, previous)
 		previous = arg
-		for name, inQuotes := range codeNames(arg) {
+		rest := arg
+		for at := codeName().FindStringSubmatchIndex(rest); at != nil; at = codeName().FindStringSubmatchIndex(rest) {
 			if expired(deadline) {
 				return "", shell.ErrOutOfTime
 			}
+			name, inQuotes := rest[at[0]:at[1]], at[2] < 0
+			if inQuotes {
+				name = name[1 : len(name)-1]
+			}
+			rest = rest[at[1]:]
 			if !pathLike(name) || !IsSecret(name, base, publicOK) {
 				continue
 			}
@@ -315,38 +304,6 @@ func codeSecret(args []string, quoted bool, base string, publicOK bool, deadline
 		}
 	}
 	return "", inTime(deadline)
-}
-
-// codeNames yields each text in arg between two quotes of a kind and each word outside them, with whether it stood in
-// quotes.
-func codeNames(arg string) iter.Seq2[string, bool] {
-	plain := func(r rune) bool {
-		return !strings.ContainsRune(";&|<>'\"`", r) && !unicode.IsSpace(r) && (r < 0x1c || r > 0x1f)
-	}
-	return func(yield func(string, bool) bool) {
-		for rest := arg; rest != ""; {
-			size := 0
-			if rest[0] == '\'' || rest[0] == '"' {
-				size = strings.IndexByte(rest[1:], rest[0])
-			}
-			after := strings.TrimLeftFunc(rest, plain)
-			switch {
-			case size > 0:
-				if !yield(rest[1:size+1], true) {
-					return
-				}
-				rest = rest[size+2:]
-			case len(after) < len(rest):
-				if !yield(rest[:len(rest)-len(after)], false) {
-					return
-				}
-				rest = after
-			default:
-				_, size := utf8.DecodeRuneInString(rest)
-				rest = rest[size:]
-			}
-		}
-	}
 }
 
 // WithoutCodeKeys returns code with `.key` dropped from each field of that name (`d.key`, `self.key`) that stands in no

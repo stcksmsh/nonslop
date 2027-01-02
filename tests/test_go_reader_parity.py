@@ -72,7 +72,7 @@ SEARCH = [
     "grep -r x link", "grep -r x dirlink", "grep -r x broken", "grep -r x ~", "grep -r x ..", "grep -r x ../d", "grep -r x '~nobody'", "grep -r x 'd*'", "grep -r x ''", "grep -rf d", "grep -r x '[' d", "grep -r x '{a'", "grep -r x 'a?'",
     "rg x", "rg -m 1 X", "rg -m 1 X d", "a | rg x", "rg x < f", "rg x <<< y", "rg x <<E\nb\nE", "rg --files", "rg -e --files", "rg --files d", "rg x d", "rg x notes.txt", "rg x missing", "rg", "rg -h", "rg -H x", "rg -V", "rg -v x",
     "ag -G x", "ag -G x y", "ag -g x", "ag x", "ag x -g", "ag -gx", "ag -h x", "ag x d < f", "ag -l x", "rg -l x d e", "/usr/bin/rg x", "find x", "git grep x", "rg -u x", "rg -uu x", "rg -U x", "rg -nu x", "rg -eu x", "ag -u x", "ag -U x",
-    "ag -a x", "ag -la x", "ag -Aa x", "ag -A \u00b2 notes.txt", "ag -A \u00b2 d", "ag -A \u00b2 x d", "a | ag -A \u00b2 x d", "a | ag -A \u00b2 x", "ag -A \u0663 notes.txt", "rg -A \u00b2 notes.txt", "grep -u x", "cat -u x", "rg --no-ignore x", "rg --no-ignore-vcs x", "rg --no-ignore-vc x", "rg --no-ignored x", "rg --unrestricted x", "ag --unrestricted x", "ag --skip-vcs-ignores x", "ag --all-types x",
+    "ag -a x", "ag -la x", "ag -Aa x", "ag -A \u00b2 notes.txt", "ag -A \u00b2 d", "ag -A \u00b2 x d", "a | ag -A \u00b2 x d", "a | ag -A \u00b2 x", "ag -A \u0663 notes.txt", "rg -A \u00b2 notes.txt", "rg -A \u00b2 x notes.txt", "grep -u x", "cat -u x", "rg --no-ignore x", "rg --no-ignore-vcs x", "rg --no-ignore-vc x", "rg --no-ignored x", "rg --unrestricted x", "ag --unrestricted x", "ag --skip-vcs-ignores x", "ag --all-types x",
     "rg -e --no-ignore x", "rg '--no-ignore\n' x",
 ]
 OPTIONS = [
@@ -283,7 +283,7 @@ KNOWN: list[tuple[str, Case, Callable[[Case, Any, Any], bool]]] = [
      lambda case, ours, theirs: case[0] in ("reader_secret", "substituted_secret", "revision_secret", "secrets_below") and only_newlines(ours, theirs)),
     ("Go searches the folder too when ag's number has other than decimal digits",
      ["recursive_search", "", "", True, {"Argv": ["ag", "-A", "\u00b2", "/", "/"], "Reads": [], "Piped": False, "Heredoc": False}],
-     lambda case, ours, theirs: case[0] == "recursive_search" and ours is not None and ours[0][-1] == "." and set((theirs or [[]])[0]) < set(ours[0])
+     lambda case, ours, theirs: case[0] == "recursive_search" and case[4]["Argv"][0].rpartition("/")[2] == "ag" and ours is not None and ours[0][-1] == "." and set((theirs or [[]])[0]) < set(ours[0])
      and any(word.isdigit() and not word.isdecimal() for word in case[4]["Argv"])),
     ("with more than eight substitutions Python does not get to every reading",
      ["substituted_secret", "", "", True, {"Texts": ["cat $(a)nv" + " x$(a)" * 8]}],
@@ -291,7 +291,8 @@ KNOWN: list[tuple[str, Case, Callable[[Case, Any, Any], bool]]] = [
      and any(text.count("$(") + text.count("`") // 2 > 8 for text in case[4]["Texts"])),
     ("with two secrets built around a substitution Go may name the other one",
      ["substituted_secret", "", "", True, {"Texts": ["cat $(a)nv $(b)nvrc"]}],
-     lambda case, ours, theirs: case[0] == "substituted_secret" and theirs != "" != ours and GUARD.names_secret(ours)),
+     lambda case, ours, theirs: case[0] == "substituted_secret" and theirs != "" != ours and GUARD.names_secret(ours)
+     and any(text.count("$(") + text.count("`") // 2 > 1 for text in case[4]["Texts"])),
 ]
 
 

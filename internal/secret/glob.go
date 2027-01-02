@@ -7,8 +7,6 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
-
-	"github.com/stcksmsh/nonslop/internal/shell"
 )
 
 const (
@@ -24,45 +22,40 @@ var Stems = map[string]int{"credentials*.json": 11, "client_secret*.json": 13, "
 // NamesSecret reports whether word can name a secret file once the shell expands its braces and globs. A last part
 // made only of `*` and `?` is the ordinary "every file" glob, not one aimed at a secret, and passes.
 func NamesSecret(word, base string, publicOK bool) bool {
-	for alternative := range braced(word) {
-		if alternativeSecret(alternative, base, publicOK) {
-			return true
-		}
-	}
-	return false
+	hit, _ := namesSecret(word, base, publicOK, never)
+	return hit
 }
 
-// namesSecret is NamesSecret with a deadline: a word can have as many alternatives as it has commas.
 func namesSecret(word, base string, publicOK bool, deadline time.Time) (bool, error) {
-	for alternative := range braced(word) {
-		if expired(deadline) {
-			return false, shell.ErrOutOfTime
-		}
-		if alternativeSecret(alternative, base, publicOK) {
+	for alternative := range braced(word, deadline) {
+		name := lastPart(alternative)
+		if !strings.ContainsAny(name, globChars) {
+			if IsSecret(alternative, base, publicOK) {
+				return true, nil
+			}
+		} else if strings.Trim(name, "*?") != "" && GlobSecret(name) {
 			return true, nil
 		}
 	}
-	return false, nil
+	return false, inTime(deadline)
 }
 
-func alternativeSecret(alternative, base string, publicOK bool) bool {
-	name := lastPart(alternative)
-	if !strings.ContainsAny(name, globChars) {
-		return IsSecret(alternative, base, publicOK)
-	}
-	return strings.Trim(name, "*?") != "" && GlobSecret(name)
-}
+// never is the deadline of a call that has none.
+var never = time.Unix(1<<40, 0)
 
 // Braces returns the words shell brace expansion makes of word. `{a..b}` stays as written, and so does what is left
 // at maxBraces words.
-func Braces(word string) []string { return slices.Collect(braced(word)) }
+func Braces(word string) []string { return slices.Collect(braced(word, never)) }
 
-// braced yields the words of Braces. It builds each word only when it is needed: with a long tail behind many commas
-// they would not fit in memory.
-func braced(word string) iter.Seq[string] {
+// braced yields the words of Braces, and stops early at the deadline: the caller then has to return its error. It
+// builds each word only when it is needed: with a long tail behind many commas they would not fit in memory.
+func braced(word string, deadline time.Time) iter.Seq[string] {
 	return func(yield func(string) bool) {
 		done, todo := 0, []func() string{func() string { return word }}
 		for len(todo) > 0 && done+len(todo) < maxBraces {
+			if expired(deadline) { // each step reads the whole word, and many can pass before the first yield
+				return
+			}
 			last := len(todo) - 1
 			current := todo[last]()
 			todo = todo[:last]
@@ -81,7 +74,7 @@ func braced(word string) iter.Seq[string] {
 			}
 		}
 		for _, rest := range todo {
-			if !yield(rest()) {
+			if expired(deadline) || !yield(rest()) {
 				return
 			}
 		}
@@ -91,27 +84,41 @@ func braced(word string) iter.Seq[string] {
 // braceGroup finds the first `{...}` in word with a comma at its own level, and returns the places of its `{`, of those
 // commas and of its `}`, nil when there is none.
 func braceGroup(word string) []int {
-	var open [][]int // the groups that are not closed yet
-	var first []int
-	for i := 0; i < len(word); i++ {
+	type group struct {
+		start, end int
+		commas     bool
+	}
+	var open []group // those that are not closed yet
+	first := group{start: len(word)}
+	for i := 0; i < len(word) && (len(open) > 0 || !first.commas); i++ {
 		top := len(open) - 1
 		switch c := word[i]; {
 		case c == '{':
-			open = append(open, []int{i})
+			open = append(open, group{start: i})
 		case c == ',' && top >= 0:
-			open[top] = append(open[top], i)
+			open[top].commas = true
 		case c == '}' && top >= 0:
-			group := append(open[top], i)
+			if open[top].commas && open[top].start < first.start {
+				first = group{open[top].start, i, true}
+			}
 			open = open[:top]
-			if len(group) > 2 && (first == nil || group[0] < first[0]) {
-				first = group
-			}
-			if top == 0 && first != nil {
-				return first
-			}
 		}
 	}
-	return first
+	if !first.commas {
+		return nil
+	}
+	marks, depth := []int{first.start}, 0
+	for i := first.start + 1; i < first.end; i++ {
+		switch c := word[i]; {
+		case c == '{':
+			depth++
+		case c == '}':
+			depth--
+		case c == ',' && depth == 0:
+			marks = append(marks, i)
+		}
+	}
+	return append(marks, first.end)
 }
 
 // other stands for the characters that neither the glob nor a form names.
