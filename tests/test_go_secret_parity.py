@@ -17,8 +17,9 @@ import shutil
 import subprocess
 import sys
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 import guard_diff
@@ -180,7 +181,7 @@ def python_says(case: Case) -> object:
         return getattr(GUARD, function)(name, *based)
 
 
-def ask_go(binary: Path, asked: list[Case]) -> tuple[list, list]:
+def ask_go(binary: Path, asked: Sequence[Sequence[Any]]) -> tuple[list, list]:
     """The tables of the Go side, and its results."""
     lines = "".join(json.dumps(case) + "\n" for case in asked)
     done = subprocess.run([str(binary)], input=lines.encode(), capture_output=True, timeout=120, check=True)

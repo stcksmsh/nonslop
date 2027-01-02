@@ -37,25 +37,27 @@ func TestRecursiveSearch(t *testing.T) {
 	}
 }
 
-func TestReadsIgnored(t *testing.T) {
-	for command, want := range map[string]bool{
-		"grep x": true, "egrep x": true, "rg x": false, "rg -u x": true, "rg -U x": false, "rg --no-ignore x": true, "rg -e --no-ignore": false,
-		"rg --no-ignore-vcs x": true, "rg --unrestricted x": true, "ag x": false, "ag -U x": true, "ag -a x": true, "ag -u x": true,
-		"ag --skip-vcs-ignores x": true, "ag --all-types x": true,
-	} {
-		if got := ReadsIgnored(first(t, command)); got != want {
-			t.Errorf("ReadsIgnored(%q) = %v", command, got)
+// judges checks what a judge says of each text.
+func judges(t *testing.T, judge func(string) bool, cases map[string]bool) {
+	t.Helper()
+	for text, want := range cases {
+		if got := judge(text); got != want {
+			t.Errorf("%q: %v", text, got)
 		}
 	}
 }
 
+func TestReadsIgnored(t *testing.T) {
+	judges(t, func(command string) bool { return ReadsIgnored(first(t, command)) }, map[string]bool{
+		"grep x": true, "egrep x": true, "rg x": false, "rg -u x": true, "rg -U x": false, "rg --no-ignore x": true, "rg -e --no-ignore": false,
+		"rg --no-ignore-vcs x": true, "rg --unrestricted x": true, "ag x": false, "ag -U x": true, "ag -a x": true, "ag -u x": true,
+		"ag --skip-vcs-ignores x": true, "ag --all-types x": true,
+	})
+}
+
 func TestIsTranslation(t *testing.T) {
-	for name, want := range map[string]bool{"credentials_en.json": true, "credentials-pt_BR.json": true, "credentials.json": false,
-		"credentials_xx.json": false, "credentials_en.json\n": false} {
-		if got := IsTranslation(name); got != want {
-			t.Errorf("IsTranslation(%q) = %v", name, got)
-		}
-	}
+	judges(t, IsTranslation, map[string]bool{"credentials_en.json": true, "credentials-pt_BR.json": true, "credentials.json": false,
+		"credentials_xx.json": false, "credentials_en.json\n": false})
 }
 
 func TestSearchSkips(t *testing.T) {

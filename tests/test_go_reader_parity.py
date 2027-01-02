@@ -19,6 +19,7 @@ from collections import Counter
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest import mock
 
 import test_go_guard_frame as frame
@@ -35,7 +36,7 @@ BATCH = 5_000  # cases
 MIN_COMMANDS = 10_000  # with the trees
 MAX_CPU = 60  # seconds, of this test and the programs it starts
 LONGEST = 2_000  # characters of a mutation: Python reads some long ones for seconds
-Case = list  # function, name, base, whether a public file passes, and the words of the command
+Case = list[Any]  # function, name, base, whether a public file passes, and the words of the command
 
 SEARCHES = ("grep", "egrep", "rg", "ag")
 PROGS = (*SEARCHES, "fgrep", "jq", "sed", "awk", "yq", "cat", "")
@@ -148,7 +149,7 @@ def commands() -> dict[str, str]:
     return {text: origin for text, origin in found.items() if not any("\ud800" <= c <= "\udfff" for c in text)}
 
 
-def words_of(simple: object, **more: object) -> dict:
+def words_of(simple: Any, **more: object) -> dict:
     return {"Argv": simple.argv, "Reads": simple.reads, "Heredoc": bool(simple.heredocs), **more}
 
 
@@ -186,8 +187,9 @@ def translations() -> Iterator[Case]:
         yield ["is_translation", name, "", True]
 
 
-def python_says(case: Case) -> object:
-    function, name, base, public, words = (*case, {})[:5]
+def python_says(case: Case) -> Any:
+    function, name, base, public = case[:4]
+    words: dict[str, Any] = case[4] if len(case) > 4 else {}
     argv, texts = words.get("Argv", []), words.get("Texts", [])
     simple = SH.Simple(list(argv), reads=list(words.get("Reads", [])), heredocs=["body"] if words.get("Heredoc") else [])
     with mock.patch.object(GUARD, "PUBLIC_OK", public):
@@ -227,16 +229,16 @@ def python_says(case: Case) -> object:
     raise ValueError(function)
 
 
-def counted(argvs: object) -> list:
+def counted(argvs: Any) -> list:
     return sorted([list(argv), count] for argv, count in Counter(map(tuple, argvs)).items())
 
 
-def same_shape(function: str, ours: object) -> object:
+def same_shape(function: str, ours: Any) -> object:
     """A Go result in the shape python_says gives: what has no order there is sorted here."""
     return {"short_flags": lambda: sorted(set(ours)), "quoted_globs": lambda: sorted(ours or []), "piped_argvs": lambda: counted(ours)}.get(function, lambda: ours)()
 
 
-def reads_as(case: Case, pattern: str, instead: str) -> object:
+def reads_as(case: Case, pattern: str, instead: str) -> Any:
     """What Python says of a command or its words with each character that matches `pattern` replaced."""
     def plain(word: str) -> str:
         return re.sub(pattern, instead, word)
@@ -245,7 +247,7 @@ def reads_as(case: Case, pattern: str, instead: str) -> object:
     return python_says([case[0], plain(case[1]), *case[2:4], {**words, "Argv": [plain(word) for word in words.get("Argv", [])]}])
 
 
-def only_newlines(ours: object, theirs: object) -> bool:
+def only_newlines(ours: Any, theirs: Any) -> bool:
     """Whether each secret that only Go found is an exempt name with a newline at its end."""
     if isinstance(ours, str):
         return bool(NEWLINE.search(ours.rpartition(":")[2]))
@@ -254,7 +256,7 @@ def only_newlines(ours: object, theirs: object) -> bool:
 
 # The accepted differences: why, an example, and whether a case, Go's result and Python's are one. In each, Go sees a
 # secret, or leaves the question to the caller as not known, where Python does not.
-KNOWN: list[tuple[str, Case, Callable[[Case, object, object], bool]]] = [
+KNOWN: list[tuple[str, Case, Callable[[Case, Any, Any], bool]]] = [
     ("only ASCII whitespace ends the delimiter of a heredoc in Go",
      ["raw_segments", "cat <<E\x0ba\nE", "", True],
      lambda case, ours, theirs: case[0] == "raw_segments" and ours is None and reads_as(case, r"[^\S \t\n\f\r]", "\0") is None),
@@ -351,6 +353,11 @@ def test_tables(binary: Path) -> None:
     check("the tables are the same", {name: sorted(words) for name, words in ours.items()} == {name: sorted(words) for name, words in theirs.items()}, ours)
 
 
+def cpu_seconds() -> float:
+    """Of this test and the programs it started."""
+    return sum(part.ru_utime + part.ru_stime for part in map(resource.getrusage, (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN)))
+
+
 def body(work: Path) -> None:
     binary, tree = work / "secretdump", work / "tree"
     go = shutil.which("go") or "/usr/local/go/bin/go"
@@ -367,7 +374,7 @@ def body(work: Path) -> None:
           mock.patch.object(GUARD, "glob_secret", functools.cache(GUARD.glob_secret))):
         below = (["secrets_below", "", str(top), public] for top in (*planted, tree / "missing", tree / ".env") for public in (True, False))
         compare(binary, itertools.chain((example for _, example, _ in KNOWN), translations(), below, *(cases(text, tree) for text in texts)))
-    used = sum(part.ru_utime + part.ru_stime for part in map(resource.getrusage, (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN)))
+    used = cpu_seconds()
     check(f"at most {MAX_CPU} s of CPU time", used <= MAX_CPU, f"{used:.0f} s")
     print(f"{used:.0f} s of CPU time")
 
