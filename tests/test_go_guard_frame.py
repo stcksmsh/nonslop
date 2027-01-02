@@ -264,8 +264,8 @@ def test_comparison(binary: Path, work: Path) -> None:
     repo, tree = project(work, "compared"), work / "compared-tree"
     (tree / ".nonslop.toml").unlink()
     plain, lost = call(repo, command="ls"), call(tree, "a1", command="ls")
-    # a rule's refusal: destructive-git, until it is ported
-    rule = call(repo, "a1", command="git reset --hard")
+    # a refusal Go does not have yet: the part of destructive-git about adding every file
+    rule = call(repo, "a1", command="git add -A")
 
     def fake(name: str, body: str) -> str:
         path = work / name
