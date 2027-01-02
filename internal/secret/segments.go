@@ -131,9 +131,12 @@ func isInterpreter(prog string) bool {
 
 func pathLike(word string) bool {
 	return word != "" && !strings.ContainsFunc(word, func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsNumber(r) && !strings.ContainsRune("_./~@+-", r)
+		return !inWord(r) && !strings.ContainsRune("./~@+-", r)
 	})
 }
+
+// inWord reports whether r is what Python's `\w` matches.
+func inWord(r rune) bool { return r == '_' || unicode.IsLetter(r) || unicode.IsNumber(r) }
 
 // inLoop returns the command a segment holds behind shell keywords; a `for` header runs none. A loop variable in
 // capitals may be `PATH`, so such a header is not passed over.

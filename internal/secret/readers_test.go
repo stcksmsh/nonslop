@@ -89,12 +89,16 @@ func TestSubstitutedSecret(t *testing.T) {
 	for command, want := range map[string]string{
 		`cat "$(printf .e)nv"`: ".*nv", "cat `a`nv": ".*nv", `cat "$(ls)"`: "", "cat x/$(a).env": "x/.*.env", "cat x/$(a $(b))nv": "x/.*nv",
 		"cat .env": "", "rm $(a)nv": "", "cat < .e$(a)": ".e*", "cat .e$(a": "", "cat $(a)/.env": "*/.env", "cat $(a)/": "",
-		"cat" + many + " .env": ".env", "cat $(a)nv" + many: "",
+		"cat" + many + " .env": ".env", "cat $(a)nv" + many: ".*nv", "cat $(a)nv" + strings.Repeat(" x$(a)", 8): ".*nv", "cat $(a)d_rsa": "*d_rsa",
 	} {
 		got, err := SubstitutedSecret([]string{"ls", command}, true, soon())
 		if got != want || err != nil {
 			t.Errorf("SubstitutedSecret(%q) = %q, %v, want %q", command, got, err, want)
 		}
+	}
+	// the parser gives up on it, and that is not "nothing found"
+	if got, err := SubstitutedSecret([]string{"cat $(a) " + strings.Repeat("$(b ", 9)}, true, soon()); !errors.Is(err, shell.ErrOutOfTime) {
+		t.Errorf("nested too deeply: %q, %v", got, err)
 	}
 }
 
@@ -198,6 +202,15 @@ func TestPastDeadline(t *testing.T) {
 		"SearchSkips":        func() error { _, err := SearchSkips(simple, "a", "a", past); return err },
 		"SecretsBelow":       func() error { _, err := SecretsBelow(folder, true, past); return err },
 		"PipedArgvs":         func() error { _, err := PipedArgvs([]string{""}, past); return err },
+		"AssignedSecret":     func() error { _, err := AssignedSecret([]string{"f=a; cat $f"}, "", true, past); return err },
+		"AssignedSecret0":    func() error { _, err := AssignedSecret(nil, "", true, past); return err },
+		"InterpreterSecret":  func() error { _, err := InterpreterSecret(first(t, "python3 a"), "", "", true, past); return err },
+		"InterpreterSecret0": func() error { _, err := InterpreterSecret(simple, "", "", true, past); return err },
+		"InterpreterSecret2": func() error { _, err := InterpreterSecret(first(t, "python3 .env"), "", "", true, past); return err },
+		"InterpreterSecret1": func() error { _, err := InterpreterSecret(first(t, "python3"), "", "", true, past); return err },
+		"HeredocSecret":      func() error { _, err := HeredocSecret([]shell.Heredoc{{Body: "a"}}, false, "", true, past); return err },
+		"HeredocSecret0":     func() error { _, err := HeredocSecret(nil, false, "", true, past); return err },
+		"WithoutCodeKeys":    func() error { _, err := WithoutCodeKeys("a", "", past); return err },
 	} {
 		if err := call(); !errors.Is(err, shell.ErrOutOfTime) {
 			t.Errorf("%s past its deadline returns %v", name, err)
@@ -254,10 +267,12 @@ func TestDeadlineOnTheWay(t *testing.T) {
 		keys[strings.Repeat("a", i%100)+strconv.Itoa(i)+".pem"] = ""
 	}
 	full := grow(t, keys)
+	long := &shell.Simple{Argv: toWords([]string{"cat", "{" + strings.Repeat(",", 100_000) + "}" + strings.Repeat("a", 100_000)})}
 	for name, call := range map[string]func(time.Time) error{
-		"SecretsBelow":    func(end time.Time) error { _, err := SecretsBelow(full, true, end); return err },
-		"ReaderSecret":    func(end time.Time) error { _, err := ReaderSecret(files, nil, "", true, end); return err },
-		"RecursiveSearch": func(end time.Time) error { _, err := RecursiveSearch(files, folder, false, end); return err },
+		"ReaderSecret, one word": func(end time.Time) error { _, err := ReaderSecret(long, nil, "", true, end); return err },
+		"SecretsBelow":           func(end time.Time) error { _, err := SecretsBelow(full, true, end); return err },
+		"ReaderSecret":           func(end time.Time) error { _, err := ReaderSecret(files, nil, "", true, end); return err },
+		"RecursiveSearch":        func(end time.Time) error { _, err := RecursiveSearch(files, folder, false, end); return err },
 		"SearchSkips": func(end time.Time) error {
 			_, err := SearchSkips(&shell.Simple{Argv: patterns}, "x", "x", end)
 			return err

@@ -5,7 +5,9 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
+	"unicode"
 
 	"github.com/stcksmsh/nonslop/internal/pypath"
 	"github.com/stcksmsh/nonslop/internal/shell"
@@ -58,6 +60,10 @@ func RecursiveSearch(simple *shell.Simple, cwd string, piped bool, deadline time
 	if slices.ContainsFunc(options, func(o Option) bool { return slices.Contains(noContent, o.Word) }) {
 		return nil, nil
 	}
+	// Python's guard reads this ag's `-A ²` as a number, and so the word behind it as the pattern: `.` is searched too
+	doubtful := prog == "ag" && slices.ContainsFunc(simple.Argv, func(word shell.Word) bool {
+		return strings.TrimFunc(word.Text, unicode.IsNumber) == "" && strings.TrimFunc(word.Text, unicode.IsDigit) != ""
+	})
 	named := false // a file that is no path may be an option's value read as the pattern (`rg -m 1 TOKEN`)
 	for _, file := range files {
 		if expired(deadline) {
@@ -70,13 +76,13 @@ func RecursiveSearch(simple *shell.Simple, cwd string, piped bool, deadline time
 		_, err := os.Lstat(full)
 		named = named || err == nil || strings.ContainsAny(file, globChars+"/")
 	}
-	if named {
+	if named && !doubtful {
 		return search, nil
 	}
-	if !isGrep && (piped || len(simple.Reads) > 0 || len(simple.Heredocs) > 0) {
+	if !named && !isGrep && (piped || len(simple.Reads) > 0 || len(simple.Heredocs) > 0) {
 		return nil, nil
 	}
-	search.Tops = []string{"."}
+	search.Tops = append(search.Tops, ".")
 	return search, nil
 }
 
@@ -239,10 +245,12 @@ func SecretsBelow(top string, publicOK bool, deadline time.Time) ([]string, erro
 	return found, nil
 }
 
+// assignment matches the start of a word that sets a variable.
+var assignment = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`) })
+
 // PipedArgvs returns the words of each command in commands that reads a stream on its stdin, once for each time: one
 // after `|` or `|&`, also as the first command of a `( ... )` or `{ ...; }` group there, or one given a `<<<` string.
 func PipedArgvs(commands []string, deadline time.Time) ([][]string, error) {
-	assignment := regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
 	found := [][]string{}
 	for todo := slices.Clone(commands); len(todo) > 0; todo = todo[1:] {
 		if expired(deadline) {
@@ -255,7 +263,7 @@ func PipedArgvs(commands []string, deadline time.Time) ([][]string, error) {
 		for _, token := range append(tokens, shell.Token{Word: shell.Word{Text: "\n"}, Op: true}) {
 			switch {
 			case token.Op && shell.IsSeparator(token.Text):
-				for len(argv) > 0 && assignment.MatchString(argv[0]) {
+				for len(argv) > 0 && assignment().MatchString(argv[0]) {
 					argv = argv[1:]
 				}
 				if piped && len(argv) > 0 {
@@ -283,5 +291,5 @@ func Tables() map[string][]string {
 		"JQ_NAMED": jqNamed, "JQ_FILES": jqFiles, "LONG_VALUED": longValued, "AG_LONG_VALUED": agLongValued,
 		"NO_CONTENT rg": rgNoContent, "NO_CONTENT ag": agNoContent, "NO_CONTENT grep": grepNoContent,
 		"SHORT_VALUED grep": strings.Split(shortValued("grep"), ""), "SHORT_VALUED rg": strings.Split(shortValued("rg"), ""),
-		"SHORT_VALUED ag": strings.Split(shortValued("ag"), "")}
+		"SHORT_VALUED ag": strings.Split(shortValued("ag"), ""), "DECLARE": declare, "OUTPUT_OPTIONS": outputOptions}
 }
