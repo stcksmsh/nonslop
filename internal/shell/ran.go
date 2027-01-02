@@ -54,9 +54,6 @@ func (r *runs) walk(command, here string, depth int) error {
 		if len(words) == 0 && token.Text == "\n" {
 			continue
 		}
-		if expired(r.deadline) {
-			return ErrOutOfTime
-		}
 		if len(words) > 0 && (words[0].Text == "function" || before == ")" && words[0].Text == "{") {
 			clear(r.at) // a function runs where it is called
 			return nil

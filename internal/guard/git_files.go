@@ -41,7 +41,7 @@ func (g *gitCalls) stands() (sure, placed bool, err error) {
 	if err != nil {
 		return false, false, err
 	}
-	return !g.at.Unknown && slices.Contains(ran[g.index], g.at.Folder), len(ran[g.index]) > 0, nil
+	return slices.Contains(ran[g.index], g.at.Folder), len(ran[g.index]) > 0, nil
 }
 
 // scratchFile refuses a `git add` or `git commit` that takes a file under the scratch directory into git.
@@ -98,7 +98,7 @@ func (g *gitCalls) scratchFile(call *shell.Git, o options, place shell.Place) (s
 	// most calls name nothing like a scratch file: they need no question about the project
 	files = slices.DeleteFunc(files, func(f file) bool {
 		written := shell.NormPath(pypath.Join(f.base, pypath.ExpandHome(f.name)))
-		return !strings.Contains(written+"/\n"+realPath("", written)+"/", "/"+g.scratch+"/")
+		return !strings.Contains(written+"\n"+realPath("", written), g.scratch)
 	})
 	if len(files) == 0 {
 		return "", nil
@@ -202,7 +202,7 @@ func (g *gitCalls) mainCheckout(call *shell.Git, o options, place shell.Place) (
 		return "", "", err
 	}
 	p, err := g.here()
-	if err != nil || p.main != "" && p.top == p.main {
+	if err != nil || p.top == p.main {
 		return "", "", err
 	}
 	raw := cmp.Or(call.Directory.Text, place.Folder)
@@ -266,7 +266,7 @@ func (g *gitCalls) wide(call *shell.Git, o options, place shell.Place) (string, 
 	if cut >= 0 {
 		paths = call.Args[cut+1:]
 	}
-	if len(paths) == 0 && !adds || sub == "checkout" && cut < 0 && (o.shorts["b"] || o.shorts["B"] || o.hasLong("--orphan", 4)) {
+	if sub == "checkout" && cut < 0 && o.hasLong("--orphan", 4) { // as for -b and -B, no word after it is a path
 		return "", nil
 	}
 	sure, placed, err := g.stands()
@@ -332,7 +332,7 @@ func (g *gitCalls) ranBefore(prog string, subs ...string) bool {
 // isWide reports whether raw, a path for git in the folder where, takes more than a file by name: for adds everything in where,
 // otherwise a directory, or a pattern.
 func isWide(raw, where string, adds bool) (bool, error) {
-	if adds && raw == "*" {
+	if raw == "*" {
 		return true, nil
 	}
 	path, top := strings.CutPrefix(raw, ":/")

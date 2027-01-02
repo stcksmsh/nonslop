@@ -29,7 +29,7 @@ var builtins = strings.Fields(`add am annotate apply archive bisect blame branch
 	version worktree write-tree`)
 
 // shortValues are the one-letter options of a subcommand that take a value.
-var shortValues = map[string]string{"checkout": "bB", "switch": "cC", "commit": "mFCct", "push": "o", "merge": "msX", "rebase": "sXx",
+var shortValues = map[string]string{"checkout": "bB", "switch": "cC", "commit": "mFCct", "merge": "msX", "rebase": "sXx",
 	"cherry-pick": "sXm", "revert": "sXm", "pull": "sX"}
 
 // gitCalls refuses a git call that goes past the hooks or discards work, as far as the call itself shows it.

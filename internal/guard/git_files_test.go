@@ -4,6 +4,7 @@ import (
 	"maps"
 	"os"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -32,6 +33,7 @@ func taken(t *testing.T) callers {
 	}
 	git(t, other, "init", "-q")
 	git(t, c.main, "branch", "docs")
+	git(t, c.main, "tag", "sub", "HEAD^{tree}") // a name that git knows, and not a commit
 	return c
 }
 
@@ -66,6 +68,29 @@ func TestScratchIntoGit(t *testing.T) {
 		"git init .claude/tmp/r && git -C .claude/tmp/other add a": inScratch, "git -C .claude/tmp init r && git -C .claude/tmp/r add a": "",
 	})
 	c.expect(t, "main", map[string]string{"mkdir -p .claude/tmp/n && cd .claude/tmp/n && git add .": "`." + inScratch})
+	link(t, c.main+"/.claude/tmp", c.folders.Replace("OUT/home/link"))
+	c.expect(t, "main", map[string]string{"git add ~/link/x": "`~/link/x" + inScratch, "git init ~/link/r && git -C .claude/tmp/r add a": "", "git init r && git -C .claude/tmp/r add . && cd .claude/tmp": "`." + inScratch})
+	git(t, c.main, "worktree", "add", "-q", "--detach", ".claude/tmp/wt") // the repository of the project
+	write(t, c.main+"/.claude/tmp/own/a", "", 0o600)
+	git(t, c.main+"/.claude/tmp/own", "init", "-q")
+	c.expect(t, "main", map[string]string{"git -C .claude/tmp/wt add a": "`a" + inScratch, "git -C .claude/tmp/own add a": ""})
+	c.expect(t, "subagent", map[string]string{"git -C .claude/tmp/wt checkout HEAD docs/..": everyFile})
+}
+
+func TestScratchElsewhere(t *testing.T) {
+	c := called(t)
+	c.main = c.folders.Replace("OUT/plain") // in no repository
+	write(t, c.main+"/"+config.Name, "", 0o600)
+	write(t, c.main+"/.claude/tmp/r/a", "", 0o600)
+	git(t, c.main+"/.claude/tmp/r", "init", "-q")
+	c.expect(t, "main", map[string]string{"git -C .claude/tmp/r add a": "`a" + inScratch, "git -C MAIN add a": ""})
+
+	c.main = c.folders.Replace("OUT/linked")
+	write(t, c.main+"/"+config.Name, "", 0o600)
+	write(t, c.main+"/.claude/a", "", 0o600)
+	write(t, c.folders.Replace("OUT/place/x"), "", 0o600)
+	link(t, c.folders.Replace("OUT/place"), c.main+"/.claude/tmp")
+	c.expect(t, "main", map[string]string{"git add .claude/tmp/x": "`.claude/tmp/x" + inScratch})
 }
 
 // A file that is staged, or tracked and changed with -a, goes into git with the next commit.
@@ -119,6 +144,8 @@ func TestWideRestores(t *testing.T) {
 		"git checkout docs": "", "git checkout docs sub": everyFile, "git checkout docs docs": everyFile, "git checkout -- docs": everyFile, "git checkout docs -- docs": everyFile, "git checkout w": "", "git checkout nobranch": "", "git checkout '*.py'": everyFile, "git checkout 'a*b'": "",
 		"git checkout -b sub": "", "git checkout -B sub": "", "git checkout -b f sub": everyFile, "git checkout --orphan sub": "", "git checkout --or sub": "", "git checkout -b f -- sub": everyFile, "git switch sub": "", "git rm -r sub": "", "git diff sub": "",
 		"env git restore sub": everyFile, "bash -c 'git checkout -- sub'": everyFile, "git init .claude/tmp/r && git -C .claude/tmp/r checkout -- x/..": "", "git --git-dir=x restore sub": everyFile,
+		"git checkout --staged sub": everyFile, "git checkout --orphan f -- sub": everyFile, "git restore --orphan sub": everyFile, "git restore -A": "", "git checkout --all": "", "git -C docs restore 'b*'": everyFile,
+		"cd sub && mkdir n && git restore ../docs && cd n": everyFile, "mkdir y; cd \"$x\"; git restore ../docs; cd sub": "", "mkdir -p n; eval x; git restore docs; cd n": everyFile,
 	})
 }
 
@@ -143,7 +170,8 @@ func TestMainCheckoutFromTheWorktree(t *testing.T) {
 		"git -C MAIN stash list": "", "git -C MAIN stash show -p": "", "git -C MAIN stash apply": checkout, "git -C MAIN bisect log": "", "git -C MAIN bisect view": "", "git -C MAIN bisect visualize": "", "git -C MAIN bisect start": checkout, "git -C MAIN sparse-checkout list": "", "git -C MAIN sparse-checkout set a": checkout,
 		"git -C MAIN branch": "", "git -C MAIN branch x": "", "git -C MAIN tag -l": "", "git -C MAIN status": "", "git -C MAIN log": "", "git -C MAIN fetch": "", "git -C MAIN worktree list": "", "git -C MAIN am --show-current-patch": "",
 		"git -C MAIN apply --stat a": "", "git -C MAIN apply --check a": "", "git -C MAIN apply --numstat a": "", "git -C MAIN apply --summary a": "", "git -C MAIN apply --stat --apply a": checkout, "git -C MAIN apply a": checkout, "git -C MAIN apply --chec a": checkout,
-		"git -C MAIN add -n a": "", "git -C MAIN clean -n": "", "git -C MAIN commit -n -m x": checkout, "git -C MAIN merge -n a": checkout, "git -C MAIN commit --dry-run": "",
+		"git -C MAIN add -n a": "", "git -C MAIN clean -n": "", "git -C MAIN commit -n -m x": checkout, "git -C MAIN merge -n a": checkout, "git -C MAIN commit --dry-run": "", "git -C MAIN merge --stat a": checkout,
+		"git -C MAIN merge -mhello x": checkout, "git -C MAIN rebase -xhi x": checkout, "git -C MAIN cherry-pick -Xhi x": checkout, "git -C MAIN revert -shi x": checkout, "git -C MAIN pull -shi": checkout, "git -C MAIN commit -mhi": checkout,
 		"git -C MAIN/sub add a": "/sub` " + checkout, "cd MAIN/sub && git add a": checkout, "git -C MAIN -C sub add a": checkout, "cd MAIN && ls && git add a": checkout, "cd MAIN; git add a": checkout, "cd MAIN && cd - && git add a": "", "(cd MAIN && git add a)": checkout, "(cd MAIN); git add a": "",
 		"bash -c 'cd MAIN && git add a'": checkout, "env git -C MAIN add a": checkout, "command git -C MAIN add a": checkout, "echo a | xargs git -C MAIN add a": checkout,
 		// where it runs is not sure, so the other rules judge it
@@ -203,6 +231,8 @@ func TestStagedUnread(t *testing.T) {
 	t.Run("fails", func(t *testing.T) { // as in a folder that is in no repository
 		fakeGit(t, "exit 128")
 		c.expect(t, "main", map[string]string{"git commit -m x": "", "git commit -am x": "", "git -C sub commit": untold + "commit` in `sub`"})
+		fakeGit(t, "echo .claude/tmp/x; exit 1")
+		c.expect(t, "main", map[string]string{"git commit -m x": ""})
 	})
 }
 
@@ -215,18 +245,28 @@ func TestPrunedWorktree(t *testing.T) {
 	cause := "git cannot read `" + c.tree + "/.git` (the repository may have pruned this worktree), so "
 	c.expect(t, "worktree", map[string]string{
 		"git stash": cause + "whose work `git stash` would take or discard here cannot be told.", "git add .": cause + "whose work `git add`", "git restore sub": cause, "git -C MAIN add a": cause + "`git add` in `" + c.main + "` may change the main checkout of this one.",
-		"cd MAIN && git merge x": cause + "`git merge` in `", "git add a": "", "git -C OUT/other add a": cause, "git status": "",
+		"cd MAIN && git merge x": cause + "`git merge` in `", "git add a": "", "git -C OUT/other add a": cause, "git -C OUT add a": "", "git status": "",
 	})
 	c.tree += "/sub" // the .git is above it
-	c.expect(t, "worktree", map[string]string{"git stash": cause, "git -C MAIN add a": cause})
+	git(t, c.main, "worktree", "add", "-q", "--detach", ".claude/worktrees/v")
+	c.expect(t, "worktree", map[string]string{"git stash": cause, "git -C MAIN add a": cause, "git -C MAIN/.claude/worktrees/v add a": ""})
 }
 
 // With a git that does not work, a session in a linked worktree must not pass for one in the main checkout.
 func TestFilesWithoutGit(t *testing.T) {
 	c := taken(t)
+	program, closed := c.main+"/program", c.main+"/closed"
+	write(t, program, "", 0o700)
+	if err := os.Mkdir(closed, 0); err != nil {
+		t.Fatal(err)
+	}
 	for _, lines := range []string{"exit 1", "exit 128", "exit 0"} {
 		t.Run(lines, func(t *testing.T) {
 			fakeGit(t, lines)
+			c.expect(t, "worktree", map[string]string{"git -C MAIN/program add a": ""}) // git cannot start there
+			if syscall.Access(closed, 5) != nil {                                       // root may enter every folder
+				c.expect(t, "worktree", map[string]string{"git -C MAIN/closed add a": ""})
+			}
 			c.expect(t, "worktree", map[string]string{"git add .": everything, "git restore sub": everyFile, "git -C MAIN add a": untold + "add` in `", "cd MAIN && git merge x": untold + "merge` in `", "git add a": "", "git add .claude/tmp/x": inScratch})
 		})
 	}

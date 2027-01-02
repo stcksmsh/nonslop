@@ -35,6 +35,7 @@ func TestRan(t *testing.T) {
 		// a move that may not have happened
 		"cd none && x": ". | -", "cd file && x": ". | -", "cd $Q && x": ". | -", "cd a || x": ". | a", "x || cd a && y": ". | . | -", "cd a | x; y": ". | - | -", "x | cd a; y": ". | . | -", "x |& cd a; y": ". | . | -", "cd a & x": ". | -",
 		"x && cd a; y": ". | . | -", "x && cd a && y; z": ". | . | a | -", "x && y; z": ". | . | .", "x && cd .; y": ". | . | .", "cd a && cd ../b; x": ". | a | -",
+		"x &&\ncd a; y": ". | . | -", "cd a |& x; y": ". | - | -",
 		"eval x; y": ". | - | .", "popd; y": ". | -", "cd -; x": ". | -",
 		// branches
 		"if x; then cd a; fi; y": ". | . | - | -", "while x; do cd a; done; y": ". | . | - | -", "if x; then y; fi; z": ". | . | - | .", "! x; cd a; y": ". | . | a", "time cd a; y": ". | a", "for f in b; do x; done; cd a; y": "- | . | - | . | -",
