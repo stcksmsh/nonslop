@@ -3,10 +3,13 @@ package config
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The comparison with the Python reader is in tests/test_go_config_parity.py. These tests need no Python.
@@ -122,6 +125,64 @@ func TestStartDirPicksTheOneWiredRepositoryBelow(t *testing.T) {
 	add("two")
 	if got, err := StartDir(home); got != home || err != nil {
 		t.Errorf("two repositories: got %q, %v; want %q", got, err, home)
+	}
+}
+
+func TestRoots(t *testing.T) {
+	t.Setenv("GIT_CEILING_DIRECTORIES", "/")
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	git := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("git", append([]string{"-C", base, "-c", "user.name=t", "-c", "user.email=t@t"}, args...)...).CombinedOutput(); err != nil {
+			t.Fatal(args, err, string(out))
+		}
+	}
+	main, tree, lined, bare := base+"/a b", base+"/tree", base+"/new\nline", base+"/bare"
+	git("init", "-q", "--bare", bare)
+	for _, folder := range []string{main, lined} {
+		git("init", "-q", folder)
+		git("-C", folder, "commit", "-qm", "base", "--allow-empty")
+	}
+	git("-C", main, "worktree", "add", "-q", "-b", "side", tree)
+	git("-C", lined, "worktree", "add", "-q", "-b", "side", base+"/of lined")
+	for _, folder := range []string{main + "/sub", tree + "/sub"} {
+		if err := os.Mkdir(folder, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for cwd, want := range map[string][2]string{
+		base: {"", ""}, base + "/gone": {"", ""},
+		main: {main, main}, main + "/sub": {main, main}, main + "/.git": {"", main}, bare: {"", bare},
+		tree: {tree, main}, tree + "/sub": {tree, main}, main + "/.git/worktrees/tree": {"", main},
+		lined: {lined, lined}, lined + "/.git": {"", lined}, base + "/of lined": {base + "/of lined", lined},
+	} {
+		if top, main, err := Roots(cwd); top != want[0] || main != want[1] || err != nil {
+			t.Errorf("%q: %q, %q, %v, want %q", cwd, top, main, err, want)
+		}
+	}
+}
+
+// A name with a newline needs a call for each answer; git may fail or hang in either.
+func TestRootsWithTwoCalls(t *testing.T) {
+	folder := t.TempDir()
+	t.Setenv("PATH", folder+":"+os.Getenv("PATH"))
+	defer func(old time.Time) { GitDeadline = old }(GitDeadline)
+	for _, c := range []struct{ common, top, main, err string }{
+		{"echo /m/.git", "echo /t; exit 1", "/m", ""}, {"echo /m/.git", "exec sleep 60", "/m", "git took too long"},
+		{"exec sleep 60", "echo /t", "", "git took too long"},
+	} {
+		script := "#!/bin/sh\ncase \"$*\" in\n*dir*level) printf '/m/.git\\n/t\\nx\\n';;\n*level) " + c.top + ";;\n*) " + c.common + ";;\nesac\n"
+		if err := os.WriteFile(folder+"/git", []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		GitDeadline = time.Now().Add(time.Second)
+		top, main, err := Roots(folder)
+		if text := fmt.Sprint(err); top != "" || main != c.main || !strings.Contains(text, c.err) || c.err == "" && err != nil {
+			t.Errorf("%q and %q: %q, %q, %v", c.common, c.top, top, main, err)
+		}
 	}
 }
 

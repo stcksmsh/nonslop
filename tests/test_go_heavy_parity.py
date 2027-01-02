@@ -21,6 +21,7 @@ import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import guard_diff
 import test_go_guard_frame as frame
@@ -227,6 +228,11 @@ def compare_machine_toml(guards: frame.Guards, work: Path) -> None:
     for base in ("", "relative"):
         same(f"XDG_CONFIG_HOME={base!r}", False, XDG_CONFIG_HOME=base, HOME=str(work / "home"))
 
+    same("an empty HOME", True, XDG_CONFIG_HOME="", HOME="")
+    with mock.patch.dict(frame.ENV), mock.patch.dict(os.environ, XDG_CONFIG_HOME=""):
+        del frame.ENV["HOME"], os.environ["HOME"]
+        same("HOME not set", M.enforced(), XDG_CONFIG_HOME="")  # the user's own home folder and machine.toml
+
     def differ(name: str, command: str, config: str, python: str, go: str) -> None:
         env, stdin = {"NONSLOP_SIDE": "laptop", "XDG_CONFIG_HOME": config}, frame.call(repo, command=command)
         got = [frame.ask(guard, stdin, repo, env)[0][:2] for guard in (frame.PYTHON, guards.go)]
@@ -236,6 +242,9 @@ def compare_machine_toml(guards: frame.Guards, work: Path) -> None:
     # Accepted: Go reads every file with one reader, which lays the profile of this side over the file.
     both = folder("profile", b"enforce = false\n[profile.laptop]\nenforce = false")
     differ("only Go refuses a build when a [profile.laptop] has an `enforce` too", "gradle a", both, "", "nonslop: heavy build")
+    # Accepted: the config reader of Go takes a byte order mark on purpose, as an editor may write one.
+    marked = folder("marked", b"\xef\xbb\xbfenforce = false")
+    differ("only Python refuses a build when machine.toml starts with a byte order mark", "gradle a", marked, "nonslop: heavy build", "")
     # Accepted: Python crashes on this file, so that it refuses each call and names no cause that helps.
     latin = folder("latin", b"enforce = false # \xff")
     for command, go in {"gradle a": "nonslop: heavy build", "ls": ""}.items():

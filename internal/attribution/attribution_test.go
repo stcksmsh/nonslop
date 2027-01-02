@@ -134,8 +134,7 @@ func TestMessageFile(t *testing.T) {
 	for name, text := range map[string]string{
 		"top/a": "a", "top/sub/b": "b", "top/home/c": "c", "top/.env": "secret", "main/d": "d", "top2/e": "e",
 		"top/crlf": "a\r\nb\rc", "top/latin": "a\xffb", "top/empty": "",
-		"top/long": strings.Repeat("é", maxCharacters-1) + "xy",
-		"top/wide": strings.Repeat("\U0001F916", maxCharacters) + "y",
+		"top/long": strings.Repeat("\U0001F916", 999_999) + "abcde",
 	} {
 		must(t, os.MkdirAll(filepath.Dir(base+"/"+name), 0o700))
 		must(t, os.WriteFile(base+"/"+name, []byte(text), 0o600))
@@ -171,8 +170,7 @@ func TestMessageFile(t *testing.T) {
 		{"/proc/self/mem", top, []string{"/"}, ""}, // a file that opens and then fails to read
 		{"crlf", top, []string{top}, "a\nb\nc"},
 		{"latin", top, []string{top}, "a\ufffdb"},
-		{"long", top, []string{top}, strings.Repeat("é", maxCharacters-1) + "x"},
-		{"wide", top, []string{top}, strings.Repeat("\U0001F916", maxCharacters)},
+		{"long", top, []string{top}, strings.Repeat("\U0001F916", 999_999) + "abcd"}, // the million characters Python reads, at least
 	} {
 		got, err := messageFile(c.name, c.cwd, c.roots)
 		if err != nil || got != c.want {
@@ -193,8 +191,8 @@ func TestMessageFileMemory(t *testing.T) {
 	runtime.ReadMemStats(&before)
 	text, err := messageFile("f", top, []string{top})
 	runtime.ReadMemStats(&after)
-	if used := after.TotalAlloc - before.TotalAlloc; err != nil || len(text) != maxCharacters || used > size {
-		t.Errorf("%d characters, %v, %d bytes of memory", len(text), err, used)
+	if used := after.TotalAlloc - before.TotalAlloc; err != nil || len(text) != maxBytes || used > size {
+		t.Errorf("%d bytes,%v, %d bytes of memory", len(text), err, used)
 	}
 }
 
@@ -217,12 +215,30 @@ func TestReason(t *testing.T) {
 		"git log --grep '" + trailer + "'":                                  "",
 		"git commit -m '" + trailer + "'; git tag -m 'Claude-Session: 2' v": refused,
 	} {
-		if got, err := Reason(command, top, []string{top}, far()); err != nil || got != want {
+		if got, err := Reason(command, top, only(top), far()); err != nil || got != want {
 			t.Errorf("%q: %q, %v, want %q", command, got, err, want)
 		}
 	}
-	if _, err := Reason("git commit -F 'f\x00'", top, []string{top}, far()); err == nil {
+	if _, err := Reason("git commit -F 'f\x00'", top, only(top), far()); err == nil {
 		t.Error("a message file that cannot be named is no error")
+	}
+}
+
+// only returns the folders of a project that has this one alone.
+func only(folder string) func() ([]string, error) {
+	return func() ([]string, error) { return []string{folder}, nil }
+}
+
+func TestRootsAreAskedOnlyForAMessageFile(t *testing.T) {
+	broken := errors.New("no git")
+	for command, asks := range map[string]bool{
+		"ls": false, "git commit -m x": false, "git commit -F - <<E\na\nE": false, "git log -F f": false, "gh pr create -b x": false,
+		"git commit -F f": true, "ls; gh pr create --body-file f": true,
+	} {
+		_, err := Reason(command, "/", func() ([]string, error) { return nil, broken }, far())
+		if errors.Is(err, broken) != asks {
+			t.Errorf("%q: %v, asks for the roots: want %v", command, err, asks)
+		}
 	}
 }
 
@@ -239,7 +255,7 @@ func TestDeadlineBetweenFiles(t *testing.T) {
 	top := t.TempDir()
 	must(t, os.WriteFile(top+"/f", []byte(strings.Repeat("co-authored-by: x\n", 200_000)), 0o600))
 	started := time.Now()
-	_, err := Reason("git commit"+strings.Repeat(" -Ff", 2000), top, []string{top}, started.Add(time.Second))
+	_, err := Reason("git commit"+strings.Repeat(" -Ff", 2000), top, only(top), started.Add(time.Second))
 	if took := time.Since(started); !errors.Is(err, shell.ErrOutOfTime) || took > 10*time.Second {
 		t.Errorf("%v after %v, want an error soon after one second", err, took)
 	}

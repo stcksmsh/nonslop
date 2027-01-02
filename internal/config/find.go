@@ -18,11 +18,8 @@ import (
 // GitDeadline is when the git calls of this process must be done. Left unset, each call gets a minute.
 var GitDeadline time.Time
 
-// StartDir returns the folder a hook works from: the session's cwd as the hook input has it, or the one
-// wired repository directly below it. An absent or empty cwd means the folder of this process.
-//
-// A cloud session starts in the home folder with the repository cloned one level down.
-func StartDir(cwd any) (string, error) {
+// Cwd returns the session's cwd as the hook input has it. An absent or empty one means the folder of this process.
+func Cwd(cwd any) (string, error) {
 	path, ok := cwd.(string)
 	if !ok && !Empty(cwd) {
 		return "", &Fault{"TypeError", fmt.Sprintf("cwd must be a string, not %T", cwd)}
@@ -33,7 +30,18 @@ func StartDir(cwd any) (string, error) {
 			return "", osFault(err, "")
 		}
 	}
-	path = clean(path)
+	return clean(path), nil
+}
+
+// StartDir returns the folder a hook works from: the session's cwd as the hook input has it, or the one wired repository
+// directly below it.
+//
+// A cloud session starts in the home folder with the repository cloned one level down.
+func StartDir(cwd any) (string, error) {
+	path, err := Cwd(cwd)
+	if err != nil {
+		return "", err
+	}
 	child, err := wiredChild(path)
 	if err != nil || child == "" {
 		return path, err
@@ -196,11 +204,39 @@ func mainRoot(cwd string) (string, error) {
 	if err != nil || !ok || common == "" {
 		return "", err
 	}
+	return checkoutOf(common), nil
+}
+
+// checkoutOf returns the main checkout of a repository's common git folder: a bare repository is its own.
+func checkoutOf(common string) string {
 	main := clean(common)
 	if strings.HasSuffix(main, "/.git") {
 		main = parent(main)
 	}
-	return main, nil
+	return main
+}
+
+// Roots returns the worktree that cwd is in and the main checkout it belongs to, "" for one there is not.
+func Roots(cwd string) (top, main string, err error) {
+	// In a bare repository, and in a .git folder, git fails at the worktree when it has printed the other.
+	out, ok, err := git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel")
+	if err != nil || out == "" {
+		return "", "", err
+	}
+	if !ok {
+		return "", checkoutOf(out), nil
+	}
+	if common, top, _ := strings.Cut(out, "\n"); !strings.Contains(top, "\n") {
+		return clean(strings.TrimSpace(top)), checkoutOf(strings.TrimSpace(common)), nil
+	}
+	// a name with a newline in it: which line belongs to which answer cannot be told
+	if main, err = mainRoot(cwd); err != nil {
+		return "", "", err
+	}
+	if top, ok, err = git(cwd, "rev-parse", "--show-toplevel"); err != nil || !ok || top == "" {
+		return "", main, err
+	}
+	return clean(top), main, nil
 }
 
 // StateRoot returns the folder whose scratch keeps what must outlive a worktree: the main checkout, or cwd
