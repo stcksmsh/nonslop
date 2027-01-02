@@ -3,6 +3,7 @@ package guard
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -264,7 +265,7 @@ func (l *links) hidden(paths []shell.Word, place shell.Place) (why, raw string, 
 func reach(word shell.Word, cwd string) string {
 	path := pypath.ExpandHome(word.Text)
 	sign := strings.IndexAny(path, shellSigns)
-	if word.Expanded || sign < 0 || strings.HasPrefix(path, "~") || strings.HasPrefix(path, "{") && strings.Contains(path, "/") {
+	if word.Expanded || strings.HasPrefix(path, "~") || strings.HasPrefix(path, "{") && strings.Contains(path, "/") {
 		return anywhere
 	}
 	cut := strings.LastIndexByte(path[:sign], '/') + 1
@@ -284,13 +285,13 @@ func (l *links) inProject(reaches []string) (string, error) {
 		return "", err
 	}
 	// outside a repository the first two are "", a folder that cannot be read
-	if link := l.search("", []string{p.checkout, p.worktree, l.start}, p.scratch); link != "" {
-		return link, nil
+	if link, err := l.search("", []string{p.checkout, p.worktree, l.start}, p.scratch); link != "" || err != nil {
+		return link, err
 	}
 	for _, apart := range l.apart {
 		if slices.ContainsFunc(reaches, func(reach string) bool { return reach == anywhere || inside(reach, apart) || inside(apart, reach) }) {
-			if link := l.search(apart, []string{apart}, ""); link != "" {
-				return link, nil
+			if link, err := l.search(apart, []string{apart}, ""); link != "" || err != nil {
+				return link, err
 			}
 		}
 	}
@@ -299,15 +300,16 @@ func (l *links) inProject(reaches []string) (string, error) {
 
 // search returns the first link below roots, in no order, and remembers it as key. The search of the project, with the key
 // "", leaves out scratch, the worktrees and installed packages, and lists them in l.apart.
-func (l *links) search(key string, roots []string, scratch string) string {
+func (l *links) search(key string, roots []string, scratch string) (string, error) {
 	if link, known := l.found[key]; known {
-		return link
+		return link, nil
 	}
-	l.found[key] = l.firstLink(key == "", roots, scratch)
-	return l.found[key]
+	link, err := l.firstLink(key == "", roots, scratch)
+	l.found[key] = link
+	return link, err
 }
 
-func (l *links) firstLink(project bool, roots []string, scratch string) string {
+func (l *links) firstLink(project bool, roots []string, scratch string) (string, error) {
 	apart := func(folder string) bool {
 		return slices.ContainsFunc(roots, func(root string) bool {
 			return folder == pypath.Join(root, scratch) || folder == pypath.Join(root, shell.Trees)
@@ -325,32 +327,39 @@ func (l *links) firstLink(project bool, roots []string, scratch string) string {
 			l.apart = append(l.apart, folder)
 			continue
 		}
-		for _, entry := range entriesOf(folder) {
+		entries, err := entriesOf(folder)
+		if err != nil {
+			return "", err
+		}
+		for _, entry := range entries {
 			if l.scanned++; l.scanned > scanCap || time.Now().After(l.deadline) {
-				return tooMany
+				return tooMany, nil
 			}
 			at := pypath.Join(folder, entry.Name())
 			if entry.Type()&fs.ModeSymlink != 0 {
-				return at
+				return at, nil
 			}
 			if entry.IsDir() && entry.Name() != ".git" {
 				todo = append(todo, at)
 			}
 		}
 	}
-	return ""
+	return "", nil
 }
 
-// entriesOf returns what is in folder, in no order, and no more than it takes to be too many. A folder that cannot be read
-// has nothing to show.
-func entriesOf(folder string) []fs.DirEntry {
+// entriesOf returns what is in folder, in no order, and no more than it takes to be too many. A folder that cannot be
+// opened has nothing to show. In one whose list breaks off, a link may be missing.
+func entriesOf(folder string) ([]fs.DirEntry, error) {
 	handle, err := os.Open(folder)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	defer handle.Close()
-	entries, _ := handle.ReadDir(scanCap + 1)
-	return entries
+	entries, err := handle.ReadDir(scanCap + 1)
+	if err == io.EOF { // an empty folder
+		err = nil
+	}
+	return entries, err
 }
 
 // onPath returns the link that a deletion of word in cwd goes through. For a path that the shell expands, its literal

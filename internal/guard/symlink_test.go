@@ -7,6 +7,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -222,8 +223,8 @@ func TestSearchStopsAtTheCap(t *testing.T) {
 	for most, want := range map[int]string{12: "", 11: tooMany, 2: tooMany, 0: tooMany} {
 		capped(t, most)
 		l := &links{deadline: time.Now().Add(time.Minute)}
-		if got := l.firstLink(false, []string{folder}, ""); got != want {
-			t.Errorf("12 entries, %d allowed: %q, want %q", most, got, want)
+		if got, err := l.firstLink(false, []string{folder}, ""); got != want || err != nil {
+			t.Errorf("12 entries, %d allowed: %q, %v, want %q", most, got, err, want)
 		}
 	}
 	main, folders := laid(t)
@@ -236,7 +237,11 @@ func TestSearchStopsAtTheCap(t *testing.T) {
 func TestSearchOfAsManyAsTheCap(t *testing.T) {
 	folder := t.TempDir()
 	search := func() string {
-		return (&links{deadline: time.Now().Add(time.Minute)}).firstLink(false, []string{folder}, "")
+		link, err := (&links{deadline: time.Now().Add(time.Minute)}).firstLink(false, []string{folder}, "")
+		if err != nil {
+			t.Error(err)
+		}
+		return link
 	}
 	for i := range 200_000 {
 		file, err := os.Create(folder + "/" + strconv.Itoa(i))
@@ -301,8 +306,43 @@ func TestSearchRunsOnce(t *testing.T) {
 	if got, err := l.inProject([]string{anywhere}); got != main+"/node_modules/pkg/link" || err != nil {
 		t.Errorf("anywhere: %q, %v", got, err)
 	}
-	if fresh := (&links{deadline: l.deadline}); fresh.firstLink(true, []string{main}, ".claude/tmp") != "" || fresh.scanned != scanned {
-		t.Errorf("three searches list %d entries, one %d", scanned, fresh.scanned)
+	fresh := &links{deadline: l.deadline}
+	if got, err := fresh.firstLink(true, []string{main}, ".claude/tmp"); got != "" || err != nil || fresh.scanned != scanned {
+		t.Errorf("%q, %v; three searches list %d entries, one %d", got, err, scanned, fresh.scanned)
+	}
+}
+
+// What is no folder is not opened: a pipe would hold the search until something writes to it.
+func TestSearchPassesAPipe(t *testing.T) {
+	main, _ := laid(t)
+	if err := syscall.Mkfifo(main+"/dir/pipe", 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan string, 1)
+	go func() { done <- bashAt(main, `rm -r "$D"`) }()
+	select {
+	case got := <-done:
+		if got != "" {
+			t.Error(got)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the search waits for the pipe")
+	}
+}
+
+// A folder that cannot be opened is passed over. One whose list breaks off, here a file, may hold a link that is not seen.
+func TestSearchOfWhatCannotBeListed(t *testing.T) {
+	folder := t.TempDir()
+	write(t, folder+"/file", "", 0o600)
+	for root, fails := range map[string]bool{"": false, folder + "/gone": false, folder: false, t.TempDir(): false, folder + "/file": true} {
+		l := &links{here: func() (*Project, error) { return &Project{checkout: root}, nil }, deadline: time.Now().Add(time.Minute), found: map[string]string{}}
+		if got, err := l.inProject([]string{anywhere}); got != "" || err != nil != fails {
+			t.Errorf("%s: %q, %v, want an error: %v", root, got, err, fails)
+		}
+	}
+	apart := &links{here: func() (*Project, error) { return &Project{}, nil }, deadline: time.Now().Add(time.Minute), found: map[string]string{}, apart: []string{folder + "/file"}}
+	if _, err := apart.inProject([]string{anywhere}); err == nil {
+		t.Error("a folder apart whose list breaks off passes")
 	}
 }
 

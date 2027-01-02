@@ -37,18 +37,11 @@ func bash(command, cwd, root, scratch string, background, subagent bool, table c
 	}
 	// git is asked for the project at most once, and only for a command that writes, removes or reads a message file
 	here := sync.OnceValues(func() (*Project, error) { return FindProject(cwd, root, scratch) })
-	w := writes{here, deadline}
-	steps := []step{func() (string, string, error) { return w.heredocs(found, walk) }}
-	judges := []judge{removalsOf(command, walk, here, deadline, config.Git), linksOf(walk, here, deadline), w.of}
-	if secretOn(table) {
-		s, err := secretsOf(command, cwd, found, deadline, config.Git)
-		if err != nil {
-			return tooLong()
-		}
-		steps = []step{s.heredocs, steps[0], s.named}
-		judges = append(judges, s.of)
+	steps, err := rulesOf(command, cwd, found, walk, here, subagent, secretOn(table), deadline, config.Git)
+	if err != nil {
+		return tooLong()
 	}
-	rule, hit, err := inTurn(append(steps, func() (string, string, error) { return eachPart(found, walk, deadline, judges...) })...)
+	rule, hit, err := inTurn(steps...)
 	if hit != "" || err != nil {
 		return refusal(rule, hit, err)
 	}
@@ -66,6 +59,24 @@ func bash(command, cwd, root, scratch string, background, subagent bool, table c
 		}
 	}
 	return Resources(command, background, subagent, deadline, table)
+}
+
+// rulesOf returns the steps that judge what a command does to git and to files. secretOn is whether it may read no secret.
+func rulesOf(command, cwd string, found shell.Found, walk shell.Walk, here func() (*Project, error), subagent, secretOn bool, deadline time.Time, git Git) ([]step, error) {
+	w := writes{here, deadline}
+	g := &gitCalls{parts: found.Simples, subagent: subagent, here: here, deadline: deadline, git: git}
+	steps := []step{func() (string, string, error) { return w.heredocs(found, walk) }}
+	g.judges = []judge{g.of, removalsOf(command, walk, here, deadline, git), linksOf(walk, here, deadline), w.of}
+	if secretOn {
+		s, err := secretsOf(command, cwd, found, deadline, git)
+		if err != nil {
+			return nil, err
+		}
+		steps = []step{s.heredocs, steps[0], s.named}
+		g.judges = append(g.judges, s.of)
+	}
+	return append(steps, func() (string, string, error) { return g.variables(command) },
+		func() (string, string, error) { return eachPart(found, walk, deadline, g.judges...) }), nil
 }
 
 // refusal returns what a rule refuses. An error refuses too: by a crash, if it is not that the time is over.
