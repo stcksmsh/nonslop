@@ -100,7 +100,7 @@ def every_table_entry(tables: dict[str, list[str]]) -> Iterator[str]:
             option, f"{option} {heavy}", f"{option} {light}", f"{option} {heavy} {light}", f"{option} {light} {heavy}", f"{option} -v"))
         yield from (f"{program} {call}" for word in words for call in (word, f"a:{word}", f"{word} {heavy}", f"-q {word}"))
     yield from (f"cat {option}" for option in options)
-    yield from (command for word in [*words, *SH.KEYWORDS, *SH.HEADS] for command in (
+    yield from (command for word in sorted({*words, *SH.KEYWORDS, *SH.HEADS}) for command in (
         f"{word} cat", f"{word} a; cat", f"{word}; cat", f"{{ {word}; cat", f"{{ {{ {word}; cat", f"{word} a ]]; cat", f"{word} gradle a"))
 
 
