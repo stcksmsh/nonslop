@@ -42,7 +42,7 @@ MIN_COMMANDS = 10_000
 MIN_REFUSED = 3_000
 MAX_CPU = 30  # seconds, of this test and the programs it starts
 TOP = "above/proj"
-USED: Counter[str] = Counter()  # the seconds of CPU time of each side
+USED: dict[str, float] = {}  # the seconds of CPU time of each side
 
 
 class Case(NamedTuple):
@@ -230,7 +230,7 @@ def timed(side: str, work: Callable, *args: object) -> Any:
     try:
         return work(*args)
     finally:
-        USED[side] += spent() - before
+        USED[side] = spent() - before
 
 
 def python_answers(cases: list[Case]) -> dict[Case, Answer]:
@@ -295,7 +295,7 @@ def compare(work: Path) -> None:
     used = spent() - built
     check(f"at most {MAX_CPU} s of CPU time", used <= MAX_CPU, f"{used:.0f} s")
     parts = ", ".join(f"{side} {seconds:.1f} s" for side, seconds in USED.items())
-    print(f"{used:.1f} s of CPU time: {parts}, the rest {used - USED.total():.1f} s")
+    print(f"{used:.1f} s of CPU time: {parts}, the rest {used - sum(USED.values()):.1f} s")
 
 
 def compare_in(base: Path, binary: Path) -> None:
