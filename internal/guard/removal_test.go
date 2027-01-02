@@ -179,17 +179,31 @@ func TestRemovalOfTheRecords(t *testing.T) {
 	main, folders := grove(t)
 	records := main + "/.claude/tmp/nonslop/slices"
 	write(t, main+"/.claude/tmp/mine/a", "", 0o600)
-	link(t, main+"/.claude/tmp", main+"/link")
-	link(t, "loop", main+"/loop")
+	// links lets use run with two links in the checkout, which the symlink rule would refuse patterns for
+	links := func(use func()) {
+		t.Helper()
+		link(t, main+"/.claude/tmp", main+"/link")
+		link(t, "loop", main+"/loop")
+		use()
+		if err := errors.Join(os.Remove(main+"/link"), os.Remove(main+"/loop")); err != nil {
+			t.Fatal(err)
+		}
+	}
 	commands := map[string]string{
 		"rm -r .claude/tmp": kept, "rm -rf .claude/tmp/": kept, "rm -R .claude/tmp/nonslop": kept, "rm --recursive MAIN/.claude/tmp/nonslop/slices": kept, "rm --rec .claude/tmp": kept, "mv .claude/tmp a": kept, "mv -t a .claude/tmp": kept,
-		"rm -r .claude/t*": kept, "rm -r .claude/tmp/*": kept, "rm -r link/": kept, "rm -r build .claude/tmp": kept, "cd .claude; rm -r tmp": kept, "rm -r .claude/tmp/mine/..": kept,
+		"rm -r .claude/t*": kept, "rm -r .claude/tmp/*": kept, "rm -r build .claude/tmp": kept, "cd .claude; rm -r tmp": kept, "rm -r .claude/tmp/mine/..": kept,
 	}
 	pass := map[string]string{
-		"rm -r .claude/tmp/mine": "", "rm -r loop": "", "rm -r loop/x": "", "rm .claude/tmp": "", "rm -f .claude/tmp": "", "rmdir .claude/tmp": "", "rm -r link": "", "mv link a": "", "mv a .claude/tmp": "", "rm -r .claude/tmp/m*": "", "rm -r .claude/x*": "", "ls -r .claude/tmp": "",
+		"rm -r .claude/tmp/mine": "", "rm .claude/tmp": "", "rm -f .claude/tmp": "", "rmdir .claude/tmp": "", "mv a .claude/tmp": "", "rm -r .claude/tmp/m*": "", "rm -r .claude/x*": "", "ls -r .claude/tmp": "",
+	}
+	linked := map[string]string{
+		"rm -r link/": kept, "rm -r loop": "", "rm -r loop/x": "goes through the symlink `" + main + "/loop`", "rm -r link": "", "mv link a": "",
 	}
 	allowed := func() {
 		t.Helper()
+		links(func() {
+			expectBash(t, main, folders, map[string]string{"rm -r link/": "goes through the symlink `" + main + "/link`"})
+		})
 		none := map[string]string{}
 		for command := range commands {
 			none[command] = ""
@@ -204,6 +218,7 @@ func TestRemovalOfTheRecords(t *testing.T) {
 		write(t, records+"/a.json", `{"branch": "a", "status": "`+status+`"}`, 0o600)
 		expectBash(t, main, folders, commands)
 		expectBash(t, main, folders, pass)
+		links(func() { expectBash(t, main, folders, linked) })
 	}
 	expectBash(t, folders.Replace("TREES/clean"), folders, map[string]string{"rm -r ../../tmp": kept, "rm -r .claude/tmp": ""})
 	write(t, records+"/a.json", `{"branch": "a", "status": "merged"}`, 0o600)

@@ -1,12 +1,16 @@
 package secret
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
+
+	"github.com/stcksmsh/nonslop/internal/shell"
 )
 
 var public, private = pem("CERTIFICATE"), pem("PRIVATE KEY")
@@ -71,6 +75,9 @@ func TestNamesSecret(t *testing.T) {
 func TestFirstSecret(t *testing.T) {
 	checkTable(t, map[string]string{"": "", "x": "", "x .env": ".env", ".env key.pem": ".env", "x .en* .env": ".en*", "* x/.env": "x/.env"},
 		func(text string) (string, error) { return FirstSecret(strings.Fields(text), true, soon()) })
+	if got, err := FirstSecret([]string{".env"}, true, time.Now().Add(-time.Second)); got != "" || !errors.Is(err, shell.ErrOutOfTime) {
+		t.Errorf("past the deadline: %q, %v", got, err)
+	}
 }
 
 func TestBraces(t *testing.T) {

@@ -142,6 +142,9 @@ func targetFolder(args []string) (folder string, given bool) {
 	return "", false
 }
 
+// OptionFolders returns every folder that an option of s names as the one to write into.
+func (s *Simple) OptionFolders() []string { return optionFolders(s.Prog(), Texts(s.Argv[1:])) }
+
 // optionFolders returns every folder that an option names as the one to write into: `cp -t <folder>`,
 // `tar -x -C <folder>`.
 func optionFolders(prog string, args []string) (out []string) {

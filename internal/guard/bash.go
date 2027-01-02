@@ -39,7 +39,7 @@ func bash(command, cwd, root, scratch string, background, subagent bool, table c
 	here := sync.OnceValues(func() (*Project, error) { return FindProject(cwd, root, scratch) })
 	w := writes{here, deadline}
 	steps := []step{func() (string, string, error) { return w.heredocs(found, walk) }}
-	judges := []judge{removalsOf(command, walk, here, deadline, config.Git), w.of}
+	judges := []judge{removalsOf(command, walk, here, deadline, config.Git), linksOf(walk, here, deadline), w.of}
 	if secretOn(table) {
 		s, err := secretsOf(command, cwd, found, deadline, config.Git)
 		if err != nil {

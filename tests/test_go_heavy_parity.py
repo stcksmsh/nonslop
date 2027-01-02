@@ -288,7 +288,8 @@ def check_judge() -> None:
                            ("different", "deny", "slice-guard", "stdin-wait", "stdin-wait"), ("different", "allow", "", "stdin-wait"),
                            ("pending", "deny", "slice-guard", "secret-read"), ("different", "deny", "secret-read", "stdin-wait"),
                            ("pending", "deny", "merge-guard", "path-guard"), ("different", "deny", "path-guard", "path-guard"),
-                           ("different", "deny", "path-guard", "stdin-wait"), ("different", "deny", "attribution", "path-guard")):
+                           ("different", "deny", "path-guard", "stdin-wait"), ("different", "deny", "attribution", "path-guard"),
+                           ("pending", "deny", "slice-guard", "symlink-guard"), ("different", "deny", "symlink-guard", "path-guard"), ("different", "deny", "symlink-guard")):
         check(f"a guard diff of {given} is {wanted}", judged(*given) == wanted, judged(*given))
     # Go has the whole path rule, its refusal to take the slice records away too; only the `git -C` advice may be missing
     records = "`a` holds nonslop's slice records, and a slice is still open."

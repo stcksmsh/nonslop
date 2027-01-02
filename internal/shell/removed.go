@@ -23,7 +23,10 @@ var (
 
 // Removed returns the paths that s takes away: those of rm, rmdir and unlink, the sources of mv, and the folders where a
 // find starts that deletes, or runs anything but a reader.
-func (s *Simple) Removed() []string {
+func (s *Simple) Removed() []string { return Texts(s.RemovedWords()) }
+
+// RemovedWords is Removed with the mark on each path that held a substitution.
+func (s *Simple) RemovedWords() []Word {
 	prog := s.Prog()
 	if prog == "find" {
 		return s.searched()
@@ -31,15 +34,13 @@ func (s *Simple) Removed() []string {
 	if !slices.Contains(removers, prog) {
 		return nil
 	}
-	var words []string
+	var words []Word
 	into := false // the folder that mv moves into is the value of an option
 	for i := 1; i < len(s.Argv); i++ {
 		arg := s.Argv[i].Text
 		switch {
 		case arg == "--":
-			for _, rest := range s.Argv[i+1:] {
-				words = append(words, rest.Text)
-			}
+			words = append(words, s.Argv[i+1:]...)
 			i = len(s.Argv)
 		case prog == "mv" && (arg == "--target-directory" || folderNext().MatchString(arg)):
 			into = true
@@ -47,7 +48,7 @@ func (s *Simple) Removed() []string {
 		case prog == "mv" && (strings.HasPrefix(arg, "--target-directory=") || folderHere().MatchString(arg)):
 			into = true
 		case arg == "-" || !strings.HasPrefix(arg, "-"):
-			words = append(words, arg)
+			words = append(words, s.Argv[i])
 		}
 	}
 	if prog == "mv" && !into {
@@ -57,7 +58,7 @@ func (s *Simple) Removed() []string {
 }
 
 // searched returns the folders where a find starts that takes away what it finds.
-func (s *Simple) searched() (starts []string) {
+func (s *Simple) searched() (starts []Word) {
 	deletes := false
 	for i, arg := range s.Argv {
 		deletes = deletes || arg.Text == "-delete" || slices.Contains(runActions, arg.Text) && i+1 < len(s.Argv) &&
@@ -76,10 +77,10 @@ func (s *Simple) searched() (starts []string) {
 		}
 	}
 	for ; i < len(s.Argv) && strings.IndexAny(s.Argv[i].Text, "-(!") != 0; i++ {
-		starts = append(starts, s.Argv[i].Text)
+		starts = append(starts, s.Argv[i])
 	}
 	if starts == nil {
-		return []string{"."}
+		return []Word{{Text: "."}}
 	}
 	return starts
 }
