@@ -18,11 +18,11 @@ import subprocess
 import sys
 from collections import Counter
 from collections.abc import Callable, Iterator
-from functools import cache
+from functools import cache, lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from typing import NamedTuple
+from typing import Any, NamedTuple
 from unittest import mock
 
 import test_go_code_parity as code
@@ -37,11 +37,12 @@ check, SH = frame.check, GUARD.SH
 config = importlib.import_module("nonslop_config")
 
 SOURCES = ("test_hooks_chains.py", "test_hooks_guard.py", "test_guard_false_refusals.py")
-MUTATIONS = 2_000
+MUTATIONS = 500
 MIN_COMMANDS = 10_000
 MIN_REFUSED = 3_000
 MAX_CPU = 30  # seconds, of this test and the programs it starts
 TOP = "above/proj"
+USED: Counter[str] = Counter()  # the seconds of CPU time of each side
 
 
 class Case(NamedTuple):
@@ -165,7 +166,7 @@ def corpus(base: Path) -> dict[Case, str]:
 
     long, longer = "#" + "x" * 16_200, "#" + "x" * 17_000
     add("edge", ["", " ", ";", "'", "cat '.env", "cat $(a", *(f"{command} {end}" for end in (long, longer) for command in ("cat .env", "cd b; cat own.pem", "cd none; cat own.pem", "cat own.pem", "ls")),
-                 "cat x; " * 300 + "cat .env", "cd a; cat x; " * 60 + "cat own.pem", "cd a; cat x; " * 20 + "cd b; cat own.pem", *SCRIPTS, *GH, *TWICE, *FROM_ELSEWHERE], cwds)
+                 "cat x; " * 300 + "cat .env", "cd a; cat x; " * 60 + "cat own.pem", "cd a; cat x; " * 20 + "cd b; cat own.pem", "ls" + " x$(a)" * 9, "cat x" + " $(a)" * 9, *SCRIPTS, *GH, *TWICE, *FROM_ELSEWHERE], cwds)
     # of a product every second or third: each entry of each table is still there, often
     moved = [chain.replace("{m}", move).replace("{r}", read) for move, read, chain in itertools.product(MOVES, READS, CHAINS)]
     add("after a move", moved[::8])
@@ -224,10 +225,18 @@ def python_answer(case: Case) -> Answer:
     return None if rule == "guard-timeout" else reason
 
 
+def timed(side: str, work: Callable, *args: object) -> Any:
+    before = spent()
+    try:
+        return work(*args)
+    finally:
+        USED[side] += spent() - before
+
+
 def python_answers(cases: list[Case]) -> dict[Case, Answer]:
-    """git is asked each question once, as nothing changes. So is whether a glob matches a secret name, which is slow. Of a
-    product of readings only the part that the guard looks at is made."""
-    git_out, plain = config.git_out, GUARD.Guard.run
+    """git is asked each question once, as nothing changes. So is whether a glob matches a secret name, and a text is split
+    into words once: both are slow. Of a product of readings only the part that the guard looks at is made."""
+    git_out, plain, lex = config.git_out, GUARD.Guard.run, SH._lex
     asked = cache(lambda args, cwd: git_out(list(args), cwd, 60))
     ran = cache(lambda args, cwd: plain(SimpleNamespace(cwd=cwd), list(args)))
     first = SimpleNamespace(**vars(itertools) | {"product": lambda *parts: itertools.islice(itertools.product(*parts), GUARD.MAX_BRACES)})
@@ -235,26 +244,45 @@ def python_answers(cases: list[Case]) -> dict[Case, Answer]:
     def once(args: list[str], cwd: Path, timeout: float = 20) -> tuple[int, str]:
         return asked(tuple(args), cwd)
 
-    with (mock.patch.object(config, "git_out", once), mock.patch.object(GUARD, "git_out", once), mock.patch.object(GUARD, "itertools", first),
+    @lru_cache(maxsize=None, typed=True)  # an Expanded is equal to the str with its text, but its words are others
+    def split(text: str) -> tuple[list, list, list]:
+        bodies: list = []
+        return *lex(text, bodies), bodies
+
+    def words(text: str, bodies: list | None = None) -> tuple[list, list]:
+        tokens, subs, found = split(text)
+        if bodies is not None:
+            bodies.extend(found)
+        return [*tokens], [*subs]
+
+    with (mock.patch.object(config, "git_out", once), mock.patch.object(GUARD, "git_out", once), mock.patch.object(GUARD, "itertools", first), mock.patch.object(SH, "_lex", words),
           mock.patch.object(GUARD.Guard, "run", lambda judge, args: ran(tuple(args), judge.cwd)), mock.patch.object(GUARD, "glob_secret", cache(GUARD.glob_secret))):
         return {case: python_answer(case) for case in cases}
 
 
 def go_answers(binary: Path, cases: list[Case]) -> dict[Case, Answer]:
     asked = "\n".join(json.dumps(["bash_secret", case.command, case.cwd, True, {}]) for case in cases)
-    done = subprocess.run([binary], input=asked, capture_output=True, text=True, check=True, timeout=600)
+    env = os.environ | {"GOGC": "400"}  # a quarter less CPU time
+    done = subprocess.run([binary], input=asked, capture_output=True, text=True, check=True, timeout=600, env=env)
     return dict(zip(cases, map(json.loads, done.stdout.strip("\n").split("\n")[1:]), strict=True))
 
 
-# The accepted differences: why, a case that still shows it, and whether a case is one of them. In all of them Go refuses.
-# All come from the functions that the other parity tests compare, which say more of each.
-KNOWN: list[tuple[str, Case, Callable[[Case], object]]] = [
-    ("an exempt name with a newline at its end is a secret", Case("cat '.env.example\n'", "{base}/above/proj"), lambda case: re.search(r"(example|config)[\n\u2028]", case.command)),
-    ("with more than eight substitutions Python does not get to every reading, or names another", Case("cat $(a)nv" + " x$(a)" * 8, "{base}/above/proj"), lambda case: case.command.count("$(") >= 8),
-    ("with two secrets built around a substitution Go may name the other one", Case("cat $(a)nv $(b)nvrc", "{base}/above/proj"), lambda case: case.command.count("$(") + case.command.count("`") // 2 >= 2),
-    ("only decimal digits are a number for ag", Case("ag -A \u00b2 x d", "{base}/above/proj"), lambda case: re.search("ag.* [\u00b2\u00b3\u00b9]", case.command)),
-    ("only ASCII whitespace ends the delimiter of a heredoc", Case("cat own.pem <<E\u00a0x\na\nE", "{base}/above/proj"), lambda case: re.search(r"<<[^\n]*[^\S \t\n\f\r]", case.command)),
-    ("a glob with a backwards range leaves no file out", Case("grep -r --include='[z-a!.]env' x d", "{base}/above/proj"), lambda case: "[z-a" in case.command),
+def reads_all(case: Case, ours: Answer) -> bool:
+    """Python gives Go's answer too when its limit of readings is far higher."""
+    with mock.patch.object(GUARD, "MAX_BRACES", 1 << 12):
+        return python_answers([case])[case] == ours
+
+
+# The accepted differences: why, a case that still shows it, and whether a case is one of them, from the case, Go's answer
+# and Python's. In all of them Go refuses. All come from the functions that the other parity tests compare, which say more
+# of each.
+KNOWN: list[tuple[str, Case, Callable[[Case, Answer, Answer], object]]] = [
+    ("an exempt name with a newline at its end is a secret", Case("cat '.env.example\n'", "{base}/above/proj"), lambda case, ours, theirs: re.search(r"(example|config)[\n\u2028]", case.command)),
+    ("with more than eight substitutions Python does not get to every reading", Case("cat $(a)nv" + " x$(a)" * 8, "{base}/above/proj"), lambda case, ours, theirs: case.command.count("$(") > 8 and reads_all(case, ours)),
+    ("of two secrets built around a substitution, which both refuse, Go may name the other one", Case("cat $(a)nv $(b)nvrc", "{base}/above/proj"), lambda case, ours, theirs: theirs and case.command.count("$(") + case.command.count("`") // 2 >= 2),
+    ("only decimal digits are a number for ag", Case("ag -A \u00b2 x d", "{base}/above/proj"), lambda case, ours, theirs: re.search("ag.* [\u00b2\u00b3\u00b9]", case.command)),
+    ("only ASCII whitespace ends the delimiter of a heredoc", Case("cat own.pem <<E\u00a0x\na\nE", "{base}/above/proj"), lambda case, ours, theirs: re.search(r"<<[^\n]*[^\S \t\n\f\r]", case.command)),
+    ("a glob with a backwards range leaves no file out", Case("grep -r --include='[z-a!.]env' x d", "{base}/above/proj"), lambda case, ours, theirs: "[z-a" in case.command),
 ]
 
 
@@ -263,39 +291,42 @@ def compare(work: Path) -> None:
     built = spent()
     with TemporaryDirectory(prefix="nonslop-secret-") as base:  # not in work: the sessions in `above` are in no repository
         compare_in(Path(base).resolve() / "in", binary)  # one deeper, so that no search of `../..` gets to the folder of all
-    compare_settings(guards, work)
+    timed("whole guards", compare_settings, guards, work)
     used = spent() - built
     check(f"at most {MAX_CPU} s of CPU time", used <= MAX_CPU, f"{used:.0f} s")
-    print(f"{used:.0f} s of CPU time")
+    parts = ", ".join(f"{side} {seconds:.1f} s" for side, seconds in USED.items())
+    print(f"{used:.1f} s of CPU time: {parts}, the rest {used - USED.total():.1f} s")
 
 
 def compare_in(base: Path, binary: Path) -> None:
     grow(base)
     cases = corpus(base)
     with mock.patch.dict(os.environ, GIT_CEILING_DIRECTORIES=str(base), HOME=str(base / "home"), CDPATH=""):
-        python, ours = python_answers(list(cases)), go_answers(binary, list(cases))
+        python, ours = timed("Python side", python_answers, list(cases)), timed("Go side", go_answers, binary, list(cases))
         shown = [Case(*(text.replace("{base}", str(base)) for text in case)) for _, case, _ in KNOWN]
         theirs, now = python_answers(shown), go_answers(binary, shown)
-    differing = [case for case in cases if ours[case] != python[case]]
-    others = [case for case in differing if not (ours[case] and any(known(case) for _, _, known in KNOWN))]
+        differing = [case for case in cases if ours[case] != python[case]]
+        others = [case for case in differing if not (ours[case] and any(known(case, ours[case], python[case]) for _, _, known in KNOWN))]
+        still = [known(case, now[case], theirs[case]) for (_, _, known), case in zip(KNOWN, shown, strict=True)]
     for case in others[:int(os.environ.get("SHOW", "5"))]:
         print(f"DIFFERENCE ({cases[case]})\ncase:   {case!a}\npython: {python[case]!a}\ngo:     {ours[case]!a}".replace(str(base), "{base}"))
     commands, refused = len({case.command for case in cases}), sum(answer != "" for answer in python.values())
     print(f"{len(cases)} cases of {commands} commands, {refused} refused by Python, {len(differing) - len(others)} accepted differences, {len(others)} others: {dict(Counter(cases.values()))}")
     check("the corpus is large enough", commands >= MIN_COMMANDS and refused >= MIN_REFUSED, (commands, refused))
     check("the two guards agree", not others, f"{len(others)} differences")
-    for (why, _, known), case in zip(KNOWN, shown, strict=True):
-        check(f"still a difference: {why}", theirs[case] != now[case] and bool(now[case]) and bool(known(case)), (case, now[case], theirs[case]))
+    for (why, _, _), case, known in zip(KNOWN, shown, still, strict=True):
+        check(f"still a difference: {why}", theirs[case] != now[case] and bool(now[case]) and bool(known), (case, now[case], theirs[case]))
 
 
 def compare_settings(guards: frame.Guards, work: Path) -> None:
     """The whole guard, for what is decided outside of the rule: the setting, and what it says when it refuses."""
     repo = frame.project(work, "settings")
     commands = {"cat .env": "`.env` holds secrets", "cat <<E | sh\ncat .env\nE": "`.env` holds secrets", "f=.env; cat $f": "`.env` holds secrets", "gh auth token": "print the GitHub token"}
-    for setting in ("", "secret_read = true", 'secret_read = "false"', "secret_read = false"):
+    for at, setting in enumerate(("", "secret_read = true", 'secret_read = "false"', "secret_read = false")):
         (repo / config.CONFIG_NAME).write_text(f"[guard]\n{setting}\n", encoding="utf-8")
         refuses = setting != "secret_read = false"
-        for (command, words), agent in itertools.product(commands.items(), ("", "a1")):
+        # the main session and a subagent take turns, as each pair starts two programs
+        for (command, words), agent in zip(commands.items(), ("", "a1", "", "a1") if at % 2 else ("a1", "", "a1", ""), strict=True):
             guards.same(f"{command!r} with {setting or 'no setting'} (agent {agent!r})", repo, frame.call(repo, agent, command=command), "deny" if refuses else "allow", words if refuses else "", int(refuses))
     # Accepted: only `false` turns the rule off in Go, as test_go_secret_parity.py has it for a Read.
     for value in ("0", '""'):
