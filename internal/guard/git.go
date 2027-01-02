@@ -1,10 +1,6 @@
 package guard
 
 import (
-	"errors"
-	"io/fs"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -32,6 +28,10 @@ var builtins = strings.Fields(`add am annotate apply archive bisect blame branch
 	show-branch show-ref sparse-checkout stash status switch symbolic-ref tag update-index update-ref var verify-commit verify-tag
 	version worktree write-tree`)
 
+// shortValues are the one-letter options of a subcommand that take a value.
+var shortValues = map[string]string{"checkout": "bB", "switch": "cC", "commit": "mFCct", "push": "o", "merge": "msX", "rebase": "sXx",
+	"cherry-pick": "sXm", "revert": "sXm", "pull": "sX"}
+
 // gitCalls refuses a git call that goes past the hooks or discards work, as far as the call itself shows it.
 type gitCalls struct {
 	parts    []*shell.Simple // of the whole command
@@ -40,15 +40,21 @@ type gitCalls struct {
 	here     func() (*Project, error)
 	deadline time.Time
 	git      Git
-	own      map[string]bool // the names that git said are subcommands of its own
-	judges   []judge         // every rule, for what an alias stands for
-	depth    int             // of the alias that is judged
+	own      map[string]bool            // the names that git said are subcommands of its own
+	judges   []judge                    // every rule, for what an alias stands for
+	depth    int                        // of the alias that is judged
+	scratch  string                     // the scratch folder that the config names
+	final    string                     // the folder where the command ends, when every cd in it ran
+	ran      func() ([][]string, error) // where each of parts surely runs
+	// the part that is judged and where; for what an alias stands for, those of the call
+	index int
+	at    shell.Place
 }
 
 // GitReason returns the rule on git, files or secrets that a command breaks, and why: what an alias stands for is judged by
 // all of them. It is exported for cmd/gitdump.
-func GitReason(command, cwd string, found shell.Found, walk shell.Walk, here func() (*Project, error), subagent bool, deadline time.Time, git Git) (rule, reason string, err error) {
-	steps, err := rulesOf(command, cwd, found, walk, here, subagent, true, deadline, git)
+func GitReason(command, cwd, scratch string, found shell.Found, walk shell.Walk, here func() (*Project, error), subagent bool, deadline time.Time, git Git) (rule, reason string, err error) {
+	steps, err := rulesOf(command, cwd, scratch, found, walk, here, subagent, true, deadline, git)
 	if err != nil {
 		return "", "", err
 	}
@@ -61,6 +67,9 @@ func (g *gitCalls) of(part *shell.Simple) visit {
 		return nil
 	}
 	return func(place shell.Place) (string, string, error) {
+		if g.depth == 0 {
+			g.index, g.at = slices.Index(g.parts, part), place
+		}
 		hit, err := g.reason(part, call, place)
 		return "destructive-git", hit, err
 	}
@@ -68,7 +77,7 @@ func (g *gitCalls) of(part *shell.Simple) visit {
 
 func (g *gitCalls) reason(part *shell.Simple, call *shell.Git, place shell.Place) (string, error) {
 	sub := call.Sub.Text
-	shorts, longs, words := shell.Options(call.Args, map[string]string{"checkout": "bB", "switch": "cC"}[sub], "--message", "--file",
+	shorts, longs, words := shell.Options(call.Args, shortValues[sub], "--message", "--file",
 		"--author", "--date", "--cleanup", "--fixup", "--squash", "--reuse-message", "--reedit-message", "--template", "--trailer", "--pathspec-from-file")
 	first := ""
 	if len(words) > 0 {
@@ -108,35 +117,41 @@ func (g *gitCalls) reason(part *shell.Simple, call *shell.Git, place shell.Place
 	if g.subagent && (sub == "remote" && first == "set-head" || sub == "symbolic-ref" && len(words) > 1 && strings.HasPrefix(first, "refs/remotes/")) {
 		return "the remote's HEAD tells the hooks which branch is the default; it is not yours to move. Report BLOCKED if it is wrong.", nil
 	}
+	o := options{shorts, longs, words}
+	if hit, err := g.scratchFile(call, o, place); hit != "" || err != nil {
+		return hit, err
+	}
 	if sub == "add" && (shorts["f"] || slices.Contains(longs, "--force")) {
 		return "`git add -f` commits files the project ignores on purpose. Add the files you changed by name.", nil
 	}
-	hit := discards(sub, shorts, longs, words)
-	if hit == "" || g.subagent {
+	hit, unsure, err := g.mainCheckout(call, o, place)
+	if hit != "" || err != nil {
+		return hit, err
+	}
+	if hit = discards(sub, shorts, longs, words); hit == "" {
+		hit, err = g.wide(call, o, place)
+	}
+	if hit == "" {
+		return unsure, err
+	}
+	if g.subagent {
 		return hit, nil
 	}
 	// the main session may discard its own work, but not in a linked worktree
 	p, err := g.here()
-	if err != nil || p.top == p.main || p.main == "" && g.outside() {
+	if err != nil || p.top == p.main {
 		return "", err
 	}
+	if p.main == "" {
+		switch folder, outside := g.unread(); {
+		case outside:
+			return "", nil
+		case folder != "":
+			return unreadable(folder) + "so whose work `git " + sub + "` would take or discard here cannot be told. Make a new worktree " +
+				"with `git worktree add` and bring the files there.", nil
+		}
+	}
 	return hit, nil
-}
-
-// outside reports whether the session is surely in no repository, where git has named none: git works, and no folder from
-// that of the session upward has a .git. Otherwise it may be in a linked worktree that git could not tell.
-func (g *gitCalls) outside() bool {
-	if len(g.ownNames()) == 0 {
-		return false
-	}
-	for folder := realPath("", g.cwd); ; folder = filepath.Dir(folder) {
-		if _, err := os.Lstat(folder + "/.git"); err == nil || !errors.Is(err, fs.ErrNotExist) {
-			return false
-		}
-		if folder == filepath.Dir(folder) {
-			return true
-		}
-	}
 }
 
 // configKeys returns the keys that a git call sets for itself alone: with -c, --config-env, or GIT_CONFIG_* in front of it.
@@ -263,15 +278,16 @@ func (g *gitCalls) alias(part *shell.Simple, call *shell.Git, place shell.Place)
 	}) {
 		return unread, nil
 	}
-	if !mayBeKey(sub) {
-		return "", nil
+	name, possible := sub, mayBeKey(sub)
+	if !possible {
+		name = "x" // only to see whether git can tell
 	}
 	// with a default, git only fails when it cannot tell
-	value, ok := g.git(gitCall, where, "config", "--default", noAlias, "--get", "alias."+sub)
+	value, ok := g.git(gitCall, where, "config", "--default", noAlias, "--get", "alias."+name)
 	if !ok || value == "" {
 		return unread, nil
 	}
-	if value == noAlias {
+	if value == noAlias || !possible {
 		return "", nil
 	}
 	var parts []*shell.Simple
@@ -284,7 +300,7 @@ func (g *gitCalls) alias(part *shell.Simple, call *shell.Git, place shell.Place)
 		if parts, err = shell.ParseBefore(shell.Word{Text: text}, true, g.deadline); err != nil {
 			return unread, nil
 		}
-		top, _, err := config.Roots(where)
+		top, _, err := Roots(where)
 		if err != nil {
 			return "", err
 		}

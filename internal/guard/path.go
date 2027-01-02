@@ -20,12 +20,17 @@ const maxPluginFiles = 5_000 // the plugin holds a few hundred
 // gateFolders are the folders of the plugin whose files run as hooks or instruct agents.
 var gateFolders = []string{".claude-plugin", "agents", "cli", "hooks", "rules", "scripts", "skills", "templates", "tools"}
 
-var expandUser = pypath.ExpandUser // a test replaces it
+var (
+	expandUser = pypath.ExpandUser // a test replaces it
+	// Roots asks git for a worktree and its main checkout. cmd/gitdump asks only once for each folder.
+	Roots = config.Roots
+)
 
 // Project is what the path rule protects, every folder with its links followed.
 type Project struct {
 	worktree, checkout string // as git names them; checkout is "" outside a repository
 	top, main          string // the two as real folders
+	root               string // the folder of the config
 	scratch            string // the scratch folder as the config names it
 	records            string // the folder of the slice records, "" outside a repository
 	settings           string // the machine.toml of the owner
@@ -36,11 +41,11 @@ type Project struct {
 
 // FindProject asks git for the project of cwd. root is the folder of the config, scratch the scratch folder that it names.
 func FindProject(cwd, root, scratch string) (*Project, error) {
-	worktree, checkout, err := config.Roots(cwd)
+	worktree, checkout, err := Roots(cwd)
 	if err != nil {
 		return nil, err
 	}
-	p := &Project{worktree: cmp.Or(worktree, root), checkout: checkout, scratch: strings.Trim(scratch, "/")}
+	p := &Project{worktree: cmp.Or(worktree, root), checkout: checkout, root: root, scratch: strings.Trim(scratch, "/")}
 	p.top = realPath("", p.worktree)
 	if checkout != "" {
 		p.main = realPath("", checkout)
@@ -89,6 +94,10 @@ func (p *Project) PathReason(raw string, place shell.Place) string {
 	if within := below(path, p.main); strings.HasPrefix(within, ".claude/worktrees/") || strings.HasPrefix(within, p.scratch+"/") {
 		return ""
 	}
+	return p.inMain(raw)
+}
+
+func (p *Project) inMain(raw string) string {
 	return "`" + raw + "` is in the main checkout, but you work in the worktree `" + p.worktree + "`. Use paths inside your " +
 		"worktree (relative paths are safest)."
 }

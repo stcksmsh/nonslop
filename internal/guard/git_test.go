@@ -224,21 +224,29 @@ func TestGitDiscardsUntold(t *testing.T) {
 	for _, lines := range []string{"exit 128", "exit 0", "exit 1", "case $1 in --list-cmds*) echo stash;; *) exit 128;; esac"} {
 		t.Run(lines, func(t *testing.T) {
 			fakeGit(t, lines)
-			c.everyone(t, want)
+			works, told := strings.Contains(lines, "echo stash"), maps.Clone(want)
+			for command, text := range want {
+				if works && text != "" { // git is fine, and cannot read the .git that is there
+					told[command] = "/.git` (the repository may have pruned this worktree), so whose work `git "
+				}
+			}
+			c.expect(t, "subagent", want)
+			c.expect(t, "main", told)
+			c.expect(t, "worktree", told)
 			worktree := c.tree
 			c.tree = outside
-			text := stashed
-			if strings.Contains(lines, "echo stash") { // it works, and there is no .git
-				text = ""
+			text, found := stashed, stashed
+			if works {
+				text, found = "", "git cannot read `" // without a .git, and with one
 			}
 			c.expect(t, "worktree", map[string]string{"git stash": text, "git status": ""})
 			c.tree = worktree + "/sub" // the .git is above it
-			c.expect(t, "worktree", map[string]string{"git stash": stashed, "git status": ""})
+			c.expect(t, "worktree", map[string]string{"git stash": found, "git status": ""})
 			c.tree = outside + "/" + config.Name // no folder, so nothing tells whether it has a .git
-			c.expect(t, "worktree", map[string]string{"git stash": stashed, "git status": ""})
+			c.expect(t, "worktree", map[string]string{"git stash": found, "git status": ""})
 			c.tree = outside + "/link"
 			link(t, worktree+"/sub", c.tree)
-			c.expect(t, "worktree", map[string]string{"git stash": stashed})
+			c.expect(t, "worktree", map[string]string{"git stash": found})
 			if err := os.Remove(c.tree); err != nil {
 				t.Fatal(err)
 			}
@@ -247,6 +255,11 @@ func TestGitDiscardsUntold(t *testing.T) {
 	}
 	t.Run("no git", func(t *testing.T) {
 		t.Setenv("PATH", t.TempDir())
+		const commit = "git commit -m '--hard .'"
+		if got := crashOf(func() { c.ask("main", commit) }); !strings.Contains(got, "not found") { // what is staged cannot be told
+			t.Errorf("a commit: crash %q", got)
+		}
+		delete(want, commit)
 		c.everyone(t, want)
 	})
 	t.Run("git hangs", func(t *testing.T) {
@@ -324,8 +337,9 @@ func TestUsualCommandsStartNoGit(t *testing.T) {
 	c := called(t)
 	starts := countingGit(t)
 	for command, most := range map[string]int{
-		"ls": 0, "git status": 0, "git diff": 0, "git log": 0, "git commit -m x": 0, "git add a; git commit -m x": 0, "echo $GIT_CONFIG_COUNT; git status": 0,
+		"ls": 0, "git status": 0, "git diff": 0, "git log": 0, "git add a": 0, "git add a; git status": 0, "echo $GIT_CONFIG_COUNT; git status": 0,
 		"git stash list": 0, "git reset a": 0,
+		"git commit -m x": 1, "git add a; git commit -m x": 1, // what is staged is known only to git
 		"git mine": 2, "git mine; git mine": 3, // one for the names of git's own, one for each alias
 	} {
 		for _, who := range []string{"main", "subagent", "worktree"} {

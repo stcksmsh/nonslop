@@ -307,6 +307,15 @@ func Git(limit time.Duration, cwd string, args ...string) (string, bool) {
 
 // gitWithin is git, with a limit of its own when that ends before the deadline.
 func gitWithin(limit time.Duration, cwd string, args ...string) (string, bool, error) {
+	out, ok, err := GitAnswer(limit, cwd, args...)
+	if fault, _ := err.(*Fault); fault != nil && fault.Kind != "TimeoutExpired" {
+		return "", false, nil
+	}
+	return out, ok, err
+}
+
+// GitAnswer is Git for a question whose answer must be known: a git that cannot be started is an error too.
+func GitAnswer(limit time.Duration, cwd string, args ...string) (string, bool, error) {
 	deadline := time.Now().Add(limit)
 	if !GitDeadline.IsZero() && GitDeadline.Before(deadline) {
 		deadline = GitDeadline
@@ -321,7 +330,11 @@ func gitWithin(limit time.Duration, cwd string, args ...string) (string, bool, e
 		return "", false, &Fault{"TimeoutExpired", "git took too long"}
 	}
 	// with ErrWaitDelay git itself succeeded, and all that it said is read
-	return strings.TrimSpace(string(out)), err == nil || errors.Is(err, exec.ErrWaitDelay), nil
+	done := err == nil || errors.Is(err, exec.ErrWaitDelay)
+	if _, answered := err.(*exec.ExitError); !done && !answered {
+		return "", false, osFault(err, "git")
+	}
+	return strings.TrimSpace(string(out)), done, nil
 }
 
 // The paths below behave as Python's pathlib: "." and empty parts are dropped, ".." stays, and the folders

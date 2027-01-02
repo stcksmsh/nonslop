@@ -244,7 +244,7 @@ func TestAttributionStartsGitOnce(t *testing.T) {
 	if got := bashIn(t, "", ofCommand("git commit -F f; git tag -F f v; gh pr create -F f"), ""); got != "" {
 		t.Errorf("refused: %q", got)
 	}
-	if text, _ := os.ReadFile(calls); string(text) != "call\n" {
+	if text, _ := os.ReadFile(calls); string(text) != "call\ncall\n" { // and one for what is staged
 		t.Errorf("git calls: %q", text)
 	}
 }

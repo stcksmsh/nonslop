@@ -1,7 +1,7 @@
 """Whether the Go guard refuses a command for what a git call in it shows, and the whole reason, against the Python one
 (`git_reason`, `alias_reason`, `isolated_reason` and `git_config_env` of guard.py), for a corpus that is the same on every
 run. What an alias stands for is judged by every rule on git, files and secrets, so these are compared too. The rules on
-pushes, lost branches and wide calls, which Go does not have, are switched off in the Python guard. Each command is asked
+pushes, lost branches and history, which Go does not have, are switched off in the Python guard. Each command is asked
 for the main session and for a subagent. The corpus leaves out NUL bytes and broken characters. No command of it is run:
 git is only asked about the config of made-up repositories.
 """
@@ -39,8 +39,8 @@ MIN_REFUSED = 2_000
 MAX_CPU = 30  # seconds, of this test and the programs it starts
 SCRATCH = ".claude/tmp"
 FAILED_CALL = "the command is not read, or the rule crashes"  # so the call is refused
-SESSIONS = ("main", "main/.claude/worktrees/w", "main/sub", "above", "above/proj", "main/.claude/worktrees/w/sub", "outside", "other")  # every edge in the first five
-PENDING = ("merge_reason", "merged_pr", "gh_api_reason", "push_reason", "branch_loss_reason", "scratch_git_reason", "history_reason", "checkout_reason", "wide_reason")
+SESSIONS = ("main", "main/.claude/worktrees/w", "main/sub", "above", "above/proj", "main/.claude/worktrees/w/sub", "outside", "other", "main/.claude/worktrees/pruned")  # every edge in the first five
+PENDING = ("merge_reason", "merged_pr", "gh_api_reason", "push_reason", "branch_loss_reason", "history_reason")
 
 
 class Case(NamedTuple):
@@ -48,6 +48,7 @@ class Case(NamedTuple):
     cwd: str
     subagent: bool
     git: str = ""  # the shell line that stands in for git, "absent" for none
+    scratch: str = SCRATCH
 
 
 ALIASES = {
@@ -82,7 +83,8 @@ DISCARDED = "discards (work|every change|uncommitted changes)|deletes untracked 
 
 def grow(base: Path) -> None:
     """`main`, a repository with an origin, a linked worktree and aliases; `above`, a folder in no project with the project `proj`;
-    `outside`, a folder with a config in no repository; and `other`, a repository where the names of `main` stand for other things."""
+    `outside`, a folder with a config in no repository; `other`, a repository where the names of `main` stand for other things;
+    and `pruned`, a worktree that `main` no longer knows, so that git cannot read its .git."""
     (base / "home").mkdir()
     (base / "home" / ".gitconfig").write_text('[user]\n\tname = t\n\temail = t@t\n[alias]\n\tg = reset --hard\n\tsay = stash\n')
     for name in ("main", "above/proj", "other", "outside"):
@@ -102,7 +104,9 @@ def grow(base: Path) -> None:
         for alias, value in ALIASES.items():
             git(base / name, "config", f"alias.{alias}", value)
     git(base / "other", "config", "alias.st", "stash")
-    git(base / "main", "worktree", "add", "-q", "-b", "w", ".claude/worktrees/w")
+    for name in ("w", "pruned"):
+        git(base / "main", "worktree", "add", "-q", "-b", name, f".claude/worktrees/{name}")
+    shutil.rmtree(base / "main/.git/worktrees/pruned")
 
 
 def written() -> Iterator[tuple[str, str, bool]]:
@@ -152,7 +156,7 @@ def corpus(base: Path) -> dict[Any, str]:
 
 def python_answer(case: Case) -> str:
     """What `bash_verdict` makes of the command: a reason, "" for none, or FAILED_CALL."""
-    judge = guard.Guard({"cwd": case.cwd, "agent_id": "a" if case.subagent else ""}, {"env": {"scratch": SCRATCH}}, root_of(case.cwd))
+    judge = guard.Guard({"cwd": case.cwd, "agent_id": "a" if case.subagent else ""}, {"env": {"scratch": case.scratch}}, root_of(case.cwd))
     judge.deadline = time.monotonic() + 60
     try:
         hit = judge.bash_verdict(case.command)
@@ -180,7 +184,7 @@ def python_answers(cases: list[Any]) -> list[Any]:
 
 
 def go_answers(binary: Path, cases: list[Case]) -> list[str]:
-    answers = ask(binary, [{"command": encoded(case.command), "cwd": case.cwd, "root": str(root_of(case.cwd)), "scratch": SCRATCH, "subagent": case.subagent, "hangs": case.git == HANGS} for case in cases])
+    answers = ask(binary, [{"command": encoded(case.command), "cwd": case.cwd, "root": str(root_of(case.cwd)), "scratch": case.scratch, "subagent": case.subagent, "hangs": case.git == HANGS} for case in cases])
     return [FAILED_CALL if answer["failed"] else f"{answer['rule']}: {decoded(answer['reason'])}" if answer["rule"] else "" for answer in answers]
 
 
@@ -202,9 +206,18 @@ def both(binary: Path, cases: list[Case]) -> tuple[list[str], list[str]]:
         return timed("Python", python_answers, cases), timed("Go", go_answers, binary, cases)
 
 
+def in_pruned(case: Case, ours: str) -> bool:
+    """Whether Go refuses because git cannot read the .git of the session: a discarding call of the main session, or a write
+    that may go to the main checkout."""
+    told = re.match(r"destructive-git: (?:`git [^`]*` is an alias for `[^`]*`: )*git cannot read `([^`]*)/\.git` \(the repository may have pruned this worktree\), "
+                    r"so (?:(whose work `git [^`]*` would take or discard here cannot be told\.)|`git [^`]*` in `[^`]*` may change the main checkout of this one\.)", ours)
+    return not case.git and case.cwd.endswith("/pruned") and told is not None and told[1] == case.cwd and not (told[2] and case.subagent)
+
+
 # The accepted differences: why, a case that still shows it, and whether two answers differ so, from the case, Go's answer
-# and whether Python refuses. In the first three Go refuses what Python allows, and in the last two both refuse. In the one
-# between them Python refuses every git call since no git works, and Go allows one that discards nothing.
+# and whether Python refuses. In the first three Go refuses what Python allows, and in the last one also what Python refuses by
+# a later rule. In the fourth Python refuses every git call since no git works, and Go allows one that discards nothing. In the
+# two after it both refuse.
 KNOWN: list[tuple[str, Case, Callable[[Case, str, bool], object]]] = [
     ("Python takes a git that fails with 1, or that is not there, for one that knows no such alias", Case("git p", "{base}/main", False, "exit 1"),
      lambda case, ours, refused: not refused and case.git in ("exit 1", "absent", HANGS) and "could not read what `git" in ours),
@@ -213,28 +226,33 @@ KNOWN: list[tuple[str, Case, Callable[[Case, str, bool], object]]] = [
     ("only ASCII letters, digits and _ make a longer word of one that sets a variable", Case("export\u0661 GIT_CONFIG=a; git log", "{base}/main", True),
      lambda case, ours, refused: not refused and "GIT_CONFIG_* variables can make" in ours and re.search(r"[^\W\0-\x7f](export|read|declare|env|printf)|(export|read|declare|env|-v)[^\W\0-\x7f]", re.sub(r"['\"\\]", "", case.command))),
     ("Go knows git's common subcommands without git, where Python asks a git that fails and refuses", Case("git log", "{base}/main", False, "exit 128"),
-     lambda case, ours, refused: refused and case.git and ours == "" and case.command in ("git log", "export GIT_CONFIG_COUNT=1; git log")),
+     lambda case, ours, refused: refused and case.git and ours == "" and (case.command == "git log" or case.command == "export GIT_CONFIG_COUNT=1; git log" and not case.subagent)),
     ("the same, and Go refuses for what the call itself shows", Case("git stash", "{base}/main/.claude/worktrees/w", False, "exit 128"),
      lambda case, ours, refused: refused and case.git in ("exit 128", "exit 0") and (case.command[4:] in DISCARDS and re.search(DISCARDED, ours) or case.command.endswith("; git p") and "could not read what `git p`" in ours)),
     ("what Go asks a git that hangs is refused as not checked", Case("git subtree push origin main", "{base}/main", False, HANGS),
      lambda case, ours, refused: refused and case.git == HANGS and ours == FAILED_CALL),
+    ("Python takes a pruned worktree, whose .git a working git cannot read, for the main checkout", Case("git stash", "{base}/main/.claude/worktrees/pruned", False),
+     lambda case, ours, refused: in_pruned(case, ours)),
 ]
 
 
 def compare(work: Path) -> None:
     with TemporaryDirectory(prefix="nonslop-git-") as base:  # not in work: the session in `above` is in no repository
-        compare_in(Path(base).resolve(), work / "gitdump")
+        compare_in(Path(base).resolve(), work / "gitdump", grow, corpus, KNOWN, (MIN_COMMANDS, MIN_REFUSED))
+    asker = Case("export GIT_CONFIG_COUNT=1; git log", "", True, "exit 128")
+    check("Go may allow a changed config to the main session only", not any(same(asker, "", True) for _, _, same in KNOWN))
 
 
-def compare_in(base: Path, binary: Path) -> None:
+def compare_in(base: Path, binary: Path, lay_out: Callable, corpus_of: Callable, known: list, least: tuple[int, int]) -> None:
+    """The comparison of this test and of test_go_git_files_parity.py, each with folders, cases and accepted differences of its own."""
     go = shutil.which("go") or "/usr/local/go/bin/go"  # without one this test fails: it must never pass without comparing
     subprocess.run([go, "build", "-buildvcs=false", "-o", str(binary), "./cmd/gitdump"], cwd=ROOT, check=True, timeout=300)
     built = spent()
     os.environ.update(GIT_CEILING_DIRECTORIES=str(base.parent), HOME=str(base / "home"), CDPATH="", GIT_CONFIG_GLOBAL=str(base / "home" / ".gitconfig"), GIT_CONFIG_NOSYSTEM="1", GOGC="400")  # a quarter less CPU time for Go
     os.environ.pop("XDG_CONFIG_HOME", None)
-    grow(base)
+    lay_out(base)
 
-    cases = corpus(base)
+    cases = corpus_of(base)
     asked = [case for case in cases if not case.git]
     python, go = both(binary, asked)
     times = dict(USED)
@@ -242,15 +260,15 @@ def compare_in(base: Path, binary: Path) -> None:
         asked += (now := [case for case in cases if case.git == broken])
         for answers, more in zip((python, go), both(binary, now)):
             answers += more
-    accepted, different = count_differences(cases, list(zip(asked, map(bool, python), strict=True)), go, python, KNOWN, "refused by Python")
+    accepted, different = count_differences(cases, list(zip(asked, map(bool, python), strict=True)), go, python, known, "refused by Python")
     commands, refused = len({case.command for case in cases}), sum(map(bool, python))
     print(f"{len(cases)} cases of {commands} commands, {refused} refused by Python, {accepted} accepted differences, {different} others: {dict(Counter(cases.values()))}")
-    check("the corpus is large enough", commands >= MIN_COMMANDS and refused >= MIN_REFUSED, (commands, refused))
+    check("the corpus is large enough", commands >= least[0] and refused >= least[1], (commands, refused))
     check("the two guards agree", different == 0, f"{different} differences")
     missed = [reason for reason in python if reason.startswith("destructive-git: ") and not guard_diff.PORTED.match(reason.replace("destructive-git", "nonslop", 1))]
     check("guard_diff.py knows every refusal that Go has", not missed, missed[:3])
-    for why, case, same in KNOWN:
-        case = case._replace(cwd=case.cwd.replace("{base}", str(base)))
+    for why, case, same in known:
+        case = case._replace(command=case.command.replace("{base}", str(base)), cwd=case.cwd.replace("{base}", str(base)))
         [theirs], [ours] = both(binary, [case])
         check(f"still a difference: {why}", ours != theirs and bool(same(case, ours, bool(theirs))), (case, ours, theirs))
     used = spent() - built

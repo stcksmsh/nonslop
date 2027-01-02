@@ -32,7 +32,18 @@ type answer struct {
 	Failed bool   `json:"failed"` // the command was not read, or the rule crashed: the call is refused
 }
 
-func main() { lines.Serve(judge) }
+func main() {
+	type two struct{ top, main string }
+	known := map[string]func() (two, error){}
+	guard.Roots = func(cwd string) (string, string, error) {
+		found, err := once(known, cwd, func() (got two, err error) {
+			got.top, got.main, err = config.Roots(cwd)
+			return got, err
+		})()
+		return found.top, found.main, err
+	}
+	lines.Serve(judge)
+}
 
 func judge(req request) (got answer) {
 	defer func() { got.Failed = got.Failed || recover() != nil }()
@@ -53,7 +64,7 @@ func refused(req request, command string, deadline time.Time) (rule, reason stri
 		return "", "", err
 	}
 	project := once(projects, req.Cwd, func() (*guard.Project, error) { return guard.FindProject(req.Cwd, req.Root, req.Scratch) })
-	return guard.GitReason(command, req.Cwd, found, walk, project, req.Subagent, deadline, git)
+	return guard.GitReason(command, req.Cwd, req.Scratch, found, walk, project, req.Subagent, deadline, git)
 }
 
 // git is asked each question once: the test has thousands of commands in the same few folders.
