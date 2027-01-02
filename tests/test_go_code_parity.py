@@ -18,7 +18,18 @@ from unittest import mock
 
 import test_go_guard_frame as frame
 from harness import run
-from test_go_reader_parity import FILES, LINKS, MAX_CPU, Case, build, compare, corpus, cpu_seconds, grow, only_newlines
+from test_go_reader_parity import (
+    FILES,
+    LINKS,
+    MAX_CPU,
+    Case,
+    build,
+    compare,
+    corpus,
+    cpu_seconds,
+    grow,
+    only_newlines,
+)
 from test_go_secret_parity import GUARD, PRIVATE
 
 check, SH = frame.check, GUARD.SH

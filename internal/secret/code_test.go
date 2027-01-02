@@ -20,6 +20,16 @@ func numbered(count int) string {
 	return strings.Join(words, " ")
 }
 
+// checkTable runs call on each text of a table and compares what it finds.
+func checkTable(t *testing.T, table map[string]string, call func(text string) (string, error)) {
+	t.Helper()
+	for text, want := range table {
+		if got, err := call(text); got != want || err != nil {
+			t.Errorf("%.80q: %q, %v, want %q", text, got, err, want)
+		}
+	}
+}
+
 func TestAssignedSecret(t *testing.T) {
 	base := grow(t, map[string]string{"public.pem": public, "private.pem": private, "d.key": private})
 	for command, want := range map[string]string{
