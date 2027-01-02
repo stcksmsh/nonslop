@@ -51,6 +51,7 @@ var (
 	apiMethod = lazy(`^(?:-X=?|--method=)(.+)`)
 	apiField  = lazy(`^(?:-[fF]|--(?:raw-)?field\b|--input\b)`)
 	forVar    = lazy(`^for\s+([A-Za-z_]\w*)\s+in\b`)
+	variable  = lazy(`\$\{?[#!]?(\w+)`)
 	duration  = lazy(`^(\d+(?:\.\d*)?|\.\d+)([smhd]?)$`)
 )
 
@@ -212,9 +213,5 @@ func watched(argv []shell.Word) string {
 			i++
 		}
 	}
-	var words []string
-	for _, word := range argv[min(i, len(argv)):] {
-		words = append(words, word.Text)
-	}
-	return strings.Join(words, " ")
+	return shell.Joined(argv, min(i, len(argv))).Text
 }

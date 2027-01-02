@@ -218,7 +218,7 @@ func (s *Simple) runnerReads(deadline time.Time, read func(argv []Word) error) e
 			}
 			for k, arg := range args {
 				if slices.Contains(runnerShell, arg.Text) {
-					if err := script(joined(args, k+1)); err != nil {
+					if err := script(Joined(args, k+1)); err != nil {
 						return err
 					}
 				}

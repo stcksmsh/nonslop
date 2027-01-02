@@ -21,8 +21,10 @@ GO_TIMEOUT = 10  # seconds
 LOGS = ("guard.jsonl", "merge-guard.jsonl")
 # The rules that Go does not have yet, by the name Python logs; "<rule> <tool>" is one it lacks for that tool only.
 # Porting one removes its name here.
-PENDING = ("path-guard", "secret-read Bash", "heavy-build", "ci-polling", "stdin-wait", "attribution", "slice-guard",
-           "destructive-git", "merge-guard", "guard-timeout", "github-write", "symlink-guard")
+PENDING = ("path-guard", "secret-read Bash", "attribution", "slice-guard", "destructive-git", "merge-guard", "guard-timeout",
+           "github-write", "symlink-guard")
+# Ported rules that Python asks after pending ones: Go may refuse by one of them what a pending rule refuses in Python.
+LATE = ("heavy-build", "ci-polling", "stdin-wait")
 # Words in a refusal that may differ: the group is the part of both reasons that is not compared. A Go
 # `panic: ...` is a bug.
 ACCEPTED = {
@@ -58,10 +60,13 @@ def judge(go: Answer, go_log: list[dict], python: Answer, python_log: list[dict]
     """("same", ""), ("pending", rule), ("accepted", name) or ("different", why)."""
     if go == python and go_log == python_log:
         return "same", ""
+    last = python_log[-1] if python_log else {}
+    rule = last.get("rule", "")
+    pending = rule in PENDING or f"{rule} {last.get('tool')}" in PENDING
+    if pending and go[0] == python[0] == "deny" and [line.get("rule") in LATE for line in go_log] == [True]:
+        return "pending", rule
     if go == ("allow", "", "") and not go_log:
-        last = python_log[-1] if python_log else {}
-        rule = last.get("rule", "")
-        if rule in PENDING or f"{rule} {last.get('tool')}" in PENDING:  # also a merge that Python let through and logged
+        if pending:  # also a merge that Python let through and logged
             return "pending", rule
         if python[0] == "deny" and python[1].startswith(TOO_OLD):
             return "accepted", "Python is too old"
