@@ -107,9 +107,9 @@ def written() -> Iterator[tuple[str, str, bool]]:
         yield "edge", "git " + call, True
     # each of these with a part of the calls, and the next one with the calls after them
     for at, option in enumerate(OPTIONS):
-        yield from (("option", f"git {option}{call}", False) for call in CALLS[at % 7::7])
+        yield from (("option", f"git {option}{call}", False) for call in CALLS[at % 5::5])
     for at, around in enumerate(AROUND):
-        yield from (("surroundings", around.replace("{}", "git " + call).replace("{{base}}", "{base}"), False) for call in CALLS[at % 7::7])
+        yield from (("surroundings", around.replace("{}", "git " + call).replace("{{base}}", "{base}"), False) for call in CALLS[at % 5::5])
     for at, start in enumerate(STARTS):
         yield from (("start", start + call, False) for call in CALLS[at % 4::4])
     for first, second in itertools.product(CALLS[3::13], CALLS[5::11]):
@@ -118,7 +118,8 @@ def written() -> Iterator[tuple[str, str, bool]]:
         yield "edge", text, True
     with mock.patch.object(walk, "SOURCES", SOURCES):
         for text in walk.literals():
-            yield "literal", text, False
+            if "git" in text.lower():  # the rules on other commands have tests of their own
+                yield "literal", text, False
 
 
 def corpus(base: Path) -> dict[Any, str]:

@@ -244,7 +244,8 @@ func TestGitAliasUnread(t *testing.T) {
 	})
 	for lines, want := range map[string]string{
 		"echo '!ls'; exit 1": notRead + "p` runs", "exit 0": notRead + "p` runs", "exit 1": notRead + "p` runs", "exit 128": notRead + "p` runs", "exec sleep 60": notRead + "p` runs", "case $1 in config) exit 128;; esac; echo p": "", "echo -": "",
-		"case $1 in config) exec sleep 60;; esac": notRead + "p` runs",
+		"case $1 in config) exec sleep 60;; esac":   notRead + "p` runs",
+		"echo '!" + strings.Repeat("$(", 100) + "'": notRead + "p` runs", // nested too deeply
 	} {
 		t.Run(lines, func(t *testing.T) {
 			fakeGit(t, lines)
