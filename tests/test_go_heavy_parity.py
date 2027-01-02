@@ -279,14 +279,22 @@ def compare_calls(guards: frame.Guards, work: Path) -> None:
 
 def check_judge() -> None:
     """Python asks some rules that Go lacks before the ported ones, so Go may refuse by another rule, but never alone."""
-    def judged(python: str, python_rule: str, *go_rules: str) -> str:
+    def judged(python: str, python_rule: str, *go_rules: str, reason: str = "a", go: str = "deny") -> str:
         logs = [[{"rule": rule, "tool": "Bash"} for rule in rules if rule] for rules in (go_rules, (python_rule,))]
-        return guard_diff.judge(("deny", "b", ""), logs[0], (python, "a", ""), logs[1])[0]
+        return guard_diff.judge((go, "b" if go == "deny" else "", ""), logs[0], (python, reason, ""), logs[1])[0]
 
-    for wanted, *given in (("pending", "deny", "path-guard", "stdin-wait"), ("different", "allow", "merge-guard", "stdin-wait"),
-                           ("different", "deny", "heavy-build", "stdin-wait"), ("different", "deny", "path-guard", "guard-timeout"),
-                           ("different", "deny", "path-guard", "stdin-wait", "stdin-wait"), ("different", "allow", "", "stdin-wait")):
+    for wanted, *given in (("pending", "deny", "secret-read", "stdin-wait"), ("different", "allow", "merge-guard", "stdin-wait"),
+                           ("different", "deny", "heavy-build", "stdin-wait"), ("different", "deny", "secret-read", "guard-timeout"),
+                           ("different", "deny", "secret-read", "stdin-wait", "stdin-wait"), ("different", "allow", "", "stdin-wait"),
+                           ("pending", "deny", "merge-guard", "path-guard"), ("different", "deny", "path-guard", "path-guard"),
+                           ("different", "deny", "path-guard", "stdin-wait"), ("different", "deny", "attribution", "path-guard")):
         check(f"a guard diff of {given} is {wanted}", judged(*given) == wanted, judged(*given))
+    # Go has the path rule, but not its refusal to take the slice records away
+    records = "`a` holds nonslop's slice records, and a slice is still open."
+    advice = "\na `cd` earlier in this command is not trusted: run `git -C /a restore` as its own call."
+    for wanted, reason, go, *rules in (("pending", records, "allow"), ("pending", records, "deny", "path-guard"), ("different", "`a` is nonslop's own state", "allow"),
+                                       ("accepted", "b" + advice, "deny", "path-guard"), ("different", "a" + advice, "deny", "path-guard"), ("different", "b" + advice, "allow")):
+        check(f"a guard diff of path-guard, {reason!r} and {go} is {wanted}", judged("deny", "path-guard", *rules, reason=reason, go=go) == wanted)
 
 
 def body(work: Path) -> None:

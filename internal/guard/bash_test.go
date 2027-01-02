@@ -86,6 +86,7 @@ func TestPollingCanBeTurnedOff(t *testing.T) {
 }
 
 func TestPollingReadsNoLongCommand(t *testing.T) {
+	const maxTracked = 16_384
 	longest := pollLoop + " #" + strings.Repeat("é", maxTracked-len(pollLoop)-2)
 	if got := bashIn(t, "", ofCommand(longest), ""); got == "" {
 		t.Error("a command of maxTracked characters is not checked")
@@ -169,11 +170,11 @@ func TestAttribution(t *testing.T) {
 		t.Errorf("the rule is not the first: %q", got)
 	}
 	calls := fakeGit(t, "exit 1")
-	if got, _ := Bash("git commit -m '"+credit+"' -F f", false, false, nil); got != "attribution" {
-		t.Errorf("outside any folder: %q", got)
+	if got, _ := Resources("git commit -m '"+credit+"' -F f; echo a > f", false, false, time.Now().Add(time.Minute), nil); got != "" {
+		t.Errorf("the rules for the machine refuse a credit: %q", got)
 	}
 	if _, err := os.Stat(calls); err == nil {
-		t.Error("git is asked for the project of a command outside any folder")
+		t.Error("git is asked for the rules that need no folder")
 	}
 }
 

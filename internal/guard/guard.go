@@ -12,6 +12,7 @@ import (
 
 	"github.com/stcksmsh/nonslop/internal/config"
 	"github.com/stcksmsh/nonslop/internal/hook"
+	"github.com/stcksmsh/nonslop/internal/shell"
 )
 
 // gitLimit is what all git calls of one run may take together. Claude Code lets a call through when its
@@ -150,7 +151,11 @@ func verdict(input map[string]any, table config.Table, cwd, root string) (rule, 
 		if name == "" {
 			return "", ""
 		}
-		if reason := PathReason(name, cwd, root, scratch); reason != "" {
+		p, err := FindProject(cwd, root, scratch)
+		if err != nil {
+			fail(err)
+		}
+		if reason := p.PathReason(name, shell.Place{Folder: cwd}); reason != "" {
 			return "path-guard", reason
 		}
 	case tool == "Read" || tool == "Grep":
@@ -163,7 +168,7 @@ func verdict(input map[string]any, table config.Table, cwd, root string) (rule, 
 		if _, given := fields["command"]; given && !ok {
 			crash("TypeError", "command is not a string")
 		}
-		return bash(command, cwd, root, !config.Empty(fields["run_in_background"]), !config.Empty(input["agent_id"]), table)
+		return bash(command, cwd, root, scratch, !config.Empty(fields["run_in_background"]), !config.Empty(input["agent_id"]), table)
 	}
 	return "", ""
 }

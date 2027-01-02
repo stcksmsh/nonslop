@@ -11,6 +11,7 @@ import (
 
 	"github.com/stcksmsh/nonslop/cmd/polldump/lines"
 	"github.com/stcksmsh/nonslop/internal/guard"
+	"github.com/stcksmsh/nonslop/internal/shell"
 )
 
 type request struct {
@@ -41,5 +42,9 @@ func judge(req request) (got answer) {
 		}
 	}
 	defer func() { got.Failed = recover() != nil }()
-	return answer{Reason: []byte(guard.PathReason(string(req.Path), req.Cwd, req.Root, req.Scratch))}
+	project, err := guard.FindProject(req.Cwd, req.Root, req.Scratch)
+	if err != nil {
+		panic(err)
+	}
+	return answer{Reason: []byte(project.PathReason(string(req.Path), shell.Place{Folder: req.Cwd}))}
 }

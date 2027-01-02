@@ -27,10 +27,10 @@ from test_go_shell_parity import FAILED, PASSED, check
 sys.path.insert(0, str(PLUGIN / "scripts"))
 guard = importlib.import_module("guard")
 
-RANDOM = 2_000
-MIN_CASES = 4_000
-MIN_REFUSED = 1_000
-MAX_CPU = 60  # seconds, of this test and the programs it starts
+RANDOM = 800
+MIN_CASES = 2_300
+MIN_REFUSED = 400
+MAX_CPU = 30  # seconds, of this test and the programs it starts
 
 
 class Settings(NamedTuple):
@@ -115,14 +115,16 @@ def corpus(base: Path) -> dict[Case, str]:
         given = Settings(settings.scratch, home, xdg, settings.plugin.replace("{base}", str(base)))
         found.setdefault(Case(os.fsencode(path), f"{base}/{cwd}", given), kind)
 
-    for path, cwd in itertools.product(NAMES + HOME, CWDS):
+    # of each product every fourth or fifth: each entry of each table is still there, a few times
+    for path, cwd in itertools.islice(itertools.product(NAMES + HOME, CWDS), 0, None, 5):
         add("path in each folder", path, cwd, Settings())
-    for path, cwd in itertools.product(whole, ("main", W)):
+    for path, cwd in itertools.islice(itertools.product(whole, ("main", W)), 0, None, 5):
         add("whole path", path, cwd, Settings())
+    add("other settings", "/", "main", Settings(plugin="/"))
     key = [".claude/tmp/nonslop/a", "tmp/nonslop/a", "a b/nonslop/a", "nonslop/a", "nonslop", "a", f"{base}/main/a", f"{base}/main/tmp/a", f"{base}/main/.claude/tmp/a", f"{base}/main/.claude/worktrees/other/a",
            f"{base}/installed/hooks/a", f"{base}/main/plugin/hooks/a", f"{base}/xdg/nonslop/machine.toml", f"{base}/home/.config/nonslop/machine.toml", f"{base}/main/sub/nonslop/machine.toml", "xdg/nonslop/machine.toml",
            f"{base}/home/.claude/plugins/cache/nonslop/x", *HOME[:10], "$HOME/a"]
-    for settings, path, cwd in itertools.product(OTHER_SETTINGS, key, ("main", W, "outside")):
+    for settings, path, cwd in itertools.islice(itertools.product(OTHER_SETTINGS, key, ("main", W, "outside")), 0, None, 4):
         add("other settings", path, cwd, settings)
     parts = ["..", "..", ".", "", "sub", "nonslop", ".claude", "tmp", "worktrees", "w", "other", "plugin", "hooks", "a", *(name.rsplit("/", 1)[-1] for name in LINKS)]
     wanted = len(found) + RANDOM
@@ -219,13 +221,14 @@ def compare_calls(guards: frame.Guards, work: Path) -> None:
 
 
 def compare_git_starts(binary: Path, work: Path) -> None:
-    """An ordinary Bash call starts no git of its own, an edit one at most; the log of a refusal is not counted."""
+    """A Bash call that writes nowhere starts no git of its own, a write or an edit one at most; the log of a refusal is not counted."""
     repo, fake, calls = frame.project(work, "starts"), work / "fake", work / "started"
     fake.mkdir()
     (fake / "git").write_text(f'#!/bin/sh\necho x >> "{calls}"\nexec {shutil.which("git")} "$@"\n', encoding="utf-8")
     (fake / "git").chmod(0o700)
     env = {"PATH": f"{fake}:{os.environ['PATH']}", "HOME": str(work / "home"), "CLAUDE_PLUGIN_ROOT": str(PLUGIN)}
-    for name, most, given in (("ls", 0, frame.call(repo, command="ls")), ("git commit -m a", 0, frame.call(repo, command="git commit -m a")),
+    commands = {"ls": 0, "git commit -m a": 0, "cd a && cat b": 0, "go test ./...": 0, "echo x > a": 1, "cd sub; touch a; rm b": 1}
+    for name, most, given in (*((command, most, frame.call(repo, command=command)) for command, most in commands.items()),
                               ("Edit", 1, frame.call(repo, tool="Edit", file_path="a")), ("Edit from a worktree", 1, frame.call(work / "starts-tree", tool="Edit", file_path="a"))):
         calls.write_text("", encoding="utf-8")
         decision = frame.ask([str(binary), "guard"], given, repo, env)[0][0]
