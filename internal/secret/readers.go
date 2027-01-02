@@ -60,16 +60,6 @@ func shortValued(prog string) string {
 // (`$(< .env)`), "" when there is none. A word in literal (see QuotedGlobs) is only checked as written. For base and
 // publicOK see IsSecret.
 func ReaderSecret(simple *shell.Simple, literal map[string]bool, base string, publicOK bool, deadline time.Time) (string, error) {
-	return readerSecret(simple, func(word string) bool {
-		if literal[word] {
-			return IsSecret(word, base, publicOK)
-		}
-		return NamesSecret(word, base, publicOK)
-	}, deadline)
-}
-
-// readerSecret returns the first word that the command reads as a file and that isHit takes for a secret one.
-func readerSecret(simple *shell.Simple, isHit func(word string) bool, deadline time.Time) (string, error) {
 	if expired(deadline) {
 		return "", shell.ErrOutOfTime
 	}
@@ -100,7 +90,14 @@ func readerSecret(simple *shell.Simple, isHit func(word string) bool, deadline t
 		if expired(deadline) {
 			return "", shell.ErrOutOfTime
 		}
-		if isHit(word) {
+		hit, err := literal[word] && IsSecret(word, base, publicOK), error(nil)
+		if !literal[word] {
+			hit, err = namesSecret(word, base, publicOK, deadline)
+		}
+		if err != nil {
+			return "", err
+		}
+		if hit {
 			return word, nil
 		}
 	}
@@ -251,53 +248,27 @@ func mask(command string, deadline time.Time) (string, error) {
 	}
 }
 
-// readingSecret returns what ReaderSecret finds in simple for the first maxBraces ways to read its marked words, the
-// last of them varying fastest.
+// readingSecret returns what ReaderSecret finds in simple with `*` for each mark, or with `.*` for each that starts the
+// last part of a word and is not all of it: a `*` takes no leading dot.
 func readingSecret(simple *shell.Simple, publicOK bool, deadline time.Time) (string, error) {
-	choices := make([][]string, len(simple.Argv))
-	for i, word := range simple.Argv {
-		choices[i] = readings(word.Text)
-	}
-	run := &shell.Simple{Argv: make([]shell.Word, len(choices)), Reads: make([]shell.Word, len(simple.Reads))}
+	run := &shell.Simple{Argv: make([]shell.Word, len(simple.Argv)), Reads: make([]shell.Word, len(simple.Reads))}
 	for i, word := range simple.Reads {
 		run.Reads[i].Text = strings.ReplaceAll(word.Text, substituted, "*")
 	}
-	known := map[string]bool{} // the same words come back in many readings, and a glob is slow to judge
-	isHit := func(word string) bool {
-		hit, seen := known[word]
-		if !seen {
-			hit = NamesSecret(word, "", publicOK)
-			known[word] = hit
+	for _, dot := range []string{"", "."} {
+		for i, word := range simple.Argv {
+			at := strings.LastIndex(word.Text, "/") + 1
+			name := word.Text[at:]
+			if strings.HasPrefix(name, substituted) && strings.Trim(name, substituted) != "" {
+				name = dot + name
+			}
+			run.Argv[i].Text = strings.ReplaceAll(word.Text[:at]+name, substituted, "*")
 		}
-		return hit
-	}
-	for n := range maxBraces {
-		left := n
-		for i := len(choices) - 1; i >= 0; i-- {
-			run.Argv[i].Text = choices[i][left%len(choices[i])]
-			left /= len(choices[i])
-		}
-		if left > 0 { // every reading was seen
-			break
-		}
-		if hit, err := readerSecret(run, isHit, deadline); hit != "" || err != nil {
+		if hit, err := ReaderSecret(run, nil, "", publicOK, deadline); hit != "" || err != nil {
 			return hit, err
 		}
 	}
 	return "", nil
-}
-
-// readings returns the globs a marked word may stand for: `*` for each mark, and `.*` too where one starts a name.
-func readings(word string) []string {
-	plain := strings.ReplaceAll(word, substituted, "*")
-	at := strings.LastIndex(word, "/") + 1
-	if plain == word || strings.Trim(word[at:], substituted) == "" {
-		return []string{plain}
-	}
-	if !strings.HasPrefix(word[at:], substituted) {
-		return []string{plain, plain}
-	}
-	return []string{plain, plain[:at] + "." + plain[at:]}
 }
 
 // RevisionSecret returns a secret file that `git show` or `git cat-file` prints from a revision (`HEAD:.env`), "" when
@@ -419,6 +390,14 @@ func texts(words []shell.Word) []string {
 	found := make([]string, len(words))
 	for i, word := range words {
 		found[i] = word.Text
+	}
+	return found
+}
+
+func toWords(texts []string) []shell.Word {
+	found := make([]shell.Word, len(texts))
+	for i, text := range texts {
+		found[i].Text = text
 	}
 	return found
 }

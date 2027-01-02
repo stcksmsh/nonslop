@@ -32,6 +32,13 @@ func TestRecursiveSearch(t *testing.T) {
 			t.Errorf("RecursiveSearch(%q) = %v, %v", command, got, err)
 		}
 	}
+	for command, want := range map[string][]string{ // ag's number may be read as the pattern, and then file as the option's
+		"ag -A ² file": {"."}, "ag -A ² d": {"d", "."}, "ag -A 2 file x": here, "ag -A 2 x file": {}, "ag -A a² x file": {}, "rg -A ² x file": {},
+	} {
+		if got, err := RecursiveSearch(first(t, command), cwd, false, soon()); err != nil || got == nil || !slices.Equal(got.Tops, want) {
+			t.Errorf("RecursiveSearch(%q) = %v, %v, want %q", command, got, err, want)
+		}
+	}
 	if got, _ := RecursiveSearch(first(t, "rg x"), cwd, true, soon()); got != nil {
 		t.Errorf("a piped rg searches %v", got)
 	}

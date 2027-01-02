@@ -1,6 +1,6 @@
 // Command secretdump prints what the functions of internal/secret and internal/pypath return, for
-// tests/test_go_secret_parity.py and tests/test_go_reader_parity.py to compare with the Python ones. It is a test
-// program and is never shipped.
+// tests/test_go_secret_parity.py, tests/test_go_reader_parity.py and tests/test_go_code_parity.py to compare with the
+// Python ones. It is a test program and is never shipped.
 //
 // It first prints the tables of the names. Then each input line is [function, name, base, whether a public file passes]
 // with the command's words behind them where the function takes some, and each output line is the result.
@@ -28,6 +28,8 @@ type words struct {
 	Literal            map[string]bool
 	Segments           [][]string
 	Relative           string
+	Docs               []shell.Heredoc
+	TextOnly           bool
 }
 
 func main() {
@@ -127,6 +129,14 @@ func judge(function, name, base string, publicOK bool, given words) (any, error)
 		return secret.SecretsBelow(base, publicOK, deadline)
 	case "piped_argvs":
 		return secret.PipedArgvs(given.Texts, deadline)
+	case "assigned_secret":
+		return secret.AssignedSecret(given.Texts, base, publicOK, deadline)
+	case "interpreter_secret":
+		return secret.InterpreterSecret(simple, name, base, publicOK, deadline)
+	case "without_code_keys":
+		return secret.WithoutCodeKeys(name, base, deadline)
+	case "heredoc_secret":
+		return secret.HeredocSecret(given.Docs, given.TextOnly, base, publicOK, deadline)
 	}
 	return nil, fmt.Errorf("no function %q", function)
 }

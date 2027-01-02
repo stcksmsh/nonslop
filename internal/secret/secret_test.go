@@ -71,6 +71,7 @@ func TestNamesSecret(t *testing.T) {
 func TestBraces(t *testing.T) {
 	for word, want := range map[string][]string{
 		"a": {"a"}, "{a,b}c": {"bc", "ac"}, "{a,{b,c}}": {"c", "b", "a"}, "{a,b": {"{a,b"}, "{a}": {"{a}"},
+		"{{a,b}{c,d}": {"{bd", "{bc", "{ad", "{ac"},
 	} {
 		if got := Braces(word); !slices.Equal(got, want) {
 			t.Errorf("Braces(%q) = %q, want %q", word, got, want)
