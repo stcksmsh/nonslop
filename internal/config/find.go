@@ -320,7 +320,8 @@ func gitWithin(limit time.Duration, cwd string, args ...string) (string, bool, e
 	if ctx.Err() != nil {
 		return "", false, &Fault{"TimeoutExpired", "git took too long"}
 	}
-	return strings.TrimSpace(string(out)), err == nil, nil
+	// with ErrWaitDelay git itself succeeded, and all that it said is read
+	return strings.TrimSpace(string(out)), err == nil || errors.Is(err, exec.ErrWaitDelay), nil
 }
 
 // The paths below behave as Python's pathlib: "." and empty parts are dropped, ".." stays, and the folders

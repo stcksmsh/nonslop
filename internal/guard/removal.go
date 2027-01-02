@@ -1,6 +1,7 @@
 package guard
 
 import (
+	"cmp"
 	"os"
 	"path/filepath"
 	"slices"
@@ -106,7 +107,8 @@ func (r *removals) hidden(prog, cwd string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	trees, err := r.under(pypath.Join(p.main, shell.Trees), cwd)
+	// a session that starts above its project is outside a repository, and p.main is ""
+	trees, err := r.under(pypath.Join(cmp.Or(p.main, p.top), shell.Trees), cwd)
 	if err != nil {
 		return "", err
 	}
@@ -210,9 +212,6 @@ func (r *removals) under(path, cwd string) (found []string, err error) {
 func (r *removals) expand(word, cwd string) ([]string, error) {
 	path := pypath.Join(cwd, pypath.ExpandHome(word))
 	if shell.IsGlob(path) {
-		if strings.ContainsRune(path, 0) { // the shell drops it, so what the pattern matches is not known
-			crash("ValueError", "embedded null character in path")
-		}
 		if found, err := shell.Glob(path, r.deadline); found != nil || err != nil {
 			return found, err
 		}

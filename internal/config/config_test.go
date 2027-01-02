@@ -197,6 +197,7 @@ func TestGitEndsInTime(t *testing.T) {
 		ok              bool
 	}{
 		{"echo x", time.Minute, 0, true}, {"echo x", time.Minute, time.Minute, true}, {"echo x; exit 1", time.Minute, 0, false},
+		{"echo x; sleep 3 &", time.Minute, 0, true}, {"echo x; sleep 3 & exit 1", time.Minute, 0, false}, // a child holds the pipe open
 		{"exec sleep 30", time.Second, 0, false}, {"exec sleep 30", time.Second, time.Minute, false}, {"exec sleep 30", time.Minute, time.Second, false},
 	} {
 		if err := os.WriteFile(folder+"/git", []byte("#!/bin/sh\n"+c.script+"\n"), 0o700); err != nil {

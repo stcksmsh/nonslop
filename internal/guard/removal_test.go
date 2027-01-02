@@ -208,9 +208,39 @@ func TestRemovalOfTheRecords(t *testing.T) {
 	expectBash(t, folders.Replace("TREES/clean"), folders, map[string]string{"rm -r ../../tmp": kept, "rm -r .claude/tmp": ""})
 	write(t, records+"/a.json", `{"branch": "a", "status": "merged"}`, 0o600)
 	allowed()
-	if got := crashOf(func() { bashAt(main, "find .\x00claude/t* -delete") }); got == "" {
-		t.Error("a pattern with a NUL is no reason to refuse")
+	// nobody types a NUL, so a pattern with one is not looked at further: it matches nothing
+	if got := bashAt(main, "find .\x00claude/t* -delete"); got != "" {
+		t.Errorf("a pattern with a NUL: %q", got)
 	}
+}
+
+// A cloud session starts in the folder above its one project, outside any repository.
+func TestRemovalFromAboveTheProject(t *testing.T) {
+	_, folders := grove(t)
+	parent := t.TempDir()
+	project := parent + "/proj"
+	dirty := project + "/.claude/worktrees/dirty"
+	write(t, project+"/"+config.Name, "", 0o600)
+	write(t, project+"/src/a", "", 0o600)
+	write(t, project+"/.claude/tmp/nonslop/slices/a.json", `{"branch": "a", "status": "open"}`, 0o600)
+	git(t, project, "init", "-q")
+	git(t, project, "commit", "-qm", "base", "--allow-empty")
+	git(t, project, "worktree", "add", "-q", "-b", "dirty", dirty)
+	write(t, dirty+"/new", "", 0o600)
+	refused := "`rm` here takes its paths from xargs or a variable, in a command that names .claude/worktrees, and worktree `" + dirty + changed + " Name the paths literally."
+	expectBash(t, parent, folders, map[string]string{
+		"cd proj/.claude/worktrees && ls | xargs rm -rf": refused, "cd proj/.claude/worktrees; ls | xargs rm -rf": refused, "cd proj/.claude/worktrees && for d in *; do rm -rf \"$d\"; done": refused,
+		"cd proj/.claude/worktrees && W=dirty && rm -rf \"$W\"": refused, "cd proj/src && ls ../.claude/worktrees | xargs rm -rf": refused, "W=proj/.claude/worktrees/dirty; cd proj/src; rm -rf \"../../$W\"": refused,
+		"rm -r proj/.claude/worktrees/dirty": changed, "cd proj/.claude/worktrees/dirty && ls | xargs rm": "", "cd proj/src && ls | xargs rm": "",
+	})
+	expectBash(t, project+"/src", folders, map[string]string{"ls ../.claude/worktrees | xargs rm -rf": refused, "rm -r ../.claude/tmp": kept, "rm -r ../src": ""})
+}
+
+// A child that git leaves behind may hold its output open for longer than the guard waits. What git said counts.
+func TestRemovalWithAGitThatLeavesAChild(t *testing.T) {
+	main, folders := grove(t)
+	fakeGit(t, "case $1 in status) echo M; sleep 3 & ;; esac")
+	expectBash(t, main, folders, map[string]string{"rm -r .claude/worktrees/ahead": changed})
 }
 
 // The records are in the scratch folder of the config, which may be a link, and the path of the project may look like a

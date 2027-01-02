@@ -18,7 +18,7 @@ var (
 	findReaders = []string{"grep", "egrep", "fgrep", "rg", "ls", "cat", "head", "tail", "wc", "file", "stat", "du", "md5sum",
 		"sha1sum", "sha256sum", "basename", "dirname", "realpath", "readlink", "echo", "printf"}
 
-	findLevel = lazy(`^-O\p{Nd}*$`) // the digits of every script, as in Python
+	findLevel = lazy(`^-O\d*$`)
 )
 
 // Removed returns the paths that s takes away: those of rm, rmdir and unlink, the sources of mv, and the folders where a

@@ -7,6 +7,7 @@
 package main
 
 import (
+	"errors"
 	"strings"
 	"time"
 
@@ -43,7 +44,16 @@ func judge(req request) (got answer) {
 		}
 		got.Removed = append(got.Removed, removed)
 	}
-	project := func() (*guard.Project, error) { return guard.FindProject(req.Cwd, req.Cwd, req.Scratch) }
+	project := func() (*guard.Project, error) {
+		table, root, err := config.Load(must(config.StartDir(req.Cwd)))
+		if err == nil && table == nil {
+			err = errors.New("no config for " + req.Cwd)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return guard.FindProject(req.Cwd, root, req.Scratch)
+	}
 	rule, reason, err := guard.RemovalReason(command, found, walk, kept(projects, req.Cwd+"\n"+req.Scratch, project), deadline, git)
 	if err != nil {
 		panic(err)

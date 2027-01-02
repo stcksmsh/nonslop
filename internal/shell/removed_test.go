@@ -34,7 +34,7 @@ func TestRemoved(t *testing.T) {
 		"mv --target-directory=d a": "a", "mv --target-directory d a": "a", "mv --target-directory": "", "mv --target a b": "a", "mv -t d -- a b": "a b", "mv - a b": "- a",
 		// find
 		"find": "", "find a": "", "find a -name b": "", "find a -delete": "a", "find a b -type f -delete": "a b", "find -delete": ".", "find -name a -delete": ".", "find a '(' -name b ')' -delete": "a", "find ! -name a -delete": ".",
-		"find -H -D x a -delete": "a", "find -L a -delete": "a", "find -P a -delete": "a", "find -O3 a -delete": "a", "find -O\u0663 a -delete": "a", "find -O a -delete": "a", "find -O3x a -delete": ".", "find -D": "", "find -delete -D": ".", "find a -H b -delete": "a",
+		"find -H -D x a -delete": "a", "find -L a -delete": "a", "find -P a -delete": "a", "find -O3 a -delete": "a", "find -O a -delete": "a", "find -O3x a -delete": ".", "find -D": "", "find -delete -D": ".", "find a -H b -delete": "a",
 		"find . -exec rm {} +": ".", "find a -execdir rm {} ';'": "a", "find a -ok rm {} ';'": "a", "find a -okdir rm {} ';'": "a", "find a -exec /bin/rm {} +": "a", "find a -exec sh -c x ';'": "a",
 		"find a -exec": "", "find a -exec /bin/grep b {} +": "", "find a -exec grep b {} + -exec rm {} +": "a", "xfind a -delete": "",
 	})

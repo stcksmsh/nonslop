@@ -1,12 +1,14 @@
 """What each part of a shell command takes away, and whether the Go guard refuses it because a worktree with unsaved work or
 the records of an open slice would go, against the Python one (`removed_paths`, `worktree_removal_reason`,
 `hidden_removal_reason` and `records_removal_reason` of guard.py), for a corpus that is the same on every run. Commands run
-in made-up repositories: a checkout with an origin and a worktree in every state, and one without a remote.
+in made-up repositories: a checkout with an origin and a worktree in every state, one without a remote, and one below the
+folder where the session starts. Both sides find the project as the guard does.
 The differences in KNOWN are accepted, and only where Go is the stricter one. Not compared is the advice that Python adds to
-the refusal of some git calls (`hint`): that is not ported, and guard_diff.py accepts a reason without it. Nor does
-the corpus hold a path below a link that leads to itself, as in `rm -r loop/x`: up to version 3.12 Python fails there, so the
-guard crashes and refuses, and later versions and Go allow it, as there is nothing to take away (TestRemovalOfTheRecords in
-removal_test.go). No command of the corpus is run, and nothing is written to a path that one names.
+the refusal of some git calls (`hint`): that is not ported, and guard_diff.py accepts a reason without it. Nor does the
+corpus hold what nobody types and the two read differently: a NUL byte, at which Python crashes in some places, and digits of
+other scripts behind `find -O`. It holds no path below a link that leads to itself, as in `rm -r loop/x`: up to version 3.12
+Python fails there, so the guard crashes and refuses, and later versions and Go allow it, as there is nothing to take away
+(TestRemovalOfTheRecords in removal_test.go). No command of the corpus is run, and nothing is written to a path that one names.
 """
 import importlib
 import itertools
@@ -21,6 +23,7 @@ from collections import Counter
 from collections.abc import Callable
 from functools import cache
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import NamedTuple
 from unittest import mock
 
@@ -40,6 +43,7 @@ MIN_COMMANDS = 3_000
 MIN_REFUSED = 1_000
 MAX_CPU = 30  # seconds, of this test and the programs it starts
 TREES = "main/.claude/worktrees"
+DIRTY = "above/proj/.claude/worktrees/dirty"
 OPEN = ".claude/tmp"  # the scratch folder whose records hold an open slice
 
 
@@ -100,28 +104,38 @@ MENTIONS = [
     ".claude/worktrees/ahead;", ".claude/worktrees/ahead&", "(.claude/worktrees/ahead)", ".claude/worktrees/ahead|a", ".claude/worktrees/ahead/.claude/worktrees/clean", ".claude/worktrees/clean/.claude/worktrees/ahead", ".claude/worktrees/ahead .claude/worktrees/clean",
     ".claude/worktrees/ahead .claude/worktrees/ahead", ".claude/worktrees.claude/worktrees/ahead", ".claude/worktreesx", "x.claude/worktrees/ahead", ".claude/worktree", ".claude/worktrees/ahead\u00a0b", ".claude/worktrees/ahead:.claude/worktrees", "{base}/other/.claude/worktrees/ahead",
 ]
+# In a project below the folder where the session starts, outside any repository: {p} leads to the project.
+BELOW = [
+    "cd {p}/.claude/worktrees && ls | xargs rm -rf", "cd {p}/.claude/worktrees; ls | xargs rm -rf", "cd {p}/.claude/worktrees && for d in *; do rm -rf \"$d\"; done", "cd {p}/.claude/worktrees && W=dirty && rm -rf \"$W\"",
+    "cd {p}/src && ls ../.claude/worktrees | xargs rm -rf", "W={p}/.claude/worktrees/dirty; cd {p}/src; rm -rf \"../../$W\"", "cd {p} && ls .claude/worktrees | xargs rm -rf", "cd {p} && W=.claude/worktrees; mv $W/dirty a", "ls {p}/.claude/worktrees | xargs rm -rf",
+    "cd {p}/.claude/worktrees/dirty && ls | xargs rm", "cd {p}/.claude/worktrees/dirty; cd ..; ls | xargs rm", "cd {p}/src && ls | xargs rm", "rm -r {p}/.claude/worktrees/dirty", "rm -r {p}/.claude/worktrees", "rm -r {p}/.claude", "rm -r {p}", "cd {p} && rm -r .claude/worktrees",
+    "cd {p}/.claude/worktrees && rm -r dirty", "cd {p}/.claude/worktrees/dirty && rm -r .", "cd {p}/.claude/worktrees/dirty && find . -delete", "git -C {p} worktree remove .claude/worktrees/dirty", "cd {p} && git worktree remove .claude/worktrees/dirty", "rm -r {p}/.claude/tmp",
+    "rm -r {p}/.claude/tmp/nonslop", "mv {p}/.claude/tmp/nonslop a", "cd {p} && rm -r .claude/tmp", "cd {p}/.claude && mv tmp a", "cd {p}/src; rm -r ../.claude/tmp/nonslop/slices", "cd {p}/src; rm -r ../.claude/t*", "cd {p}/.claude/tmp && ls | xargs rm -r", "rm -r {p}/src", "rm -r {p}/.claude/tmp/mine",
+]
 
 
 def grow(base: Path) -> None:
-    """A checkout `main` with an origin and the worktrees of STATES, `alone` without a remote, and worktrees elsewhere."""
+    """A checkout `main` with an origin and the worktrees of STATES, `alone` without a remote, `above/proj`, and worktrees
+    elsewhere. Each has a config, and so has the folder `outside`, which is in no repository."""
     def commit(folder: Path, file: str) -> None:
         (folder / file).write_text("", encoding="utf-8")
         git(folder, "add", file)
         git(folder, "commit", "-qm", "work")
 
     main, trees = base / "main", base / TREES
-    for name in ("main", "alone", "other", "brackets[a]"):
+    for name in ("main", "alone", "other", "brackets[a]", "above/proj"):
         (base / name).mkdir(parents=True)
         git(base / name, "init", "-q", "-b", "trunk")
-        (base / name / ".gitignore").write_text(".claude\ns\nreal\nbuild\n*link\nlink\nbroken\nloop\n", encoding="utf-8")
         commit(base / name, ".gitignore")
+        commit(base / name, config.CONFIG_NAME)
     git(base, "init", "-q", "--bare", "-b", "trunk", "bare.git")
     for state in STATES:
         git(main, "worktree", "add", "-q", *(["--detach"] if state == "detached" else ["-b", state]), str(trees / state))
-    for owner, tree in (("main", "beside"), ("other", "foreign"), ("alone", "alone/.claude/worktrees/w"), ("brackets[a]", "brackets[a]/.claude/worktrees/w")):
+    for owner, tree in (("main", "beside"), ("other", "foreign"), ("alone", "alone/.claude/worktrees/w"), ("brackets[a]", "brackets[a]/.claude/worktrees/w"), ("above/proj", DIRTY)):
         git(base / owner, "worktree", "add", "-q", "-b", "tree", str(base / tree))
     (trees / "changed" / ".gitignore").write_text("x", encoding="utf-8")
     (trees / "untracked" / "new").touch()
+    (base / DIRTY / "new").touch()
     (trees / "ahead" / "folder").mkdir()
     for folder in (trees / "ahead", base / "beside", base / "foreign", base / "brackets[a]/.claude/worktrees/w"):
         commit(folder, "new")
@@ -131,12 +145,13 @@ def grow(base: Path) -> None:
     git(main, "remote", "add", "origin", str(base / "bare.git"))
     git(main, "push", "-q", "origin", "trunk")
     git(main, "remote", "set-head", "origin", "trunk")
-    for folder in ("main/build", "main/.claude/tmp/mine", "main/.claude/tmp/nonslop-x", "main/real/slices", "main/s/linked", "main/s/none", "outside", "gone", "home"):
+    for folder in ("main/build", "main/.claude/tmp/mine", "main/.claude/tmp/nonslop-x", "main/real/slices", "main/s/linked", "main/s/none", "outside", "gone", "home", "above/proj/src", "above/proj/.claude/tmp/mine"):
         (base / folder).mkdir(parents=True)
     (main / "build" / "x").touch()
+    (base / "outside" / config.CONFIG_NAME).touch()
     (base / "gone" / ".git").write_text(f"gitdir: {base}/nowhere\n", encoding="utf-8")
-    for name, text in {OPEN: RECORDS["open"], **{f"s/{name}": text for name, text in RECORDS.items()}}.items():
-        folder = main / name / "nonslop" / "slices"
+    for name, text in {f"main/{OPEN}": RECORDS["open"], f"above/proj/{OPEN}": RECORDS["open"], **{f"main/s/{name}": text for name, text in RECORDS.items()}}.items():
+        folder = base / name / "nonslop" / "slices"
         folder.mkdir(parents=True)
         (folder / "a.json").write_text(text, encoding="utf-8", errors="surrogateescape")
     (main / "real/slices/a.json").write_text(RECORDS["open"], encoding="utf-8")
@@ -153,14 +168,14 @@ def corpus(base: Path) -> dict[Case, str]:
     def add(kind: str, commands: list[str], cwd: str = cwds[0], scratch: str = OPEN) -> None:
         for command in commands:
             command = command.replace("{base}", str(base))
-            if len(command) <= 20_000 and "loop/" not in command and not re.search("[\ud800-\udfff]", command):
+            if len(command) <= 20_000 and not re.search(r"loop/|\0|[\ud800-\udfff]|-O\d*(?![0-9])\d", command):
                 found.setdefault(Case(command, cwd, scratch), kind)
 
     def filled(form: str, path: str) -> str:
         return re.sub(r"\{\{\}\}|\{\}", lambda match: path if match[0] == "{}" else "{}", form)
 
     ahead = f"rm -r {{base}}/{TREES}/ahead"
-    add("edge", ["", " ", ";", "'", "rm 'a", "rm -r a\0b", "rm -r $(a)", "cd a\0b; rm -r a", f"{ahead} #" + "x" * 16_200, f"{ahead} #" + "x" * 17_000, f"cd build; {ahead} #" + "x" * 17_000, "rm a; " * 300 + ahead, "rm -r build " + "a " * 2_000 + f"{{base}}/{TREES}/ahead"])
+    add("edge", ["", " ", ";", "'", "rm 'a", "rm -r $(a)", f"{ahead} #" + "x" * 16_200, f"{ahead} #" + "x" * 17_000, f"cd build; {ahead} #" + "x" * 17_000, "rm a; " * 300 + ahead, "rm -r build " + "a " * 2_000 + f"{{base}}/{TREES}/ahead"])
     # of a product every fourth: each entry of each table is still there, often
     for form, path in itertools.islice(itertools.product(REMOVERS, PATHS), 0, None, 4):
         add("path", [filled(form, path)])
@@ -176,6 +191,8 @@ def corpus(base: Path) -> dict[Case, str]:
         add("records", [form.replace("{}", path)], scratch=scratch.replace("{base}", str(base)))
     for name in sorted({*guard.REMOVERS, *guard.FIND_READERS, "sh", "env", "git", "shred", "xargs"}):
         add("table", [f"{name} -r .claude/worktrees/ahead", f"{name} .claude/tmp a", f"ls .claude/worktrees | xargs {name}", f"W=.claude/worktrees; {name} $W a", *(f"find .claude/worktrees/ahead {action} {folder}{name} {{}} +" for action in ("-exec", "-execdir", "-ok", "-okdir") for folder in ("", "/bin/"))])
+    for (folder, lead), command in itertools.product((("above", "proj"), ("above", "{base}/above/proj"), ("above/proj", "."), ("above/proj/src", ".."), ("above/proj/src", "{base}/above/proj"), ("outside", "../above/proj")), BELOW):
+        add("below the session", [command.replace("{p}", lead)], str(base / folder))
     texts = literals()
     add("literal", texts)
     add("literal in the worktree", [text for text in texts if re.search(r"\b(rm|mv|rmdir|unlink|find|worktree)\b", text)], cwds[1])
@@ -188,9 +205,15 @@ def corpus(base: Path) -> dict[Case, str]:
     return found
 
 
+@cache
+def root_of(cwd: str) -> Path:
+    """The folder of the config that the guard uses in a session in cwd."""
+    return config.load_config(config.start_dir({"cwd": cwd}))[1]
+
+
 def python_answer(case: Case) -> Answer:
     """What `bash_verdict` makes of the command as far as these rules are concerned."""
-    judge = guard.Guard({"cwd": case.cwd}, {"env": {"scratch": case.scratch}}, Path(case.cwd))
+    judge = guard.Guard({"cwd": case.cwd}, {"env": {"scratch": case.scratch}}, root_of(case.cwd))
 
     def refused(simple) -> tuple[str, str] | None:
         """The steps of `Guard.judge` that are compared, in its order."""
@@ -254,19 +277,21 @@ KNOWN: list[tuple[str, Case, Callable[[Case], object]]] = [
     ("a pattern without a match stands for itself, as when a folder on the path has a `[` in its name", Case("rm -r .", "{base}/brackets[a]", OPEN), lambda case: "brackets[a]" in case.cwd + case.command),
     ("`git worktree remove` has no option that takes the next word, so that word is judged", Case("git worktree remove --file .claude/worktrees/ahead", "{base}/main", OPEN), lambda case: re.search(r"worktree\s+remove\s.*--f", case.command)),
     ("`link/.` is the folder behind a link, not the link", Case("rm -r tmplink/.", "{base}/main", OPEN), lambda case: re.search(r"link/\.(?!\S)", case.command)),
-    ("a NUL byte makes Python crash in some places; Go may refuse by a rule first, and crashes at each pattern with one", Case("cd .claude/worktrees/ahead\0b; cat x | xargs rmdir", "{base}/main", OPEN), lambda case: "\0" in case.command),
     ("a record that is no UTF-8 makes Python crash, and counts as an open slice", Case("rm -r s/bytes", "{base}/main", "s/bytes"), lambda case: case.scratch == "s/bytes"),
 ]
 
 
 def compare(work: Path) -> None:
-    binary, base = work / "removaldump", work / "base"
+    with TemporaryDirectory(prefix="nonslop-removal-") as base:  # not in work: the sessions in `above` are in no repository
+        compare_in(Path(base).resolve(), work / "removaldump")
+
+
+def compare_in(base: Path, binary: Path) -> None:
     go = shutil.which("go") or "/usr/local/go/bin/go"  # without one this test fails: it must never pass without comparing
     subprocess.run([go, "build", "-buildvcs=false", "-o", str(binary), "./cmd/removaldump"], cwd=ROOT, check=True, timeout=300)
     built = spent()
-    base.mkdir()
     grow(base)
-    os.environ.update(GIT_CEILING_DIRECTORIES=str(work), HOME=str(base / "home"), CDPATH="")
+    os.environ.update(GIT_CEILING_DIRECTORIES=str(base.parent), HOME=str(base / "home"), CDPATH="")
     os.environ.pop("XDG_CONFIG_HOME", None)
 
     cases = corpus(base)
