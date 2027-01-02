@@ -138,7 +138,11 @@ func TestInterpreterSecret(t *testing.T) {
 	}, func(command string) (string, error) {
 		return InterpreterSecret(first(t, command), base, base, true, soon())
 	})
-	// without a known folder a name may be a file, but a field in code is still one
+}
+
+// TestInterpreterSecretWithoutFolder checks that a name may be a file without a known folder, but a field in code is still one.
+func TestInterpreterSecretWithoutFolder(t *testing.T) {
+	base := grow(t, map[string]string{"public.pem": public})
 	for command, want := range map[string]string{"python3 x.py a.pem": "a.pem", "python3 x.py -o a.pem": "a.pem", "python3 -c e.key": "", "python3.12 -c e.key": "", "node -e e.key": "",
 		"deno -e e.key": "", "bun -e e.key": "", "node -c e.key": "e.key", "python3 -e e.key": "e.key", "ruby -e e.key": "e.key", "ruby '' e.key": "e.key", "python3 x e.key": "e.key"} {
 		if got, err := InterpreterSecret(first(t, command), base, "", true, soon()); got != want || err != nil {
