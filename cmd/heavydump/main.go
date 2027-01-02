@@ -6,12 +6,10 @@
 package main
 
 import (
-	"encoding/json"
-	"log"
 	"maps"
-	"os"
 	"strings"
 
+	"github.com/stcksmsh/nonslop/cmd/polldump/lines"
 	"github.com/stcksmsh/nonslop/internal/config"
 	"github.com/stcksmsh/nonslop/internal/guard"
 	"github.com/stcksmsh/nonslop/internal/machine"
@@ -33,18 +31,7 @@ type answer struct {
 	Tables map[string][]string `json:"tables,omitempty"`
 }
 
-func main() {
-	in, out := json.NewDecoder(os.Stdin), json.NewEncoder(os.Stdout)
-	for in.More() {
-		var req request
-		if err := in.Decode(&req); err != nil {
-			log.Fatal("heavydump: ", err)
-		}
-		if err := out.Encode(judge(req)); err != nil {
-			log.Fatal("heavydump: ", err)
-		}
-	}
-}
+func main() { lines.Serve(judge) }
 
 func judge(req request) answer {
 	if req.Command == nil {

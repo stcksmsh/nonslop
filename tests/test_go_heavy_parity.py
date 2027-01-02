@@ -25,7 +25,7 @@ from types import SimpleNamespace
 import guard_diff
 import test_go_guard_frame as frame
 from harness import PLUGIN, ROOT, run
-from test_go_polling_parity import ask
+from test_go_polling_parity import ask, count_differences
 from test_go_shell_parity import FAILED, PASSED, check, encoded, mutated
 
 sys.path.insert(0, str(PLUGIN / "scripts"))
@@ -181,21 +181,10 @@ def compare(work: Path) -> None:
 
     commands = corpus({name: sorted({*tables.get(name, []), *python[name]}) for name in python})
     calls = list(itertools.product(commands, (False, True)))
-    heavy, waits, accepted, different = set(), set(), 0, 0
-    for (command, subagent), go in zip(calls, go_answers(binary, calls), strict=True):
-        python_says = python_answer(command, subagent)
-        if python_says[0].startswith("heavy"):
-            heavy.add(command)
-        if python_says[2]:
-            waits.add(command)
-        if go == python_says:
-            continue
-        if any(same(command, go, subagent) for _, _, same in KNOWN):
-            accepted += 1
-            continue
-        different += 1
-        if different <= 5:
-            print(f"DIFFERENCE ({commands[command]}, subagent={subagent})\ncommand: {command!a}\npython:  {python_says!a}\ngo:      {go!a}")
+    python_says = [python_answer(*call) for call in calls]
+    heavy = {command for (command, _), says in zip(calls, python_says, strict=True) if says[0].startswith("heavy")}
+    waits = {command for (command, _), says in zip(calls, python_says, strict=True) if says[2]}
+    accepted, different = count_differences(commands, calls, go_answers(binary, calls), python_says, KNOWN, "subagent")
     print(f"{len(commands)} commands, heavy-build refuses {len(heavy)} and stdin-wait {len(waits)} of them, {len(calls)} comparisons, "
           f"{accepted} accepted differences, {different} others")
     refused = {"heavy-build": len(heavy), "stdin-wait": len(waits)}
@@ -257,8 +246,8 @@ def compare_calls(guards: frame.Guards, work: Path) -> None:
     """All of this but the order of the rules is decided outside the two functions that the corpus compares."""
     repo = frame.project(work, "calls")
 
-    def same(name: str, words: str, **fields: object) -> None:
-        guards.same(name, repo, frame.call(repo, **fields), "deny" if words else "allow", words, int(bool(words)),
+    def same(name: str, words: str, agent: str = "", **fields: object) -> None:
+        guards.same(name, repo, frame.call(repo, agent, "Bash", **fields), "deny" if words else "allow", words, int(bool(words)),
                     {"XDG_CONFIG_HOME": str(work / "none")})
 
     cat, build, loop = "waits for input", "heavy build", "until gh pr checks 1; do sleep 30; done"
