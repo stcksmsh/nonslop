@@ -76,7 +76,7 @@ CAT_PLACES = [
     "f() {{ a; }}; {cat}", "coproc {cat}", "coproc N {{ a; }}; {cat}", "coproc {{ {cat}; }}", "coproc a; {cat}", "case a in b) {cat};; esac", "case a in b) c;; esac; {cat}", "a case; {cat}", "{cat}; case a in b) c;; esac",
     "echo $'a'; {cat}", "echo '$'; {cat}", "echo \"$\"'a'; {cat}", "{cat} <<E\na\nE", "{cat} <<E", "{cat} <<'E'\na\nE", "{cat} <<\\E\na\nE", "{cat} <<\"E\"\na\nE", "{cat} <<'E F'\na\nE F", "{cat} <<$E\na\n$E", "{cat} <<E'F'\na\nEF", "{cat} <<-E\na\n\tE", "{cat} <<- E\na\nE",
     "a <<E; {cat}\nb\nE", "a <<E\nb\nE\n{cat}", "a <<E | {cat}\nb\nE", "a <<E && {cat}\nb\nE", "a <<É\nb\nÉ\n{cat}", "a <<E\u00a0\nb\nE\u00a0\n{cat}", "a <<'É'\nb\nÉ\n{cat}", "a <<\"E F\"\nb\nE F\n{cat}", "a <<E\x1c\nb\nE\n{cat}", "a <<E>f\nb\nE\n{cat}", "a <<E#\nb\nE#\n{cat}", "a <<\n{cat}",
-    "a <<E\x0b\nb\nE\x0b\n{cat}", "a <<E\x85\nb\nE\x85\n{cat}", "a <<E_F\nb\nE_F\n{cat}", "a <<E.F\nb\nE.F\n{cat}", "a <<E| b\nE\n{cat}", "a <<E& b\nE\n{cat}", "a <<E<f\nE\n{cat}",
+    "a <<E\x0b\nb\nE\n{cat}", "a <<E\x85\nb\nE\n{cat}", "a <<E_F\nb\nE_F\n{cat}", "a <<E.F\nb\nE.F\n{cat}", "a <<E| b\nE\n{cat}", "a <<E& b\nE\n{cat}", "a <<E<f\nE\n{cat}",
     "a |&\n{cat}", "{cat} &&\na &", "{cat} ||\na &", "{cat}\na &", "{cat} &&", "{cat} ||\n",
     "a << E\nb\nE\n{cat}", "(a <<E)\nb\nE\n{cat}", "{cat}; a <<E", "a <<E\u0663\nb\nE\u0663\n{cat}",
     "for while in a; do b; done; {cat}", "select while in a; do b; done; {cat}", "[[ while ]]; {cat}", "}}; for {cat}; do a; done",
