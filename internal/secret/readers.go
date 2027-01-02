@@ -386,13 +386,7 @@ func dequoted(text string) string {
 	return strings.NewReplacer("\\\n", "", `\`, "", `"`, "", "'", "").Replace(text)
 }
 
-func texts(words []shell.Word) []string {
-	found := make([]string, len(words))
-	for i, word := range words {
-		found[i] = word.Text
-	}
-	return found
-}
+func texts(words []shell.Word) []string { return shell.Texts(words) }
 
 func toWords(texts []string) []shell.Word {
 	found := make([]shell.Word, len(texts))

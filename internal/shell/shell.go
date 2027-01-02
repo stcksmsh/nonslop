@@ -24,6 +24,15 @@ type Word struct {
 	Expanded bool
 }
 
+// Texts returns the text of each word.
+func Texts(words []Word) []string {
+	texts := make([]string, len(words))
+	for i, word := range words {
+		texts[i] = word.Text
+	}
+	return texts
+}
+
 // Assignment is the `A=1` in front of a command.
 type Assignment struct {
 	Name  string

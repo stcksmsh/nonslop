@@ -136,7 +136,7 @@ func (s *secrets) of(part *shell.Simple) visit {
 		}
 	}
 	if len(part.Argv) == 0 && slices.ContainsFunc(s.texts, func(text string) bool { return strings.Contains(text, "exec") }) {
-		opened = append(opened, words(part.Writes)...)
+		opened = append(opened, shell.Texts(part.Writes)...)
 	}
 	return func(place shell.Place) (rule, reason string, err error) {
 		base, script := place.Folder, ""
@@ -156,7 +156,7 @@ func (s *secrets) of(part *shell.Simple) visit {
 		}, func() (string, string, error) {
 			return refused(secret.FirstSecret(opened, s.publicOK, s.deadline))
 		}, func() (string, string, error) {
-			if part.Prog() == "gh" && printsToken(words(part.Argv)) {
+			if part.Prog() == "gh" && printsToken(shell.Texts(part.Argv)) {
 				return "secret-read", "`gh auth token` and `gh auth status --show-token` print the GitHub token, a secret; it must not " +
 					"enter the conversation. `gh auth status` shows who is logged in without it.", nil
 			}
@@ -165,14 +165,6 @@ func (s *secrets) of(part *shell.Simple) visit {
 			return refused(secret.InterpreterSecret(part, place.Folder, script, s.publicOK, s.deadline))
 		})
 	}
-}
-
-func words(from []shell.Word) []string {
-	texts := make([]string, len(from))
-	for i, word := range from {
-		texts[i] = word.Text
-	}
-	return texts
 }
 
 // printsToken reports whether gh prints its token.
@@ -186,7 +178,7 @@ func printsToken(argv []string) bool {
 func (s *secrets) searched(part *shell.Simple, cwd string) (rule, reason string, err error) {
 	piped := false
 	if prog := part.Prog(); prog == "rg" || prog == "ag" {
-		if piped, err = s.alwaysPiped(words(part.Argv)); err != nil {
+		if piped, err = s.alwaysPiped(shell.Texts(part.Argv)); err != nil {
 			return "", "", err
 		}
 	}
@@ -244,7 +236,7 @@ func (s *secrets) alwaysPiped(argv []string) (bool, error) {
 		}
 	}
 	for _, part := range s.found.Simples {
-		if slices.Equal(words(part.Argv), argv) {
+		if slices.Equal(shell.Texts(part.Argv), argv) {
 			count--
 		}
 	}

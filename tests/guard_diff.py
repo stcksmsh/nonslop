@@ -22,11 +22,11 @@ GO_TIMEOUT = 10  # seconds
 LOGS = ("guard.jsonl", "merge-guard.jsonl")
 # The rules that Go does not have yet, by the name Python logs; "<rule> <tool>" is one it lacks for that tool only.
 # Porting one removes its name here.
-PENDING = ("slice-guard", "destructive-git", "merge-guard", "guard-timeout", "github-write", "symlink-guard")
+PENDING = ("slice-guard", "destructive-git", "merge-guard", "guard-timeout", "github-write")
 # The refusals of a pending rule that Go has: destructive-git for a worktree with unsaved work
 PORTED = re.compile(r"nonslop: (worktree `|checking worktree `|`[^`]*` here takes its paths from xargs or a variable, )")
 # Ported rules that Python asks after pending ones: Go may refuse by one of them what a pending rule refuses in Python.
-LATE = ("secret-read", "destructive-git", "path-guard", "attribution", "heavy-build", "ci-polling", "stdin-wait")
+LATE = ("secret-read", "destructive-git", "symlink-guard", "path-guard", "attribution", "heavy-build", "ci-polling", "stdin-wait")
 # Words in a refusal that may differ: the group is the part of both reasons that is not compared. A Go
 # `panic: ...` is a bug.
 ACCEPTED = {
