@@ -186,6 +186,33 @@ func TestRootsWithTwoCalls(t *testing.T) {
 	}
 }
 
+// A call of git ends at its own limit or at the deadline of all calls, whichever is first, and then did not succeed.
+func TestGitEndsInTime(t *testing.T) {
+	folder := t.TempDir()
+	t.Setenv("PATH", folder+":"+os.Getenv("PATH"))
+	defer func(old time.Time) { GitDeadline = old }(GitDeadline)
+	for _, c := range []struct {
+		script          string
+		limit, deadline time.Duration
+		ok              bool
+	}{
+		{"echo x", time.Minute, 0, true}, {"echo x", time.Minute, time.Minute, true}, {"echo x; exit 1", time.Minute, 0, false},
+		{"echo x; sleep 3 &", time.Minute, 0, true}, {"echo x; sleep 3 & exit 1", time.Minute, 0, false}, // a child holds the pipe open
+		{"exec sleep 30", time.Second, 0, false}, {"exec sleep 30", time.Second, time.Minute, false}, {"exec sleep 30", time.Minute, time.Second, false},
+	} {
+		if err := os.WriteFile(folder+"/git", []byte("#!/bin/sh\n"+c.script+"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		if GitDeadline = (time.Time{}); c.deadline != 0 {
+			GitDeadline = start.Add(c.deadline)
+		}
+		if out, ok := Git(c.limit, folder); ok != c.ok || ok && out != "x" || time.Since(start) > 15*time.Second {
+			t.Errorf("%+v: %q, %v after %v", c, out, ok, time.Since(start))
+		}
+	}
+}
+
 // One read of this repository's own config, as a hook does it.
 func BenchmarkLoadChecked(b *testing.B) {
 	text, err := os.ReadFile("../../" + Name)

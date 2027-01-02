@@ -5,7 +5,9 @@ The differences in KNOWN are accepted, and only where Go is the stricter one. No
 to the refusal of some git calls (`hint`): that is not ported, and guard_diff.py accepts a reason without it. Nor does
 the corpus hold a `cd` from a folder that the user may not enter (`cd ~root && cd none`), as its outcome depends on who
 runs this test: some versions of Python fail there with a PermissionError, so the guard crashes and refuses, and Go goes
-on with every place (TestWalk in walk_test.go). No command of the corpus is run, and nothing is written to a path that one
+on with every place (TestWalk in walk_test.go). Nor does it hold a `cd` into a name that is too long for a file, as in
+`cd <300 times n> && touch a`: Python crashes there (OSError 36) and refuses, and Go judges the part in every folder where
+it may run, and so allows it when it may run in all of them. No command of the corpus is run, and nothing is written to a path that one
 names.
 """
 import ast
@@ -260,6 +262,7 @@ def compare(work: Path) -> None:
     binary, base = work / "walkdump", work / "base"
     go = shutil.which("go") or "/usr/local/go/bin/go"  # without one this test fails: it must never pass without comparing
     subprocess.run([go, "build", "-buildvcs=false", "-o", str(binary), "./cmd/walkdump"], cwd=ROOT, check=True, timeout=300)
+    built = spent()
     base.mkdir()
     grow(base)
     (base / W / "hooks").mkdir()
@@ -286,9 +289,14 @@ def compare(work: Path) -> None:
         theirs, now = python_answers(shown), go_answers(binary, shown)
         for case in shown:
             check(f"still a difference: {why}", now[case] != theirs[case] and stricter(now[case], theirs[case]) and bool(known(case.command)), (case, now[case], theirs[case]))
-    used = sum(part.ru_utime + part.ru_stime for part in map(resource.getrusage, (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN)))
+    used = spent() - built  # with an empty cache the build alone takes about that long
     check(f"at most {MAX_CPU} s of CPU time", used <= MAX_CPU, f"{used:.0f} s")
     print(f"{used:.0f} s of CPU time")
+
+
+def spent() -> float:
+    """The seconds of CPU time of this test and the programs it started."""
+    return sum(part.ru_utime + part.ru_stime for part in map(resource.getrusage, (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN)))
 
 
 if __name__ == "__main__":

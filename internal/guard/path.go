@@ -27,6 +27,7 @@ type Project struct {
 	worktree, checkout string // as git names them; checkout is "" outside a repository
 	top, main          string // the two as real folders
 	scratch            string // the scratch folder as the config names it
+	records            string // the folder of the slice records, "" outside a repository
 	settings           string // the machine.toml of the owner
 	plugin, cache      string // the running plugin, and the folder of every installed version, "" without a home folder
 	develops           bool   // the plugin is developed in this project
@@ -43,6 +44,7 @@ func FindProject(cwd, root, scratch string) (*Project, error) {
 	p.top = realPath("", p.worktree)
 	if checkout != "" {
 		p.main = realPath("", checkout)
+		p.records = pypath.Join(pypath.Join(checkout, scratch), "nonslop/slices")
 	}
 	p.settings = realPath("", machine.ConfigPath())
 	p.plugin = pluginRoot()

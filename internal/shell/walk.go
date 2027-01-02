@@ -32,6 +32,7 @@ type Place struct {
 type Walk struct {
 	Places []Place  // the start, and each place that a cd leads to when all of them ran
 	known  []*Place // for each part the one place where it runs, nil for a part that may run in several
+	Ends   []string // the folders where the last cd of the command may have led
 }
 
 // TooLong reports whether command is longer than what the rules follow.
@@ -51,12 +52,12 @@ func TooLong(command string) bool {
 // cd ran, and before which part, is not trusted: a part may run in every place that a cd leads to, except those of a
 // leading `&&` chain, see chained. It returns ErrOutOfTime past deadline.
 func Follow(command, start string, parts []*Simple, deadline time.Time) (Walk, error) {
-	walk := Walk{Places: []Place{{Folder: start}}}
+	walk := Walk{Places: []Place{{Folder: start}}, Ends: []string{start}}
 	if TooLong(command) {
 		return walk, nil
 	}
 	var err error
-	if walk.Places, err = places(start, parts, deadline); err != nil || len(walk.Places) == 1 {
+	if walk.Places, walk.Ends, err = places(start, parts, deadline); err != nil || len(walk.Places) == 1 {
 		return walk, err
 	}
 	chain, err := chained(command, start, deadline)
@@ -112,13 +113,18 @@ func (w Walk) Folders() (out []string) {
 }
 
 // places returns the start and each place that a cd or pushd leads to, each read from the one before. One whose target
-// cannot be told adds nothing.
-func places(start string, parts []*Simple, deadline time.Time) ([]Place, error) {
-	here := Place{Folder: start}
-	out, met := []Place{here}, map[Place]bool{here: true}
+// cannot be told adds nothing. The second result are the folders where the last move may have led: the newest place, and
+// behind a change of the branch, which makes a known place a new one, also each folder that a cd went back to.
+func places(start string, parts []*Simple, deadline time.Time) ([]Place, []string, error) {
+	here, switched := Place{Folder: start}, false
+	out, ends, met := []Place{here}, []string{start}, map[Place]bool{here: true}
 	for i, part := range parts {
 		if expired(deadline) {
-			return nil, ErrOutOfTime
+			return nil, nil, ErrOutOfTime
+		}
+		if call := part.GitCall(); call != nil && (call.Sub.Text == "switch" || call.Sub.Text == "checkout") {
+			switched = true
+			ends = append(ends, here.Folder)
 		}
 		if prog := part.Prog(); prog != "cd" && prog != "pushd" {
 			continue
@@ -129,15 +135,19 @@ func places(start string, parts []*Simple, deadline time.Time) ([]Place, error) 
 		}
 		here = moved
 		if met[moved] {
+			if switched {
+				ends = append(ends, here.Folder)
+			}
 			continue
 		}
+		ends = []string{moved.Folder}
 		met[moved] = true
 		if moved.Unknown {
 			moved.from = i
 		}
 		out = append(out, moved)
 	}
-	return out, nil
+	return out, ends, nil
 }
 
 // chained returns where each part of the leading `&&` chain of command runs, by its key, nil for one that is in the

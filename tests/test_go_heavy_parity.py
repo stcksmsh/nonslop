@@ -289,12 +289,17 @@ def check_judge() -> None:
                            ("pending", "deny", "merge-guard", "path-guard"), ("different", "deny", "path-guard", "path-guard"),
                            ("different", "deny", "path-guard", "stdin-wait"), ("different", "deny", "attribution", "path-guard")):
         check(f"a guard diff of {given} is {wanted}", judged(*given) == wanted, judged(*given))
-    # Go has the path rule, but not its refusal to take the slice records away
+    # Go has the whole path rule, its refusal to take the slice records away too; only the `git -C` advice may be missing
     records = "`a` holds nonslop's slice records, and a slice is still open."
     advice = "\na `cd` earlier in this command is not trusted: run `git -C /a restore` as its own call."
-    for wanted, reason, go, *rules in (("pending", records, "allow"), ("pending", records, "deny", "path-guard"), ("different", "`a` is nonslop's own state", "allow"),
+    for wanted, reason, go, *rules in (("different", records, "allow"), ("different", records, "deny", "path-guard"), ("different", "`a` is nonslop's own state", "allow"),
                                        ("accepted", "b" + advice, "deny", "path-guard"), ("different", "a" + advice, "deny", "path-guard"), ("different", "b" + advice, "allow")):
         check(f"a guard diff of path-guard, {reason!r} and {go} is {wanted}", judged("deny", "path-guard", *rules, reason=reason, go=go) == wanted)
+    # of destructive-git Go has what it says of worktrees with unsaved work
+    fed = "`rm` here takes its paths from xargs or a variable, in a command that names .claude/worktrees, and worktree `a` has uncommitted changes"
+    for wanted, reason in (("different", "worktree `a` has uncommitted changes; removing it deletes them."), ("different", "worktree `a` has commits that are on no remote;"),
+                           ("different", "checking worktree `a` took too long, so it was not checked."), ("different", fed), ("pending", "`git stash` in a worktree is shared")):
+        check(f"a guard diff of destructive-git, {reason!r} and allow is {wanted}", judged("deny", "destructive-git", reason=f"nonslop: {reason}", go="allow") == wanted)
 
 
 def body(work: Path) -> None:

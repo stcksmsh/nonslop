@@ -105,6 +105,8 @@ func TestWalk(t *testing.T) {
 		"cd a && A=b x && y":             ". | . a | . a",
 		"cd a && $x y && z":              ". | . a | . a",
 		"cd a && `x` y && z":             ". | . a | . a | . a",
+		"cd a && '`x`' && z":             ". | . a | . a", // one part, whose first word holds the backtick
+		"cd a && '$x' && z":              ". | . a | . a",
 		"cd a && if x; then y; fi":       ". | . a | . a | . a",
 		"cd a && ! x && y":               ". | . a | . a",
 		"cd a && ( x ) && y":             ". | . a | . a",
@@ -236,7 +238,7 @@ func TestWalkPastTheDeadline(t *testing.T) {
 	passed := time.Now().Add(-time.Second)
 	parts, _ := Parse(Word{Text: "cd a && x"}, true)
 	_, follow := Follow("cd a && x", start, parts, passed)
-	_, places := places(start, parts, passed)
+	_, _, places := places(start, parts, passed)
 	_, chained := chained("cd a && x", start, passed)
 	for step, err := range maps.All(map[string]error{"Follow": follow, "places": places, "chained": chained}) {
 		if !errors.Is(err, ErrOutOfTime) {
