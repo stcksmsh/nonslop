@@ -6,11 +6,9 @@
 package main
 
 import (
-	"encoding/json"
-	"log"
-	"os"
 	"time"
 
+	"github.com/stcksmsh/nonslop/cmd/polldump/lines"
 	"github.com/stcksmsh/nonslop/internal/polling"
 )
 
@@ -27,18 +25,7 @@ type answer struct {
 	Tables map[string][]string `json:"tables,omitempty"`
 }
 
-func main() {
-	in, out := json.NewDecoder(os.Stdin), json.NewEncoder(os.Stdout)
-	for in.More() {
-		var req request
-		if err := in.Decode(&req); err != nil {
-			log.Fatal("polldump: ", err)
-		}
-		if err := out.Encode(judge(req)); err != nil {
-			log.Fatal("polldump: ", err)
-		}
-	}
-}
+func main() { lines.Serve(judge) }
 
 func judge(req request) answer {
 	if req.Command == nil {

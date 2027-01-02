@@ -156,6 +156,23 @@ func (s *Simple) unwrap(keywords bool) {
 	s.Prefix, s.Argv = words[:cut:cut], rest
 }
 
+// PastWrappers parts a command, without the assignments in front of it, into its runner prefixes and the program with
+// its arguments.
+func PastWrappers(argv []string) (prefix, program []string) {
+	for len(argv) > 0 {
+		if _, _, assigns := assignment(argv[0]); !assigns {
+			break
+		}
+		argv = argv[1:]
+	}
+	words := make([]Word, len(argv))
+	for i, text := range argv {
+		words[i].Text = text
+	}
+	cut := len(argv) - len(new(Simple).pastWrappers(words))
+	return argv[:cut], argv[cut:]
+}
+
 // pastWrappers drops the runner prefixes of argv: `env`, `sudo`, `timeout`, ...
 func (s *Simple) pastWrappers(argv []Word) []Word {
 	for len(argv) > 0 {
@@ -225,7 +242,7 @@ func (s *Simple) ShellArgv() []Word {
 // none.
 func (s *Simple) ShellBody() (script Word, ok bool) {
 	if s.Prog() == "eval" {
-		return joined(s.Argv, 1), true
+		return Joined(s.Argv, 1), true
 	}
 	argv := s.ShellArgv()
 	for i := 1; i < len(argv)-1; i++ {
@@ -244,8 +261,8 @@ func baseName(path string) string {
 	return path[strings.LastIndexByte(path, '/')+1:]
 }
 
-// joined is the words from index from on with spaces between them, Expanded when any of words is.
-func joined(words []Word, from int) (line Word) {
+// Joined is the words from index from on with spaces between them, Expanded when any of words is.
+func Joined(words []Word, from int) (line Word) {
 	texts := make([]string, len(words))
 	for i, word := range words {
 		texts[i] = word.Text
