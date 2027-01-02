@@ -102,7 +102,8 @@ func (t token) takes(symbol rune) bool {
 	return slices.ContainsFunc(t.spans, in) != t.negated
 }
 
-func tokens(pattern string) []token {
+// tokens splits a glob. Any of negators after a `[` turns its members around: the shell knows two, Python's fnmatch one.
+func tokens(pattern, negators string) []token {
 	var found []token
 	runes := []rune(pattern)
 	for i := 0; i < len(runes); i++ {
@@ -114,7 +115,7 @@ func tokens(pattern string) []token {
 			found = append(found, token{negated: true})
 			continue
 		case '[':
-			if t, end := bracket(runes, i); end > 0 {
+			if t, end := bracket(runes, i, negators); end > 0 {
 				found = append(found, t)
 				i = end
 				continue
@@ -127,10 +128,10 @@ func tokens(pattern string) []token {
 
 // bracket reads the `[...]` at start and returns where its `]` is, or 0 for a `[` that is never closed and so a plain
 // character.
-func bracket(runes []rune, start int) (token, int) {
+func bracket(runes []rune, start int, negators string) (token, int) {
 	var t token
 	i := start + 1
-	if i < len(runes) && (runes[i] == '!' || runes[i] == '^') {
+	if i < len(runes) && strings.ContainsRune(negators, runes[i]) {
 		t.negated = true
 		i++
 	}
@@ -194,7 +195,7 @@ func GlobSecret(pattern string) bool {
 	if utf8.RuneCountInString(pattern) > maxGlob {
 		return true
 	}
-	glob := tokens(pattern)
+	glob := tokens(pattern, "!^")
 	named := strings.Join(Forms, "")
 	symbols := append([]rune(named+strings.ToUpper(named)), other)
 	for _, t := range glob {
@@ -209,7 +210,7 @@ func GlobSecret(pattern string) bool {
 
 // canName reports whether a name of this form that is not exempt matches the glob.
 func canName(glob []token, name string, symbols []rune) bool {
-	form, hasExtension := tokens(name), strings.HasPrefix(name, "?*")
+	form, hasExtension := tokens(name, ""), strings.HasPrefix(name, "?*")
 	// a `*` of the glob may take what the form has at place i
 	starMayTake := func(i int) bool { return i >= Stems[name] && !(hasExtension && i >= 2) }
 	todo := []state{{}}

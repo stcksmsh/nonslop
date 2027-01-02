@@ -1,4 +1,5 @@
-// Package secret tells from a name whether a file holds secrets: the Go port of is_secret and what it uses in
+// Package secret tells from a name whether a file holds secrets, and which such file a reading program or a recursive
+// search would print: the Go port of is_secret, reader_secret, recursive_search and what they use in
 // plugin/scripts/guard.py.
 package secret
 
@@ -87,7 +88,7 @@ func inSecretPlace(name string) bool {
 
 // isPublic reports whether a .pem or .key file is there and holds certificates, requests or public keys only.
 func isPublic(name string) bool {
-	if lower := strings.ToLower(name); !strings.HasSuffix(lower, ".pem") && !strings.HasSuffix(lower, ".key") {
+	if !isPEM(name) {
 		return false
 	}
 	info, err := os.Stat(name)
@@ -108,6 +109,11 @@ func isPublic(name string) bool {
 		}
 	}
 	return public
+}
+
+func isPEM(name string) bool {
+	lower := strings.ToLower(name)
+	return strings.HasSuffix(lower, ".pem") || strings.HasSuffix(lower, ".key")
 }
 
 func isDir(name string) bool {
