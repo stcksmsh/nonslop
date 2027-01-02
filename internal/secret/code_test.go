@@ -60,6 +60,11 @@ func TestVariablesOutOfTime(t *testing.T) {
 			}
 		}
 	}
+	// the variable is filled in before the deadline, and its value is judged past it
+	long := variables{values: map[string][]string{"v": {"{" + strings.Repeat(",", 100_000) + "}" + strings.Repeat("a", 100_000)}}, deadline: time.Now().Add(20 * time.Millisecond)}
+	if got, err := long.read(first(t, "cat $v"), "", true); !errors.Is(err, shell.ErrOutOfTime) {
+		t.Errorf("a long value: %q, %v", got, err)
+	}
 	set := variables{values: map[string][]string{}, deadline: soon(), filled: maxFilled}
 	if err := set.loop("f", []string{"a"}, ""); !errors.Is(err, shell.ErrOutOfTime) {
 		t.Errorf("a loop: %v", err)
@@ -72,8 +77,8 @@ func TestLoops(t *testing.T) {
 	many := numbered(maxBraces - 1)
 	for command, want := range map[string]string{
 		"f=.env; for f in; do cat $f; done": "", "for f in a .env; do g=$f; cat $g; done": ".env", "for f in ''; do cat .env$f; done": "", "for f in *; do cat $f.env; done": "",
-		"for f in $(ls) " + many + " .env; do cat $f; done": ".env",
-		"for f in .env a; do cat $f; done":                  ".env", "for f in a .env; do cat $f; done": ".env", "for f in a b; do cat $f; done": "", "for f in; do cat $f; done": "",
+		"for f in $(ls) " + many + " .env; do cat $f; done": ".env", "for f in $g " + many + " .env; do cat $f; done": ".env",
+		"for f in .env a; do cat $f; done": ".env", "for f in a .env; do cat $f; done": ".env", "for f in a b; do cat $f; done": "", "for f in; do cat $f; done": "",
 		"for f in *; do cat $f; done": "", "for f in .e*; do cat $f; done": "", "for f in $(ls); do cat $f; done": "", "for f in $(ls) .env; do cat $f; done": ".env",
 		"for f in {a,.env}; do cat $f; done": ".env", "for f in {a,*} .env; do cat $f; done": ".env", "for f in '' .env; do cat x$f; done": "", "for f in .env; do echo $f; done": "",
 		"for f in .e; do for g in nv; do cat $f$g; done; done": ".env", "g=.env; for f in $g; do cat $f; done": ".env", "f=.env; for f in *; do cat $f; done": "",
@@ -119,7 +124,7 @@ func TestInterpreterSecret(t *testing.T) {
 		`python3 -c "open('.env')"`: ".env", `node -e 'read(".env")'`: ".env", "node -e 'read(`.env`)'": ".env", "python3 -c 'a|.env'": ".env", "python3 -c 'a\u00a0.env'": ".env", "python3 -c 'a\x1c.env'": ".env",
 		"python3 -c 'd.key'": "d.key", "python3 -c 'e.key'": "", "python3 -c \"'e.key'\"": "e.key", "python3 -e \"'e.key'\"": "e.key",
 		"python3 x.py -out a.pem": "", "python3 x.py -o a.pem": "", "python3 x.py --out a.pem": "", "python3 x.py --output a.pem": "", "python3 x.py -o s/a.pem": "",
-		"python3 x.py -o private.pem": "private.pem", "python3 x.py s/a.pem": "s/a.pem", "python3 x.py s/x.pem": "s/x.pem", "python3 x.py -o 's/a.pem;b'": "s/a.pem", "python3 x.py a.pem": "", "python3 x.py public.pem": "", "python3 x.py private.pem": "private.pem",
+		"python3 x.py -o private.pem": "private.pem", "python3 x.py s/a.pem": "s/a.pem", "python3 x.py -e s/a.pem": "s/a.pem", "python3 x.py s/x.pem": "s/x.pem", "python3 x.py -o 's/a.pem;b'": "s/a.pem", "python3 x.py a.pem": "", "python3 x.py public.pem": "", "python3 x.py private.pem": "private.pem",
 		"sh .env": ".env", "bash .env": ".env", "zsh .env": ".env", "dash .env": ".env", "fish .env": ".env", "ksh .env": ".env", "busybox sh .env": ".env", "busybox cat .env": "",
 		"python3 .e*": "", "python3 \"'.e*'\"": "", "python3 \"a''.env\"": ".env", "python3 \"'.env\"": ".env",
 	} {
