@@ -2,6 +2,7 @@ package guard
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"strings"
@@ -202,6 +203,65 @@ func TestGitDiscards(t *testing.T) {
 	c.expect(t, "main", want)
 }
 
+// Where git names no checkout, the main session may be in a linked worktree all the same.
+func TestGitDiscardsUntold(t *testing.T) {
+	c, want := called(t), isolated()
+	outside := c.folders.Replace("OUT/alone")
+	write(t, outside+"/"+config.Name, "", 0o600)
+	maps.DeleteFunc(want, func(command, text string) bool { return strings.Contains(command, "bash -c") }) // its script is as good as the others
+	t.Run("git works", func(t *testing.T) {
+		for command := range want {
+			if got := Check(map[string]any{"cwd": outside, "session_id": "s", "tool_name": "Bash", "tool_input": ofCommand(command)}); got != "" {
+				t.Errorf("outside a repository: %q: %q", command, got)
+			}
+		}
+		bare := c
+		bare.tree = outside + "/bare" // no folder above has a .git, but git names a checkout
+		git(t, outside, "init", "-q", "--bare", bare.tree)
+		bare.expect(t, "worktree", map[string]string{"git stash": stashed, "git status": ""})
+	})
+	t.Chdir(t.TempDir()) // the guard's own log goes to the folder that the git below names
+	for _, lines := range []string{"exit 128", "exit 0", "exit 1", "case $1 in --list-cmds*) echo stash;; *) exit 128;; esac"} {
+		t.Run(lines, func(t *testing.T) {
+			fakeGit(t, lines)
+			c.everyone(t, want)
+			worktree := c.tree
+			c.tree = outside
+			text := stashed
+			if strings.Contains(lines, "echo stash") { // it works, and there is no .git
+				text = ""
+			}
+			c.expect(t, "worktree", map[string]string{"git stash": text, "git status": ""})
+			c.tree = worktree + "/sub" // the .git is above it
+			c.expect(t, "worktree", map[string]string{"git stash": stashed, "git status": ""})
+			c.tree = outside + "/" + config.Name // no folder, so nothing tells whether it has a .git
+			c.expect(t, "worktree", map[string]string{"git stash": stashed, "git status": ""})
+			c.tree = outside + "/link"
+			link(t, worktree+"/sub", c.tree)
+			c.expect(t, "worktree", map[string]string{"git stash": stashed})
+			if err := os.Remove(c.tree); err != nil {
+				t.Fatal(err)
+			}
+			c.tree = worktree
+		})
+	}
+	t.Run("no git", func(t *testing.T) {
+		t.Setenv("PATH", t.TempDir())
+		c.everyone(t, want)
+	})
+	t.Run("git hangs", func(t *testing.T) {
+		defer func(old time.Duration) { gitLimit = old }(gitLimit)
+		gitLimit = 50 * time.Millisecond
+		fakeGit(t, "exec sleep 60")
+		maps.DeleteFunc(want, func(_, text string) bool { return text == "" })
+		for command := range want {
+			if got := crashOf(func() { c.ask("worktree", command) }); !strings.Contains(got, "git took too long") { // a crash refuses the call
+				t.Errorf("%q: %q", command, got)
+			}
+		}
+	})
+}
+
 func TestGitAlias(t *testing.T) {
 	c := called(t)
 	c.alias(t, map[string]string{
@@ -265,6 +325,7 @@ func TestUsualCommandsStartNoGit(t *testing.T) {
 	starts := countingGit(t)
 	for command, most := range map[string]int{
 		"ls": 0, "git status": 0, "git diff": 0, "git log": 0, "git commit -m x": 0, "git add a; git commit -m x": 0, "echo $GIT_CONFIG_COUNT; git status": 0,
+		"git stash list": 0, "git reset a": 0,
 		"git mine": 2, "git mine; git mine": 3, // one for the names of git's own, one for each alias
 	} {
 		for _, who := range []string{"main", "subagent", "worktree"} {
@@ -282,9 +343,9 @@ func TestUsualCommandsStartNoGit(t *testing.T) {
 	}
 }
 
-// builtins only saves a question to git: each name in it is one of git's own.
+// builtins only saves a question to git: each name in it comes with git, as a builtin or, in an older one, as a script.
 func TestBuiltins(t *testing.T) {
-	names, ok := config.Git(time.Minute, "", "--list-cmds=builtins")
+	names, ok := config.Git(time.Minute, "", "--list-cmds=main")
 	if !ok {
 		t.Fatal("git did not list its subcommands")
 	}

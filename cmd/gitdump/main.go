@@ -23,6 +23,7 @@ type request struct {
 	Root     string `json:"root"` // the folder of the config
 	Scratch  string `json:"scratch"`
 	Subagent bool   `json:"subagent"`
+	Hangs    bool   `json:"hangs"` // git never answers: wait for it only once, and not for long
 }
 
 type answer struct {
@@ -35,6 +36,9 @@ func main() { lines.Serve(judge) }
 
 func judge(req request) (got answer) {
 	defer func() { got.Failed = got.Failed || recover() != nil }()
+	if req.Hangs && config.GitDeadline.IsZero() {
+		config.GitDeadline = time.Now().Add(time.Second / 4)
+	}
 	rule, reason, err := refused(req, string(req.Command), time.Now().Add(time.Minute))
 	return answer{Rule: rule, Reason: []byte(reason), Failed: err != nil}
 }

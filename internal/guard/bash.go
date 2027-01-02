@@ -64,7 +64,7 @@ func bash(command, cwd, root, scratch string, background, subagent bool, table c
 // rulesOf returns the steps that judge what a command does to git and to files. secretOn is whether it may read no secret.
 func rulesOf(command, cwd string, found shell.Found, walk shell.Walk, here func() (*Project, error), subagent, secretOn bool, deadline time.Time, git Git) ([]step, error) {
 	w := writes{here, deadline}
-	g := &gitCalls{parts: found.Simples, subagent: subagent, here: here, deadline: deadline, git: git}
+	g := &gitCalls{parts: found.Simples, cwd: cwd, subagent: subagent, here: here, deadline: deadline, git: git}
 	steps := []step{func() (string, string, error) { return w.heredocs(found, walk) }}
 	g.judges = []judge{g.of, removalsOf(command, walk, here, deadline, git), linksOf(walk, here, deadline), w.of}
 	if secretOn {

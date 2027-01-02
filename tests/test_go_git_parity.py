@@ -20,6 +20,7 @@ from tempfile import TemporaryDirectory
 from typing import Any, NamedTuple
 from unittest import mock
 
+import guard_diff
 import test_go_bash_secret_parity as secret
 import test_go_walk_parity as walk
 from harness import ROOT, run
@@ -72,8 +73,11 @@ AROUND = ["{}", "env {}", "env A=b {}", "command {}", "sudo {}", "timeout 5 {}",
           "GIT_CONFIG_COUNT=1 {}", "GIT_CONFIG_GLOBAL=a {}", "env GIT_CONFIG_COUNT=1 {}", "GIT_DIR=a {}", "export GIT_CONFIG_COUNT=1; {}", "export GIT_'CONFIG'_COUNT=1; {}", "export GIT_\"CONF\"IG_COUNT=1; {}", "export GIT_CON\\FIG_COUNT=1; {}", "printf -v GIT_CONFIG_COUNT 1; {}", "printf  -v GIT_CONFIG_COUNT 1; {}", "printf a GIT_CONFIG_COUNT; {}",
           "read GIT_CONFIG_COUNT; {}", "declare -x GIT_CONFIG_COUNT=1; {}", "typeset -x GIT_CONFIG_COUNT=1; {}", "echo GIT_CONFIG_COUNT; {}", "GIT_CONFIG_COUNT=1; {}", "GIT_CONFIG_COUNT=1 ls; {}", "{} # GIT_CONFIG", "{} && export GIT_CONFIG=a", "bash <<E\n{}\nE", "cat <<E\n$({})\nE", "cat .env; {}", "{}; cat .env", "$({})", "! {}", "time {}", "{} &", "while read GIT_CONFIG_X; do {}; done"]
 STARTS = ["git ", "/usr/bin/git ", "\\git ", "'git' ", "git  "]
-# A git that cannot tell. Python takes the first and the last of them for a name that is no alias.
-BROKEN = ["exit 1", "exit 128", "exit 0", "absent"]
+# A git that cannot tell. Python takes all but the second and the third of them for one that knows no such alias.
+HANGS = "exec /bin/sleep 60"
+BROKEN = ["exit 1", "exit 128", "exit 0", "absent", HANGS]
+DISCARDS = ["reset --hard", "reset --merge", "clean -fd", "stash", "stash pop", "checkout .", "checkout -f", "restore .", "switch -f a", "switch --discard-changes a"]
+DISCARDED = "discards (work|every change|uncommitted changes)|deletes untracked files|the stash is shared"
 
 
 def grow(base: Path) -> None:
@@ -140,8 +144,9 @@ def corpus(base: Path) -> dict[Any, str]:
             texts.append(command)
     for command in itertools.islice(mutations(texts, random.Random(20270112)), MUTATIONS):
         keep("mutation", command, False)
-    for command, broken, subagent in itertools.product(("git log", "git p", "git nosuch a", "git -C none p", "git stash", "git subtree push origin main", "git whatchanged", "export GIT_CONFIG_COUNT=1; git log", "git config a.b c; git p"), BROKEN, (False, True)):
-        found[Case(command, str(base / "main"), subagent, broken)] = "broken git"
+    commands = ("git log", "git p", "git nosuch a", "git -C none p", "git subtree push origin main", "git whatchanged", "export GIT_CONFIG_COUNT=1; git log", "git config a.b c; git p", *(f"git {call}" for call in DISCARDS))
+    for command, name, broken, subagent in itertools.product(commands, SESSIONS[:2], BROKEN, (False, True)):
+        found[Case(command, str(base / name), subagent, broken)] = "broken git"
     return found
 
 
@@ -175,7 +180,7 @@ def python_answers(cases: list[Any]) -> list[Any]:
 
 
 def go_answers(binary: Path, cases: list[Case]) -> list[str]:
-    answers = ask(binary, [{"command": encoded(case.command), "cwd": case.cwd, "root": str(root_of(case.cwd)), "scratch": SCRATCH, "subagent": case.subagent} for case in cases])
+    answers = ask(binary, [{"command": encoded(case.command), "cwd": case.cwd, "root": str(root_of(case.cwd)), "scratch": SCRATCH, "subagent": case.subagent, "hangs": case.git == HANGS} for case in cases])
     return [FAILED_CALL if answer["failed"] else f"{answer['rule']}: {decoded(answer['reason'])}" if answer["rule"] else "" for answer in answers]
 
 
@@ -191,21 +196,28 @@ def both(binary: Path, cases: list[Case]) -> tuple[list[str], list[str]]:
         path = str(folder)
     guard.git_builtins.cache_clear()
     root_of.cache_clear()
-    with mock.patch.dict(os.environ, PATH=path):
+    with mock.patch.dict(os.environ, PATH=path), mock.patch.object(config, "_GIT_DEADLINE", []):
+        if broken == HANGS:
+            config.git_deadline(0.25)
         return timed("Python", python_answers, cases), timed("Go", go_answers, binary, cases)
 
 
 # The accepted differences: why, a case that still shows it, and whether two answers differ so, from the case, Go's answer
-# and whether Python refuses. In the first two Go refuses what Python allows. In the last one Python refuses every git call
-# since no git works, and Go refuses what it would refuse with a git that works.
+# and whether Python refuses. In the first three Go refuses what Python allows, and in the last two both refuse. In the one
+# between them Python refuses every git call since no git works, and Go allows one that discards nothing.
 KNOWN: list[tuple[str, Case, Callable[[Case, str, bool], object]]] = [
     ("Python takes a git that fails with 1, or that is not there, for one that knows no such alias", Case("git p", "{base}/main", False, "exit 1"),
-     lambda case, ours, refused: not refused and case.git in ("exit 1", "absent") and "could not read what `git" in ours),
+     lambda case, ours, refused: not refused and case.git in ("exit 1", "absent", HANGS) and "could not read what `git" in ours),
+    ("Python takes a session for the main one when git fails so, and Go refuses to discard what may be another's work", Case("git stash", "{base}/main/.claude/worktrees/w", False, "exit 1"),
+     lambda case, ours, refused: not refused and case.git in ("exit 1", "absent", HANGS) and case.command[4:] in DISCARDS and (re.search(DISCARDED, ours) or case.git == HANGS and ours == FAILED_CALL)),
     ("only ASCII letters, digits and _ make a longer word of one that sets a variable", Case("export\u0661 GIT_CONFIG=a; git log", "{base}/main", True),
      lambda case, ours, refused: not refused and "GIT_CONFIG_* variables can make" in ours and re.search(r"[^\W\0-\x7f](export|read|declare|env|printf)|(export|read|declare|env|-v)[^\W\0-\x7f]", re.sub(r"['\"\\]", "", case.command))),
-    ("Go knows git's common subcommands without git, where Python asks a git that fails and may refuse", Case("git log", "{base}/main", False, "exit 128"),
-     lambda case, ours, refused: refused and case.git and (ours == "" or "the stash is shared" in ours or "could not read what `git p`" in ours)
-     and re.fullmatch("(export GIT_CONFIG_COUNT=1; )?git (log|stash)|git config a.b c; git p", case.command)),
+    ("Go knows git's common subcommands without git, where Python asks a git that fails and refuses", Case("git log", "{base}/main", False, "exit 128"),
+     lambda case, ours, refused: refused and case.git and ours == "" and case.command in ("git log", "export GIT_CONFIG_COUNT=1; git log")),
+    ("the same, and Go refuses for what the call itself shows", Case("git stash", "{base}/main/.claude/worktrees/w", False, "exit 128"),
+     lambda case, ours, refused: refused and case.git in ("exit 128", "exit 0") and (case.command[4:] in DISCARDS and re.search(DISCARDED, ours) or case.command.endswith("; git p") and "could not read what `git p`" in ours)),
+    ("what Go asks a git that hangs is refused as not checked", Case("git subtree push origin main", "{base}/main", False, HANGS),
+     lambda case, ours, refused: refused and case.git == HANGS and ours == FAILED_CALL),
 ]
 
 
@@ -235,6 +247,8 @@ def compare_in(base: Path, binary: Path) -> None:
     print(f"{len(cases)} cases of {commands} commands, {refused} refused by Python, {accepted} accepted differences, {different} others: {dict(Counter(cases.values()))}")
     check("the corpus is large enough", commands >= MIN_COMMANDS and refused >= MIN_REFUSED, (commands, refused))
     check("the two guards agree", different == 0, f"{different} differences")
+    missed = [reason for reason in python if reason.startswith("destructive-git: ") and not guard_diff.PORTED.match(reason.replace("destructive-git", "nonslop", 1))]
+    check("guard_diff.py knows every refusal that Go has", not missed, missed[:3])
     for why, case, same in KNOWN:
         case = case._replace(cwd=case.cwd.replace("{base}", str(base)))
         [theirs], [ours] = both(binary, [case])

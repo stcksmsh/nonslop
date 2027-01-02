@@ -1,6 +1,10 @@
 package guard
 
 import (
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -18,7 +22,8 @@ const (
 	pushBranch = "Push your slice branch with `git push -u origin <branch>`."
 )
 
-// builtins are the common subcommands that git itself has in every version: an alias of the same name never runs.
+// builtins are common subcommands that come with git: an alias of the same name never runs, also where an older git has one of
+// them as a script.
 var builtins = strings.Fields(`add am annotate apply archive bisect blame branch bundle cat-file check-attr check-ignore
 	check-ref-format checkout checkout-index cherry cherry-pick clean clone commit commit-tree config count-objects describe diff
 	diff-files diff-index diff-tree difftool fast-export fast-import fetch for-each-ref format-patch fsck gc grep hash-object help
@@ -30,11 +35,12 @@ var builtins = strings.Fields(`add am annotate apply archive bisect blame branch
 // gitCalls refuses a git call that goes past the hooks or discards work, as far as the call itself shows it.
 type gitCalls struct {
 	parts    []*shell.Simple // of the whole command
+	cwd      string          // of the session
 	subagent bool
 	here     func() (*Project, error)
 	deadline time.Time
 	git      Git
-	own      map[string]bool // whether git said that a name is a subcommand of its own
+	own      map[string]bool // the names that git said are subcommands of its own
 	judges   []judge         // every rule, for what an alias stands for
 	depth    int             // of the alias that is judged
 }
@@ -110,10 +116,27 @@ func (g *gitCalls) reason(part *shell.Simple, call *shell.Git, place shell.Place
 		return hit, nil
 	}
 	// the main session may discard its own work, but not in a linked worktree
-	if p, err := g.here(); err != nil || p.main == "" || p.top == p.main {
+	p, err := g.here()
+	if err != nil || p.top == p.main || p.main == "" && g.outside() {
 		return "", err
 	}
 	return hit, nil
+}
+
+// outside reports whether the session is surely in no repository, where git has named none: git works, and no folder from
+// that of the session upward has a .git. Otherwise it may be in a linked worktree that git could not tell.
+func (g *gitCalls) outside() bool {
+	if len(g.ownNames()) == 0 {
+		return false
+	}
+	for folder := realPath("", g.cwd); ; folder = filepath.Dir(folder) {
+		if _, err := os.Lstat(folder + "/.git"); err == nil || !errors.Is(err, fs.ErrNotExist) {
+			return false
+		}
+		if folder == filepath.Dir(folder) {
+			return true
+		}
+	}
 }
 
 // configKeys returns the keys that a git call sets for itself alone: with -c, --config-env, or GIT_CONFIG_* in front of it.
@@ -210,9 +233,11 @@ func discards(sub string, shorts map[string]bool, longs []string, words []shell.
 
 // builtin reports whether name is a subcommand of git's own. When git cannot tell, it is not.
 func (g *gitCalls) builtin(name string) bool {
-	if slices.Contains(builtins, name) {
-		return true
-	}
+	return slices.Contains(builtins, name) || g.ownNames()[name]
+}
+
+// ownNames returns the subcommands that git says are its own, none when it cannot tell.
+func (g *gitCalls) ownNames() map[string]bool {
 	if g.own == nil {
 		g.own = map[string]bool{}
 		names, _ := g.git(gitCall, "", "--list-cmds=builtins")
@@ -220,7 +245,7 @@ func (g *gitCalls) builtin(name string) bool {
 			g.own[name] = true
 		}
 	}
-	return g.own[name]
+	return g.own
 }
 
 // alias returns why a subcommand that is not git's own is refused: it is an alias, and what it stands for is refused or
