@@ -63,7 +63,7 @@ SUBSTITUTE = [
     "cat e$(a)nv", "cat .[!x]nv", "cat .[^x]nv", "cat x$(a)", "cat $(a)/x", "cat $(a)/.env", "cat $(a)/", "cat /$(a)", "cat d/$(a)nv", "cat d/x$(a)nv", "cat < $(a)nv", "cat < .e$(a)", "cat .env $(a)", "cat $((1+2))nv", "cat $(a)nv .e$(b)", "cat .e$(b) $(a)nv",
     "$(a)nv", "$(a) .env", "$(a)cat .env", "rm $(a)nv", "if cat $(a)nv; then b; fi", "grep $(a)nv x", "grep -f $(a)nv x", "cat \\$(a)nv", "cat '$(a)nv'", "cat $(a `b`)nv", "cat `a $(b)`nv", "cat $(a)_rsa", "cat $(a)b.pem",
     "cat \x01nv", "cat \x01nv $(a)", "cat $(a)\x01", "cp $(a)nv x", "cp x $(a)nv", "dd if=$(a)nv", "dd if=x/$(a)nv", "dd if=x/.$(a)v",
-    "cat" + " $(a)x" * 20, "cat" + " $(a)x" * 7 + " .e$(a)", "cat" + " .e$(a)" * 20, "cat $(a)nv" + " $(a)x" * 7, "cat $(a)nv" + " $(a)x" * 8, "cat $(a)nv" + " x$(a)" * 8, "cat" + " $(a)x" * 8 + " $(a)nv",
+    "cat" + " $(a)x" * 20, "cat" + " $(a)x" * 7 + " .e$(a)", "cat" + " .e$(a)" * 20, "cat $(a)nv" + " $(a)x" * 7, "cat $(a)nv" + " $(a)x" * 8, "cat $(a)nv" + " x$(a)" * 8, "cat" + " $(a)x" * 8 + " $(a)nv", "cat $(a)nv $(b)nvrc",
 ]
 SEARCH = [
     "grep x d", "grep -r x", "grep -R x", "grep -rn x", "grep -nr x .", "grep -nr x", "grep -d recurse x", "grep -drecurse x", "grep -d skip x", "grep --directories=recurse x", "grep --directories recurse x",
@@ -72,7 +72,7 @@ SEARCH = [
     "grep -r x link", "grep -r x dirlink", "grep -r x broken", "grep -r x ~", "grep -r x ..", "grep -r x ../d", "grep -r x '~nobody'", "grep -r x 'd*'", "grep -r x ''", "grep -rf d", "grep -r x '[' d", "grep -r x '{a'", "grep -r x 'a?'",
     "rg x", "rg -m 1 X", "rg -m 1 X d", "a | rg x", "rg x < f", "rg x <<< y", "rg x <<E\nb\nE", "rg --files", "rg -e --files", "rg --files d", "rg x d", "rg x notes.txt", "rg x missing", "rg", "rg -h", "rg -H x", "rg -V", "rg -v x",
     "ag -G x", "ag -G x y", "ag -g x", "ag x", "ag x -g", "ag -gx", "ag -h x", "ag x d < f", "ag -l x", "rg -l x d e", "/usr/bin/rg x", "find x", "git grep x", "rg -u x", "rg -uu x", "rg -U x", "rg -nu x", "rg -eu x", "ag -u x", "ag -U x",
-    "ag -a x", "ag -la x", "ag -Aa x", "grep -u x", "cat -u x", "rg --no-ignore x", "rg --no-ignore-vcs x", "rg --no-ignore-vc x", "rg --no-ignored x", "rg --unrestricted x", "ag --unrestricted x", "ag --skip-vcs-ignores x", "ag --all-types x",
+    "ag -a x", "ag -la x", "ag -Aa x", "ag -A \u00b2 notes.txt", "ag -A \u00b2 d", "ag -A \u00b2 x d", "a | ag -A \u00b2 x d", "a | ag -A \u00b2 x", "ag -A \u0663 notes.txt", "rg -A \u00b2 notes.txt", "rg -A \u00b2 x notes.txt", "grep -u x", "cat -u x", "rg --no-ignore x", "rg --no-ignore-vcs x", "rg --no-ignore-vc x", "rg --no-ignored x", "rg --unrestricted x", "ag --unrestricted x", "ag --skip-vcs-ignores x", "ag --all-types x",
     "rg -e --no-ignore x", "rg '--no-ignore\n' x",
 ]
 OPTIONS = [
@@ -129,16 +129,19 @@ def table_entries() -> Iterator[str]:
 
 
 def commands() -> dict[str, str]:
-    """The distinct commands, each with where it came from."""
+    return corpus([*READ, *SUBSTITUTE, *SEARCH, *SCRIPTS, *GIT, *PIPED, *ODD, *(f"{prog} -r {option} x d" for option in OPTIONS for prog in ("grep", "rg", "ag")),
+                   *(f"{prog} {option} -- x" for option in OPTIONS for prog in ("rg", "ag"))], table_entries(), MUTATIONS)
+
+
+def corpus(edges: list[str], entries: Iterator[str], mutations: int) -> dict[str, str]:
+    """The distinct texts of a corpus, each with where it came from."""
     rng = random.Random(20270102)
-    edges = [*READ, *SUBSTITUTE, *SEARCH, *SCRIPTS, *GIT, *PIPED, *ODD, *(f"{prog} -r {option} x d" for option in OPTIONS for prog in ("grep", "rg", "ag")),
-             *(f"{prog} {option} -- x" for option in OPTIONS for prog in ("rg", "ag"))]
     found = dict.fromkeys(edges, "edge")
-    for origin, texts in (("table entry", table_entries()), ("literal", literals())):
+    for origin, texts in (("table entry", entries), ("literal", literals())):
         for text in texts:
             found.setdefault(text, origin)
     seeds = [text for text in found if len(text) < LONGEST // 4]
-    wanted = len(found) + MUTATIONS
+    wanted = len(found) + mutations
     while len(found) < wanted:
         text, other = rng.choice((edges, seeds)[rng.random() < 0.3]), rng.choice((edges, seeds)[rng.random() < 0.3])
         for _ in range(rng.randint(1, 2)):
@@ -278,6 +281,18 @@ KNOWN: list[tuple[str, Case, Callable[[Case, Any, Any], bool]]] = [
     ("an exempt name with a newline at its end is a secret in Go, as test_go_secret_parity.py has it",
      ["reader_secret", "", "", True, {"Argv": ["cat", ".env.example\n"], "Reads": [], "Literal": {}, "Heredoc": False}],
      lambda case, ours, theirs: case[0] in ("reader_secret", "substituted_secret", "revision_secret", "secrets_below") and only_newlines(ours, theirs)),
+    ("Go searches the folder too when ag's number has other than decimal digits",
+     ["recursive_search", "", "", True, {"Argv": ["ag", "-A", "\u00b2", "/", "/"], "Reads": [], "Piped": False, "Heredoc": False}],
+     lambda case, ours, theirs: case[0] == "recursive_search" and case[4]["Argv"][0].rpartition("/")[2] == "ag" and ours is not None and ours[0][-1] == "." and set((theirs or [[]])[0]) < set(ours[0])
+     and any(word.isdigit() and not word.isdecimal() for word in case[4]["Argv"])),
+    ("with more than eight substitutions Python does not get to every reading",
+     ["substituted_secret", "", "", True, {"Texts": ["cat $(a)nv" + " x$(a)" * 8]}],
+     lambda case, ours, theirs: case[0] == "substituted_secret" and theirs == "" and GUARD.names_secret(ours)
+     and any(text.count("$(") + text.count("`") // 2 > 8 for text in case[4]["Texts"])),
+    ("with two secrets built around a substitution Go may name the other one",
+     ["substituted_secret", "", "", True, {"Texts": ["cat $(a)nv $(b)nvrc"]}],
+     lambda case, ours, theirs: case[0] == "substituted_secret" and theirs != "" != ours and GUARD.names_secret(ours)
+     and any(text.count("$(") + text.count("`") // 2 > 1 for text in case[4]["Texts"])),
 ]
 
 
@@ -289,7 +304,7 @@ def answered(binary: Path, asked: Iterator[Case]) -> Iterator[tuple[Case, object
         yield from zip(new, ask_go(binary, new)[1], strict=True)
 
 
-def compare(binary: Path, asked: Iterator[Case]) -> None:
+def compare(binary: Path, asked: Iterator[Case], python_says: Callable[[Case], Any] = python_says, known: list = KNOWN) -> None:
     """Checks that both sides give the same results, but for the accepted differences, and that those still are."""
     count, accepted, different = Counter(), [], []
     for case, ours in answered(binary, asked):
@@ -297,13 +312,13 @@ def compare(binary: Path, asked: Iterator[Case]) -> None:
         ours, theirs = same_shape(case[0], ours), python_says(case)
         if ours == theirs:
             continue
-        why = next((why for why, _, is_known in KNOWN if is_known(case, ours, theirs)), "")
+        why = next((why for why, _, is_known in known if is_known(case, ours, theirs)), "")
         accepted.append((why, case))
         if not why:
             different.append(f"{case!a}\n  python: {str(theirs)[:500]!a}\n  go:     {str(ours)[:500]!a}")
     print("cases:", dict(count))
     check(f"{count.total()} results are the same", not different, f"{len(different)} differ, first:\n" + "\n".join(different[:5]))
-    for why, example, _ in KNOWN:
+    for why, example, _ in known:
         check(f"still a difference: {why}", (why, example) in accepted, example)
     print("accepted:", dict(Counter(why for why, _ in accepted)))
 
@@ -348,7 +363,7 @@ def trees(work: Path) -> list[Path]:
 def test_tables(binary: Path) -> None:
     ours = ask_go(binary, [["tables", "", "", True]])[1][0]
     valued = {"grep": GUARD.GREP_VALUED, **GUARD.SHORT_VALUED}
-    theirs = {**{name: getattr(GUARD, name) for name in ("PLAIN_READERS", "READERS", "PATTERN_FIRST", "GREPS", "JQ_NAMED", "JQ_FILES", "LONG_VALUED", "AG_LONG_VALUED")},
+    theirs = {**{name: getattr(GUARD, name) for name in ("PLAIN_READERS", "READERS", "PATTERN_FIRST", "GREPS", "JQ_NAMED", "JQ_FILES", "LONG_VALUED", "AG_LONG_VALUED", "DECLARE", "OUTPUT_OPTIONS")},
               **{f"NO_CONTENT {prog}": GUARD.NO_CONTENT[prog] for prog in ("rg", "ag", "grep")}, **{f"SHORT_VALUED {prog}": valued[prog] for prog in ("grep", "rg", "ag")}}
     check("the tables are the same", {name: sorted(words) for name, words in ours.items()} == {name: sorted(words) for name, words in theirs.items()}, ours)
 
@@ -358,10 +373,15 @@ def cpu_seconds() -> float:
     return sum(part.ru_utime + part.ru_stime for part in map(resource.getrusage, (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN)))
 
 
-def body(work: Path) -> None:
-    binary, tree = work / "secretdump", work / "tree"
+def build(work: Path) -> Path:
+    binary = work / "secretdump"
     go = shutil.which("go") or "/usr/local/go/bin/go"
     subprocess.run([go, "build", "-buildvcs=false", "-o", str(binary), "./cmd/secretdump"], cwd=ROOT, check=True, timeout=300)
+    return binary
+
+
+def body(work: Path) -> None:
+    binary, tree = build(work), work / "tree"
     test_tables(binary)
     grow(tree, FILES, LINKS)
     texts, planted = commands(), trees(work / "tree" / "e")
