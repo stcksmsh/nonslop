@@ -306,9 +306,9 @@ def test_judge() -> None:
     for name, accepted in (("mypub\n", False), (".pub\n", True), ("id_rsa.pub\n", True)):
         check(f"Go refusing {name!a} alone is {'accepted' if accepted else 'a difference'}", stricter(("is_secret", name, "", True), True) is accepted)
     allow, deny = ("allow", "", ""), ("deny", "nonslop: `.env` holds secrets", "")
-    for tool, kind in {"Bash": "pending", "Read": "different", "Grep": "different"}.items():
+    for tool in ("Bash", "Read", "Grep"):
         got = guard_diff.judge(allow, [], deny, [{"rule": "secret-read", "tool": tool}])
-        check(f"a Go guard that allows a {tool} of a secret is {kind}", got[0] == kind, got)
+        check(f"a Go guard that allows a {tool} of a secret is different", got[0] == "different", got)
     words = "nonslop: internal error, so this call was not checked ({}). Do not retry it"
     for rest, kind in {"{}": "accepted", '{"more": 1}': "different"}.items():
         got = guard_diff.judge(("deny", words.format("a"), "{}"), [], ("deny", words.format("b"), rest), [])
