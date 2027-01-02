@@ -84,6 +84,7 @@ FILES = {
     "top/.env": "Claude-Session: secret", "top/id.pem": f"-----BEGIN PUBLIC KEY-----\n{TRAILER}", "top/.env.example": "Claude-Session: example", "top/two.txt": f"{LINK}\n{TRAILER}",
     "top/bom.txt": f"\ufeff{TRAILER}", "top/$x.txt": "Claude-Session: dollar", "main/credit.txt": "Claude-Session: main", "top2/credit.txt": "Claude-Session: outside", "top2/clean.txt": "a",
     "top/behind.txt": "x" * LIMIT + f"\n{TRAILER}", "top/before.txt": "é" * (LIMIT - 1 - len(TRAILER)) + f"\n{TRAILER}", "top/cut.txt": "é" * (LIMIT - 24) + "\nClaude-Session: 0123456789",
+    "top/help.txt": "x" * (LIMIT - 27) + "\nGenerated with Claude Code help",
     "top/ends.txt": "\r\n" * (LIMIT - 24) + "\r\nClaude-Session: 0123456789", "top/wide.txt": "🤖" * (LIMIT - 24) + "\nClaude-Session: 0123456789",
 }
 BYTES = {"top/latin.txt": b"Add \xe9\nClaude-Session: \xff\xe9 a\n", "top/half.txt": b"Claude-Session: \xf0\x9f a", "top/between.txt": b"Co-Authored-By: \xffclaude\xff"}
@@ -96,7 +97,7 @@ NAMES = [
     "~/credit.txt", "$HOME/credit.txt", "${HOME}/credit.txt", "~", "~nobody-here/credit.txt", "'~/credit.txt'", "'$HOME/credit.txt'", "'a b.txt'", "a\\ b.txt", "é.txt", "'$x.txt'", "$x.txt", "$(a)", "-", "''",
     "'credit.txt\0'", "'\0'", "credit.txt\0.x", "//credit.txt", "credit.txt/", "credit.txt//", "a" * 300, "{base}//top//credit.txt", "-F", "-m", "/proc/self/mem",
 ]
-LARGE = ["behind.txt", "before.txt", "cut.txt", "ends.txt", "wide.txt"]
+LARGE = ["behind.txt", "before.txt", "cut.txt", "ends.txt", "wide.txt", "help.txt"]
 
 
 def grow(base: Path) -> None:
@@ -127,6 +128,15 @@ def filled(form: str, text: str) -> str:
     return form.replace("{0}", shlex.quote(text)).replace("{1}", text)
 
 
+def mutations(seeds: list[str], rng: random.Random) -> Iterator[str]:
+    """Seeds with one to three changes each, without end."""
+    while True:
+        command = rng.choice(seeds)
+        for _ in range(rng.randint(1, 3)):
+            command = mutated(command, rng.choice(seeds), rng)
+        yield command
+
+
 def corpus(base: Path) -> dict[Case, str]:
     """The distinct cases, each with the name of where it came from."""
     rng = random.Random(20270101)
@@ -153,13 +163,9 @@ def corpus(base: Path) -> dict[Case, str]:
     for cwd, roots in itertools.product((top, f"{top}/sub", str(base / "top2")), ((top, main), (top, ""), ("", main), (str(base / "linked"), ""), ("/", ""), ("", ""))):
         add("message file elsewhere", files[:2 * len(NAMES)], cwd, roots)
     add("literal", [command for text in literals() for command in (text, filled("git commit -m {0}", text), filled("gh pr create --body {0}", text))])
-    seeds = [*forms, *shells, *files]
-    wanted = len(found) + MUTATIONS
+    changes, wanted = mutations([*forms, *shells, *files], rng), len(found) + MUTATIONS
     while len(found) < wanted:
-        command = rng.choice(seeds)
-        for _ in range(rng.randint(1, 3)):
-            command = mutated(command, rng.choice(seeds), rng)
-        add("mutation", [command])
+        add("mutation", [next(changes)])
     return found
 
 
@@ -181,8 +187,19 @@ CLASSES = {code: new for code, new in PLAIN.items() if chr(code) not in "\u0130\
 
 
 def refuses(go: str) -> bool:
-    """Go refuses in every accepted difference, so none can hide a call that only Python refuses."""
+    """Go refuses in every accepted difference but one, so no other can hide a call that only Python refuses."""
     return go not in ("", "error")
+
+
+def same_but_cut(case: Case, go: str) -> bool:
+    """The one where only Python refuses: it takes the start of a line for a credit, because it stops to read there."""
+    return go == "" and case[0] == "git commit -F help.txt" and "\n- Generated with Claude Code\n" in python_reason(case)
+
+
+def same_but_folder(case: Case, go: str) -> bool:
+    """Python reads the file from where the command starts only."""
+    command, cwd, roots = case
+    return refuses(go) and "cd " in command and go in (python_reason((command, f"{cwd}/{folder}", roots)) for folder in ("sub", "../top2"))
 
 
 def same_but_classes(case: Case, go: str) -> bool:
@@ -206,6 +223,9 @@ KNOWN = [
     ("broken characters in a row in a message file are shown as one", ["git commit -F latin.txt"], same_but_replaced),
     ("Go reads on in a message file of more than 1,000,000 characters, so it also refuses a credit that is there, and shows the whole line",
      ["git commit -F behind.txt", "git commit -F cut.txt", "git commit -F ends.txt", "git commit -F wide.txt"], same_but_longer),
+    ("Python stops to read at the 1,000,000th character, and refuses a line that is a credit only up to there", ["git commit -F help.txt"], same_but_cut),
+    ("Go reads a message file from every folder in which the command may run, so it also refuses a credit that is there",
+     ["cd sub && git commit -F ../two.txt", "cd sub; git commit -F ../two.txt", "cd ../top2 && git commit -F in", "cd sub && cd ../../top2 && git commit -F in"], same_but_folder),
 ]
 
 

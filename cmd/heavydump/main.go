@@ -8,6 +8,7 @@ package main
 import (
 	"maps"
 	"strings"
+	"time"
 
 	"github.com/stcksmsh/nonslop/cmd/polldump/lines"
 	"github.com/stcksmsh/nonslop/internal/config"
@@ -40,6 +41,6 @@ func judge(req request) answer {
 		return answer{Tables: tables}
 	}
 	command := string(*req.Command)
-	_, reason := guard.Bash(command, false, req.Subagent, settings)
+	_, reason := guard.Resources(command, false, req.Subagent, time.Now().Add(time.Minute), settings)
 	return answer{Reason: []byte(reason), Kind: machine.Kind(strings.Split(command, " ")), Waits: shell.CatWaits(command)}
 }

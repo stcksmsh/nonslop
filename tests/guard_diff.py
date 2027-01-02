@@ -20,17 +20,19 @@ from pathlib import Path
 Answer = tuple[str, str, str]
 GO_TIMEOUT = 10  # seconds
 LOGS = ("guard.jsonl", "merge-guard.jsonl")
-# The rules that Go does not have yet, by the name Python logs; "<rule> <tool>" is one it lacks for that tool only.
-# Porting one removes its name here.
-PENDING = ("path-guard Bash", "secret-read Bash", "slice-guard", "destructive-git", "merge-guard", "guard-timeout", "github-write",
-           "symlink-guard")
+# The rules that Go does not have yet, by the name Python logs; "<rule> <tool>" is one it lacks for that tool only, and
+# "<rule>: <words>" one it lacks for the refusals with these words only. Porting one removes its name here.
+PENDING = ("path-guard: holds nonslop's slice records", "secret-read Bash", "slice-guard", "destructive-git", "merge-guard",
+           "guard-timeout", "github-write", "symlink-guard")
 # Ported rules that Python asks after pending ones: Go may refuse by one of them what a pending rule refuses in Python.
-LATE = ("attribution", "heavy-build", "ci-polling", "stdin-wait")
+LATE = ("path-guard", "attribution", "heavy-build", "ci-polling", "stdin-wait")
 # Words in a refusal that may differ: the group is the part of both reasons that is not compared. A Go
 # `panic: ...` is a bug.
 ACCEPTED = {
     "words of the TOML parser": r"^nonslop: \.nonslop\.toml: (.*)\. The guard cannot check calls until it parses[.;]",
-    "words of an internal error": r"^nonslop: internal error, so this call was not checked \(((?!panic: ).*)\)\. Do not retry "}
+    "words of an internal error": r"^nonslop: internal error, so this call was not checked \(((?!panic: ).*)\)\. Do not retry ",
+    # Go's guard does not know which git call would be fine elsewhere (`hint` in guard.py) until it has the rules for git
+    "the advice to run git with -C": r"^.*?((?:\na `cd` earlier in this command is not trusted: run `git -C [^\n]* as its own call\.)?)\Z"}
 TOO_OLD = "nonslop needs Python 3.11+, found "  # Go has no such answer
 
 
@@ -63,7 +65,8 @@ def judge(go: Answer, go_log: list[dict], python: Answer, python_log: list[dict]
         return "same", ""
     last = python_log[-1] if python_log else {}
     rule = last.get("rule", "")
-    pending = rule in PENDING or f"{rule} {last.get('tool')}" in PENDING
+    pending = rule in PENDING or f"{rule} {last.get('tool')}" in PENDING or any(
+        name.startswith(f"{rule}: ") and name.removeprefix(f"{rule}: ") in python[1] for name in PENDING)
     if pending and go[0] == python[0] == "deny" and [line.get("rule") in LATE for line in go_log] == [True]:
         return "pending", rule
     if go == ("allow", "", "") and not go_log:

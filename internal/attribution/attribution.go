@@ -47,11 +47,12 @@ func Lines(text string) []string {
 	return lines
 }
 
-// Reason returns why command, run in cwd, is refused for a credit it would record, "" when it is not. roots returns
-// the folders of the project, "" for one it does not have; only a command with a message file needs them. It returns an
-// error when the command cannot be judged, or not before deadline; the caller must refuse the command then, as for every
-// rule that protects something.
-func Reason(command, cwd string, roots func() ([]string, error), deadline time.Time) (string, error) {
+// Reason returns why command is refused for a credit it would record, "" when it is not. A message file is read from each
+// of folders, those where a part of the command may run, up to the first that holds a credit. roots returns the folders
+// of the project, "" for one it does not have; only a command with a message file needs them. It returns an error when
+// the command cannot be judged, or not before deadline; the caller must refuse the command then, as for every rule that
+// protects something.
+func Reason(command string, folders []string, roots func() ([]string, error), deadline time.Time) (string, error) {
 	found, err := shell.Commands(command, deadline)
 	if err != nil {
 		return "", err
@@ -63,19 +64,26 @@ func Reason(command, cwd string, roots func() ([]string, error), deadline time.T
 			lines = append(lines, Lines(text)...)
 		}
 		if len(files) > 0 {
-			folders, err := roots()
+			inside, err := roots()
 			if err != nil {
 				return "", err
 			}
 			for _, name := range files {
-				if time.Now().After(deadline) {
-					return "", shell.ErrOutOfTime
+				var credits []string
+				for _, folder := range folders {
+					if len(credits) > 0 {
+						break
+					}
+					if time.Now().After(deadline) {
+						return "", shell.ErrOutOfTime
+					}
+					text, err := messageFile(name, folder, inside)
+					if err != nil {
+						return "", err
+					}
+					credits = Lines(text)
 				}
-				text, err := messageFile(name, cwd, folders)
-				if err != nil {
-					return "", err
-				}
-				lines = append(lines, Lines(text)...)
+				lines = append(lines, credits...)
 			}
 		}
 		if len(lines) > 0 {

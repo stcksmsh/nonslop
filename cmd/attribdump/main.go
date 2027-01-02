@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/stcksmsh/nonslop/internal/attribution"
+	"github.com/stcksmsh/nonslop/internal/shell"
 )
 
 func main() {
@@ -27,8 +28,17 @@ func main() {
 			log.Fatal(err)
 		}
 		roots := func() ([]string, error) { return call.Roots, nil }
-		start := time.Now()
-		reason, err := attribution.Reason(string(call.Command), call.Cwd, roots, start.Add(time.Duration(call.Seconds*1e9)))
+		start, command := time.Now(), string(call.Command)
+		deadline := start.Add(time.Duration(call.Seconds * 1e9))
+		found, err := shell.Commands(command, deadline)
+		var walk shell.Walk
+		if err == nil {
+			walk, err = shell.Follow(command, call.Cwd, found.Simples, deadline)
+		}
+		reason := ""
+		if err == nil {
+			reason, err = attribution.Reason(command, walk.Folders(), roots, deadline)
+		}
 		took := time.Since(start)
 		if err := out.Encode(map[string]any{"reason": []byte(reason), "judged": err == nil, "micros": took.Microseconds()}); err != nil {
 			log.Fatal(err)
