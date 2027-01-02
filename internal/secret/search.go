@@ -168,8 +168,10 @@ func SearchSkips(simple *shell.Simple, name, relative string, deadline time.Time
 				return false, shell.ErrOutOfTime
 			}
 			for _, pattern := range []string{glob, strings.TrimPrefix(glob, "**/")} {
-				if matches(name, pattern) || matches(relative, pattern) {
-					return true, nil
+				for _, path := range []string{name, relative} {
+					if takes, err := shell.GlobMatches(path, pattern, deadline); takes || err != nil {
+						return takes, err
+					}
 				}
 			}
 		}
@@ -186,28 +188,6 @@ func runsBackwards(glob string) bool {
 	return slices.ContainsFunc(tokens(glob, "!"), func(t token) bool {
 		return slices.ContainsFunc(t.spans, func(s span) bool { return s.low > s.high })
 	})
-}
-
-// matches reports whether glob takes all of name. Its `*` also takes a `/` and a leading dot.
-func matches(name, glob string) bool {
-	pattern, chars := tokens(glob, "!"), []rune(name)
-	star, from, i := -1, 0, 0 // the last `*`, where what it takes ends, and the place in pattern
-	for n := 0; n < len(chars); {
-		switch {
-		case i < len(pattern) && pattern[i].star:
-			star, from = i, n
-			i++
-		case i < len(pattern) && pattern[i].takes(chars[n]):
-			i++
-			n++
-		case star >= 0:
-			from++
-			i, n = star+1, from
-		default:
-			return false
-		}
-	}
-	return atEnd(pattern, i)
 }
 
 // SecretsBelow returns the secret files in top and in its folders, two levels down at most and not past maxScan

@@ -1,6 +1,7 @@
-// Command secretdump prints what the functions of internal/secret and internal/pypath return, for
-// tests/test_go_secret_parity.py, tests/test_go_reader_parity.py and tests/test_go_code_parity.py to compare with the
-// Python ones. It is a test program and is never shipped.
+// Command secretdump prints what the functions of internal/secret and internal/pypath return, and why the Go guard refuses a
+// command that would read a secret file, for tests/test_go_secret_parity.py, tests/test_go_reader_parity.py,
+// tests/test_go_code_parity.py and tests/test_go_bash_secret_parity.py to compare with the Python ones. It is a test
+// program and is never shipped.
 //
 // It first prints the tables of the names. Then each input line is [function, name, base, whether a public file passes]
 // with the command's words behind them where the function takes some, and each output line is the result.
@@ -14,8 +15,11 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/stcksmsh/nonslop/internal/config"
+	"github.com/stcksmsh/nonslop/internal/guard"
 	"github.com/stcksmsh/nonslop/internal/pypath"
 	"github.com/stcksmsh/nonslop/internal/secret"
 	"github.com/stcksmsh/nonslop/internal/shell"
@@ -79,8 +83,43 @@ func call(function, name, base string, publicOK bool, given words) (any, error) 
 		return pypath.ExpandHome(name), nil
 	case "realpath":
 		return pypath.Real(pypath.Join(base, pypath.ExpandUser(name)))
+	case "bash_secret":
+		return bashSecret(name, base)
 	}
 	return judge(function, name, base, publicOK, given)
+}
+
+// bashSecret returns why the guard refuses command in a session in cwd, nil when it cannot read the command.
+func bashSecret(command, cwd string) (any, error) {
+	deadline := time.Now().Add(time.Minute)
+	found, err := shell.Commands(command, deadline)
+	if err == shell.ErrOutOfTime {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	walk, err := shell.Follow(command, cwd, found.Simples, deadline)
+	if err != nil {
+		return nil, err
+	}
+	reason, err := guard.SecretReason(command, cwd, found, walk, deadline, git)
+	if err == shell.ErrOutOfTime {
+		return nil, nil
+	}
+	return reason, err
+}
+
+var answers = map[string]bool{}
+
+// git asks git each question once, as the test asks about thousands of commands in the same few folders. The rule only
+// needs to know whether git succeeded.
+func git(limit time.Duration, cwd string, args ...string) (string, bool) {
+	key := cwd + "\n" + strings.Join(args, "\n")
+	if _, asked := answers[key]; !asked {
+		_, answers[key] = config.Git(limit, cwd, args...)
+	}
+	return "", answers[key]
 }
 
 // judge calls a function that reads a command.

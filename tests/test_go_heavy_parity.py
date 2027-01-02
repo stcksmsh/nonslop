@@ -283,9 +283,10 @@ def check_judge() -> None:
         logs = [[{"rule": rule, "tool": "Bash"} for rule in rules if rule] for rules in (go_rules, (python_rule,))]
         return guard_diff.judge((go, "b" if go == "deny" else "", ""), logs[0], (python, reason, ""), logs[1])[0]
 
-    for wanted, *given in (("pending", "deny", "secret-read", "stdin-wait"), ("different", "allow", "merge-guard", "stdin-wait"),
-                           ("different", "deny", "heavy-build", "stdin-wait"), ("different", "deny", "secret-read", "guard-timeout"),
-                           ("different", "deny", "secret-read", "stdin-wait", "stdin-wait"), ("different", "allow", "", "stdin-wait"),
+    for wanted, *given in (("pending", "deny", "slice-guard", "stdin-wait"), ("different", "allow", "merge-guard", "stdin-wait"),
+                           ("different", "deny", "heavy-build", "stdin-wait"), ("different", "deny", "slice-guard", "guard-timeout"),
+                           ("different", "deny", "slice-guard", "stdin-wait", "stdin-wait"), ("different", "allow", "", "stdin-wait"),
+                           ("pending", "deny", "slice-guard", "secret-read"), ("different", "deny", "secret-read", "stdin-wait"),
                            ("pending", "deny", "merge-guard", "path-guard"), ("different", "deny", "path-guard", "path-guard"),
                            ("different", "deny", "path-guard", "stdin-wait"), ("different", "deny", "attribution", "path-guard")):
         check(f"a guard diff of {given} is {wanted}", judged(*given) == wanted, judged(*given))

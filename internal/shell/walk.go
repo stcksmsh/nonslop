@@ -244,16 +244,30 @@ func changeDir(move *Simple, place Place) (Place, bool) {
 	target := pypath.ExpandHome(operands[0])
 	if strings.Contains(target, "$") {
 		_, tail, _ := strings.Cut(target[expansionEnd(target):], "/") // `${D}x/scripts`: x belongs to the unknown part
-		return Place{Folder: place.Folder, Unknown: true, Tail: normPath(tail)}, true
+		return Place{Folder: place.Folder, Unknown: true, Tail: NormPath(tail)}, true
 	}
 	if strings.HasPrefix(target, "~") { // `~-`, `~+`, `~user`: the folder stack, or a home that is not known
 		return place, false
 	}
-	moved := Place{Folder: normPath(pypath.Join(place.Folder, target))}
+	moved := Place{Folder: NormPath(pypath.Join(place.Folder, target))}
 	if place.Unknown && !strings.HasPrefix(target, "/") {
-		moved.Unknown, moved.Tail = true, normPath(pypath.Join(place.Tail, target))
+		moved.Unknown, moved.Tail = true, NormPath(pypath.Join(place.Tail, target))
 	}
 	return moved, true
+}
+
+// Lost reports whether one of parts moves to a folder that cannot be told, so that a part may run anywhere.
+func Lost(parts []*Simple) bool {
+	return slices.ContainsFunc(parts, func(part *Simple) bool {
+		switch part.Prog() {
+		case "popd":
+			return true
+		case "cd", "pushd":
+			_, known := changeDir(part, Place{})
+			return !known
+		}
+		return false
+	})
 }
 
 // expansionEnd returns where the last `$NAME`, `${...}` or `$(...)` in word ends. A `/` inside the braces, as in

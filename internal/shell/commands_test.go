@@ -117,8 +117,8 @@ func TestCommandsLimits(t *testing.T) {
 	if _, err := simples[0].takesText(simples, passed); !errors.Is(err, ErrOutOfTime) {
 		t.Errorf("takesText past the deadline: %v", err)
 	}
-	if _, err := globMatches("ab", "*a", passed); !errors.Is(err, ErrOutOfTime) {
-		t.Errorf("globMatches past the deadline: %v", err)
+	if _, err := GlobMatches("ab", "*a", passed); !errors.Is(err, ErrOutOfTime) {
+		t.Errorf("GlobMatches past the deadline: %v", err)
 	}
 }
 

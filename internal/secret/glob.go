@@ -40,6 +40,18 @@ func namesSecret(word, base string, publicOK bool, deadline time.Time) (bool, er
 	return false, inTime(deadline)
 }
 
+// FirstSecret returns the first of words that can name a secret file, whatever folder it is in, or "".
+func FirstSecret(words []string, publicOK bool, deadline time.Time) (string, error) {
+	for _, word := range words {
+		if hit, err := namesSecret(word, "", publicOK, deadline); err != nil {
+			return "", err
+		} else if hit {
+			return word, nil
+		}
+	}
+	return "", nil
+}
+
 // never is the deadline of a call that has none.
 var never = time.Unix(1<<40, 0)
 

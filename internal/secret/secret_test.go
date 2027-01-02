@@ -68,6 +68,11 @@ func TestNamesSecret(t *testing.T) {
 	}
 }
 
+func TestFirstSecret(t *testing.T) {
+	checkTable(t, map[string]string{"": "", "x": "", "x .env": ".env", ".env key.pem": ".env", "x .en* .env": ".en*", "* x/.env": "x/.env"},
+		func(text string) (string, error) { return FirstSecret(strings.Fields(text), true, soon()) })
+}
+
 func TestBraces(t *testing.T) {
 	for word, want := range map[string][]string{
 		"a": {"a"}, "{a,b}c": {"bc", "ac"}, "{a,{b,c}}": {"c", "b", "a"}, "{a,b": {"{a,b"}, "{a}": {"{a}"},

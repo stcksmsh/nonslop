@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+
+	"github.com/stcksmsh/nonslop/internal/shell"
 )
 
 func TestRecursiveSearch(t *testing.T) {
@@ -82,8 +84,10 @@ func TestSearchSkips(t *testing.T) {
 		}
 	}
 	for glob, name := range map[string]string{"*a*b": "xaxab", "a**": "a", "?": "é", "[]]": "]", "[!a]": "!"} {
-		if !matches(name, glob) || matches(name+"\n", glob) && glob != "a**" {
-			t.Errorf("matches(%q, %q)", name, glob)
+		one, err := shell.GlobMatches(name, glob, soon())
+		longer, longErr := shell.GlobMatches(name+"\n", glob, soon())
+		if !one || longer && glob != "a**" || err != nil || longErr != nil {
+			t.Errorf("GlobMatches(%q, %q)", name, glob)
 		}
 	}
 }

@@ -363,7 +363,7 @@ func UsedAgain(target Word, writer *Simple, simples []*Simple, deadline time.Tim
 	if target.Expanded || strings.ContainsAny(target.Text, "$`*?[{") || inDevOrProc(target.Text) {
 		return target.Text != "/dev/null", nil
 	}
-	path := normPath(target.Text)
+	path := NormPath(target.Text)
 	name := baseName(path)
 	holds := func(w Word) bool { return strings.Contains(w.Text, name) }
 	for _, other := range simples {
@@ -400,7 +400,7 @@ func mayName(word Word, path, name string, deadline time.Time) (bool, error) {
 	if word.Expanded || strings.ContainsAny(word.Text, "$`{") || slices.Contains([]string{".", "./", "..", "/"}, word.Text) {
 		return true, nil
 	}
-	if below, ok := strings.CutPrefix(path, normPath(cmp.Or(word.Text, "-"))); ok && strings.HasPrefix(below, "/") {
+	if below, ok := strings.CutPrefix(path, NormPath(cmp.Or(word.Text, "-"))); ok && strings.HasPrefix(below, "/") {
 		return true, nil
 	}
 	if !strings.ContainsAny(word.Text, "*?[") {
@@ -408,7 +408,7 @@ func mayName(word Word, path, name string, deadline time.Time) (bool, error) {
 	}
 	for _, part := range strings.FieldsFunc(word.Text, func(r rune) bool { return isSpace(r) || strings.ContainsRune(`/=:,'"`, r) }) {
 		if strings.ContainsAny(part, "*?[") {
-			if matches, err := globMatches(name, part, deadline); matches || err != nil {
+			if matches, err := GlobMatches(name, part, deadline); matches || err != nil {
 				return matches, err
 			}
 		}

@@ -37,7 +37,18 @@ func bash(command, cwd, root, scratch string, background, subagent bool, table c
 	}
 	// git is asked for the project at most once, and only for a command that writes, removes or reads a message file
 	here := sync.OnceValues(func() (*Project, error) { return FindProject(cwd, root, scratch) })
-	rule, hit, err := fileReason(found, walk, here, deadline, removalsOf(command, walk, here, deadline, config.Git))
+	w := writes{here, deadline}
+	steps := []step{func() (string, string, error) { return w.heredocs(found, walk) }}
+	judges := []judge{removalsOf(command, walk, here, deadline, config.Git), w.of}
+	if secretOn(table) {
+		s, err := secretsOf(command, cwd, found, deadline, config.Git)
+		if err != nil {
+			return tooLong()
+		}
+		steps = []step{s.heredocs, steps[0], s.named}
+		judges = append(judges, s.of)
+	}
+	rule, hit, err := inTurn(append(steps, func() (string, string, error) { return eachPart(found, walk, deadline, judges...) })...)
 	if hit != "" || err != nil {
 		return refusal(rule, hit, err)
 	}
@@ -71,8 +82,23 @@ func refusal(rule, hit string, err error) (string, string) {
 // WriteReason returns why a file that the command writes is protected, "" when none is. A part is judged in every place
 // where it may run. here returns the project; only a command that writes needs it. It is exported for cmd/walkdump.
 func WriteReason(found shell.Found, walk shell.Walk, here func() (*Project, error), deadline time.Time) (string, error) {
-	_, hit, err := fileReason(found, walk, here, deadline)
+	w := writes{here, deadline}
+	_, hit, err := inTurn(func() (string, string, error) { return w.heredocs(found, walk) },
+		func() (string, string, error) { return eachPart(found, walk, deadline, w.of) })
 	return hit, err
+}
+
+// A step returns the rule that a command breaks, and why, "" for none.
+type step func() (rule, reason string, err error)
+
+// inTurn takes the steps one after the other. The first refusal counts.
+func inTurn(steps ...step) (rule, reason string, err error) {
+	for _, step := range steps {
+		if rule, reason, err = step(); reason != "" || err != nil {
+			return rule, reason, err
+		}
+	}
+	return "", "", nil
 }
 
 // A judge returns how to judge a part of a command in each place where it may run, nil when it has nothing to judge.
@@ -81,36 +107,45 @@ type judge func(part *shell.Simple) visit
 // A visit returns the rule that a part breaks in place, and why, "" for a part that may run there.
 type visit func(place shell.Place) (rule, reason string, err error)
 
-// fileReason asks the other judges about each part, and then whether it writes a protected file.
-func fileReason(found shell.Found, walk shell.Walk, here func() (*Project, error), deadline time.Time, others ...judge) (rule, reason string, err error) {
-	writes := func(targets []string) visit {
-		if len(targets) == 0 {
-			return nil
-		}
-		return func(place shell.Place) (string, string, error) {
-			p, err := here()
-			if err != nil {
-				return "", "", err
-			}
-			for _, target := range targets {
-				if time.Now().After(deadline) {
-					return "", "", shell.ErrOutOfTime
-				}
-				if hit := p.PathReason(target, place); hit != "" {
-					return "path-guard", hit, nil
-				}
-			}
-			return "", "", nil
-		}
-	}
+// writes refuses to write a protected file.
+type writes struct {
+	here     func() (*Project, error)
+	deadline time.Time
+}
+
+// heredocs judges what code in a heredoc writes.
+func (w writes) heredocs(found shell.Found, walk shell.Walk) (rule, reason string, err error) {
 	for _, doc := range found.Heredocs {
-		if visit := writes(found.CodeTargets(doc)); visit != nil {
+		if visit := w.to(found.CodeTargets(doc)); visit != nil {
 			if rule, reason, err = visit(walk.Places[0]); reason != "" || err != nil {
 				return rule, reason, err
 			}
 		}
 	}
-	return eachPart(found, walk, deadline, append(others, func(part *shell.Simple) visit { return writes(part.Targets()) })...)
+	return "", "", nil
+}
+
+func (w writes) of(part *shell.Simple) visit { return w.to(part.Targets()) }
+
+func (w writes) to(targets []string) visit {
+	if len(targets) == 0 {
+		return nil
+	}
+	return func(place shell.Place) (string, string, error) {
+		p, err := w.here()
+		if err != nil {
+			return "", "", err
+		}
+		for _, target := range targets {
+			if time.Now().After(w.deadline) {
+				return "", "", shell.ErrOutOfTime
+			}
+			if hit := p.PathReason(target, place); hit != "" {
+				return "path-guard", hit, nil
+			}
+		}
+		return "", "", nil
+	}
 }
 
 // eachPart asks the judges about each part in every place where it may run. The first refusal counts.

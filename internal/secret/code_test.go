@@ -90,6 +90,7 @@ func TestLoops(t *testing.T) {
 		"for f in *; do cat $f; done": "", "for f in .e*; do cat $f; done": "", "for f in $(ls); do cat $f; done": "", "for f in $(ls) .env; do cat $f; done": ".env",
 		"for f in {a,.env}; do cat $f; done": ".env", "for f in {a,*} .env; do cat $f; done": ".env", "for f in '' .env; do cat x$f; done": "", "for f in .env; do echo $f; done": "",
 		"for f in .e; do for g in nv; do cat $f$g; done; done": ".env", "g=.env; for f in $g; do cat $f; done": ".env", "f=.env; for f in *; do cat $f; done": "",
+		"for é in x.pem; do cat ${é}; done":    "x.pem",
 		"for f in public.pem; do cat $f; done": "", "for f in ~/public.pem; do cat $f; done": "", "for f in other.pem; do cat $f; done": "other.pem",
 		"for f on .env; do cat $f; done": "", "x for f in .env; do cat $f; done": "", "/bin/for f in .env; do cat $f; done": "",
 		"for f in " + many + " .env; do cat $f; done": ".env", "for f in " + many + " a .env; do cat $f; done": "", "for f in * " + many + " .env; do cat $f; done": ".env",
@@ -138,9 +139,13 @@ func TestInterpreterSecret(t *testing.T) {
 	}, func(command string) (string, error) {
 		return InterpreterSecret(first(t, command), base, base, true, soon())
 	})
+	if got, _ := InterpreterSecret(first(t, "python3 x.py -o public.pem"), base, base, false, soon()); got != "public.pem" {
+		t.Errorf("a public file that is written to passes where none may: %q", got)
+	}
 }
 
 // TestInterpreterSecretWithoutFolder checks that a name may be a file without a known folder, but a field in code is still one.
+// Its last check is of a known folder where no public file may pass, which reads a public file as a missing one.
 func TestInterpreterSecretWithoutFolder(t *testing.T) {
 	base := grow(t, map[string]string{"public.pem": public})
 	for command, want := range map[string]string{"python3 x.py a.pem": "a.pem", "python3 x.py -o a.pem": "a.pem", "python3 -c e.key": "", "python3.12 -c e.key": "", "node -e e.key": "",
@@ -208,9 +213,6 @@ func TestHeredocSecret(t *testing.T) {
 	}
 }
 
-// TestLongInput checks that no long word, command or body keeps a call running past its deadline, and that a call which
-// runs out of time says so.
-// All steps together take many seconds here, and none of them gives a name.
 func TestBracesOutOfTime(t *testing.T) {
 	word := strings.Repeat("{", 4_000_000) + strings.Repeat("{a,b}", 300)
 	for name, call := range map[string]func(end time.Time) error{
@@ -226,6 +228,9 @@ func TestBracesOutOfTime(t *testing.T) {
 	}
 }
 
+// TestLongInput checks that no long word, command or body keeps a call running past its deadline, and that a call which
+// runs out of time says so.
+// All steps together take many seconds here, and none of them gives a name.
 func TestLongInput(t *testing.T) {
 	const size = 200_000
 	base := t.TempDir()

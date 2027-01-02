@@ -3,6 +3,7 @@ package guard
 import (
 	"strings"
 
+	"github.com/stcksmsh/nonslop/internal/config"
 	"github.com/stcksmsh/nonslop/internal/pypath"
 	"github.com/stcksmsh/nonslop/internal/secret"
 )
@@ -31,6 +32,9 @@ func secretFile(tool string, fields map[string]any, cwd string) string {
 	}
 	return ""
 }
+
+// secretOn is false when the project sets [guard] secret_read to false, and for no other value.
+func secretOn(table config.Table) bool { return section(table, "guard")["secret_read"] != false }
 
 func secretMessage(name string) string {
 	return "`" + name + "` holds secrets; its contents must not enter the conversation. " +

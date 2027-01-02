@@ -198,6 +198,18 @@ func TestKey(t *testing.T) {
 	}
 }
 
+func TestLost(t *testing.T) {
+	for command, want := range map[string]bool{
+		"": false, "ls; cat a": false, "cd a": false, "pushd a": false, "cd \"$D\"": false, "echo cd -": false,
+		"cd -": true, "cd": true, "cd ~-": true, "ls; popd": true, "pushd": true, "cd ~no.such.user/x": true, "cd a; cd b; cd -; ls": true,
+	} {
+		found, err := Commands(command, time.Now().Add(time.Minute))
+		if got := Lost(found.Simples); got != want || err != nil {
+			t.Errorf("%q: %v, %v", command, got, err)
+		}
+	}
+}
+
 func TestExpansionEnd(t *testing.T) {
 	for word, want := range map[string]string{
 		"": "", "a/b": "a/b", "$D/a": "/a", "${D}/a": "/a", "${D:-/x/y}/a": "/a", "${D:-${E:-/x}/y}/a": "/a", "$(pwd)/a": "/a", "$(a (b) c)/d": "/d",

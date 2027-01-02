@@ -112,8 +112,8 @@ func toldDelimiter(word string) (delimiter string, ok bool) {
 	}) < 0
 }
 
-// normPath is Python's os.path.normpath: path.Clean, but exactly two slashes in front stay.
-func normPath(name string) string {
+// NormPath is Python's os.path.normpath: path.Clean, but exactly two slashes in front stay.
+func NormPath(name string) string {
 	clean := path.Clean(name)
 	if strings.HasPrefix(name, "//") && !strings.HasPrefix(name, "///") {
 		return "/" + clean
@@ -131,8 +131,8 @@ func runeAt(text string) (char rune, size int) {
 	return char, size
 }
 
-// globMatches reports whether the glob matches all of name, as Python's fnmatch.fnmatchcase does.
-func globMatches(name, glob string, deadline time.Time) (bool, error) {
+// GlobMatches reports whether the glob matches all of name, as Python's fnmatch.fnmatchcase does.
+func GlobMatches(name, glob string, deadline time.Time) (bool, error) {
 	afterStar, retry := "", "" // the glob behind its last `*`, and the name from where that is tried next
 	starred := false
 	for name != "" || glob != "" {

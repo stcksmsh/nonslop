@@ -48,14 +48,14 @@ func writesInCode(code string) bool {
 
 // CodeTargets returns the paths in the body of a heredoc that a program may run as code, if the code writes.
 func (f Found) CodeTargets(doc Heredoc) []string {
-	if f.onlyPassesText() || !writesInCode(doc.Body) {
+	if f.OnlyPassesText() || !writesInCode(doc.Body) {
 		return nil
 	}
 	return slices.DeleteFunc(heredocName().FindAllString(doc.Body, -1), func(name string) bool { return !strings.Contains(name, "/") })
 }
 
-// onlyPassesText reports whether no program of the command may run what a heredoc gives it.
-func (f Found) onlyPassesText() bool {
+// OnlyPassesText reports whether no program of the command may run what a heredoc gives it.
+func (f Found) OnlyPassesText() bool {
 	return !slices.ContainsFunc(f.Simples, func(part *Simple) bool {
 		// a part without any word is the reader's own, from the text around a substitution
 		hasWord := slices.ContainsFunc(part.Argv, func(word Word) bool { return word.Text != "" })

@@ -150,7 +150,7 @@ func TestWriteStartsGitOnce(t *testing.T) {
 	start := wired(t, "")
 	write(t, start+"/a/b", "", 0o600)
 	for command, want := range map[string]string{
-		"ls": "", "cd a && cat b": "", "go test ./...": "", "cd \"$D\"; cat <<E\nwrite /a\nE": "", "git commit -m a": "", "": "",
+		"ls": "", "cd a && cat b": "", "grep -rn x src": "", "go test ./...": "", "cd \"$D\"; cat <<E\nwrite /a\nE": "", "git commit -m a": "", "": "",
 		"echo x > a/b": "call\n", "cd a; touch b; rm c; git commit -F b": "call\n", "python3 <<E\nwrite /a\nE\ntouch b": "call\n",
 		// a removal asks once more when it takes a folder: for the list of the worktrees
 		"rm a/b": "call\n", "rm -r none": "call\n", "find a -name b": "", "git worktree list": "", "git worktree remove none": "", "rm -r a": "call\ncall\n", "rm -r a; rmdir a": "call\ncall\n",
