@@ -158,7 +158,7 @@ func matching(folder, pattern string, deadline time.Time) (names []string, err e
 		if strings.HasPrefix(name, ".") && !strings.HasPrefix(pattern, ".") {
 			continue
 		}
-		matches, err := globMatches(name, pattern, deadline)
+		matches, err := GlobMatches(name, pattern, deadline)
 		if err != nil {
 			return nil, err
 		}

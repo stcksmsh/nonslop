@@ -133,7 +133,7 @@ func verdict(input map[string]any, table config.Table, cwd, root string) (rule, 
 	if !ok && !config.Empty(input["tool_input"]) {
 		crash("TypeError", "tool_input is not an object")
 	}
-	settings := section(table, "guard")
+	guarded := secretOn(table)
 	tool, ok := input["tool_name"].(string)
 	if !ok && input["tool_name"] != nil {
 		crash("TypeError", "tool_name is not a string")
@@ -160,7 +160,7 @@ func verdict(input map[string]any, table config.Table, cwd, root string) (rule, 
 		}
 	case tool == "Read" || tool == "Grep":
 		hit := secretFile(tool, fields, cwd)
-		if on, given := settings["secret_read"].(bool); hit != "" && (on || !given) {
+		if hit != "" && guarded {
 			return "secret-read", secretMessage(hit)
 		}
 	case tool == "Bash":
