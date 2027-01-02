@@ -4,8 +4,6 @@ run. Commands run in made-up projects that differ in where they hold a link. Bot
 Only the lists of more than 200,000 entries are not compared here but tested in symlink_test.go. The corpus leaves out NUL
 bytes and broken characters. No command of the corpus is run, and nothing is written to a path that one names.
 """
-import ast
-import importlib
 import itertools
 import os
 import random
@@ -13,25 +11,22 @@ import re
 import shutil
 import subprocess
 import sys
-import time
 from collections import Counter
-from collections.abc import Callable
-from functools import cache
+from collections.abc import Iterator
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import NamedTuple
 from unittest import mock
 
-from harness import PLUGIN, ROOT, run
+import test_go_removal_parity as removal
+import test_go_walk_parity as walk
+from harness import ROOT, run
 from test_go_attribution_parity import mutations
+from test_go_bash_secret_parity import USED, timed
 from test_go_path_parity import git
-from test_go_polling_parity import ask
+from test_go_polling_parity import ask, count_differences
+from test_go_removal_parity import Case, config, guard
 from test_go_shell_parity import FAILED, PASSED, check, encoded
 from test_go_walk_parity import decoded, spent
-
-sys.path.insert(0, str(PLUGIN / "scripts"))
-guard = importlib.import_module("guard")
-config = importlib.import_module("nonslop_config")
 
 SOURCES = ("test_hooks_guard.py", "test_guard_writes.py", "test_scratch.py")
 MUTATIONS = 2_000
@@ -39,18 +34,8 @@ MIN_COMMANDS = 5_000
 MIN_REFUSED = 2_000
 MAX_CPU = 30  # seconds, of this test and the programs it starts
 SCRATCH = ".claude/tmp"
-
-
-class Case(NamedTuple):
-    command: str
-    cwd: str
-    scratch: str
-
-
-class Answer(NamedTuple):
-    failed: bool  # the command is not read, or the rule crashes: the call is refused
-    reason: str = ""
-
+FAILED_CALL = "the command is not read, or the rule crashes"  # so the call is refused
+SESSIONS = ("one", "deep/dir", "one-tree", "none-tree/dir", "above", "above/proj/dir", "outside", "linked", "linked/dir", f"one/{SCRATCH}", "inscratch", "intree/.claude/worktrees/x")
 
 # The links of each project and what they point at. {base} is the folder with all projects.
 PROJECTS = {
@@ -116,114 +101,80 @@ def grow(base: Path) -> None:
     (base / "closed" / "closed").chmod(0)
 
 
-def literals() -> list[str]:
-    """Every string literal of the tests of this rule in the Python guard."""
-    nodes = [node for name in SOURCES for node in ast.walk(ast.parse((ROOT / "tests" / name).read_text(encoding="utf-8")))]
-    return list(dict.fromkeys(node.value for node in nodes if isinstance(node, ast.Constant) and isinstance(node.value, str)))
+def filled(form: str, path: str) -> str:
+    return re.sub(r"\{\{\}\}|\{\}", lambda match: path if match[0] == "{}" else "{}", form).replace("{{base}}", "{base}")
+
+
+def written(projects: list[str], sessions: list[str], turns: Iterator[str]) -> Iterator[tuple[str, Case]]:
+    """The cases made from the tables above and from the string literals of the tests of this rule in the Python guard, each after the name of where it came from."""
+    for form, path in itertools.product(DELETIONS, PATHS):
+        yield "deletion", Case(filled(form, path), next(turns), SCRATCH)
+    for project, path, form in itertools.product(projects, PATHS, ("rm -r {}", "rsync --delete a {}")):
+        yield "path in each project", Case(filled(form, path), project, SCRATCH)
+    for cwd, path, form in itertools.product(sessions, PATHS[::2], ("rm -r {}", "find {} -delete", "ln -s a {}")):
+        yield "path in each session", Case(filled(form, path), cwd, SCRATCH)
+    for form, path in itertools.product(LINKS, [path for path in PATHS if "tmp" in path or "scratch" in path or path in ("link/x", "$D", "~/x", ".", "a b")]):
+        yield "link", Case(filled(form, path), sessions[len(path) % 3], SCRATCH)
+    for move, moved, chain in itertools.product(MOVES, MOVED, CHAINS):
+        yield "after a move", Case(chain.replace("{m}", move).replace("{r}", moved), next(turns), SCRATCH)
+    for scratch, form, cwd in itertools.product(("", "..", "dir", "dir/", "/dir", "none", "{base}/one/dir", ".claude/tmp/"), ("ln -s a dir/b", "ln -s a {base}/one/dir/b", "ln -s a {base}/out/b", "ln -s a ../dir/b", "rm -r dir/link/x", "rm -r dir/$D", "ln -s a link/b"), sessions[:4]):
+        yield "scratch folder", Case(form, cwd, scratch)
+    for command in ("", " ", "'", "rm 'a", "rm -r link/x #" + "x" * 17_000, "cd link; rm x #" + "x" * 17_000, "rm a; " * 300 + "rm -r link/x", "rm -r " + "a " * 2_000 + "link/x", "rm $D " * 50):
+        yield "edge", Case(command, sessions[0], SCRATCH)
+    climb = "../" * 50
+    for command, cwd in itertools.product(("rm 'a`b'", "rm -r dir/'`a`'", "rm -r {a,/b}/x", "rsync --delete dir/ b -e link", "ln -Ss a b", "ln -S -s a b", "ln -s a b --suffix dir", "ln -t -s a", "ln --target-directory -s a", "ln --suffix -s a b", f"rm {climb}none/a", f"rm {climb}none/../../a", "cd " + "x" * 300 + "/a; rm a"),
+                                          (sessions[-3], sessions[-2], projects[1], projects[3] + "/dir")):
+        yield "edge", Case(command, cwd, SCRATCH)
+    with mock.patch.object(walk, "SOURCES", SOURCES):
+        texts = walk.literals()
+    for cwd, text in itertools.product((projects[1], projects[0]), texts):
+        yield "literal", Case(text, cwd, SCRATCH)
 
 
 def corpus(base: Path) -> dict[Case, str]:
     """The distinct cases, each with the name of where it came from."""
-    rng, found = random.Random(20270105), {}
+    found: dict[Case, str] = {}
+
+    def keep(kind: str, case: Case) -> None:
+        if len(case.command) <= 20_000 and not re.search("[\0\ud800-\udfff]", case.command):
+            found.setdefault(Case(*(part.replace("{base}", str(base)) for part in case)), kind)
+
     projects = [str(base / name) for name in PROJECTS]
-    sessions = [str(base / name) for name in ("one", "deep/dir", "one-tree", "none-tree/dir", "above", "above/proj/dir", "outside", "linked", "linked/dir", f"one/{SCRATCH}", "inscratch", "intree/.claude/worktrees/x")]
-
-    def add(kind: str, commands: list[str], cwd: str, scratch: str = SCRATCH) -> None:
-        for command in commands:
-            command = command.replace("{base}", str(base))
-            if len(command) <= 20_000 and not re.search("[\0\ud800-\udfff]", command):
-                found.setdefault(Case(command, cwd, scratch), kind)
-
-    def filled(form: str, path: str) -> str:
-        return re.sub(r"\{\{\}\}|\{\}", lambda match: path if match[0] == "{}" else "{}", form).replace("{{base}}", "{base}")
-
     turns = itertools.cycle(projects)
-    for form, path in itertools.product(DELETIONS, PATHS):
-        add("deletion", [filled(form, path)], next(turns))
-    for project, path, form in itertools.product(projects, PATHS, ("rm -r {}", "rsync --delete a {}")):
-        add("path in each project", [filled(form, path)], project)
-    for cwd, path, form in itertools.product(sessions, PATHS[::2], ("rm -r {}", "find {} -delete", "ln -s a {}")):
-        add("path in each session", [filled(form, path)], cwd)
-    for form, path in itertools.product(LINKS, [path for path in PATHS if "tmp" in path or "scratch" in path or path in ("link/x", "$D", "~/x", ".", "a b")]):
-        add("link", [filled(form, path)], sessions[len(path) % 3])
-    for move, removal, chain in itertools.product(MOVES, MOVED, CHAINS):
-        add("after a move", [chain.replace("{m}", move).replace("{r}", removal)], next(turns))
-    for scratch, form, cwd in itertools.product(("", "..", "dir", "dir/", "/dir", "none", "{base}/one/dir", ".claude/tmp/"), ("ln -s a dir/b", "ln -s a {base}/one/dir/b", "ln -s a {base}/out/b", "ln -s a ../dir/b", "rm -r dir/link/x", "rm -r dir/$D", "ln -s a link/b"), sessions[:4]):
-        add("scratch folder", [form], cwd, scratch.replace("{base}", str(base)))
-    for command in ("", " ", "'", "rm 'a", "rm -r link/x #" + "x" * 17_000, "cd link; rm x #" + "x" * 17_000, "rm a; " * 300 + "rm -r link/x", "rm -r " + "a " * 2_000 + "link/x", "rm $D " * 50):
-        add("edge", [command], sessions[0])
-    climb = "../" * 50
-    for command, cwd in itertools.product(("rm 'a`b'", "rm -r dir/'`a`'", "rm -r {a,/b}/x", "rsync --delete dir/ b -e link", "ln -Ss a b", "ln -S -s a b", "ln -s a b --suffix dir", "ln -t -s a", "ln --target-directory -s a", "ln --suffix -s a b", f"rm {climb}none/a", f"rm {climb}none/../../a", "cd " + "x" * 300 + "/a; rm a"),
-                                          (sessions[-3], sessions[-2], projects[1], projects[3] + "/dir")):
-        add("edge", [command], cwd)
-    texts = literals()
-    for cwd in (projects[1], projects[0]):
-        add("literal", texts, cwd)
+    for kind, case in written(projects, [str(base / name) for name in SESSIONS], turns):
+        keep(kind, case)
     # without the folder of this run: its random name would change what the mutations come to
-    seeds = [case.command.replace(str(base), "{base}") for case in found]
-    seeds = [seed for seed in seeds if len(seed) < 1_000 and re.search(r"\b(rm|mv|rmdir|unlink|find|rsync|ln|cp)\b", seed)]
-    changes, wanted = mutations(seeds, rng), len(found) + MUTATIONS
+    texts = [case.command.replace(str(base), "{base}") for case in found if len(case.command) < 1_000]
+    changes = mutations([text for text in texts if re.search(r"\b(rm|mv|rmdir|unlink|find|rsync|ln|cp)\b", text)], random.Random(20270105))
+    wanted = len(found) + MUTATIONS
     while len(found) < wanted:
-        add("mutation", [next(changes)], next(turns))
+        keep("mutation", Case(next(changes), next(turns), SCRATCH))
     return found
 
 
-@cache
-def root_of(cwd: str) -> Path:
-    """The folder of the config that the guard uses in a session in cwd."""
-    return config.load_config(config.start_dir({"cwd": cwd}))[1]
+def python_answers(cases: list[Case]) -> list[str]:
+    """What `bash_verdict` makes of each command as far as this rule is concerned: a reason, "" for none, or FAILED_CALL. The
+    removal test asks the guard for its own rules; here the last of them is this rule, and the others refuse nothing."""
+    def nothing(*_: object) -> None:
+        return None
+
+    with (mock.patch.multiple(guard.Guard, worktree_removal_reason=nothing, hidden_removal_reason=nothing, records_removal_reason=guard.Guard.symlink_reason),
+          mock.patch.object(guard, "worktrees_under", lambda *_: [])):
+        return [FAILED_CALL if answer.failed else answer.reason for answer in removal.python_answers(cases).values()]
 
 
-def python_answer(case: Case) -> Answer:
-    """What `bash_verdict` makes of the command as far as this rule is concerned."""
-    judge = guard.Guard({"cwd": case.cwd}, {"env": {"scratch": case.scratch}}, root_of(case.cwd))
-
-    def refused(simple) -> tuple[str, str] | None:
-        reason = judge.symlink_reason(simple)
-        return ("symlink-guard", reason) if reason else None
-
-    judge.judge = refused
-    judge.hint = lambda simple, places: ""
-    judge.switch = lambda call, place: place  # the branch of a place is no part of this rule
-    try:
-        simples, _, scripts = guard.SH.commands(case.command, time.monotonic() + 60)
-        judge.texts = [case.command, *scripts]
-        if len(case.command) > guard.MAX_TRACKED:
-            hit = judge.judge_all(simples, [guard.Place(judge.start)])
-        else:
-            hit = judge.judge_all(simples, judge.places(simples), judge.chained(case.command))
-    except (guard.SH.OutOfTime, *guard.INTERNAL_ERRORS):
-        return Answer(True)
-    return Answer(False, hit[1] if hit else "")
-
-
-def python_answers(cases: list[Case]) -> dict[Case, Answer]:
-    """git is asked each question once, as nothing changes."""
-    asked = cache(lambda args, cwd: git_out(list(args), cwd, 60))
-    git_out = config.git_out
-
-    def once(args: list[str], cwd: Path, timeout: float = 20) -> tuple[int, str]:
-        return asked(tuple(args), cwd)
-
-    with mock.patch.object(config, "git_out", once), mock.patch.object(guard, "git_out", once):
-        return {case: python_answer(case) for case in cases}
-
-
-def go_answers(binary: Path, cases: list[Case]) -> dict[Case, Answer]:
+def go_answers(binary: Path, cases: list[Case]) -> list[str]:
     answers = ask(binary, [{"command": encoded(case.command), "cwd": case.cwd, "scratch": case.scratch} for case in cases])
-    return {case: Answer(True) if answer["failed"] else Answer(False, decoded(answer["reason"] or "")) for case, answer in zip(cases, answers, strict=True)}
+    return [FAILED_CALL if answer["failed"] else decoded(answer["reason"] or "") for answer in answers]
 
 
-def stricter(go: Answer, python: Answer) -> bool:
-    return (go.failed or bool(go.reason)) and not python.failed and not python.reason
+def empty_folder(_: str, go: str, refused_by_python: bool) -> bool:
+    return not refused_by_python and "here makes a symlink in the scratch directory (``)" in go
 
 
-# The accepted differences: why, a case that still shows it, and whether a reason of Go is one of them. In all of them Go
-# refuses what Python allows.
-KNOWN: list[tuple[str, Case, Callable[[str], bool]]] = [
-    ("Python takes the empty folder of a new symlink, as it reads `$(pwd)`, for none", Case("ln -s a $(pwd)", "{base}/one/" + SCRATCH, SCRATCH),
-     lambda reason: "here makes a symlink in the scratch directory (``)" in reason),
-]
+# The accepted differences: why, a case that still shows it, and whether two answers differ so. In all of them Go refuses
+# what Python allows.
+KNOWN = [("Python takes the empty folder of a new symlink, as it reads `$(pwd)`, for none", Case("ln -s a $(pwd)", "{base}/one/" + SCRATCH, SCRATCH), empty_folder)]
 
 
 def compare(work: Path) -> None:
@@ -243,25 +194,19 @@ def compare_in(base: Path, binary: Path) -> None:
     os.environ.pop("XDG_CONFIG_HOME", None)
 
     cases = corpus(base)
-    python = python_answers(list(cases))
-    asked = spent()
-    ours = go_answers(binary, list(cases))
-    answered = spent()
-    differing = [case for case in cases if ours[case] != python[case]]
-    others = [case for case in differing if not (stricter(ours[case], python[case]) and any(known(ours[case].reason) for _, _, known in KNOWN))]
-    for case in others[:int(os.environ.get("SHOW", "5"))]:
-        print(f"DIFFERENCE ({cases[case]})\ncase:   {case!a}\npython: {python[case]!a}\ngo:     {ours[case]!a}".replace(str(base), "{base}"))
-    commands, refused = len({case.command for case in cases}), sum(answer.failed or bool(answer.reason) for answer in python.values())
-    print(f"{len(cases)} cases of {commands} commands, {refused} refused by Python, {len(differing) - len(others)} accepted differences, {len(others)} others: {dict(Counter(cases.values()))}")
+    python, go = timed("Python", python_answers, list(cases)), timed("Go", go_answers, binary, list(cases))
+    accepted, different = count_differences({str(case): kind for case, kind in cases.items()}, [(str(case), bool(answer)) for case, answer in zip(cases, python, strict=True)], go, python, KNOWN, "refused by Python")
+    commands, refused = len({case.command for case in cases}), sum(map(bool, python))
+    print(f"{len(cases)} cases of {commands} commands, {refused} refused by Python, {accepted} accepted differences, {different} others: {dict(Counter(cases.values()))}")
     check("the corpus is large enough", commands >= MIN_COMMANDS and refused >= MIN_REFUSED, (commands, refused))
-    check("the two guards agree", not others, f"{len(others)} differences")
-    shown = [Case(*(text.replace("{base}", str(base)) for text in case)) for _, case, _ in KNOWN]
-    theirs, now = python_answers(shown), go_answers(binary, shown)
-    for (why, _, known), case in zip(KNOWN, shown, strict=True):
-        check(f"still a difference: {why}", stricter(now[case], theirs[case]) and known(now[case].reason), (case, now[case], theirs[case]))
+    check("the two guards agree", different == 0, f"{different} differences")
+    for why, example, known in KNOWN:
+        case = Case(*(part.replace("{base}", str(base)) for part in example))
+        [theirs], [ours] = python_answers([case]), go_answers(binary, [case])
+        check(f"still a difference: {why}", known(str(case), ours, bool(theirs)), (case, ours, theirs))
     used = spent() - built
     check(f"at most {MAX_CPU} s of CPU time", used <= MAX_CPU, f"{used:.0f} s")
-    print(f"{used:.1f} s of CPU time: {asked - built:.1f} for Python and the corpus, {answered - asked:.1f} for Go")
+    print(f"{used:.1f} s of CPU time: {USED['Python']:.1f} for Python, {USED['Go']:.1f} for Go")
 
 
 if __name__ == "__main__":
