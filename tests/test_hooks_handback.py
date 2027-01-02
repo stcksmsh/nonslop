@@ -411,14 +411,16 @@ def test_worktree_owner(work: Path) -> None:
     record = t.slices.load(config, repo, "claude/x")
     check("done-check judges the worktree its own agent made, at each hand-back",
           [r[0] for r in runs] == [0, 0] and record.get("done_check", {}).get("sha") == head, (runs, record))
-    code, err = hook("done_check.py", "B", session="other")
-    check("a record from another session counts as none: the first hand-back holds the branch", code == 0, (code, err))
+    # Fresh agents: one already refused HANDBACK_DENIALS - 1 times is soon let through whatever the reason.
+    runs = [hook("done_check.py", agent, session="other") for agent in ("D", "E")]
+    check("a record from another session counts as none: the first hand-back holds the branch",
+          [r[0] for r in runs] == [0, 2] and "handed back by another builder (D)" in runs[1][1], runs)
 
     t.git(repo, "worktree", "remove", "--force", str(tree))
     t.git(repo, "worktree", "add", "-q", str(tree), "claude/x")
-    code, err = hook("done_check.py", "B", n=1)
+    runs = [hook("done_check.py", agent) for agent in ("F", "G")]
     check("a recorded worktree removed and added again by hand drops the record: the hold applies",
-          code == 0, (code, err))
+          [r[0] for r in runs] == [0, 2] and "handed back by another builder (F)" in runs[1][1], runs)
     t.git(repo, "worktree", "remove", "--force", str(tree))
     run_as("C", ["git", "worktree", "add", "-q", str(tree), "claude/x"])
     check("a worktree added again by another agent is recorded for the latest maker",
