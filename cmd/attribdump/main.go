@@ -26,8 +26,9 @@ func main() {
 		if err := in.Decode(&call); err != nil {
 			log.Fatal(err)
 		}
+		roots := func() ([]string, error) { return call.Roots, nil }
 		start := time.Now()
-		reason, err := attribution.Reason(string(call.Command), call.Cwd, call.Roots, start.Add(time.Duration(call.Seconds*1e9)))
+		reason, err := attribution.Reason(string(call.Command), call.Cwd, roots, start.Add(time.Duration(call.Seconds*1e9)))
 		took := time.Since(start)
 		if err := out.Encode(map[string]any{"reason": []byte(reason), "judged": err == nil, "micros": took.Microseconds()}); err != nil {
 			log.Fatal(err)

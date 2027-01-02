@@ -49,14 +49,19 @@ func Tables() map[string][]string {
 		"GRADLE_VALUE": gradleValue, "MAVEN_VALUE": mavenValue, "INFO_TASKS": infoTasks, "INFO_TASK_VALUE": taskValue}
 }
 
-// Enforced is false only when the machine owner's machine.toml says `enforce = false`. A file that is missing or cannot
-// be read leaves the rule on.
-func Enforced() bool {
+// ConfigPath returns where the machine owner's machine.toml is.
+func ConfigPath() string {
 	folder := os.Getenv("XDG_CONFIG_HOME")
 	if !filepath.IsAbs(folder) {
 		folder = pypath.ExpandUser("~/.config")
 	}
-	table, err := config.Read(folder + "/nonslop/machine.toml")
+	return folder + "/nonslop/machine.toml"
+}
+
+// Enforced is false only when the machine owner's machine.toml says `enforce = false`. A file that is missing or cannot
+// be read leaves the rule on.
+func Enforced() bool {
+	table, err := config.Read(ConfigPath())
 	if err != nil {
 		return true
 	}

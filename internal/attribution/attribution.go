@@ -4,7 +4,6 @@
 package attribution
 
 import (
-	"errors"
 	"io"
 	"os"
 	"regexp"
@@ -14,13 +13,14 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/stcksmsh/nonslop/internal/config"
 	"github.com/stcksmsh/nonslop/internal/pypath"
 	"github.com/stcksmsh/nonslop/internal/secret"
 	"github.com/stcksmsh/nonslop/internal/shell"
 )
 
-// maxCharacters is how much of a message file is read.
-const maxCharacters = 1_000_000
+// maxBytes is how much of a message file is read: at least the million characters that Python reads.
+const maxBytes = 4_000_000
 
 const sessionURL = `https://claude\.ai/code/session_[^\s\v)>\]]*`
 
@@ -47,10 +47,11 @@ func Lines(text string) []string {
 	return lines
 }
 
-// Reason returns why command, run in cwd, is refused for a credit it would record, "" when it is not. roots are the
-// folders of the project, "" for one it does not have. It returns an error when the command cannot be judged before
-// deadline; the caller must refuse the command then, as for every rule that protects something.
-func Reason(command, cwd string, roots []string, deadline time.Time) (string, error) {
+// Reason returns why command, run in cwd, is refused for a credit it would record, "" when it is not. roots returns
+// the folders of the project, "" for one it does not have; only a command with a message file needs them. It returns an
+// error when the command cannot be judged, or not before deadline; the caller must refuse the command then, as for every
+// rule that protects something.
+func Reason(command, cwd string, roots func() ([]string, error), deadline time.Time) (string, error) {
 	found, err := shell.Commands(command, deadline)
 	if err != nil {
 		return "", err
@@ -58,19 +59,24 @@ func Reason(command, cwd string, roots []string, deadline time.Time) (string, er
 	for _, simple := range found.Simples {
 		texts, files := recorded(simple)
 		var lines []string
-		for i := range len(texts) + len(files) {
-			if time.Now().After(deadline) {
-				return "", shell.ErrOutOfTime
-			}
-			if i < len(texts) {
-				lines = append(lines, Lines(texts[i])...)
-				continue
-			}
-			text, err := messageFile(files[i-len(texts)], cwd, roots)
+		for _, text := range texts {
+			lines = append(lines, Lines(text)...)
+		}
+		if len(files) > 0 {
+			folders, err := roots()
 			if err != nil {
 				return "", err
 			}
-			lines = append(lines, Lines(text)...)
+			for _, name := range files {
+				if time.Now().After(deadline) {
+					return "", shell.ErrOutOfTime
+				}
+				text, err := messageFile(name, cwd, folders)
+				if err != nil {
+					return "", err
+				}
+				lines = append(lines, Lines(text)...)
+			}
 		}
 		if len(lines) > 0 {
 			return "this records a line that credits Claude:\n- " + strings.Join(lines, "\n- ") +
@@ -121,7 +127,7 @@ func recorded(simple *shell.Simple) (texts, files []string) {
 // and one that cannot be read.
 func messageFile(name, cwd string, roots []string) (string, error) {
 	if strings.ContainsRune(name, 0) {
-		return "", errors.New("a file name with a NUL is not the one that will be read")
+		return "", &config.Fault{Kind: "ValueError", Text: "embedded null byte"}
 	}
 	path, err := pypath.Real(pypath.Join(cwd, pypath.ExpandHome(name)))
 	if err != nil {
@@ -150,10 +156,9 @@ func messageFile(name, cwd string, roots []string) (string, error) {
 		return "", nil
 	}
 	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, maxCharacters*utf8.UTFMax))
+	data, err := io.ReadAll(io.LimitReader(file, maxBytes))
 	if err != nil {
 		return "", nil
 	}
-	text := []rune(strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(string(data)))
-	return string(text[:min(len(text), maxCharacters)]), nil
+	return strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(strings.ToValidUTF8(string(data), "\ufffd")), nil
 }

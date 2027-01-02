@@ -35,7 +35,7 @@ MUTATIONS = 4_000
 MIN_CASES = 5_000
 MIN_REFUSED = 2_000
 MAX_CPU = 60  # seconds, of this test and the programs it starts
-LIMIT = 1_000_000  # characters of a message file that are read
+LIMIT = 1_000_000  # characters of a message file that Python reads; Go reads 4,000,000 bytes, which hold at least as many
 Case = tuple[str, str, tuple[str, str]]  # the command, the folder it runs in, the project's roots ("": none)
 
 LINK = "https://claude.ai/code/session_01Ab-c"
@@ -180,19 +180,32 @@ def python_reason(case: Case) -> str:
 CLASSES = {code: new for code, new in PLAIN.items() if chr(code) not in "\u0130\u0131"}
 
 
+def refuses(go: str) -> bool:
+    """Go refuses in every accepted difference, so none can hide a call that only Python refuses."""
+    return go not in ("", "error")
+
+
 def same_but_classes(case: Case, go: str) -> bool:
-    return go.translate(CLASSES) == python_reason((case[0].translate(CLASSES), *case[1:]))
+    return refuses(go) and go.translate(CLASSES) == python_reason((case[0].translate(CLASSES), *case[1:]))
 
 
 def same_but_replaced(case: Case, go: str) -> bool:
-    return re.sub("\ufffd+", "\ufffd", go) == re.sub("\ufffd+", "\ufffd", python_reason(case))
+    return refuses(go) and go == re.sub("\ufffd+", "\ufffd", python_reason(case))
+
+
+def same_but_longer(case: Case, go: str) -> bool:
+    """Python lets the call pass, or shows a line that it cut where it stopped to read."""
+    shown, _, rest = python_reason(case).partition("\nNo commit")
+    return refuses(go) and any(name in case[0] for name in LARGE) and go.startswith(shown) and go.endswith(rest)
 
 
 # The accepted differences: why, commands that still show it, and whether two answers differ only so.
 KNOWN = [
     ("a letter, digit or space outside ASCII is none to Go's pattern, so it does not hide a name beside it, nor end a link, and stays at the end of a line that is shown",
      ["git commit -m 'Co-Authored-By: éclaude'", f"git commit -m '{LINK}\u00a0a'", "git commit -m 'Claude-Session: a\x1f'"], same_but_classes),
-    ("each byte of a broken character in a message file is shown, and counted, as one character", ["git commit -F half.txt"], same_but_replaced),
+    ("broken characters in a row in a message file are shown as one", ["git commit -F latin.txt"], same_but_replaced),
+    ("Go reads on in a message file of more than 1,000,000 characters, so it also refuses a credit that is there, and shows the whole line",
+     ["git commit -F behind.txt", "git commit -F cut.txt", "git commit -F ends.txt", "git commit -F wide.txt"], same_but_longer),
 ]
 
 

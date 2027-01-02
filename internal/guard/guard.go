@@ -23,8 +23,9 @@ var editTools = []string{"Edit", "Write", "MultiEdit", "NotebookEdit"}
 // Check returns why a tool call is refused, or "" to allow it.
 func Check(input map[string]any) string { return check(input, verdict) }
 
-// A rules function returns the rule that refuses a call and why, or "" twice. start is the folder the call is made from.
-type rules func(input map[string]any, table config.Table, start string) (rule, reason string)
+// A rules function returns the rule that refuses a call and why, or "" twice. cwd is the folder the call is made
+// from, also when the config is that of a repository below it. root is the folder of the config.
+type rules func(input map[string]any, table config.Table, cwd, root string) (rule, reason string)
 
 func check(input map[string]any, judge rules) string {
 	config.GitDeadline = time.Now().Add(gitLimit)
@@ -32,7 +33,11 @@ func check(input map[string]any, judge rules) string {
 	if cwd, _ := input["cwd"].(string); unread != "" && strings.ContainsRune(cwd, utf8.RuneError) {
 		crash("ValueError", unread) // the folder is not the one that will be used
 	}
-	start, err := config.StartDir(input["cwd"])
+	cwd, err := config.Cwd(input["cwd"])
+	if err != nil {
+		fail(err)
+	}
+	start, err := config.StartDir(cwd)
 	if err != nil {
 		fail(err)
 	}
@@ -50,7 +55,7 @@ func check(input map[string]any, judge rules) string {
 	if unread != "" {
 		crash("ValueError", unread)
 	}
-	rule, reason := judge(input, table, start)
+	rule, reason := judge(input, table, cwd, root)
 	if rule != "" {
 		log.deny(rule)
 	}
@@ -113,13 +118,14 @@ func repairs(input map[string]any, start string) bool {
 
 // verdict asks the rules for the tool. It refuses, by a crash, a call whose input or settings are not of the type they
 // read.
-func verdict(input map[string]any, table config.Table, start string) (rule, reason string) {
-	if scratch, ok := section(table, "env")["scratch"]; ok {
-		if _, ok := scratch.(string); !ok {
-			crash("TypeError", "[env].scratch must be a path string, got "+config.Repr(scratch))
+func verdict(input map[string]any, table config.Table, cwd, root string) (rule, reason string) {
+	scratch := ".claude/tmp"
+	if value, given := section(table, "env")["scratch"]; given {
+		if scratch, given = value.(string); !given {
+			crash("TypeError", "[env].scratch must be a path string, got "+config.Repr(value))
 		}
 	}
-	if cwd, _ := input["cwd"].(string); strings.ContainsRune(cwd, 0) {
+	if strings.ContainsRune(cwd, 0) {
 		crash("ValueError", "embedded null byte")
 	}
 	fields, ok := input["tool_input"].(map[string]any)
@@ -137,11 +143,18 @@ func verdict(input map[string]any, table config.Table, start string) (rule, reas
 		if config.Empty(path) {
 			path = fields["notebook_path"]
 		}
-		if _, ok := path.(string); !ok && !config.Empty(path) {
+		name, ok := path.(string)
+		if !ok && !config.Empty(path) {
 			crash("TypeError", "file_path is not a string")
 		}
+		if name == "" {
+			return "", ""
+		}
+		if reason := PathReason(name, cwd, root, scratch); reason != "" {
+			return "path-guard", reason
+		}
 	case tool == "Read" || tool == "Grep":
-		hit := secretFile(tool, fields, start)
+		hit := secretFile(tool, fields, cwd)
 		if on, given := settings["secret_read"].(bool); hit != "" && (on || !given) {
 			return "secret-read", secretMessage(hit)
 		}
@@ -150,7 +163,7 @@ func verdict(input map[string]any, table config.Table, start string) (rule, reas
 		if _, given := fields["command"]; given && !ok {
 			crash("TypeError", "command is not a string")
 		}
-		return Bash(command, !config.Empty(fields["run_in_background"]), !config.Empty(input["agent_id"]), table)
+		return bash(command, cwd, root, !config.Empty(fields["run_in_background"]), !config.Empty(input["agent_id"]), table)
 	}
 	return "", ""
 }
