@@ -174,8 +174,8 @@ def same_but_delimiter(command: str, go: str, background: bool) -> bool:
 
 # The accepted differences: why, a command that still shows it, and whether two reasons differ only so.
 KNOWN = [
-    ("a letter, digit or space outside ASCII is none to Go's patterns: gh knows no such number, and a shell no such name",
-     "gh run watch \u0663", same_but_classes),
+    (("a letter, digit or space outside ASCII, and a control character that Python counts as a space (\\x0b, \\x1c-\\x1f), is"
+      " none to Go's patterns: gh knows no such number, and a shell no such name"), "gh run watch \u0663", same_but_classes),
     ("a path with a newline at its end reads no CI state in Go: GitHub has no such path", "gh api 'check-runs\n'; sleep 9", same_but_newline),
     (("a heredoc whose delimiter is a loop keyword ends there in Go, as in the shell; the mark that Python puts on the"
       " keyword makes it run on to the end"), "cat <<done\na\ndone\nwhile :; do gh pr checks 5; sleep 1; done", same_but_delimiter),
@@ -211,6 +211,21 @@ def python_tables() -> dict[str, list[str]]:
     return {name: sorted(value) for name, value in sets.items()}
 
 
+def count_differences(commands: dict[str, str], calls: list[tuple[str, bool]], go: list, python: list, known: list, flag: str) -> tuple[int, int]:
+    """How many answers differ as `known` accepts, and how many otherwise, of which the first five are printed."""
+    accepted = different = 0
+    for (command, value), go_says, python_says in zip(calls, go, python, strict=True):
+        if go_says == python_says:
+            continue
+        if any(same(command, go_says, value) for _, _, same in known):
+            accepted += 1
+            continue
+        different += 1
+        if different <= 5:
+            print(f"DIFFERENCE ({commands[command]}, {flag}={value})\ncommand: {command!a}\npython:  {python_says!a}\ngo:      {go_says!a}")
+    return accepted, different
+
+
 def compare(work: Path) -> None:
     binary = build(work)
     tables, python = ask(binary, [{"command": None}])[0]["tables"], python_tables()
@@ -220,19 +235,9 @@ def compare(work: Path) -> None:
 
     commands = corpus()
     calls = [(command, background) for command in commands for background in (False, True)]
-    refused, accepted, different = set(), 0, 0
-    for (command, background), go in zip(calls, go_reasons(binary, calls)):
-        python_says = python_reason(command, background)
-        if python_says not in ("", "error"):
-            refused.add(command)
-        if go == python_says:
-            continue
-        if any(same(command, go, background) for _, _, same in KNOWN):
-            accepted += 1
-            continue
-        different += 1
-        if different <= 5:
-            print(f"DIFFERENCE ({commands[command]}, background={background})\ncommand: {command!a}\npython:  {python_says!a}\ngo:      {go!a}")
+    python_says = [python_reason(*call) for call in calls]
+    refused = {command for (command, _), reason in zip(calls, python_says) if reason not in ("", "error")}
+    accepted, different = count_differences(commands, calls, go_reasons(binary, calls), python_says, KNOWN, "background")
     print(f"{len(commands)} commands, {len(refused)} refused by Python, {len(calls)} comparisons, {accepted} accepted differences, {different} others")
     check("the corpus is large enough", len(commands) >= MIN_COMMANDS and len(refused) >= MIN_REFUSED, (len(commands), len(refused)))
     check("the two rules agree", different == 0, f"{different} differences")

@@ -6,7 +6,7 @@ import "strings"
 type Token struct {
 	Word
 	Op bool
-	At int // where the first character of a word's Text stands in the command
+	At int // where the first character of a word's Text stands in the command; means nothing for an empty word
 }
 
 // body is a heredoc's text with the index of the token after its `<<`.

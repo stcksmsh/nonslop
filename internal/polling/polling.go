@@ -7,7 +7,6 @@ package polling
 import (
 	"fmt"
 	"math"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -29,14 +28,12 @@ type call struct {
 // command cannot be read before deadline. The caller lets the command through then, unlike for the
 // guard's other checks: this rule saves tokens and protects nothing.
 func Reason(command string, background bool, deadline time.Time) (string, error) {
-	found, err := shell.Commands(command, deadline)
+	calls, repeated, scripts, err := commands(command, deadline)
 	if err != nil {
 		return "", err
 	}
-	texts := append([]string{command}, found.Scripts...)
-	var calls, repeated []call
-	for _, text := range texts {
-		own, again, err := commands(text, deadline)
+	for _, text := range scripts {
+		own, again, _, err := commands(text, deadline)
 		if err != nil {
 			return "", err
 		}
@@ -51,13 +48,13 @@ func Reason(command string, background bool, deadline time.Time) (string, error)
 	if reads := readsOf(repeated); len(reads) > 0 {
 		return pollReason(reads, exported), nil
 	}
-	sources, err := loops(texts, deadline)
+	sources, err := loops(append([]string{command}, scripts...), deadline)
 	if err != nil {
 		return "", err
 	}
 	var visits []call // the commands of loops over items with a long sleep, which the foreground rule must not count
 	for _, loop := range sources {
-		inside, _, err := commands(loop, deadline)
+		inside, _, _, err := commands(loop, deadline)
 		if err != nil {
 			return "", err
 		}
@@ -68,9 +65,7 @@ func Reason(command string, background bool, deadline time.Time) (string, error)
 		if len(reads) == 0 || longest < 0 {
 			continue
 		}
-		if once, err := visitsItems(loop, reads, deadline); err != nil {
-			return "", err
-		} else if !once {
+		if !visitsItems(loop, reads) {
 			return pollReason(reads, exported), nil
 		}
 		if longest > limit {
@@ -80,48 +75,40 @@ func Reason(command string, background bool, deadline time.Time) (string, error)
 	if background {
 		return "", nil
 	}
-	if calls, err = outside(calls, visits, deadline); err != nil {
-		return "", err
-	}
-	return sleepReason(calls, exported), nil
+	return sleepReason(outside(calls, visits), exported), nil
 }
 
-// commands returns the commands of text, and those among them that `watch` repeats.
-func commands(text string, deadline time.Time) (calls, repeated []call, err error) {
+// commands returns the commands of text, those among them that `watch` repeats, and the scripts that text
+// feeds to a shell.
+func commands(text string, deadline time.Time) (calls, repeated []call, scripts []string, err error) {
 	found, err := shell.Commands(text, deadline)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	simples := found.Simples
 	for _, s := range found.Simples {
 		if s.Prog() == "watch" {
 			more, err := shell.Commands(watched(s.Argv), deadline)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			simples = append(simples, more.Simples...)
 		}
 	}
-	calls, err = asked(simples, deadline)
-	if err != nil {
-		return nil, nil, err
-	}
-	return calls, calls[len(found.Simples):], nil
+	calls = asked(simples)
+	return calls, calls[len(found.Simples):], found.Scripts, nil
 }
 
-func asked(simples []*shell.Simple, deadline time.Time) ([]call, error) {
+func asked(simples []*shell.Simple) []call {
 	calls := make([]call, len(simples))
 	for i, s := range simples {
-		if time.Now().After(deadline) {
-			return nil, shell.ErrOutOfTime
-		}
 		calls[i] = call{Simple: s, wait: sleeps(s)}
 		if s.Prog() == "gh" && !slices.ContainsFunc(s.Argv, func(w shell.Word) bool { return w.Text == "--help" }) {
 			calls[i].words = ghWords(s.Argv)
 			calls[i].read = readOf(s, calls[i].words)
 		}
 	}
-	return calls, nil
+	return calls
 }
 
 func readsOf(calls []call) (reads []call) {
@@ -203,39 +190,29 @@ func loopsIn(text string, tokens []shell.Token) (found []string) {
 
 // visitsItems reports whether loop is a `for` loop whose every CI read uses its variable: it reads each
 // item once.
-func visitsItems(loop string, reads []call, deadline time.Time) (bool, error) {
+func visitsItems(loop string, reads []call) bool {
 	head := forVar().FindStringSubmatch(loop)
 	if head == nil {
-		return false, nil
+		return false
 	}
-	variable, err := regexp.Compile(`\$\{?[#!]?` + head[1] + `\b`)
-	if err != nil { // only for a name of tens of megabytes
-		return false, err
+	named := func(text string) bool {
+		return slices.ContainsFunc(variable().FindAllStringSubmatch(text, -1), func(use []string) bool { return use[1] == head[1] })
 	}
 	_, subs := shell.Lex(loop)
 	// a substitution leaves an empty word, so the variable may be inside it
-	filled := slices.ContainsFunc(subs, variable.MatchString)
-	uses := func(w shell.Word) bool { return variable.MatchString(w.Text) || filled && w.Text == "" }
-	for _, read := range reads {
-		if time.Now().After(deadline) {
-			return false, shell.ErrOutOfTime
-		}
-		if !slices.ContainsFunc(read.Argv, uses) &&
-			!slices.ContainsFunc(read.Env, func(a shell.Assignment) bool { return variable.MatchString(a.Value.Text) }) {
-			return false, nil
-		}
-	}
-	return true, nil
+	filled := slices.ContainsFunc(subs, named)
+	uses := func(w shell.Word) bool { return named(w.Text) || filled && w.Text == "" }
+	return !slices.ContainsFunc(reads, func(read call) bool {
+		return !slices.ContainsFunc(read.Argv, uses) &&
+			!slices.ContainsFunc(read.Env, func(a shell.Assignment) bool { return named(a.Value.Text) })
+	})
 }
 
 // outside returns calls without the sleeps and gh calls among visits. By command, not by source text:
 // in `bash -c "... \$p"` the loop is not a substring of the command.
-func outside(calls, visits []call, deadline time.Time) (rest []call, err error) {
+func outside(calls, visits []call) (rest []call) {
 	spare := map[string]int{}
 	for i, c := range slices.Concat(visits, calls) {
-		if time.Now().After(deadline) {
-			return nil, shell.ErrOutOfTime
-		}
 		key := ""
 		if c.Prog() == "sleep" || c.Prog() == "gh" {
 			var argv strings.Builder
@@ -253,7 +230,7 @@ func outside(calls, visits []call, deadline time.Time) (rest []call, err error) 
 			rest = append(rest, c)
 		}
 	}
-	return rest, nil
+	return rest
 }
 
 // watchReason refuses a `gh` call that itself waits: `pr checks --watch`, or `run watch` in the foreground.
